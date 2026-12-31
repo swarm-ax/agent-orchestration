@@ -2,4 +2,5 @@
 bump: patch
 ---
 
-- Size the shared local verification and native-build slot pools from the CPUs of the host or container, not from the caller's CPU affinity: a command pinned with `taskset` now competes for every slot instead of only the first. Cpusets and CPU quotas still shrink the pool.
+- Local native builds are no longer limited by CPU count or load: only free host memory and the unreclaimable memory of the cgroup hold one back. `AO_NATIVE_BUILD_SLOTS` still caps the pool; `AO_NATIVE_BUILD_MAX_LOAD` no longer has an effect.
+- Size the heavy verification pool at two slots per five CPUs instead of one, counted from the host or container and not from the caller's CPU affinity, so a command pinned with `taskset` competes for every slot.

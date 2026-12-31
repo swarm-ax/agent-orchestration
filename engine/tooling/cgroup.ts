@@ -73,13 +73,31 @@ export function cgroupMemory(levels = cgroupLevels()): CgroupMemory {
     const full = /^full avg10=(\d+(?:\.\d+)?) /mu.exec(pressure);
     worst.full = Math.max(worst.full, Number(full?.[1] ?? 0));
     if (!/^\d+$/u.test(used)) continue;
-    const current = Number(used);
-    const stat = new Map([...text.matchAll(/^(\w+) (\d+)$/gmu)].map((line) => [line[1], line[2]]));
-    const bytes = (name: string) => Number(stat.get(name) ?? 0);
-    const cache = bytes("inactive_file") + bytes("active_file");
-    const clean = Math.max(0, cache - bytes("file_dirty") - bytes("file_writeback"));
-    const kept = Math.max(0, current - clean - bytes("slab_reclaimable"));
-    worst.share = Math.max(worst.share, kept / limit);
+    worst.share = Math.max(worst.share, keptBytes(Number(used), text) / limit);
   }
   return worst;
+}
+
+/** Bytes still free under the tightest memory limit, counting droppable cache as free. */
+export function cgroupHeadroom(levels = cgroupLevels()): number {
+  let room = Infinity;
+  for (const level of levels) {
+    const [max = "", used = "", text = ""] = MEMORY_FILES.map((file) =>
+      readText(join(level, file)),
+    );
+    const limit = /^\d+$/u.test(max) ? Number(max) : 0;
+    if (limit === 0 || !/^\d+$/u.test(used)) continue;
+    room = Math.min(room, limit - keptBytes(Number(used), text));
+  }
+  return room;
+}
+
+/** The part of `current` that the kernel cannot drop, by the rules of `cgroupMemory`. */
+function keptBytes(current: number, text: string): number {
+  const stat = new Map([...text.matchAll(/^(\w+) (\d+)$/gmu)].map((line) => [line[1], line[2]]));
+  const bytes = (name: string) => Number(stat.get(name) ?? 0);
+  const cache = bytes("inactive_file") + bytes("active_file");
+  const clean = Math.max(0, cache - bytes("file_dirty") - bytes("file_writeback"));
+  const kept = Math.max(0, current - clean - bytes("slab_reclaimable"));
+  return kept;
 }

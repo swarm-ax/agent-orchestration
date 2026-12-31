@@ -10,12 +10,14 @@ import stat
 import sys
 import time
 
-from .cgroup_memory import _cgroup_levels, cgroup_memory, read_text
+from .cgroup_memory import _cgroup_levels, cgroup_headroom, cgroup_memory, read_text
 from .test_scratch import is_own, try_lock
 
 HELD_ENV = {"verify": "AO_VERIFY_SLOT_HELD", "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
             "replay": "AO_REPLAY_SLOT_HELD"}
 POOL = "agent-verify-slots-v1"
+# No fixed number of native builds: memory decides, and this only ends the file search.
+NATIVE_SLOT_LIMIT = 10_000
 _held = {}
 _warned = None
 
@@ -55,13 +57,14 @@ def shared_cpus(online=None, levels=None, init=None):
 
 
 def slot_count(cpus=None):
-    return _slot_count("AO_VERIFY_SLOTS", shared_cpus() if cpus is None else cpus, 5)
+    cpus = shared_cpus() if cpus is None else cpus
+    return _slot_count("AO_VERIFY_SLOTS", max(1, cpus * 2 // 5))
 
 
-def _slot_count(name, cpus, divisor):
+def _slot_count(name, fallback):
     setting = os.environ.get(name, "")
     if not setting:
-        return max(1, cpus // divisor)
+        return fallback
     if re.fullmatch(r"0*[1-9][0-9]{0,3}", setting) is None:
         raise ValueError(f"{name} must be a positive integer below 10000")
     return int(setting)
@@ -103,24 +106,20 @@ def _directory():
     raise failure
 
 
-def _native_host_capacity(cpus):
+def _native_host_capacity():
     memory = (re.search(r"^MemAvailable:[ \t]+([0-9]+)[ \t]+kB$", read_text(Path("/proc/meminfo")), re.MULTILINE)
               if sys.platform == "linux" else None)
-    load = read_text(Path("/proc/loadavg")).split()[:1] if memory else []
-    if not load or re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", load[0]) is None:
-        return "host MemAvailable or 1-minute load unavailable"
+    if memory is None:
+        return "host MemAvailable unavailable"
     available = int(memory[1])
     if available < 24 * 2**20:
         return "host MemAvailable below 24 GiB"
-    # Builds run at low priority, so they yield to other work well above one load per CPU.
-    ceiling = _threshold("AO_NATIVE_BUILD_MAX_LOAD", 3 * cpus)
-    if float(load[0]) >= ceiling:
-        return f"host 1-minute load at or above {ceiling:g}"
     return available
 
 
-def _try_extra_native_slot(directory, count, cpus):
-    available = _native_host_capacity(cpus)
+def _try_extra_native_slot(directory, count, room):
+    """A slot past the first one is limited by memory only: the host's and the cgroup's."""
+    available = _native_host_capacity()
     if isinstance(available, str):
         return None, available
     candidate = None
@@ -145,6 +144,9 @@ def _try_extra_native_slot(directory, count, cpus):
         needed = 24 + 12 * busy
         if available < needed * 2**20:
             return None, f"host MemAvailable below {needed} GiB for concurrent native builds"
+        reserved = 12 * (busy + 1)
+        if room < reserved * 2**30:
+            return None, f"less than {reserved} GiB left in the cgroup for concurrent native builds"
         db, candidate = candidate, None
         return db, None
     except (OSError, sqlite3.Error) as error:
@@ -165,10 +167,9 @@ def _report_wait(kind, count, share, full, short, block):
     print(f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override", file=sys.stderr, flush=True)
 
 
-def _wait_for_lock(kind, now, sleep, memory):
-    cpus = shared_cpus() if kind == "native-build" else 1
+def _wait_for_lock(kind, now, sleep, memory, headroom):
     count = (slot_count() if kind == "verify" else
-             _slot_count("AO_NATIVE_BUILD_SLOTS", cpus, 10) if kind == "native-build" else 1)
+             _slot_count("AO_NATIVE_BUILD_SLOTS", NATIVE_SLOT_LIMIT) if kind == "native-build" else 1)
     directory = _directory()
     names = [f"slot-{index}" for index in range(count)] if kind == "verify" else [kind]
     started, noticed = now(), False
@@ -181,7 +182,7 @@ def _wait_for_lock(kind, now, sleep, memory):
                 return db
         block = None
         if not short and kind == "native-build" and count > 1:
-            db, block = _try_extra_native_slot(directory, count, cpus)
+            db, block = _try_extra_native_slot(directory, count, headroom())
             if db is not None:
                 return db
         if not noticed and now() - started >= 5:
@@ -191,7 +192,7 @@ def _wait_for_lock(kind, now, sleep, memory):
 
 
 @contextmanager
-def verify_slot(kind="verify", *, now=time.monotonic, sleep=time.sleep, memory=cgroup_memory):
+def verify_slot(kind="verify", *, now=time.monotonic, sleep=time.sleep, memory=cgroup_memory, headroom=cgroup_headroom):
     """Hold a slot by the rules of `acquireVerifySlot` and yield the seconds spent waiting for it."""
     global _warned
     variable, started, slot = HELD_ENV[kind], now(), _held.get(kind)
@@ -205,7 +206,7 @@ def verify_slot(kind="verify", *, now=time.monotonic, sleep=time.sleep, memory=c
             raise RuntimeError("take the replay slot before the native-build slot, not while holding it")
         db = None
         try:
-            db = _wait_for_lock(kind, now, sleep, memory)
+            db = _wait_for_lock(kind, now, sleep, memory, headroom)
         except (OSError, sqlite3.Error) as error:
             if _warned != str(error):
                 print(f"[verify-slot] running without a slot: {error}", file=sys.stderr, flush=True)
