@@ -31,7 +31,8 @@ export function assetReport(
   prefs.copy.delete("approved_fast");
   const approvalPrefs = prefs.copy.get("approvals");
   if (approvalPrefs instanceof Map && approvalPrefs.has("reset_drop_margin")) {
-    const rest = new Map(approvalPrefs);
+    const rest = new Map<string, YamlValue>();
+    approvalPrefs.forEach((value, key) => rest.set(key, value));
     rest.delete("reset_drop_margin");
     prefs.copy.set("approvals", rest);
   }

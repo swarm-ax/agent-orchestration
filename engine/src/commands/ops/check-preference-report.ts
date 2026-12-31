@@ -154,7 +154,7 @@ function overlayReports(
 ): ReturnType<typeof scopeReport>[] {
   const scopes: ReturnType<typeof scopeReport>[] = [];
   if (!(harnesses instanceof Map)) {
-    if (harnesses === undefined || harnesses === null) return scopes;
+    if (harnesses === undefined) return scopes;
     deferNow("harnesses need the full check");
   }
   for (const name of harnesses.keys()) {

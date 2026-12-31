@@ -74,7 +74,8 @@ function groupFields(
       shapes.push(`assets ${id}: group missing name`);
       continue;
     }
-    const group = new Map(raw);
+    const group = new Map<string, YamlValue>();
+    raw.forEach((value, key) => group.set(key, value));
     const at = `${location}.groups[${label}]`;
     checkChoice(group, "policy", at, errors, inherited);
     checkChoice(group, "status", at, errors);

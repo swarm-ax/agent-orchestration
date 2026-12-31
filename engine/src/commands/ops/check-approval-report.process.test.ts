@@ -21,6 +21,22 @@ const approvals = (emergency: string, fast = "[]"): string =>
 // Each event replaces the assets on both sides. The report may read catalog and assets.
 // Error and defer routes must return without reading host reports, taking locks or writing files.
 const routes = [
+  { name: "empty harnesses map is valid", assets: base + "harnesses: {}\n", exit: 0 },
+  ...[
+    ["bare key on a clean file", base, ""],
+    ["explicit null on a clean file", base, " null"],
+    ["invalid group name", "providers: [{id: acme, groups: [{name: true}]}]\n", ""],
+    ["non-list approval", approvals("null"), ""],
+    ["invalid approval timestamp", approvals("[{target: 'acme:*', until: 2030-01-01}]"), ""],
+    ["invalid target", approvals("[nope]"), " null"],
+    ["escalation error", config("  escalation: {max: 9}\n"), ""],
+    ["overlap error", config("  plans: {overlap: wrong}\n"), ""],
+  ].map(([name, assets, value]) => ({
+    name: `null harnesses with ${name}`,
+    assets: `${assets}harnesses:${value}\n`,
+    exit: "defer" as const,
+    oracleError: "error: assets.harnesses: must be a map",
+  })),
   { name: "clean grants", assets: approvals("['acme:*', 'absent:*']", "[acme, absent]"), exit: 0 },
   { name: "non-list and null", assets: approvals("acme", "null"), exit: 1 },
   { name: "long Unicode and escaped strings", assets: approvals(`[${long}, "no\\tway"]`), exit: 1 },
@@ -139,7 +155,8 @@ await test("approval report routes match Python for the same assets replacements
       );
       if (route.exit === "defer") {
         assert.equal(actual.status, "defer", route.name);
-      } else {
+      }
+      if (route.exit !== "defer" || "oracleError" in route) {
         const python = spawnSync(
           interpreter.stdout.trim(),
           ["-I", "-B", oracle, "check", ...argv],
@@ -151,17 +168,23 @@ await test("approval report routes match Python for the same assets replacements
           },
         );
         assert.ifError(python.error);
-        assert.equal(python.status, route.exit, python.stderr + python.stdout);
-        assert.deepEqual(
-          actual,
-          {
-            status: "handled",
-            exitCode: python.status,
-            stdout: python.stdout,
-            stderr: python.stderr,
-          },
-          route.name,
-        );
+        if ("oracleError" in route) {
+          assert.equal(python.status, 1, route.name);
+          assert.equal(python.stderr, "", route.name);
+          assert.ok(python.stdout.split("\n").includes(route.oracleError), route.name);
+        } else {
+          assert.equal(python.status, route.exit, python.stderr + python.stdout);
+          assert.deepEqual(
+            actual,
+            {
+              status: "handled",
+              exitCode: python.status,
+              stdout: python.stdout,
+              stderr: python.stderr,
+            },
+            route.name,
+          );
+        }
       }
       assert.deepEqual(snapshot(tsDir), before, route.name);
       assert.deepEqual(snapshot(pyDir), before, route.name);
