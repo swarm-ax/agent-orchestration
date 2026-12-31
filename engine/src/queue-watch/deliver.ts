@@ -1,4 +1,4 @@
-import { parsePulls, pullDetailPath } from "./check.ts";
+import { parsePulls, pullDetailPath, requestState } from "./check.ts";
 import type { Reply, Transport } from "./github.ts";
 import { decideNotice } from "./notice-decision.ts";
 import {
@@ -82,11 +82,12 @@ export function createDelivery(
   now: () => number,
   readSafety: ReadSafety,
   send: Send,
+  reader = requestState(github, now),
+  signal?: AbortSignal,
 ) {
-  let pausedUntil = 0;
-  const pause = () => Math.max(0, pausedUntil - now());
   let active: Promise<Result> | undefined;
   const accepted = new Map<string, Notice>();
+  const failures = new Map<string, { delay: number; until: number; error: string }>();
 
   const recordAcceptance = (notice: Notice, time: number): void => {
     markDelivered(dir, notice, time);
@@ -94,14 +95,17 @@ export function createDelivery(
   };
 
   const readForge = async (notice: Notice): Promise<Input["forge"]> => {
-    if (pause() > 0) return "unknown";
     try {
-      const reply = await github.get(pullDetailPath(notice.repo, notice.pr), "");
-      if (reply.pauseMs !== undefined) pausedUntil = now() + Math.max(1_000, reply.pauseMs);
+      const reply = await reader.request(pullDetailPath(notice.repo, notice.pr), "", signal);
       return forgeState(reply, notice);
     } catch {
       return "unknown";
     }
+  };
+
+  const backOff = (notice: Notice, error: string): void => {
+    const delay = Math.min((failures.get(notice.id)?.delay ?? 15_000) * 2, 300_000);
+    failures.set(notice.id, { delay, until: now() + delay, error });
   };
 
   const evaluate = async (path: string, notice: Notice): Promise<string> => {
@@ -123,9 +127,22 @@ export function createDelivery(
       return "";
     }
 
+    const precheck = observeSafety(readSafety, notice.thread);
+    const local = decideNotice({ ...start, ...precheck, forge: "current", proof: null });
+    if (local.action === "hold") {
+      setNoticeHold(dir, notice, local, start.now);
+      return "";
+    }
+    if (local.action === "drop") {
+      dropNotice(dir, notice, start.now);
+      return "";
+    }
+    const retry = failures.get(notice.id);
+    if (retry !== undefined && retry.until > now()) return retry.error;
+
     const forge = await readForge(notice);
     const pending = readRecord(path)?.pending.find(({ id }) => id === notice.id);
-    if (pending === undefined) return "";
+    if (pending === undefined || signal?.aborted === true) return "";
 
     const time = now();
     const text = fact === null ? "" : messageOf(fact, pending.inspect);
@@ -139,6 +156,8 @@ export function createDelivery(
     });
     switch (decision.action) {
       case "hold":
+        if (decision.reason === "forge") backOff(pending, "");
+        else failures.delete(pending.id);
         setNoticeHold(dir, pending, decision, time);
         break;
       case "drop":
@@ -149,9 +168,11 @@ export function createDelivery(
         break;
       case "send":
         if ((await send(pending.thread, text).catch(() => false)) === true) {
+          failures.delete(pending.id);
           accepted.set(pending.id, pending);
           recordAcceptance(pending, time);
         } else {
+          backOff(pending, SEND_ERROR);
           setNoticeHold(dir, pending, decision, time);
           return SEND_ERROR;
         }
@@ -171,12 +192,18 @@ export function createDelivery(
       }
     }
     try {
-      for (const { path, record } of readRecords(dir)) {
+      const records = readRecords(dir);
+      const pending = new Set(
+        records.flatMap(({ record }) => record?.pending.map(({ id }) => id) ?? []),
+      );
+      for (const id of failures.keys()) if (!pending.has(id)) failures.delete(id);
+      for (const { path, record } of records) {
         if (record === undefined) {
           error = STATE_ERROR;
           continue;
         }
         for (const notice of record.pending) {
+          if (signal?.aborted === true) return { error, pauseMs: reader.pause() };
           if (accepted.has(notice.id)) continue;
           const problem = await evaluate(path, notice).catch(() => STATE_ERROR);
           if (problem !== "") error = problem;
@@ -185,7 +212,7 @@ export function createDelivery(
     } catch {
       error = STATE_ERROR;
     }
-    return { error, pauseMs: pause() };
+    return { error, pauseMs: reader.pause() };
   };
   return (): Promise<Result> => {
     active ??= Promise.resolve()
