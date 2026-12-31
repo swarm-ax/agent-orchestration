@@ -336,7 +336,6 @@ void test("unverified forms and gates defer whole batches including notification
     ]),
     request("dispatch-check", ["--ref", "item-7", "--expected", "codex:sorrel@medium"]),
     request("review-round", ["--ref", "item-7", "--dirty"]),
-    request("land-check", ["--ref", "item-7", "--risk", "low", "--adapter", join(home, "gh")]),
   ];
   const lines = [];
   for (const call of cases) {
@@ -351,6 +350,17 @@ void test("unverified forms and gates defer whole batches including notification
   }
   untouched(lines.join(""));
 });
+for (const python of [true, false])
+  void test(`a first land-check with an adapter replays, Python first=${python}`, () => {
+    const input = frame(
+      request("land-check", ["--ref", "item-7", "--risk", "low", "--adapter", join(home, "gh")]),
+    );
+    const first = run(python, input);
+    assert.notEqual(first, deferred);
+    const saved = tree(home);
+    assert.equal(run(!python, input), first);
+    assert.deepEqual(tree(home), saved);
+  });
 void test("a key cannot supply a missing item or acquire argument", () => {
   const inputs = [item, request("operator-turn", ["acquire", "--resource", "fixture"])].map(
     (call) => {

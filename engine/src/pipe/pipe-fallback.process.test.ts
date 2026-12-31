@@ -204,7 +204,7 @@ void test("F4: absent --state-db is not created when a step is refused", (t) => 
   }
 });
 
-void test("R2-F3: keyed gate without admit callback does not invoke generic non-gate dispatch probe", (t) => {
+void test("R2-F3: a keyed forge gate runs its own probe once and names its defer, with no store", (t) => {
   for (const argv of [
     ["--status", "--ref", "item-1", "--risk", "low"],
     ["--operation", "merge", "--ref", "item-1", "--risk", "low"],
@@ -233,8 +233,9 @@ void test("R2-F3: keyed gate without admit callback does not invoke generic non-
       },
       ctx,
     );
-    assert.equal(out, undefined, JSON.stringify(argv));
-    assert.equal(calls, 0, JSON.stringify(argv));
+    assert.deepEqual(out, { status: "defer", reason: "fixture handler" }, JSON.stringify(argv));
+    assert.equal(calls, 1, JSON.stringify(argv));
+    assert.equal(existsSync(join(fx.home, ".idempotency")), false, JSON.stringify(argv));
   }
 });
 
