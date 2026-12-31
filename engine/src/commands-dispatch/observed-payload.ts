@@ -2,15 +2,18 @@
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import { pyTruthy } from "../commands/landing/forge/py-value.ts";
 import type { YamlMap } from "../core/entry.ts";
-import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
-import { canonicalPool, type FileObservation } from "./verdict-settings.ts";
+import {
+  canonicalPool,
+  effortKey,
+  tierKey,
+  t3EffortOptions,
+  type T3Pool,
+} from "./settings-normalize.ts";
+import type { FileObservation } from "./verdict-settings.ts";
 
 type Catalog = FileObservation["catalog"];
-type Pool = { id: string; canonical: string; pool: YamlMap | undefined };
-
-const effortOptions = ["effort", "reasoningEffort", "thought_level"];
 const tierOptions = ["serviceTier", "fastMode"];
 
 /** `_map`: anything but an object reads as an empty one. */
@@ -48,23 +51,6 @@ function onlyOption(options: PyObject, keys: string[]): string | undefined {
   return found.length === 1 ? found[0] : undefined;
 }
 
-function effortKey({ id, canonical, pool }: Pool): string | undefined {
-  const explicit = pool?.get("effort_key");
-  if (typeof explicit === "string" && pyStrip(explicit) !== "") return pyStrip(explicit);
-  const prefixes = ["claudeAgent", "codex", "antigravity"];
-  return effortOptions[
-    prefixes.findIndex((prefix) => id.startsWith(prefix) || canonical.startsWith(prefix))
-  ];
-}
-
-function tierKey({ id, canonical, pool }: Pool, catalog: Catalog): string | undefined {
-  const value: unknown = providerQuirk(catalog, pool, id, canonical, "t3_tier_option");
-  if (value === UNPROVEN) deferNow("observed settings need Python: pool policy");
-  if (value !== undefined && value !== null && typeof value !== "string")
-    deferNow("observed settings need Python: t3_tier_option");
-  return value === null || value === "" ? undefined : value;
-}
-
 function t3Tier(
   raw: PyObject,
   options: PyObject,
@@ -96,7 +82,7 @@ function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
   const selection = nested.size > 0 ? nested : raw;
   const instance = either(selection.get("providerInstanceId"), selection.get("instanceId"));
   let provider = either(instance, raw.get("provider"));
-  let named: Pool | undefined;
+  let named: T3Pool | undefined;
   if (typeof provider === "string") {
     if (!isAscii(provider)) deferNow("observed settings need Python: value text");
     // Python strips the T3 provider before it compares it; every other value it reads as written.
@@ -107,7 +93,7 @@ function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
   }
   const options = optionsOf(selection.get("options"));
   const effort =
-    (named === undefined ? undefined : effortKey(named)) ?? onlyOption(options, effortOptions);
+    (named === undefined ? undefined : effortKey(named)) ?? onlyOption(options, t3EffortOptions);
   const configured = named === undefined ? undefined : tierKey(named, catalog);
   return new Map<string, PyJson>([
     ["provider", provider],

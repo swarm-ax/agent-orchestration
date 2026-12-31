@@ -214,8 +214,8 @@ function settingsOf(
       args,
       row,
       { assets, assetsPath, catalog, aliasHarness },
-      { run: file?.run ?? binding.run, worker: file?.worker ?? binding.worker },
-      file?.recoveryWorker,
+      { run: file?.run ?? binding.run, worker: file?.rawWorker ?? binding.worker },
+      file?.rawWorker,
     );
   }
   if (args.flags.has("--final-review")) deferNow("dispatch verification is off for a final review");

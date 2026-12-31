@@ -3,9 +3,8 @@ import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import type { YamlMap } from "../core/entry.ts";
 import type { Catalog } from "../reviewer-selection/catalog.ts";
-import { effortOptionKey, t3SelectionOptions } from "./launch-resolve-options.ts";
 import { effortEdit } from "./settings-effort.ts";
-import { efforts, type fields } from "./settings-normalize.ts";
+import { canonicalPool, effortKey, efforts, tierKey, type fields } from "./settings-normalize.ts";
 
 export type Selection = Record<(typeof fields)[number], string>;
 export type SettingsScope = {
@@ -29,12 +28,15 @@ function resumedRecovery(
     worker.length <= 120 &&
     runKey(worker) !== undefined
   ) {
-    const key = effortOptionKey(assets, provider);
-    const options =
+    const [canonical, pool] = canonicalPool(assets, provider, aliasHarness);
+    const named = { id: provider, canonical, pool };
+    const key = effortKey(named);
+    const speed =
       key === undefined
-        ? []
-        : t3SelectionOptions(catalog, assets, provider, key, effort, service_tier);
-    if (options.length === 2) {
+        ? undefined
+        : (tierKey(named, catalog) ??
+          (provider.startsWith("codex") || service_tier === "fast" ? "serviceTier" : undefined));
+    if (key !== undefined && speed !== undefined) {
       const payload = pyDumpsCompact(
         new Map<string, PyJson>([
           ["threadId", worker],
@@ -45,13 +47,16 @@ function resumedRecovery(
               ["model", model],
               [
                 "options",
-                options.map(
-                  ({ id, value }) =>
-                    new Map<string, string | boolean>([
-                      ["id", id],
-                      ["value", value],
-                    ]),
-                ),
+                [
+                  new Map<string, PyJson>([
+                    ["id", key],
+                    ["value", effort],
+                  ]),
+                  new Map<string, PyJson>([
+                    ["id", speed],
+                    ["value", speed === "fastMode" ? service_tier === "fast" : service_tier],
+                  ]),
+                ],
               ],
             ]),
           ],

@@ -142,13 +142,10 @@ export function normalizeObserved(
     if (value !== undefined) args.flags.set(key, value);
   });
   const relaxed = omitWorker || [provider, model, effort].includes(undefined);
-  const recoveryWorker =
-    args.flags.has("--resumed") && harness === "t3" && typeof seen.get("worker") === "string"
-      ? (seen.get("worker") as string)
-      : undefined;
+  const rawWorker = seen.get("worker");
   return {
     worker: omitWorker ? undefined : worker,
-    recoveryWorker,
+    rawWorker: typeof rawWorker === "string" && rawWorker !== "" ? rawWorker : undefined,
     catalog,
     run,
     supplied,
@@ -187,7 +184,10 @@ export function requireBinding(
     !isFinalReviewReceipt(found)
   ) {
     if (file === undefined || found.selectCount !== 0) deferNow("observed binding needs Python");
-    file.problem = MISSING_TURN;
-    args.flags.set("--worker-run", "unobserved");
+    // Resumed checks compare before demanding a turn. Only a non-mismatch needs to bind.
+    if (!args.flags.has("--resumed")) {
+      file.problem = MISSING_TURN;
+      args.flags.set("--worker-run", "unobserved");
+    }
   }
 }

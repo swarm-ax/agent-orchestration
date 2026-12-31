@@ -102,7 +102,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
       expected,
       { assets, assetsPath, catalog, aliasHarness },
       undefined,
-      observed?.recoveryWorker,
+      observed?.rawWorker,
     );
   };
   // Verification off bypasses the settings comparison.

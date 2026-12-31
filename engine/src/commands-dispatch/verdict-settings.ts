@@ -35,7 +35,7 @@ import {
   type VerifiedSettings,
 } from "./settings-normalize.ts";
 
-export { canonicalPool, isStandardTier } from "./settings-normalize.ts";
+export { isStandardTier } from "./settings-normalize.ts";
 export type { CheckedSettings, DispatchSettings } from "./settings-hold.ts";
 
 const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
@@ -59,7 +59,8 @@ export type FileObservation = {
   supplied: string | undefined;
   relaxed: boolean;
   worker: string | undefined;
-  recoveryWorker?: string | undefined;
+  /** Original worker spelling for gate evidence and same-thread recovery. */
+  rawWorker?: string | undefined;
   catalog: Catalog;
   /** Why Python refuses the observation, once nothing it checks first has answered. */
   problem?: string;
