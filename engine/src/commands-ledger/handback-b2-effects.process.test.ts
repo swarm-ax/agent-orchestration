@@ -60,7 +60,10 @@ for (const edit of ["remove", "replace", "second writer"]) {
 
 void test("an interrupted append gives the report retry without observing a phantom completion", (t) => {
   const base = fixtureRoot(t);
-  const box = sandbox(base, "ts", { rows: [selection, binding] });
+  const box = sandbox(base, "ts", {
+    rows: [selection, binding],
+    flags: ["--effective", "p:M@HIGH"],
+  });
   const before = readFileSync(box.ledger);
   const result = withBeforeWrite(
     () => {
@@ -76,5 +79,6 @@ void test("an interrupted append gives the report retry without observing a phan
     pythonRegex("action: restore ledger access .* and rerun orch.py log"),
   );
   assert.doesNotMatch(result.stdout, pythonRegex("continue"));
+  assert.match(result.stdout, pythonRegex(" --effective p:m@high "));
   assert.deepEqual(readFileSync(box.ledger), before);
 });

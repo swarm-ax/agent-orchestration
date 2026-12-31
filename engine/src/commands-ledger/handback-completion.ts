@@ -16,7 +16,7 @@ export function prepareCompletion(
   completion: { run: string; receipt: HandbackRow },
   snapshot: HandbackSnapshot,
   effective: string,
-  retry: (path: string) => string,
+  retry: (path: string, savedRung: string) => string,
 ): { projected: readonly HandbackRow[]; record: () => LedgerCommandResult } {
   const { repo, ref, ledger } = lookup;
   const { run, receipt } = completion;
@@ -73,7 +73,7 @@ export function prepareCompletion(
       guarded(() =>
         logAttempt(flags, input, { root: where, input: where }, "complete", ref, undefined, {
           selected,
-          retry: retry(text(flags, "--ledger") || ledger),
+          retry: retry(text(flags, "--ledger") || ledger, effective),
           rungs: {
             effective,
             requested: undefined,

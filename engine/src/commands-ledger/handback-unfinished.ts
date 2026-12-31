@@ -59,7 +59,8 @@ export function routeUnfinished(
           completion,
           snapshot,
           canonicalLogRung(effective, load()) ?? deferNow("handback effective rung needs Python"),
-          (path) => completionRetry(path, command),
+          (path, savedRung) =>
+            completionRetry(path, logCommand(request, repo, ref, run, savedRung)),
         )
       : undefined;
   const observation: string[] = [];
