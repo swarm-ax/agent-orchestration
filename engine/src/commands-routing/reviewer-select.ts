@@ -146,7 +146,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   }
   const call = prepared.filter();
   runInputs(call, host);
-  const onEmpty: RankCall["onEmpty"] = (offers) => {
+  const onEmpty: NonNullable<RankCall["onEmpty"]> = (offers) => {
     const hold = trackedQuotaHold(offers, call, host, env, held);
     if (hold !== undefined) finish(hold);
   };
@@ -170,7 +170,12 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
       return caps.full.size > 0
         ? deferNow("instance caps")
         : rankOverride(within, override, host, context.harness);
-    const ranked = { ...within, onEmpty: empty ?? onEmpty };
+    // Natively a union of the two function types loses its type.
+    const ended: RankCall["onEmpty"] = (offers) => {
+      if (empty === undefined) onEmpty(offers);
+      else empty();
+    };
+    const ranked: RankCall = { ...within, onEmpty: ended };
     return call.trackedImplementer
       ? rankTracked(ranked, host, context.harness)
       : rankReviewer(ranked, host);
