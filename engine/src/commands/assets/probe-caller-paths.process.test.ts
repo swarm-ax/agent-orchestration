@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,6 +16,7 @@ const ORCH = fileURLToPath(
   new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
 );
 const CLI = fileURLToPath(new URL("../../cli.ts", import.meta.url));
+const PYTHON = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
 const SAMPLE_KEY = pythonRegex('"idempotency_key":\\s*"[a-f0-9]{32}"', "g");
 const NOW = "2026-12-31T10:00:00+00:00";
 const MANUAL = "version: 1\nproviders:\n  - id: manual\n";
@@ -42,7 +43,7 @@ const SESSION = JSON.stringify({
 function fixture(t: TestContext, files: Record<string, string> = {}) {
   const root = fs.mkdtempSync(join(tmpdir(), "ao-probe-caller-paths-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const dir of ["work", "home", "tmp", "remote/sub"])
+  for (const dir of ["work", "home", "tmp", "bin", "remote/sub"])
     fs.mkdirSync(join(root, dir), { recursive: true });
   fs.symlinkSync("../remote/sub", join(root, "work/jump"));
   for (const [name, body] of Object.entries(files)) {
@@ -56,7 +57,7 @@ function fixture(t: TestContext, files: Record<string, string> = {}) {
     env: {
       HOME: join(root, "home"),
       TMPDIR: join(root, "tmp"),
-      PATH: "/usr/bin:/bin",
+      PATH: join(root, "bin"),
       AO_ENGINE: "ts",
       AO_HOST_ID: "fixture",
       AO_LEDGER_CACHE: "0",
@@ -99,7 +100,7 @@ function native(input: Fixture, argv: string[]) {
 }
 
 function oracle(f: Fixture, argv: string[], exitCode: number) {
-  const result = spawnSync("python3", ["-B", ORCH, "probe", ...argv, "--now", NOW], {
+  const result = spawnSync(PYTHON, ["-I", "-B", ORCH, "probe", ...argv, "--now", NOW], {
     cwd: f.cwd,
     env: { ...f.env, AO_ENGINE: "python" },
     encoding: "utf8",
@@ -295,6 +296,28 @@ void test("retargeting a link after staging leaves both assets and quota history
   assert.equal(fs.readFileSync(join(f.cwd, "assets.yaml"), "utf8"), CODEX);
   assert.equal(fs.readFileSync(join(f.root, "remote/assets.yaml"), "utf8"), CODEX);
   assert.ok(!tree(f).some(([name]) => name?.includes("ledger.jsonl") || name?.includes(".orch-")));
+});
+
+void test("the agy child sees the admitted caller home once", (t) => {
+  const assets =
+    "version: 1\nproviders:\n  - id: antigravity\n    probe: {kind: antigravity, home: ~/provider}\n";
+  const setup = (body: string) => {
+    const f = fixture(t, {
+      "work/assets.yaml": body,
+      "bin/agy": '#!/bin/sh\nprintf "%s\\n" "$HOME" >> "$PWD/agy-calls"\nprintf "{}\\n"\n',
+    });
+    fs.chmodSync(join(f.root, "bin/agy"), 0o700);
+    return f;
+  };
+  const { ts } = compare(() => setup(assets), ["--assets", "assets.yaml"], 0);
+  assert.equal(fs.readFileSync(join(ts.cwd, "agy-calls"), "utf8"), `${ts.env.HOME}/provider\n`);
+
+  const unknown = setup(
+    assets + "  - id: second\n    probe: {kind: antigravity, home: ~other/provider}\n",
+  );
+  const before = tree(unknown);
+  assert.equal(native(unknown, ["--assets", "assets.yaml"]).status, "defer");
+  assert.deepEqual(tree(unknown), before);
 });
 
 void test("unknown home, a directory and a masked init defer before a lock or sample", (t) => {

@@ -117,13 +117,8 @@ export function probeFileInRealParent(raw: string): string {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     const name = basename(at);
-    if (
-      name === "." ||
-      name === ".." ||
-      at === dirname(at) ||
-      lstatSync(at, { throwIfNoEntry: false })
-    )
+    if (name === ".." || at === dirname(at) || lstatSync(at, { throwIfNoEntry: false }))
       deferNow("probe path has an unresolved parent");
-    missing.push(name);
+    if (name !== ".") missing.push(name);
   }
 }
