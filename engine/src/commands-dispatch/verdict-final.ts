@@ -23,7 +23,7 @@ export { mismatchedImplementerRange, rangeRetry } from "./verdict-implementer-ra
 export { requireClaimLocks } from "./verdict-lock.ts";
 export { finalCheckout, finalFlags, finalRange, requireKeptBase } from "./verdict-range.ts";
 
-type Subject = Parameters<typeof scanItem>[2];
+type Subject = Parameters<typeof scanItem>[3];
 type Target = NonNullable<ReturnType<typeof targetCorrection>["once"]>;
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -80,7 +80,15 @@ function claimSlot(
 ): FinalHistory {
   const { slot, once } = call;
   const caps: PyObject[] = [];
-  const { rounds, round, other } = scanItem(entries, run, subject, caps, true, prior);
+  const { rounds, round, other } = scanItem(
+    call.args.flags,
+    entries,
+    run,
+    subject,
+    caps,
+    true,
+    prior,
+  );
   const { repo, ref } = subject;
   if (once !== undefined) {
     if (round || other || slot.run === "" || caps.some((row) => !row.has("ref_identity")))
@@ -143,6 +151,13 @@ export function shadowOf(
   if (slot !== undefined)
     return claimSlot(entries, run, subject, budget, { ...call, slot }, now, bound);
   // Without a budget: the caller turns a used-up cap into its hold.
-  const { rounds, round } = requireFreshPull(entries, run, subject, undefined, bound);
+  const { rounds, round } = requireFreshPull(
+    call.args.flags,
+    entries,
+    run,
+    subject,
+    undefined,
+    bound,
+  );
   return { shadowed: round, rounds };
 }

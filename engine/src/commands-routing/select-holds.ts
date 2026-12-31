@@ -327,6 +327,7 @@ function held(
   const hasRange = call.rangeFinal !== undefined;
   const { numbered, localCap } = provenRows(call, item);
   const { rounds, round, other } = scanItem(
+    "select",
     rows,
     false,
     call.trackedImplementer ? { ...item, trackedImplementer: true } : item,

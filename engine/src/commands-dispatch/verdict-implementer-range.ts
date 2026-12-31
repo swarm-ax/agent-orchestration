@@ -78,6 +78,7 @@ function requireSafeHistory(args: Args, accepted: Accepted, env: DispatchEnv): v
     deferNow("receipt state needs Python");
   const caps: import("../commands/landing/forge/py-json.ts").PyObject[] = [];
   const history = scanItem(
+    args.flags,
     view.entries.map(({ row: item, text }) => ({ row: item, text })),
     row.run_id,
     checked.workerScope,

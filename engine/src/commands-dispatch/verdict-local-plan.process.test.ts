@@ -285,6 +285,19 @@ for (const [half, local, remote] of [
       oracleExitCode: 0,
     });
 
+for (const [form, args, ledger] of [
+  ["a receipt", flags({ "--effort": "xhigh" }), [receipt(), ...plan({})]],
+  ["--expected", direct("flags", { "--effort": "xhigh" }), plan({})],
+] as const)
+  cases.push({
+    name: `local plan takes precedence over a settings mismatch with ${form}`,
+    args,
+    ledger: lines(...ledger),
+    prepare: (repo) => void pull(repo),
+    defers: true,
+    oracleOutput: hold,
+  });
+
 // Python can label a row without a project as local, whatever its identity says.
 cases.push({
   name: "rows without a project beside --expected",
