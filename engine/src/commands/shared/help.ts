@@ -3,6 +3,7 @@
  * texts are argparse's output at its fixed width, checked by the help process tests.
  */
 import { printable, pythonOutputIsUtf8, utf8Output } from "../../host/text.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { canonicalHelp } from "./canonical-help.ts";
 import { hookHelp } from "./hook-help.ts";
 import { selectionHelp } from "./selection-help.ts";
@@ -287,4 +288,29 @@ export function helpText(
   } catch {
     return undefined;
   }
+}
+
+const HELP_REPLAY_CLOCK = pythonRegex(String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00\Z`);
+
+/** Review help seen in the CRA replay. The only flag before help is a bare boolean.
+ * The replay can append a UTC clock argument, which argparse never reaches.
+ */
+export function reviewRoundReplayHelp(
+  argv: readonly string[],
+  env: Vars = host.env,
+): string | undefined {
+  if (
+    env.LANG !== "C.UTF-8" ||
+    [env.LC_ALL, env.LC_CTYPE, env.LC_MESSAGES, env.LANGUAGE].some(
+      (locale) => locale !== undefined && locale !== "",
+    )
+  )
+    return undefined;
+
+  const cap = argv[0] === "--cap";
+  const [help, clock, stamp, ...extra] = cap ? argv.slice(1) : argv;
+  if (help !== "--help" || extra.length !== 0) return undefined;
+  if (cap && argv.length === 2) return helpText("review-round", [help], env);
+  if (clock !== "--now" || stamp === undefined || !HELP_REPLAY_CLOCK.test(stamp)) return undefined;
+  return helpText("review-round", [help], env);
 }
