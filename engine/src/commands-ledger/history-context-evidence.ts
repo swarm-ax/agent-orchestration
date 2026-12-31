@@ -1,14 +1,19 @@
 // Streaming ledger reader and O((N + E) log E) quality-event join for `history --context`.
-import { join } from "node:path";
 
-import { plansEntries } from "../commands/board/sandbox.ts";
-import { aliasRepo, repoAliases, type Aliases } from "../commands/landing/identity.ts";
+import { repoAliases, type Aliases } from "../commands/landing/identity.ts";
 import { instant } from "../commands/ledger/gate-rows.ts";
 import { Defer } from "../commands/review/report-text.ts";
 import { strip as pyStrip, type YamlMap } from "../core/yaml.ts";
 import { entriesOf } from "../host/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import {
+  canonRepo,
+  ownerKey,
+  planOwners,
+  type Owners,
+  type OwnerSource,
+} from "./history-context-owners.ts";
 import { deferNow } from "./types.ts";
 
 export const SIGNAL_NAMES = ["rework", "stall", "missed notice"] as const;
@@ -136,10 +141,6 @@ const eventSeconds: typeof seconds = (v) => {
     deferNow("ledger evidence timestamp needs Python");
   return seconds(v);
 };
-const canonRepo = (v: unknown, aliases: Aliases): string | null => {
-  const c = aliasRepo(v, aliases);
-  return c !== null && c !== "" && c !== "unknown" ? c : null;
-};
 export const push = <K, V>(m: Map<K, V[]>, k: K, v: V): void => {
   const list = m.get(k);
   if (list === undefined) m.set(k, [v]);
@@ -173,7 +174,12 @@ export type UsageRow = {
   tier: 0 | 1 | 2;
 };
 type QEvent = [number, string | null, string | null, string | null, number, number];
-export type Evidence = { rows: UsageRow[]; events: QEvent[]; refRepos: Map<string, string | null> };
+export type Evidence = {
+  rows: UsageRow[];
+  events: QEvent[];
+  refRepos: Map<string, string | null>;
+  aliases: Aliases;
+};
 
 function projectUsage(
   row: Row,
@@ -273,7 +279,7 @@ export function readEvidence(
   selectors = qualitySelectors(undefined),
 ): Evidence {
   const aliases = contextAliases(assets);
-  const found: Evidence = { rows: [], events: [], refRepos: new Map() };
+  const found: Evidence = { rows: [], events: [], refRepos: new Map(), aliases };
   const stampOf = eventView ? eventSeconds : seconds;
   let oldest = 0;
   for (const [, row] of entriesOf(folder, undefined, true)) {
@@ -292,21 +298,32 @@ export function readEvidence(
   return found;
 }
 
-export function requireModelled(
-  folder: string,
-  checkTiers: () => void,
-  { rows, events }: Evidence,
-): void {
-  if (events.length > 0) {
-    const plans = plansEntries(join(folder, "plans"));
-    if (plans !== undefined && events.some((e) => e[1] === null && e[3] !== null && e[2] !== null))
-      deferNow("plan owners need Python");
-  }
+/** The thread that owns each thread-less event's item. */
+export const itemOwners = (source: OwnerSource, { events, aliases, refRepos }: Evidence): Owners =>
+  planOwners(
+    source,
+    events.map((e) => ({ thread: e[1] !== null, item: e[2] !== null && e[3] !== null })),
+    aliases,
+    refRepos,
+  );
+
+export function requireModelled(checkTiers: () => void, { rows }: Evidence): void {
   if (rows.some((r) => r.tier === 2)) deferNow("a fast service tier needs Python");
   if (rows.some((r) => r.tier === 1)) checkTiers();
 }
 
 const scopeKey = (...parts: (string | null)[]): string => JSON.stringify(parts);
+
+const threadScopes = (thread: string, ref: string | null): string[] => [
+  scopeKey("thread", thread, ref),
+  scopeKey("any-item", thread, null),
+];
+
+function itemScopes(repo: string, ref: string, owners: Owners): string[] {
+  const owner = owners.get(ownerKey(repo, ref));
+  const item = scopeKey("item", repo, ref);
+  return owner === undefined ? [item] : [item, ...threadScopes(owner, ref)];
+}
 /** Per-row 6-bit mask: bits 0..2 = eligible, bits 3..5 = positive. */
 export type Derived = {
   masks: number[];
@@ -319,16 +336,16 @@ export type Derived = {
 type Recorded = { stamp: number; id: number; positive: boolean };
 const eventStamp = (event: Recorded): number => event.stamp;
 
-function indexEvents(events: readonly QEvent[], now: number) {
+function indexEvents(events: readonly QEvent[], now: number, owners: Owners) {
   const recorded = new Map<string, Recorded[]>();
   const positives = new Map<string, number[]>();
   for (const [id, [stamp, thread, repo, ref, configured, matches]] of events.entries()) {
     if (stamp > now) continue;
     const scopes =
       thread !== null
-        ? [scopeKey("thread", thread, ref), scopeKey("any-item", thread, null)]
+        ? threadScopes(thread, ref)
         : ref !== null && repo !== null
-          ? [scopeKey("item", repo, ref)]
+          ? itemScopes(repo, ref, owners)
           : [];
     for (const scope of scopes)
       for (let i = 0; i < 3; i++) {
@@ -425,8 +442,9 @@ export function derivedQuality(
   now: number,
   eventBuckets?: readonly string[],
   windowSeconds = WINDOW_SECONDS,
+  owners: Owners = new Map(),
 ): Derived {
-  const index = indexEvents(events, now);
+  const index = indexEvents(events, now, owners);
   const output: Derived = {
     masks: [],
     starts: [undefined, undefined, undefined],

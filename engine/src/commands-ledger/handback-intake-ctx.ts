@@ -48,8 +48,8 @@ export function prepareIntakeContext(
   const root = toplevel({ cwd: env.cwd, env: vars }) ?? env.cwd;
   const repo =
     explicit === ""
-      ? logCheckoutRepo({ cwd: root, env: vars }, assets.repoKey)
-      : explicitRepo(explicit, assets.repoKey, false);
+      ? logCheckoutRepo({ cwd: root, env: vars }, assets.aliases)
+      : explicitRepo(explicit, assets.aliases);
   if (repo === undefined) deferNow("checkout repository is unknown");
   const ledger = join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
   return { assets, root, repo, ledger };

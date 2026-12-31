@@ -36,9 +36,9 @@ const ITEM_GIT_XF = xf(
   "other",
 );
 const DISPATCH_XF = xf(
-  "0.146.0 still defers dispatch-check --ref smoke-1 to Python without python3 (#842, #1976)",
+  "Python fallback requires an interpreter when the output encoding bypasses the engine (#842)",
   null,
-  "stage not approved",
+  "non-UTF-8 Python output",
 );
 const TOP_ONLY = new Set(["node_modules", ".git"]);
 const LOG_ARGS =
@@ -68,8 +68,8 @@ export const COMMANDS: readonly CommandCase[] = [
     args: ["--ref", "smoke-1"],
     expectedExit: 1,
     expectOutput: "action:",
-    // Out of RELEASED for now: ask for the engine so the case still covers it.
-    env: { AO_ENGINE: "ts" },
+    // Both ts and hybrid defer before command dispatch with this Python output mode.
+    env: { AO_ENGINE: "ts", PYTHONUTF8: "0" },
     xfail: DISPATCH_XF,
   },
   {

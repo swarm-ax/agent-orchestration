@@ -157,6 +157,10 @@ const codex: Scenario[] = [
     files: rollout(done("t1"), turn("t1"), done("t1"), model("t1"), turn("t1", count(50))),
   },
   {
+    name: "a ledger behind a byte order mark",
+    files: { ...rollout(turn("t1")), [LEDGER]: "\ufeff" + recorded(1) },
+  },
+  {
     name: "an existing ledger under a codex capture",
     files: { ...rollout(turn("t1")), [LEDGER]: recorded(3) },
   },
@@ -298,10 +302,6 @@ const codexOdd: Scenario[] = [
     },
   },
   { name: "a split ledger", files: { ...rollout(turn("t1")), [`${LEDGER}.order`]: "S" } },
-  {
-    name: "a ledger behind a byte order mark",
-    files: { ...rollout(turn("t1")), [LEDGER]: "\ufeff" + recorded(1) },
-  },
   {
     name: "a dangling rollout link",
     files: rollout(turn("t1")),

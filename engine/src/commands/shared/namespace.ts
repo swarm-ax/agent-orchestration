@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
+import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { usageError } from "./argv.ts";
 import {
@@ -12,13 +13,24 @@ import {
   type Action,
   type CommandSpec,
 } from "./namespace-specs.ts";
+import {
+  buildFlagHints,
+  commandExample,
+  isOptionToken,
+  failParent,
+  parsePyInt,
+  readGlobalHarness,
+  refNeedsArgparse,
+  resolvePrefix,
+  rewriteFlagValue,
+  uniqueCloseChoice,
+} from "./py-argparse.ts";
 import { deferNow, finish, guarded, type CommandResult } from "./result.ts";
 
 type Namespace = Record<string, unknown>;
 type NamespaceEnv = { readonly cwd?: string; readonly home?: string | undefined };
 type ParsedNamespace = { status: "ok"; namespace: Readonly<Namespace> } | CommandResult;
 
-const INT_RE = pythonRegex(String.raw`^[+]?[0-9]+\Z`);
 const BLANK_RE = pythonRegex(String.raw`^\s*\Z`);
 
 const flagIndex = (spec: CommandSpec): Map<string, Action> =>
@@ -38,41 +50,87 @@ function initNamespace(spec: CommandSpec, harness: string | null): Namespace {
   return ns;
 }
 
-function readGlobalHarness(
-  argv: readonly string[],
-  command: string,
-): { harness: string | null; start: number } {
-  let harness: string | null = null;
-  let at = 0;
-  while (at < argv.length) {
-    const token = argv[at] ?? "";
-    if (token === "--harness" || token.startsWith("--harness=")) {
-      if (harness !== null) deferNow("repeated --harness");
-      const cut = token.indexOf("=");
-      const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-      if (value === undefined || value.startsWith("-")) deferNow("--harness needs argparse");
-      harness = value;
-      at++;
-      continue;
-    }
-    if (token === command) return { harness, start: at + 1 };
-    deferNow("command needs argparse");
-  }
-  deferNow("missing command");
+function fail(spec: CommandSpec, problem: string): never {
+  finish({
+    status: "handled",
+    exitCode: 2,
+    stdout: "",
+    stderr: usageError(spec.command, spec.usageTail, problem),
+  });
 }
 
-function coerceValue(action: Action, value: string): string | number {
+function flagHints(
+  spec: CommandSpec,
+  flags: Map<string, Action>,
+  tokens: readonly string[],
+): string {
+  const hidden = new Set(spec.hidden ?? []);
+  const visible = ["-h", "--help", ...flags.keys()].filter((flag) => !hidden.has(flag));
+  const hints = buildFlagHints(spec.command, visible, tokens);
+  if (hints === undefined) deferNow("flag hint needs argparse");
+  return hints;
+}
+
+type ParseCtx = {
+  readonly spec: CommandSpec;
+  readonly flags: Map<string, Action>;
+  readonly optionNames: readonly string[];
+  readonly argv: readonly string[];
+  readonly start: number;
+  readonly env: NamespaceEnv;
+  readonly validateExample: boolean;
+};
+
+function choiceError(
+  ctx: ParseCtx,
+  action: Action,
+  flag: string,
+  raw: string,
+  display: string,
+): never {
+  const choices = action.choices ?? [];
+  let message = `argument ${flag}: invalid choice: ${display}; valid values: ${choices.join("|")}`;
+  if (!ctx.validateExample && action.int !== true) {
+    const close = uniqueCloseChoice(raw, choices);
+    if (close.defer) deferNow("invalid choice");
+    if (close.value !== undefined) {
+      message += `; did you mean ${pyRepr(close.value)}?`;
+      const fixed = rewriteFlagValue(ctx.argv, ctx.start, raw, close.value, (name) => {
+        const m = resolvePrefix(name, ctx.flags.keys(), ctx.spec.hasCheckoutAlias);
+        const found =
+          m.status === "exact" || m.status === "unique" ? ctx.flags.get(m.flag) : undefined;
+        return found === undefined
+          ? undefined
+          : { isTarget: found === action, takesNoValue: found.kind === "store_true" };
+      });
+      if (
+        fixed !== undefined &&
+        parseWith(ctx.spec, ctx.flags, fixed, ctx.env, true).status === "ok"
+      ) {
+        message += `\ncorrected example: ${commandExample(fixed)}`;
+      }
+    }
+  }
+  fail(ctx.spec, message);
+}
+
+function coerceValue(ctx: ParseCtx, action: Action, flag: string, value: string): string | number {
   if (action.dest === "ref" && !REVIEW_ROUND_SPEC.actions.includes(action) && value.includes("://"))
     deferNow("--ref URL needs argparse");
   if (action.path === true && BLANK_RE.test(value)) deferNow("blank path option");
-  if (action.choices !== undefined && !action.choices.includes(value)) deferNow("invalid choice");
+  let converted: string | number = value;
   if (action.int === true) {
-    if (!INT_RE.test(value)) deferNow("int needs argparse");
-    const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed)) deferNow("int needs argparse");
-    return parsed;
+    const parsed = parsePyInt(value);
+    if (!parsed.ok) {
+      if (parsed.overflow) deferNow("int needs argparse");
+      fail(ctx.spec, `argument ${flag}: invalid int value: ${pyRepr(value)}`);
+    }
+    converted = parsed.value;
   }
-  return value;
+  if (action.choices !== undefined && !action.choices.includes(String(converted))) {
+    choiceError(ctx, action, flag, value, action.int === true ? String(converted) : pyRepr(value));
+  }
+  return converted;
 }
 
 function appendItem(ns: Namespace, dest: string, value: string | number): void {
@@ -82,9 +140,10 @@ function appendItem(ns: Namespace, dest: string, value: string | number): void {
 }
 
 function consumeOptional(
+  ctx: ParseCtx,
   action: Action,
+  flag: string,
   ns: Namespace,
-  argv: readonly string[],
   at: number,
   inline: string | undefined,
 ): number {
@@ -92,69 +151,82 @@ function consumeOptional(
   let next = at;
   if (inline !== undefined) raw = inline;
   else {
-    const peek = argv[at + 1];
-    if (peek !== undefined && !peek.startsWith("-")) {
+    const peek = ctx.argv[at + 1];
+    if (peek !== undefined && !isOptionToken(peek, ctx.optionNames)) {
       raw = peek;
       next = at + 1;
     }
   }
-  const value = coerceValue(action, raw);
+  const value = coerceValue(ctx, action, flag, raw);
   if (action.kind === "append_opt") appendItem(ns, action.dest, value);
   else ns[action.dest] = value;
   return next;
 }
 
 function consumeExtend(
+  ctx: ParseCtx,
   action: Action,
+  flag: string,
   ns: Namespace,
-  argv: readonly string[],
   at: number,
   inline: string | undefined,
 ): number {
   if (inline !== undefined) {
-    appendItem(ns, action.dest, coerceValue(action, inline));
+    appendItem(ns, action.dest, coerceValue(ctx, action, flag, inline));
     return at;
   }
   let next = at;
   let count = 0;
-  while (next + 1 < argv.length && !(argv[next + 1] ?? "").startsWith("-")) {
-    appendItem(ns, action.dest, coerceValue(action, argv[next + 1] ?? ""));
+  while (next + 1 < ctx.argv.length && !isOptionToken(ctx.argv[next + 1] ?? "", ctx.optionNames)) {
+    appendItem(ns, action.dest, coerceValue(ctx, action, flag, ctx.argv[next + 1] ?? ""));
     next++;
     count++;
   }
-  if (count === 0) deferNow("extend needs argparse");
+  if (count === 0) fail(ctx.spec, `argument ${flag}: expected at least one argument`);
   return next;
 }
 
-/** `land-check` reads the last of `--repo` and `--repo-dir`, as argparse does for any `store`. */
-const lastWins = (action: Action, ns: Namespace) =>
-  ns["cmd"] === "land-check" && action.dest === "repo";
+function recordAction(
+  ctx: ParseCtx,
+  action: Action,
+  flag: string,
+  seen: Map<string, string>,
+): void {
+  for (const group of ctx.spec.exclusive) {
+    if (!group.includes(action.dest)) continue;
+    const conflict = group.find((dest) => dest !== action.dest && seen.has(dest));
+    if (conflict !== undefined) {
+      fail(ctx.spec, `argument ${flag}: not allowed with argument ${seen.get(conflict)}`);
+    }
+  }
+  if (!seen.has(action.dest)) seen.set(action.dest, flag);
+}
 
 function consumeAction(
+  ctx: ParseCtx,
   action: Action,
+  flag: string,
   ns: Namespace,
-  seen: Set<string>,
-  argv: readonly string[],
   at: number,
   inline: string | undefined,
 ): number {
-  const repeatable =
-    action.kind === "append" || action.kind === "extend" || action.kind === "append_opt";
-  if (!repeatable && !lastWins(action, ns) && seen.has(action.dest)) deferNow("repeated flag");
-  seen.add(action.dest);
   if (action.kind === "store_true") {
-    if (inline !== undefined) deferNow("flag takes no value");
+    if (inline !== undefined) {
+      fail(ctx.spec, `argument ${flag}: ignored explicit argument ${pyRepr(inline)}`);
+    }
     ns[action.dest] = true;
     return at;
   }
   if (action.kind === "append_opt" || action.kind === "store_opt") {
-    return consumeOptional(action, ns, argv, at, inline);
+    return consumeOptional(ctx, action, flag, ns, at, inline);
   }
-  if (action.kind === "extend") return consumeExtend(action, ns, argv, at, inline);
+  if (action.kind === "extend") return consumeExtend(ctx, action, flag, ns, at, inline);
   const next = inline === undefined ? at + 1 : at;
-  const raw = inline ?? argv[next];
-  if (raw === undefined || raw.startsWith("-")) deferNow("flag value needs argparse");
-  const value = coerceValue(action, raw);
+  const raw = inline ?? ctx.argv[next];
+  if (raw === undefined || (inline === undefined && isOptionToken(raw, ctx.optionNames))) {
+    fail(ctx.spec, `argument ${flag}: expected one argument`);
+  }
+  const value = coerceValue(ctx, action, flag, raw);
   if (action.kind === "append") appendItem(ns, action.dest, value);
   else ns[action.dest] = value;
   return next;
@@ -207,45 +279,83 @@ function normalizeCheckout(spec: CommandSpec, ns: Namespace, env: NamespaceEnv):
   ns._repo_spelling = directory;
 }
 
+function actionLabel(spec: CommandSpec, action: Action, flag: string): string {
+  // The exact checkout alias is a separate, hidden argparse action.
+  return spec.hasCheckoutAlias && flag === "--repo-dir" ? flag : action.flags.join("/");
+}
+
+function unknownLongOptions(ctx: ParseCtx): string[] {
+  const unknown: string[] = [];
+  for (const token of ctx.argv.slice(ctx.start)) {
+    if (token === "--") break;
+    const flag = token.split("=", 1)[0] ?? "";
+    if (flag.startsWith("--") && resolvePrefix(flag, ctx.optionNames).status === "none") {
+      unknown.push(token);
+    }
+  }
+  return unknown;
+}
+
 function parseWith(
   spec: CommandSpec,
   flags: Map<string, Action>,
   argv: readonly string[],
   env: NamespaceEnv,
+  validateExample = false,
 ): ParsedNamespace {
   let ok: Namespace | undefined;
   const outcome = guarded(() => {
     const { harness, start } = readGlobalHarness(argv, spec.command);
+    const optionNames = ["--help", ...flags.keys()];
+    const ctx: ParseCtx = { spec, flags, optionNames, argv, start, env, validateExample };
+    if (refNeedsArgparse(argv.slice(start), optionNames, spec.hasCheckoutAlias))
+      deferNow("--ref URL needs argparse");
     const ns = initNamespace(spec, harness);
-    const seen = new Set<string>();
+    const seen = new Map<string, string>();
+    const extras: string[] = [];
     for (let at = start; at < argv.length; at++) {
       const token = argv[at] ?? "";
-      if (token === "--" || token === "-h" || token === "--help") deferNow("flag needs argparse");
+      if (token.startsWith("-h")) deferNow("flag needs argparse");
+      if (token === "--") {
+        extras.push(...argv.slice(at));
+        break;
+      }
       const cut = token.indexOf("=");
       const name = cut < 0 ? token : token.slice(0, cut);
       const inline = cut < 0 ? undefined : token.slice(cut + 1);
-      const action = flags.get(name);
-      if (action === undefined) deferNow("flag needs argparse");
-      at = consumeAction(action, ns, seen, argv, at, inline);
+      const match = resolvePrefix(name, optionNames, spec.hasCheckoutAlias);
+      if (match.status === "ambiguous") {
+        fail(spec, `ambiguous option: ${token} could match ${match.matches.join(", ")}`);
+      }
+      const action = match.status === "none" ? undefined : flags.get(match.flag);
+      if (match.status !== "none" && match.flag === "--help") deferNow("flag needs argparse");
+      if (action === undefined || match.status === "none") {
+        extras.push(token);
+        continue;
+      }
+      const label = actionLabel(spec, action, match.flag);
+      at = consumeAction(ctx, action, label, ns, at, inline);
+      recordAction(ctx, action, label, seen);
     }
-    for (const group of spec.exclusive) {
-      if (group.filter((dest) => seen.has(dest)).length > 1) deferNow("exclusive flags clash");
-    }
-    if (spec.oneOf?.some((dest) => seen.has(dest)) === false) deferNow("flag needs argparse");
     const missing = spec.actions
       .filter((action) => action.required === true && !seen.has(action.dest))
-      .map((action) => action.flags[0] ?? action.dest);
+      .map((action) => action.flags.join("/"));
     if (missing.length > 0) {
-      finish({
-        status: "handled",
-        exitCode: 2,
-        stdout: "",
-        stderr: usageError(
-          spec.command,
-          spec.usageTail,
-          `the following arguments are required: ${missing.join(", ")}`,
-        ),
-      });
+      let problem = `the following arguments are required: ${missing.join(", ")}`;
+      const unknown = unknownLongOptions(ctx);
+      if (unknown.length > 0) {
+        problem += `\nunrecognized arguments: ${unknown.join(" ")}${flagHints(spec, flags, unknown)}`;
+      }
+      fail(spec, problem);
+    }
+    if (spec.oneOf !== undefined && !spec.oneOf.some((dest) => seen.has(dest))) {
+      const names = spec.oneOf.map(
+        (dest) => spec.actions.find((a) => a.dest === dest)?.flags.join("/") ?? dest,
+      );
+      fail(spec, `one of the arguments ${names.join(" ")} is required`);
+    }
+    if (extras.length > 0) {
+      failParent(`unrecognized arguments: ${extras.join(" ")}${flagHints(spec, flags, extras)}`);
     }
     normalizeCheckout(spec, ns, env);
     ok = ns;

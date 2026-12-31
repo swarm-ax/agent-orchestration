@@ -446,6 +446,14 @@ function reverseClosure(
   return seen;
 }
 
+// Handoff guards for non-test edits under src/commands* and src/slice-router/: a ported
+// command that leaves a stale handoff test fails here on the PR, not in a queue batch.
+const COMMAND_ROUTER_GUARD_TESTS = [
+  MUST_ANSWER_TEST,
+  "src/slice-router/wire-native.process.test.ts",
+  "src/commands-routing/select-discovery.process.test.ts",
+];
+
 function collectSelectedTests(
   engineChanged: readonly string[],
   loaderInputs: readonly string[],
@@ -465,8 +473,10 @@ function collectSelectedTests(
     for (const file of subtreeTests(rel, candidates)) selected.add(file);
     const touchesCommandsOrRouter =
       rel.startsWith("src/commands") || rel.startsWith("src/slice-router/");
-    if (!isTestFile(rel) && touchesCommandsOrRouter && candidateSet.has(MUST_ANSWER_TEST)) {
-      selected.add(MUST_ANSWER_TEST);
+    if (!isTestFile(rel) && touchesCommandsOrRouter) {
+      for (const file of COMMAND_ROUTER_GUARD_TESTS) {
+        if (candidateSet.has(file)) selected.add(file);
+      }
     }
   }
   if (candidateSet.has(UNBUNDLED_SMOKE_TEST) && selected.size > 0) {

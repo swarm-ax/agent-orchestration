@@ -27,6 +27,8 @@ export const ENGINE_INPUT_FILES = [
   "tooling/native-build-cache.ts",
   "tooling/native-build-lowering.ts",
   "tooling/parity/scriptc-map-iter-guard.ts",
+  "contracts/cli-v1.json",
+  "contracts/swarmready-tools.json",
 ] as const;
 
 const defaultEngineRoot = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/u, "");

@@ -9,6 +9,8 @@ import { CORRECTION_DISABLED, capAction, sameRun, truthy } from "../commands/rev
 import { repoNamer, requireRoot } from "./record-identity.ts";
 import type { SelectHost } from "./select-host.ts";
 import {
+  aliasAdvice,
+  budgetRows,
   capMatcher,
   type NumberedHistory,
   numberedHistory,
@@ -37,6 +39,8 @@ export type SelectHold = {
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
   shadowed?: true | undefined;
+  /** A round of the pull request is spelled another way, which the advisory and the rows report. */
+  aliased?: boolean;
   capMarks?: readonly string[];
   roundRuns?: readonly string[];
   linkedIssues?: readonly string[];
@@ -48,22 +52,6 @@ export type SelectCorrection = (
   caps: Scan["rounds"],
   history?: History,
 ) => string | undefined | { reserved: true };
-
-// scanItem admits only raw and cleaned spellings for a verified PR. Preserve the last label
-// for capAction and leave repeated or missing runs to Python's history reconciliation.
-function budgetRows(rounds: Scan["rounds"], ref: string): Scan["rounds"] {
-  if (!ref.startsWith("github.com/") || new Set(rounds.map((row) => row.get("ref"))).size < 2)
-    return rounds;
-  // An adjudication is bound to the ref its round recorded.
-  if (rounds.some((row) => row.has("adjudication_ids"))) return rounds;
-  const seen = new Set<string>();
-  for (const row of rounds) {
-    const run = row.get("run_id");
-    if (typeof run !== "string" || run === "" || seen.has(run)) return rounds;
-    seen.add(run);
-  }
-  return rounds.map((row) => new Map(row).set("ref", ref));
-}
 
 /** select does not verify a previous dispatch. Only an unbound final slot is open. */
 function unclaimed(caps: Scan["rounds"]): boolean {
@@ -353,7 +341,14 @@ function held(
   if (proven !== undefined) return proven;
   const { kind, external } = item.identity;
   requireSayableRounds(rounds.length > 0, kind, other);
-  const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
+  const aliases = aliasAdvice(
+    rounds.map((entry) => entry.get("ref")),
+    item,
+    round,
+  );
+  const advisories = round
+    ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`]
+    : [...aliases];
   const shadowed = round ? true : undefined;
   const scope = {
     ref,
@@ -378,6 +373,7 @@ function held(
     hold,
     advisories,
     shadowed,
+    aliased: aliases.length > 0,
     roundRuns,
     linkedIssues,
   };

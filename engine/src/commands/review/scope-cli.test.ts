@@ -85,11 +85,14 @@ void test("incomplete tasks return the action and unsupported flags defer withou
       stderr: "",
     },
   );
-  expectDefer(
-    ["--base", repo.base, "--ledger", "ledger.jsonl"],
-    repo.dir,
-    "scope implementation receipt needs Python",
-  );
+  const ledgerArgs = Object.freeze(["--base", repo.base, "--ledger", "ledger.jsonl"]);
+  assert.deepEqual(runScopeCommand(ledgerArgs, { cwd: repo.dir, env: cleanEnv(), home: box }), {
+    status: "handled",
+    exitCode: 0,
+    stdout: "action: ok\n",
+    stderr: "",
+  });
+  assert.deepEqual(ledgerArgs, ["--base", repo.base, "--ledger", "ledger.jsonl"]);
   expectDefer(
     ["--base", repo.base, "--idempotency-key", "key-1"],
     repo.dir,
@@ -200,7 +203,7 @@ void test("read-only diff runs compact and --full with zero budgets respected", 
 void test("unsafe base, invalid --expect glob, and non-UTF-8 diff paths silently defer", () => {
   const repo = makeRepo("edge-defers");
   expectDefer(["--base", "..main"], repo.dir, "scope unsafe base needs Python");
-  expectDefer(["--base=-main"], repo.dir, "flag value needs argparse");
+  expectDefer(["--base=-main"], repo.dir, "scope unsafe base needs Python");
   expectDefer(["--base", "a b"], repo.dir, "scope unsafe base needs Python");
   expectDefer(
     ["--base", repo.base, "--expect", "[z-a]"],

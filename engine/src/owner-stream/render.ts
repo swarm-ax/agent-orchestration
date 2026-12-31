@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
@@ -24,30 +24,24 @@ function entryText(entry: OwnerEntry): string {
 }
 export function render(options: RenderOptions): RenderResult {
   const standing: string[] = [];
-  const mtimes: number[] = [];
   const missing: string[] = [];
   for (const file of options.standingFiles) {
     try {
       const text = readFileSync(file, "utf8");
-      const mtime = statSync(file).mtimeMs;
       standing.push(`## standing_file: ${file}\n${text}\n`);
-      mtimes.push(mtime);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       missing.push(`action: Make standing file readable: ${file} (${code ?? "READ_ERROR"}).`);
     }
   }
-  const advisory = mtimes.length
+  const advisory = standing.length
     ? ""
-    : "advisory: No readable standing_files.\naction: Configure a readable standing file to establish a cutoff.\n";
-  const cutoff = mtimes.length
-    ? Math.min(options.nowMs - 2 * 3_600_000, Math.max(...mtimes))
-    : -Infinity;
+    : "advisory: No readable standing_files.\naction: Configure a readable standing file to attach standing context.\n";
   const quality = options.entries.quality;
   const quarantine = options.entries.filter((e) => e.sender === "unknown");
   const status = streamStatus(quality, missing.length, quarantine.length);
   const entries = options.entries
-    .filter((e) => e.sender !== "unknown" && (e.untimestamped === true || e.ts > cutoff))
+    .filter((e) => e.sender !== "unknown")
     .toSorted((a, b) => a.ts - b.ts)
     .map(entryText);
   const warnings = [...(quality?.warnings ?? []), ...missing];
@@ -98,7 +92,11 @@ function renderInline(
   if (epoch !== undefined) sealGuard(stateRoot, key, epoch, path, nowMs, full);
   if (inline) return { text: full, truncated: false };
   if (epoch === undefined) withScopeLock(stateRoot, key, () => writePrivate(path, full));
-  const header = `${status}\n${warnings.filter((line) => line.startsWith("action:")).join("\n")}\nTRUNCATED_INLINE\nadvisory: Full owner-stream package saved to ${path}.\naction: Read ${path} and update standing_files.\n`;
+  const partial = status.replace(
+    "completeness: complete\n",
+    "completeness: partial\nWARNING: INCOMPLETE_OWNER_STREAM\n",
+  );
+  const header = `${partial}\n${warnings.filter((line) => line.startsWith("action:")).join("\n")}\nTRUNCATED_INLINE\nadvisory: Full owner-stream package saved to ${path}.\naction: Read ${path}.\n`;
   const questionLines: string[] = [];
   let inQuestions = false;
   for (const line of options.handoff.split("\n")) {

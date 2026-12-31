@@ -202,6 +202,62 @@ void test("UTF-8 plan prose, ref ranges, and pause reasons rank with or without 
   }
 });
 
+const cli = new URL("../cli.ts", import.meta.url).pathname;
+
+function noPython(box: ReturnType<typeof fixture>, extra: string[] = []) {
+  const result = spawnSync(process.execPath, [cli, "backlog", ...box.argv, ...extra], {
+    cwd: box.cwd,
+    env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+    encoding: "utf8",
+    timeout: 20000,
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+void test("backlog matches Python with Deseret and long s in plan and pause text", (t) => {
+  const box = fixture(t);
+  const deseret = "\u{10400}";
+  const longS = "\u017f";
+  box.write(
+    "planning/a.md",
+    table +
+      `| paused | ${deseret}${longS} | ${longS}cheduled | example/demo#7, ${deseret}${longS} | no | | | |\n` +
+      `| ready | Example | ${longS}cheduled | example/demo#8 | no | | | |\n` +
+      `| boundary | Example | done${deseret} | example/demo#9 | no | | | |\n` +
+      `| ignored | Example | pending | ${deseret}#99 | no | | | |\n` +
+      String.raw`<!-- orch:paused {"ref \ud801\udc00\u017f":"\ud801\udc00\u017f example/demo#8"} -->` +
+      "\n",
+  );
+  const args = ["--full"];
+  const expected = parity(box, args);
+  assert.match(expected, pythonRegex("#8:.*blocks 1 item"));
+  assert.match(expected, pythonRegex("action: dispatch #8 next"));
+  assert.match(expected, pythonRegex("^#9:", "m"));
+  assert.doesNotMatch(expected, pythonRegex("#99:"));
+  const actual = noPython(box, args);
+  assert.deepEqual([actual.status, actual.stdout, actual.stderr], [0, expected, ""]);
+});
+
+void test("backlog refuses unmodelled pause keys without writing with Python disabled", (t) => {
+  const box = fixture(t);
+  box.write(
+    "planning/a.md",
+    table + String.raw`<!-- orch:paused {"ref \ud801\udc50":"hold"} -->` + "\n",
+  );
+  const snapshot = () =>
+    fs.readdirSync(box.cwd, { recursive: true, withFileTypes: true }).map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      return [path, entry.isFile() ? fs.readFileSync(path) : null];
+    });
+  const before = snapshot();
+  const actual = noPython(box);
+  assert.equal(actual.status, 1, actual.stderr);
+  assert.equal(actual.stdout, "");
+  assert.match(actual.stderr, pythonRegex("plan text|read differently"));
+  assert.deepEqual(snapshot(), before);
+});
+
 void test("UTF-8 path diagnostics and the legacy line cap count code points", (t) => {
   const box = fixture(t, false);
   const dir = `${"ñ".repeat(75)}/${"é".repeat(75)}`;
@@ -349,7 +405,7 @@ void test("backlog allows launcher and native build-stamp env vars while deferri
 const unsupportedPlanText = [
   ["dotted I", "İ"],
   ["dotless i", "ı"],
-  ["long s", "ſ"],
+  ["unassigned after the Deseret range", "\u{10450}"],
   ["Kelvin sign", "K"],
   ["letter added after Unicode 13", "\uA7D0"],
   ["non-BMP character", "😀"],
