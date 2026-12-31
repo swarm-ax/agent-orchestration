@@ -99,7 +99,7 @@ function watchedPlans(host: Host, ref: string, selected: Plan | undefined) {
   // _board_paths sorts stems, then _decision_rows takes the first name per real file.
   const plans = new Map<string, { path: string; text: string }>();
   for (const file of [...watch.plans].sort((a, b) => planOrder(a.name, b.name)))
-    if (!plans.has(file.real)) plans.set(file.real, file);
+    if (!plans.has(file.real)) plans.set(file.real, { path: file.path, text: file.text });
   if (selected !== undefined) {
     const snapshot = plans.get(selected.path);
     if (snapshot === undefined) deferNow("plan outside the scanned folder");

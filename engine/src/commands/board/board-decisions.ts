@@ -26,7 +26,13 @@ export type Peer = { plan: Plan; row: Row };
 type Index = Map<string, Map<string, Peer>>;
 export type Answer = { text: string; key: string };
 type Known = { answer?: Answer; earlier?: string };
-type DecisionRow = Pick<Row, "id" | "asked" | "decision" | "decisions" | "rejected">;
+export type DecisionRow = {
+  id: string;
+  asked: string;
+  decision: string | null;
+  decisions: string;
+  rejected: string;
+};
 type Decision = { at: string; text: string; question: string | undefined; raw: PyObject };
 
 /** `_decision_keys`: the forge refs of a cell, else its whole text. */
@@ -112,9 +118,13 @@ function parseDecision(entry: PyJson): Decision | undefined {
 }
 
 /** `_item_decisions`; undefined where Python raises `ValueError`. */
-export function itemDecisions(row: DecisionRow): Decision[] | undefined {
-  if (row.decisions === "") return [];
-  const read = load(row.decisions);
+export function itemDecisions(row: Row): Decision[] | undefined {
+  return readDecisions(row.decisions);
+}
+
+function readDecisions(raw: string): Decision[] | undefined {
+  if (raw === "") return [];
+  const read = load(raw);
   if (!isList(read)) return undefined;
   const out: Decision[] = [];
   for (const entry of read) {
@@ -188,9 +198,16 @@ function rejected(row: DecisionRow): Set<string> | undefined {
 
 /** `_known_answer`: the one newest answer to this row's own question, or the day of an earlier one. */
 export function knownAnswer(row: Row, matches: readonly Peer[]): Known {
+  const project = ({ id, asked, decision, decisions, rejected }: Row): DecisionRow => ({
+    id,
+    asked,
+    decision,
+    decisions,
+    rejected,
+  });
   const { answer, earlier } = resolveAnswer(
-    row,
-    matches.map((peer) => peer.row),
+    project(row),
+    matches.map((peer) => project(peer.row)),
   );
   if (answer !== undefined) return { answer };
   return earlier === undefined ? {} : { earlier };
@@ -208,7 +225,7 @@ export function resolveAnswer(
   let fresh: (Answer & { source: number })[] = [];
   let earlier: { at: number; day: string } | undefined;
   for (const [source, candidate] of [row, ...matches].entries())
-    for (const decision of itemDecisions(candidate) ?? []) {
+    for (const decision of readDecisions(candidate.decisions) ?? []) {
       const key = decisionId(candidate.id, decision);
       const at = refused.has(key) ? undefined : seconds(decision.at);
       if (at === undefined) continue;

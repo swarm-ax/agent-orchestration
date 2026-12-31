@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 
-import { resolveAnswer, type Answer } from "../commands/board/board-decisions.ts";
+import { resolveAnswer, type Answer, type DecisionRow } from "../commands/board/board-decisions.ts";
 import { byCodePoint } from "../commands/landing/forge/py-value.ts";
 import { orchCommand } from "../commands/shared/orch-command.ts";
 import { PLAN_LINE_MAX, shown, width } from "../supervision/text.ts";
@@ -31,7 +31,7 @@ export function ownerOutput(flags: Flags, harness: () => string): OwnerOutput {
   };
 }
 
-export type Entry = Parameters<typeof resolveAnswer>[0] & {
+export type Entry = DecisionRow & {
   path: string;
   keys: Set<string>;
   asks: boolean;
@@ -60,7 +60,14 @@ export function answerOwner(
   for (const key of [...target.keys].sort(keyOrder))
     for (const row of rows) if (row !== target && row.keys.has(key)) matches.add(row);
   const peers = [...matches];
-  const { answer, earlier, source } = resolveAnswer(target, peers);
+  const project = ({ id, asked, decision, decisions, rejected }: Entry): DecisionRow => ({
+    id,
+    asked,
+    decision,
+    decisions,
+    rejected,
+  });
+  const { answer, earlier, source } = resolveAnswer(project(target), peers.map(project));
   if (!answer) {
     if (earlier !== undefined) output.note = `note: earlier decision ${earlier} may apply\n`;
     return;
