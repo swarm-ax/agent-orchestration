@@ -124,15 +124,26 @@ await register([
       deferReason: "assets may alias this repo",
     },
   ),
-  c("upstream leaves unrelated active overlay aliases to Python", timed(), {
+  ...[
+    ["for another repo", "legacy: canonical"],
+    ["that renames nothing in the ledger", "pear: apple"],
+  ].map(([name, alias]) =>
+    c(`upstream answers beside an active overlay alias ${name}`, timed(), {
+      ledger: BOUND,
+      home: {
+        "assets.yaml": `harnesses: {t3: {preferences: {ledger: {repo_aliases: {${alias}}}}}}\n`,
+      },
+      env: { T3CODE_THREAD_ID: "test-thread" },
+    }),
+  ),
+  c("upstream leaves an overlay alias of the tracking repo to Python", timed(), {
     home: {
       [ARCHIVE]: BOUND,
-      "assets.yaml":
-        "harnesses: {t3: {preferences: {ledger: {repo_aliases: {legacy: canonical}}}}}\n",
+      "assets.yaml": "harnesses: {t3: {preferences: {ledger: {repo_aliases: {Demo-App: pear}}}}}\n",
     },
     env: { T3CODE_THREAD_ID: "test-thread" },
     ...later,
-    deferReason: "harness overlay aliases need Python",
+    deferReason: "assets may alias this repo",
   }),
   c("upstream ignores valid harness provider and adapter metadata", timed(), {
     home: {
