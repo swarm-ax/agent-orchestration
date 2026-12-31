@@ -20,7 +20,16 @@ export type SelectContext = {
   harness: string;
   actionHarness: string;
   actionAssets?: string | undefined;
+  actionCatalog?: string | undefined;
   note: string;
+};
+
+/** A recording whose ranking inputs Python opens only once it holds the reviews lock. */
+export type LockedInputs = {
+  /** The lock is held and every input is read again: the call can no longer defer. */
+  held: boolean;
+  /** Ends the call, under the lock, with the answer for the inputs as they are now. */
+  again: () => never;
 };
 
 type SelectHooks = {
@@ -51,6 +60,7 @@ export type RoutingEnv = {
   /** For the call's record: tries, and `lockBudget`'s wait once the command ends. */
   lockMeter?: LockMeter | undefined;
   queryFiles?: import("./select-query-files.ts").QueryFiles | undefined;
+  lockedInputs?: LockedInputs | undefined;
   /** `--ledger`; else the ledger beside the assets. */
   ledgerPath?: string | undefined;
   /** `--now`; else the wall clock. */

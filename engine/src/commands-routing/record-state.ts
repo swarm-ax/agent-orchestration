@@ -17,7 +17,7 @@ const SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];
 export const ledgerOf = (host: SelectHost): string => host.ledger;
 
 /** Whether a selection row already holds the run ID. */
-function used(rows: SelectHost["rows"], run: string): boolean {
+export function runUsed(rows: SelectHost["rows"], run: string): boolean {
   return rows.some(
     (row) => SELECTION_EVENTS.includes(row["event"] as string) && sameRun(row["run_id"], run),
   );
@@ -30,7 +30,7 @@ export function runInputs(
 ): { runId: string | undefined; rubric: PyObject | null } {
   try {
     const runId = call.runId === "auto" ? randomUUID().replaceAll("-", "") : call.runId;
-    if (runId !== undefined && (runKey(runId) === undefined || used(host.rows, runId)))
+    if (runId !== undefined && (runKey(runId) === undefined || runUsed(host.rows, runId)))
       return deferNow("the run ID is refused");
     return { runId, rubric: call.rubric === undefined ? null : rubricOf(call.rubric) };
   } catch (error) {

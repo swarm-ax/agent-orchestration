@@ -42,10 +42,10 @@ export function verifyUnderReviewsLock(
   ledger: string,
   journal: ReadJournal,
   locks: ReviewsLock,
+  current: () => boolean = () => journal.verifySnapshot(),
 ): void {
   const real = precheckReviewsLock(ledger);
-  const verified =
-    journal.verifySnapshot() && underReviewsLock(real, locks, () => journal.verifySnapshot());
+  const verified = journal.verifySnapshot() && underReviewsLock(real, locks, current);
   if (!verified) conflictDefer("the host changed meanwhile");
 }
 export function append(

@@ -30,6 +30,8 @@ import {
   type PendingArchiveWrite,
   type Row,
 } from "./select-ledger.ts";
+import { finishLedgerFailure } from "./select-lock-preflight.ts";
+import { lostCatalog, lostLocalCatalog, recordedCatalog } from "./select-query-files.ts";
 import { conflictDefer, deferNow, isFinished, ledgerFile, type RoutingEnv } from "./types.ts";
 
 export { saveArchiveCache } from "./select-ledger.ts";
@@ -52,6 +54,8 @@ export type SelectHost = {
   pending: readonly PendingArchiveWrite[];
   journal: ReturnType<typeof selectJournal>["journal"];
   queryOnly?: boolean;
+  /** Under the lock, a catalog Python fails to open once the holds and the run ID pass. */
+  catalogLost?: boolean;
   pendingDefer?: string | undefined;
 };
 
@@ -199,15 +203,19 @@ function rankingFiles(
   inputs: SelectInputs,
 ) {
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
+  const recorded = env.queryFiles?.recorded;
+  const catalogLost =
+    recorded !== undefined && env.lockedInputs?.held === true && lostCatalog(recorded);
   const catalog =
     env.queryFiles?.catalog ??
+    (recorded === undefined || catalogLost ? undefined : recordedCatalog(recorded, path, inputs)) ??
     local ??
     models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
   const folder = dirname(path);
   const plansDir = join(folder, "plans");
   const queryPlansDir = env.queryFiles?.plansDir;
   const plansDefer = watchSelectPlans(inputs.journal, queryPlansDir ?? plansDir);
-  return { catalog, folder, plansDir, queryPlansDir, plansDefer };
+  return { catalog, catalogLost, folder, plansDir, queryPlansDir, plansDefer };
 }
 
 function rankingInputs(env: RoutingEnv, captured: SelectInputs | undefined): SelectInputs {
@@ -225,6 +233,7 @@ function read(
   tracked?: { harness: string; readOnly?: boolean },
 ): SelectHost {
   const path = selectAssetsPath(env);
+  if (env.lockedInputs?.held === true && lostLocalCatalog(path)) finishLedgerFailure();
   const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
     (root) => root !== "",
   );
@@ -268,7 +277,7 @@ function read(
         )
       : undefined;
   if (!datedFollowups(assets.get("followups"))) deferNow("an undated follow-up would be written");
-  const { catalog, folder, plansDir, queryPlansDir, plansDefer } = rankingFiles(
+  const { catalog, catalogLost, folder, plansDir, queryPlansDir, plansDefer } = rankingFiles(
     env,
     path,
     local?.catalog,
@@ -282,7 +291,7 @@ function read(
     env.env,
     journal,
     afterRead,
-    isQuery(untracked) || env.queryFiles !== undefined,
+    isQuery(untracked) || (env.queryFiles !== undefined && env.queryFiles.recorded === undefined),
   );
   const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {
@@ -299,6 +308,7 @@ function read(
     rows: ledger.rows,
     unranked: ledger.unranked,
     queryOnly,
+    catalogLost,
     pending: queryOnly ? [] : ledger.pending,
     journal,
     ...(pendingDefer === undefined ? {} : { pendingDefer }),

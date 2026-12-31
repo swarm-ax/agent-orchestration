@@ -68,12 +68,8 @@ const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const QUOTA_REASON_KEYS: readonly string[] = ["exhausted", "capacity", "capped", "over_pace"];
 const QUOTA_REASON_SET = new Set<string>(QUOTA_REASON_KEYS);
 
-/** `decorate`: the identity of the ref, then the mark of the cap advisory. */
-function decorated(
-  row: Map<string, PyJson>,
-  { identity, shadowed, aliased, scopeShadowed, capMarks }: Stamp,
-): Row {
-  row.set("ref_identity", identity);
+/** The `ref_shadow` marks of the advisories the call printed. */
+export function shadowMarks({ shadowed, aliased, scopeShadowed, capMarks }: Stamp): PyJson[] {
   const marks: PyJson[] = [];
   for (const current of capMarks ?? [])
     marks.push(
@@ -100,6 +96,13 @@ function decorated(
     ]);
     marks.push(mark);
   }
+  return marks;
+}
+
+/** `decorate`: the identity of the ref, then the mark of the cap advisory. */
+function decorated(row: Map<string, PyJson>, stamp: Stamp): Row {
+  row.set("ref_identity", stamp.identity);
+  const marks = shadowMarks(stamp);
   if (marks.length) row.set("ref_shadow", marks);
   return row as unknown as Row;
 }

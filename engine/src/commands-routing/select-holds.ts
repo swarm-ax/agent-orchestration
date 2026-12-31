@@ -111,7 +111,12 @@ const correctionDisabled = (
   truthy(decision.get("cap_v1"));
 
 const savedCapAction = (
-  actionArgs: { ref: string; current_harness: string; assets: string | undefined },
+  actionArgs: {
+    ref: string;
+    current_harness: string;
+    assets: string | undefined;
+    catalog: string | undefined;
+  },
   decision: Scan["rounds"][number],
   repo: string,
   checkout: string | undefined,
@@ -161,12 +166,14 @@ function capHold(
     range,
     current_harness,
     assets,
+    catalog,
     correction,
     history,
     trackedImplementer,
   }: {
     current_harness: string;
     assets: string | undefined;
+    catalog: string | undefined;
     ref: string;
     repo: string;
     own: boolean;
@@ -181,7 +188,7 @@ function capHold(
   requireCapRows(caps, range, ref);
   const options = policyOptions(host, env, own);
   const decision = recordedCap(caps);
-  const actionArgs = { ref, current_harness, assets };
+  const actionArgs = { ref, current_harness, assets, catalog };
   if (decision !== undefined && decision.get("decision") !== "final-review")
     return savedCapAction(actionArgs, decision, repo, checkout);
   const budget = budgetRows(rounds, ref);
@@ -294,6 +301,7 @@ function numberedHeld(
       ref,
       current_harness: call.context?.actionHarness ?? "",
       assets: call.context?.actionAssets,
+      catalog: call.context?.actionCatalog,
     },
     repo,
     repoDir: call.repoDir ?? "",
@@ -358,6 +366,7 @@ function held(
     range: hasRange ? { final: call.rangeFinal === true, head: call.rangeHead } : undefined,
     current_harness: call.context?.actionHarness ?? "",
     assets: call.context?.actionAssets,
+    catalog: call.context?.actionCatalog,
     checkout: inside ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,

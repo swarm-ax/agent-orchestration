@@ -1,10 +1,12 @@
 import { closeSync, lstatSync } from "node:fs";
 
 import {
+  ARCHIVE,
   archivesOf,
   linesOf,
   openSegment,
   streamLedgerLines,
+  suffixesOf,
   type ReadFailure,
 } from "../commands/ledger/reader.ts";
 import type { ReadJournal } from "../commands/review/entry-e1.ts";
@@ -158,6 +160,26 @@ export function loadSelectLedger(
     return result;
   });
   return pendingDefer === undefined ? loaded : { ...loaded, pendingDefer };
+}
+
+const SELECTIONS = new Set<unknown>(["select", "select-receipt", "dispatch-check"]);
+
+/** `_append_ledger`'s run ID check, for the writers' lock and any layout: usage rows hold no selection. */
+export function selectionRecorded(real: string, run: string): boolean {
+  const archives = suffixesOf(real).filter((suffix) => ARCHIVE.test(suffix));
+  for (const path of [...archives.map((suffix) => real + suffix), real]) {
+    const segment = openSegment(path, failDefer);
+    if (segment === undefined) continue;
+    try {
+      for (const text of fdLines(segment.fd, path)) {
+        const row = text.includes(run) ? parseEntryLine(text, true) : undefined;
+        if (row !== undefined && SELECTIONS.has(row["event"]) && row["run_id"] === run) return true;
+      }
+    } finally {
+      closeSync(segment.fd);
+    }
+  }
+  return false;
 }
 
 export function saveArchiveCache(
