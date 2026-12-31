@@ -146,7 +146,7 @@ function prepareRefresh(
 function applyLockedPlan(base: string | undefined, st: Ctx) {
   const doc = h.probeDocument(base, st.harness);
   if (doc.existed !== st.existed) res.deferNow("existence changed");
-  const sampled = st.acts.flatMap(({ pid }) => (pid === undefined ? [] : [pid]));
+  const sampled = st.acts.flatMap((act) => (act.ok ? [act.pid] : []));
   const unchanged = h.probeSaveRows(st, doc, sampled);
   const { a, providerIds } = doc;
   const visible = discovery.visible(a, listP(a), { ...st, providerIds });
@@ -171,7 +171,7 @@ function applyPlan(
 ) {
   checkSamplePreferences(a, base, st);
   const { next, fast } = refreshed;
-  const emits = [...initial.approvals, ...initial.expired].map(compactEmit);
+  const emits = [...initial.approvals, ...refreshed.expired].map(compactEmit);
   const m = mergeActs(next, st, emits);
   emits.push(
     ...refreshed.approvals.filter((text) => !initial.approvals.includes(text)).map(compactEmit),
