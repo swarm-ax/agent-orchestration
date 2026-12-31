@@ -119,7 +119,7 @@ function history(
   aliases: ad.Aliases,
   lines?: Parameters<PrepareReview>[0],
 ) {
-  const plans = po.planRows(ref.raw, aliases);
+  const plans = po.planRows(aliases);
   const numbered = numberedHistory(ref.raw);
   const scopeScan = ref.raw === "" ? undefined : rs.scopeScanner(raw);
   const visit = (row: ad.PyObject) => {
@@ -238,7 +238,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     const sc = scopeFor(repo);
     if (a.cmd !== "review-round") {
       if (sc.hasMixed) h.defer("mixed review ref spellings");
-      deferNearPlan(plans, ref.forge !== undefined, a, git);
+      if (po.forgeShaped(sc.request)) deferNearPlan(plans, ref.forge !== undefined, a, git);
       return undefined;
     }
     const found = overlap(plans, sc);

@@ -1,11 +1,12 @@
 // The local-plan overlap of review-round against Python: stdout, exit code and ledger bytes.
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { makeBox, makeRepo, NOW, pinUuid, runPython } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
+import { admitRound } from "./round-admission.ts";
 
 type Row = Record<string, unknown>;
 const forge = "github.com/acme/widget#7";
@@ -48,6 +49,15 @@ const review = (head: string, more: Row = {}) => plan("review-round", head, more
 const own = (head: string, more: Row = {}) =>
   impl(head, { ref: forge, ref_identity: forgeId("7"), run_id: "own", ...more });
 const ranged = (from: string, to: string) => ["--cap", "--base", from, "--head", to];
+
+const upper = (sha: string) => sha.toUpperCase();
+const padded = (sha: string) => ` ${sha} `;
+/** Reviewed plans whose rows state their base as `spell` writes it. */
+const stored = (spell: (sha: string) => string, plans: string[]) =>
+  plans.flatMap((name) => {
+    const more = { base: spell(base), ...(name === "" ? {} : { ref: name }) };
+    return [impl(one, more), review(one, more)];
+  });
 
 type Case = {
   rows: Row[];
@@ -145,6 +155,18 @@ const cases: Record<string, Case> = {
   "a ref of an unknown repository": { rows: reviewed, hold: "plan", ref: "github.com/x/y#7" },
   "a local ref": { rows: reviewed, hold: "none", ref: "topic" },
   "a local ref with a slash": { rows: reviewed, hold: "none", ref: "topic/one" },
+  // Python reads the last part of a path too, so these name a numbered request.
+  "a path to a PR label": { rows: reviewed, hold: "plan", ref: "./PR-7" },
+  "a path to a number": { rows: reviewed, hold: "plan", ref: "./7" },
+  "a parent path to a number": { rows: reviewed, hold: "plan", ref: "../7" },
+  "a path to a number, cap": { rows: reviewed, hold: "plan", ref: "./7", args: ["--cap"] },
+  "a path to a local name": { rows: reviewed, hold: "none", ref: "./topic" },
+  // One plan holds however its base is stored; several hold only through a row stored canonically.
+  "a plan with an upper case base": { rows: stored(upper, [""]), hold: "plan" },
+  "two plans, one with a canonical base": {
+    rows: [...reviewed, ...stored(upper, ["plan-y"])],
+    hold: "conflict",
+  },
   "a skill row": {
     rows: reviewed.map((row) => ({ ...row, component: "skill:agent-orchestration" })),
     hold: "none",
@@ -160,6 +182,8 @@ function answer(t: TestContext, each: Case, cwd = repo.cwd, dir: string[] = ["--
   const py = runPython(cwd, args, env);
   const expected = readFileSync(tsLedger, "utf8");
   writeFileSync(tsLedger, seed);
+  // The gate index sits beside the ledger; a second run on it would not repeat the gate rows.
+  rmSync(tsLedger + ".gates.json", { force: true });
   const ts = runReviewRoundCommand(args, { cwd, env });
   assert.equal(ts.status, "handled", JSON.stringify({ ts, py }));
   assert.deepEqual([ts.exitCode, ts.stdout], [py.rc, py.stdout]);
@@ -176,6 +200,39 @@ function answer(t: TestContext, each: Case, cwd = repo.cwd, dir: string[] = ["--
 
 for (const [name, each] of Object.entries(cases))
   void test("plan overlap: " + name, (t) => void answer(t, each));
+
+// The recording path: every result against the histories that hold and the ones that do not.
+const histories: Record<string, Pick<Case, "rows" | "hold">> = {
+  "a reviewed plan": { rows: reviewed, hold: "plan" },
+  "two plans": { rows: [...reviewed, ...stored(String, ["plan-y"])], hold: "conflict" },
+  "a plan without a review": { rows: [impl(one)], hold: "none" },
+  "a plan on another base": {
+    rows: [impl(two, { base: one }), review(two, { base: one })],
+    hold: "none",
+  },
+};
+for (const [name, each] of Object.entries(histories))
+  for (const ref of [forge, "PR-7", "./7", "topic"])
+    for (const result of ["clean", "findings", "regression"])
+      void test(`plan overlap: ${result} on ${ref} with ${name}`, (t) => {
+        const args = ["--run-id", "n", "--result", result, "--evidence", "e"];
+        args.push(...ranged(base, two).slice(1));
+        answer(t, { ...each, ref, args, ...(ref === "topic" ? { hold: "none" } : {}) });
+      });
+
+// Python finds these plans but holds only through a row stored with the canonical base.
+for (const [name, spell] of Object.entries({ upper, padded }))
+  for (const args of [self, ["--cap"]])
+    void test(`plan overlap: two plans with ${name} bases defer, ${args[0]}`, () => {
+      const seed = stored(spell, ["plan-x", "plan-y"]).map((row) => JSON.stringify(row) + "\n");
+      const { env, assets, tsLedger } = makeBox("", seed.join(""));
+      const argv = ["--ref", forge, ...args, "--repo-dir", repo.cwd, "--assets", assets];
+      argv.push("--ledger", tsLedger, "--now", NOW);
+      assert.equal(runReviewRoundCommand(argv, { cwd: repo.cwd, env }).status, "defer");
+      assert.equal(readFileSync(tsLedger, "utf8"), seed.join(""));
+      const py = runPython(repo.cwd, argv, env);
+      assert.ok(!py.stdout.includes("name the canonical project"), py.stdout);
+    });
 
 for (const [name, args] of [
   ["one remote tip", ["--cap"]],
@@ -203,4 +260,16 @@ void test("plan overlap: the hold repeats --repo-dir as typed", (t) => {
     { rows: repeated, hold: "conflict" },
   ] as const)
     answer(t, each, inner, ["--repo-dir", ".."]);
+});
+
+void test("another command leaves a path to a number near a plan to Python", () => {
+  const seed = reviewed.map((row) => JSON.stringify(row) + "\n").join("");
+  const { env, assets, tsLedger } = makeBox("", seed);
+  const admission = (ref: string) =>
+    admitRound({ cmd: "launch", ref, repo_dir: repo.cwd, assets, ledger: tsLedger }, repo.cwd, env);
+  assert.throws(
+    () => admission("./7").admissionHold("widget"),
+    (error) => String(error).includes("unported review history"),
+  );
+  assert.equal(admission("topic").admissionHold("widget"), undefined);
 });

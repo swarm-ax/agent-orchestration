@@ -4,7 +4,6 @@ import { dirname, join, resolve } from "node:path";
 
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { complete, derive, type SourceRow } from "../shared/identity-sources.ts";
-import { classifySpelling } from "./identity-witnesses.ts";
 import * as h from "./node-round-helpers.ts";
 import { expandUser } from "./report-text.ts";
 import { catalogFile } from "./review-identity.ts";
@@ -14,7 +13,8 @@ import { canonProj, decodeRow } from "./round-scope.ts";
 type Git = ReturnType<typeof ad.checkoutGit>;
 type Args = Readonly<Record<string, unknown>>;
 type Span = Readonly<{ position: number; base: string; head: string }>;
-type Scoped = Span & Readonly<{ project: string; localId: string }>;
+/** `exact`: the row states its base in the canonical spelling. */
+type Scoped = Span & Readonly<{ project: string; localId: string; exact: boolean }>;
 type Boundary = Span & Readonly<{ source: SourceRow }>;
 export type PlanRows = {
   readonly visit: (row: ad.PyObject) => void;
@@ -57,15 +57,14 @@ function sourceOf(row: ad.PyObject): SourceRow {
   return derive(read, () => decodeRow(read));
 }
 
-/** Collects the rows a plan is proven from. A ref with a local spelling never moves a plan. */
-export function planRows(ref: string, aliases: ad.Aliases): PlanRows {
-  const named = classifySpelling(ref).shape !== "local";
+/** Collects the rows a plan is proven from. */
+export function planRows(aliases: ad.Aliases): PlanRows {
   const out: PlanRows = { visit, works: [], reviews: [], boundaries: [] };
   let position = 0;
   function visit(row: ad.PyObject) {
     position++;
     const event = row.get("event");
-    if (!named || (event !== "implementation" && event !== "review-round")) return;
+    if (event !== "implementation" && event !== "review-round") return;
     const [base, head] = [planSha(row.get("base")), planSha(row.get("head"))];
     if (base === undefined || head === undefined) return;
     const source = sourceOf(row);
@@ -75,7 +74,8 @@ export function planRows(ref: string, aliases: ad.Aliases): PlanRows {
     if (local && item.ok && owner !== undefined) {
       if (base === head) return;
       const list = event === "implementation" ? out.works : out.reviews;
-      list.push({ position, base, head, project: owner, localId: item.value });
+      const exact = row.get("base") === base;
+      list.push({ position, base, head, project: owner, localId: item.value, exact });
     } else if (event === "implementation") out.boundaries.push({ position, base, head, source });
   }
   return out;
@@ -93,8 +93,8 @@ const chainOf = (rows: PlanRows, work: Scoped) =>
 export const reviewedPlans = (rows: PlanRows): readonly Scoped[] =>
   rows.reviews.length === 0 ? [] : rows.works.filter((work) => chainOf(rows, work).length > 0);
 
-/** `_plan_is_forge_shaped`. */
-function forgeShaped({ derivation: d }: SourceRow): boolean {
+/** `_plan_is_forge_shaped`: read from the whole derivation, as `./7` spells a local path and names item 7. */
+export function forgeShaped({ derivation: d }: SourceRow): boolean {
   if (d.kind.ok && d.kind.value === "local") return false;
   if (d.authority.ok || d.route.ok) return true;
   return d.witnesses.some((each) => FORGE.some((tag) => each.source.shape.endsWith("." + tag)));
@@ -193,6 +193,9 @@ export function planOverlap(
     if (plan.project !== last.project || plan.localId !== last.localId) return false;
     return prior === undefined || (prior.head !== plan.head && holds(prior.head, plan.head));
   });
+  // Python finds several plans by normalized base, and holds only on their rows that state it exactly.
+  const held = (plan: Plan) => plan.exact || chainOf(rows, plan).some((r) => r.exact);
+  if (!extended && !matches.some(held)) h.defer("unported review history");
   return { plan: extended ? last : undefined, base, head };
 }
 
