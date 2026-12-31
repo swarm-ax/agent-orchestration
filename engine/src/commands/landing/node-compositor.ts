@@ -8,12 +8,23 @@ import * as ld from "./entry.ts";
 import * as nf from "./node-facts.ts";
 import { makeLandingGate, type NodeGate } from "./node-landing-gate.ts";
 import * as nr from "./node-reviews.ts";
+const validLinks = (links: unknown): boolean =>
+  links === undefined || (Array.isArray(links) && links.every((item) => typeof item === "string"));
+// A new object: scriptc refuses to narrow the whole policy to these fields in place (SC6001).
+const bindingPolicy = (p: ld.LandingPolicy): Parameters<typeof ld.planBinding>[1] => ({
+  repo: p.repo,
+  ref: p.ref,
+  aliases: p.aliases,
+  legacyItem: p.legacyItem,
+  signal: p.signal,
+  required: p.required,
+});
 type Env = nf.p9a.NodeLandingEnv;
 type Ns = Record<string, unknown>;
 type NodePre = p8.CompositorPreflight &
   nr.PreSlice & { gate: NodeGate; owners: readonly ld.LegacyOwner[] };
 type NodePol = p8.CompositorPolicy &
-  nr.PolSlice & { binding?: Exclude<ReturnType<typeof ld.planBinding>, string | undefined> };
+  nr.PolSlice & { binding?: Extract<ReturnType<typeof ld.planBinding>, { label: string }> };
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
@@ -225,9 +236,28 @@ export function nodeCompositorPorts(
       const inputs = { a, assets, rawAssets, policy, adapter, readJson, emit, facts };
       const loaded = { invalid: li.loaded.invalid, identity: li.loaded.identity };
       const res = ld.landingPolicy({ ...li, ...inputs, loaded });
+      const planTransferCtx = () => ({
+        git: nf.nodeCheckoutGit(env, repoDir),
+        repoDir,
+        ledgerPath,
+        catalogPath: pre.catalogPath,
+      });
       if ("rc" in res) {
-        if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
+        if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref")) {
+          const aliases = ld.repoAliases(assets);
+          const hold = ld.planRepoIdentityHold(
+            a,
+            load(),
+            aliases,
+            ld.aliasRepo(ld.optStr(a, "repo_name"), aliases) ?? null,
+            planTransferCtx(),
+          );
+          if (hold !== undefined) {
+            emit(`action: ${hold}`);
+            return 3;
+          }
           rh.defer("plan transfer ledger identity");
+        }
         if (res.lastReason === "repo-identity") {
           const conflict = nf.foreignHistory(
             a,
@@ -244,14 +274,20 @@ export function nodeCompositorPorts(
       const identity = { repo: res.repo, fixedRepo: res.fixedRepo, router: facts.router };
       const result: NodePol = { assets, ledgerPath, lp: res, parsed: policy, ...identity };
       if (ld.optStr(a, "plan_ref") !== undefined) {
-        if (prepared && ld.given(prepared.state, "linked_issues"))
-          rh.defer("plan transfer live identity");
-        const binding = ld.planBinding(a, res, load(), replay);
+        if (!validLinks(prepared?.state.linked_issues)) rh.defer("plan transfer live identity");
+        const binding = ld.planBinding(a, bindingPolicy(res), load(), planTransferCtx());
         if (typeof binding === "string") {
           emit(`action: ${binding}`);
           return 3;
         }
-        if (binding) result.binding = binding;
+        if (binding) {
+          if ("recovery" in binding) {
+            a["_landing_recovery"] = binding.recovery;
+            emit(`action: ${binding.action}`);
+            return 3;
+          }
+          result.binding = binding;
+        }
       }
       return { ...result };
     },
@@ -301,8 +337,16 @@ export function nodeCompositorPorts(
         },
         checkNames,
         checkRanges: (rows, entries) => {
-          if (pol.binding && typeof ld.planBinding(a, pol.lp, entries, pre.replay) !== "object")
-            rh.defer("plan transfer ledger changed");
+          if (pol.binding) {
+            const next = ld.planBinding(a, bindingPolicy(pol.lp), entries, {
+              git,
+              repoDir: pre.repoDir,
+              ledgerPath: pol.ledgerPath,
+              catalogPath: pre.catalogPath,
+            });
+            if (typeof next !== "object" || !("label" in next))
+              rh.defer("plan transfer ledger changed");
+          }
           const rc: nr.RC = { ...ctxOf(ctx), entries };
           if (!p8.checkCap(rc, alternate)) nr.checkRanges(() => ({ ...rc, catalog }), rows, a);
         },
