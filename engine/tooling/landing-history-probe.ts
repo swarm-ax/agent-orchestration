@@ -55,7 +55,8 @@ if (!synthetic && !copy.length) throw Error("Supply at least one history");
 const fx = makeRepoFixture(
   `## Orchestration\n- Repo-name: demo\n- Land: squash merge\n- Review-options: {"max_rounds":20,"chain_automatic_merges":${!replaying}}\n`,
 );
-const histories = replaying ? replays(fx, ref) : isolated ? controls(fx, ref) : copy;
+const configs = new Map<Row[], string>();
+const histories = replaying ? replays(fx, ref, configs) : isolated ? controls(fx, ref) : copy;
 const { dir, repo, assets } = fx;
 const env = { ...fx.env, PATH: dir + ":" + fx.env["PATH"] };
 const ledger = dir + "/ledger.jsonl",
@@ -108,9 +109,11 @@ function review(row: Row) {
 
 const shared = [dir + "/home", dir + "/state", dir + "/origin.git"];
 if (!synthetic) shared.push(resolve(objects));
-function run(before: string, cmd?: typeof landCheckCmd) {
+function run(before: string, cmd?: typeof landCheckCmd, retry = false) {
+  const log = dir + "/invocations";
+  rmSync(log, { force: true });
   for (const file of readdirSync(dir))
-    if (file.startsWith("ledger.jsonl.") || file === "receipt")
+    if ((!retry && file.startsWith("ledger.jsonl.")) || file === "receipt")
       rmSync(dir + "/" + file, { recursive: true, force: true });
   writeFileSync(ledger, before);
   const calls: string[] = [],
@@ -155,6 +158,7 @@ function run(before: string, cmd?: typeof landCheckCmd) {
   effects.lockFiles = locks.length;
   const final = inventory(repo, shared, initial);
   return {
+    external: existsSync(log) ? readFileSync(log, "utf8") : "",
     answer,
     events,
     saved,
@@ -231,6 +235,14 @@ PATH="\${PATH#*:}" exec git "$@"
   );
   for (const [i, rows] of histories.entries()) {
     position = i + 1;
+    const config = configs.get(rows);
+    if (replaying) {
+      writeFileSync(dir + "/home/.gitconfig", config ?? "");
+      writeFileSync(
+        repo + "/.git/info/attributes",
+        config !== undefined ? "a.bin filter=lfs\nd.lock merge=npm\n" : "",
+      );
+    }
     if (synthetic && position > histories.length - 2)
       partial(fx, position === histories.length - 1);
     const { base, head } = rows.at(-1) ?? {};
@@ -257,8 +269,16 @@ PATH="\${PATH#*:}" exec git "$@"
     const before = rows.map((row) => JSON.stringify(synthetic ? row : review(row)) + "\n").join("");
     if (isolated && position === 6) writeFileSync(dir + "/fail-diff", "");
     if (isolated && position === 7) rmSync(dir + "/fail-diff");
-    const a = run(before, previous.landCheckCmd),
-      b = run(before, landCheckCmd),
+    const paired = (cmd: typeof landCheckCmd) => {
+      const first = run(before, cmd);
+      if (config !== undefined && first.saved !== null) {
+        const again = run(before, cmd, true);
+        if (!equal(first, again)) throw Error("second attempt changed");
+      }
+      return first;
+    };
+    const a = paired(previous.landCheckCmd),
+      b = paired(landCheckCmd),
       py = a.answer.status === "handled" || b.answer.status === "handled" ? run(before) : undefined;
     if (
       py !== undefined &&
@@ -275,7 +295,8 @@ PATH="\${PATH#*:}" exec git "$@"
       now = count(report.head, b, py, i + 1);
     if (!equal(a.calls, b.calls)) report.orderedGitChanges.push(position);
     if (!equal(a.locks, b.locks)) report.lockChanges.push(position);
-    if (a.checkout || b.checkout || a.leaked || b.leaked) report.extraEffects.push(position);
+    if (a.external !== b.external || a.checkout || b.checkout || a.leaked || b.leaked)
+      report.extraEffects.push(position);
     if (a.loose || b.loose) report.looseChanges.push(position);
     if (a.packed || b.packed) report.packChanges.push(position);
     if (!equal(a.events, b.events) || !equal(a.saved, b.saved)) report.writeChanges.push(position);

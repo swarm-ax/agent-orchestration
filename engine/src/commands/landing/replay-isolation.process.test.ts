@@ -20,7 +20,7 @@ import { cleanRow, git as gitAt, makeRepoFixture } from "./node-compositor-fixtu
 import { nodeCheckoutGit, rangeSnapshot, replayObjects } from "./node-facts.ts";
 
 // Complete checkout: answer both questions, leaving only disposable objects.
-// Missing blobs (reachable or offline): no fetch. External drivers: no replay.
+// Missing blobs (reachable or offline): no fetch.
 // No route may change refs, index, work tree, packs or loose objects, or call a hook.
 function snapshot(repo: string) {
   return readdirSync(repo, { recursive: true, withFileTypes: true })
@@ -58,7 +58,7 @@ void test("merge-tree and remerge-diff leave the entire checkout unchanged", (t)
   config("core.fsmonitor", spy);
   config("log.showSignature", "true");
   config("gpg.program", spy);
-  function check(root: string, mode: "complete" | "blocked" | "missing") {
+  function check(root: string, mode: "complete" | "missing") {
     for (const args of [
       ["merge-tree", "--write-tree", left, right],
       ["show", "--remerge-diff", "--no-ext-diff", "--no-textconv", "--format=", merge, "--"],
@@ -88,25 +88,18 @@ void test("merge-tree and remerge-diff leave the entire checkout unchanged", (t)
         nodeCheckoutGit({ cwd: root, env, exec: replay.exec, out: assert.fail }, root),
       );
       try {
-        if (mode === "blocked")
-          assert.throws(
-            () => read(args),
-            (e: unknown) => e instanceof Defer && e.message.includes("external Git"),
+        const answer = read(args);
+        assert.equal(answer.code === 0, mode === "complete");
+        if (mode === "complete" && args[0] === "merge-tree")
+          assert.equal(
+            read(["cat-file", "blob", answer.text.trim() + ":x"]).stdout,
+            "A\n1\n2\n3\n4\nB\n",
           );
-        else {
-          const answer = read(args);
-          assert.equal(answer.code === 0, mode === "complete");
-          if (mode === "complete" && args[0] === "merge-tree")
-            assert.equal(
-              read(["cat-file", "blob", answer.text.trim() + ":x"]).stdout,
-              "A\n1\n2\n3\n4\nB\n",
-            );
-          if (mode === "complete" && args[0] === "show") assert.ok(answer.stdout.includes("-A"));
-        }
+        if (mode === "complete" && args[0] === "show") assert.ok(answer.stdout.includes("-A"));
       } finally {
         replay.close();
       }
-      assert.equal(runs, Number(mode !== "blocked"));
+      assert.equal(runs, 1);
       assert.equal(stores.size, runs);
       for (const store of stores) assert.ok(!existsSync(store));
       assert.ok(!existsSync(marker));
@@ -117,26 +110,6 @@ void test("merge-tree and remerge-diff leave the entire checkout unchanged", (t)
   config("merge.unused.driver", spy);
   check(repo, "complete");
   run("config", "--unset", "merge.unused.driver");
-  run("mv", "x", "moved");
-  run("commit", "-qm", "rename");
-  const renamed = run("rev-parse", "HEAD");
-  rmSync(marker, { force: true }); // The fixture commit itself updates a ref.
-  config("merge.spy.driver", spy);
-  for (const path of ["x", "moved"]) {
-    writeFileSync(repo + "/.git/info/attributes", path + " merge=spy\n");
-    const replay = replayObjects(spawnUtf8Exec);
-    try {
-      const read = rangeSnapshot(
-        nodeCheckoutGit({ cwd: repo, env, exec: replay.exec, out: assert.fail }, repo),
-      );
-      assert.throws(() => read(["merge-tree", "--write-tree", left, renamed]), Defer);
-    } finally {
-      replay.close();
-    }
-    assert.ok(!existsSync(marker));
-  }
-  rmSync(repo + "/.git/info/attributes");
-  run("config", "--unset", "merge.spy.driver");
   const clone = dir + "/filtered";
   config("uploadpack.allowFilter", "true");
   gitAt(dir, ["clone", "--no-checkout", "--filter=blob:none", "file://" + repo, clone]);
@@ -145,18 +118,6 @@ void test("merge-tree and remerge-diff leave the entire checkout unchanged", (t)
   renameSync(repo, repo + ".offline");
   check(clone, "missing");
   renameSync(repo + ".offline", repo);
-  writeFileSync(repo + "/.git/info/attributes", "x merge=spy filter=spy\n");
-  config("merge.renormalize", "true");
-  for (const key of [
-    "merge.spy.driver",
-    "filter.spy.clean",
-    "filter.spy.smudge",
-    "filter.spy.process",
-  ]) {
-    config(key, spy);
-    check(repo, "blocked");
-    run("config", "--unset", key);
-  }
 });
 
 for (const executable of [true, false]) {
@@ -213,7 +174,7 @@ for (const stage of ["before", "cleanup", "locked", "driver", "filter"]) {
       }),
     );
     const stores = new Set<string>();
-    const blocked = stage === "driver" || stage === "filter";
+    const configured = stage === "driver" || stage === "filter";
     const marker = ledger + ".external";
     // patch-id uses spawnSync outside the injected exec port.
     const bin = repo + "/..";
@@ -227,7 +188,7 @@ PATH="\${PATH#*:}" exec git "$@"
 `,
       { mode: 0o700 },
     );
-    if (blocked) {
+    if (configured) {
       const key = stage === "driver" ? "merge.spy.driver" : "filter.spy.clean";
       git("config", key, "touch " + marker);
       writeFileSync(repo + "/.git/info/attributes", "feat.txt merge=spy filter=spy\n");
@@ -252,8 +213,8 @@ PATH="\${PATH#*:}" exec git "$@"
           stores.add(store);
           const answer = spawnUtf8Exec(request);
           if (
-            stage !== "locked" ||
-            readdirSync(repo + "/..").some((name) => name.includes("lock"))
+            !configured &&
+            (stage !== "locked" || readdirSync(repo + "/..").some((name) => name.includes("lock")))
           ) {
             interrupted = true;
             throw new Defer("interrupted");
@@ -264,14 +225,14 @@ PATH="\${PATH#*:}" exec git "$@"
       },
     });
     assert.ok(!existsSync(marker));
-    if (stage !== "locked") assert.equal(runs, Number(!blocked));
-    if (blocked) {
-      assert.deepEqual(actual, {
-        status: "defer",
-        reason: "cannot rule out external Git drivers or filters",
-      });
+    if (configured) {
+      assert.ok(runs > 0);
+      assert.equal(actual.status, "handled");
+      assert.equal(actual.exitCode, 0);
+      assert.ok(existsSync(repo + "/../receipt"));
       return;
     }
+    if (stage !== "locked") assert.equal(runs, 1);
     assert.ok(interrupted);
     assert.equal(stores.size, 1);
     for (const store of stores) assert.equal(existsSync(store), stage === "cleanup");
@@ -332,7 +293,7 @@ void test("a linked worktree keeps generated objects across prune and a read-onl
   }
 });
 
-void test("a matching filter on a regular patch defers before reviews.lock", (t) => {
+void test("a filter on one side preserves the receipt on both attempts", (t) => {
   const fx = setup(t, '- Review-options: {"chain_automatic_merges":false}\n');
   fx.git("checkout", "-q", "--detach", fx.base);
   const base = fx.commit("upstream");
@@ -341,8 +302,52 @@ void test("a matching filter on a regular patch defers before reviews.lock", (t)
   const marker = fx.ledger + ".filter";
   fx.git("config", "filter.spy.clean", "touch " + marker);
   writeFileSync(fx.repo + "/.git/info/attributes", "feat.txt filter=spy\n");
-  const { actual } = fx.native([fx.first, cleanRow(ref, base, tip, "exact")], base);
-  assert.equal(actual.status, "defer");
-  assert.ok(!existsSync(fx.ledger + ".reviews.lock.sqlite"));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { actual } = fx.native([fx.first, cleanRow(ref, base, tip, "exact")], base);
+    assert.equal(actual.status, "handled");
+    assert.equal(actual.exitCode, 0);
+    assert.ok(existsSync(fx.repo + "/../receipt"));
+  }
   assert.ok(!existsSync(marker));
+});
+
+// Git creates and unlinks merge scratch files in the checkout for a custom
+// driver. Its directory timestamps change even on main. Keep the strict
+// inventory in the history probe and check the existing calls separately.
+void test("an active driver keeps the base receipt and call count on both attempts", (t) => {
+  const fx = setup(t, '- Review-options: {"chain_automatic_merges":false}\n');
+  const { repo, git, ledger } = fx;
+  const edit = (from: string, first: string, last: string, exe = false) => {
+    git("checkout", "-qf", "--detach", from);
+    writeFileSync(repo + "/d.lock", first + "\n1\n2\n3\n4\n" + last + "\n");
+    git("add", "d.lock");
+    if (exe) {
+      writeFileSync(repo + "/p.sh", "p");
+      git("add", "p.sh");
+      git("update-index", "--chmod=+x", "p.sh");
+    }
+    git("commit", "-qm", "edit");
+    return git("rev-parse", "HEAD");
+  };
+  const old = edit(fx.base, "a", "b");
+  const head = edit(old, "a", "B", true);
+  const base = edit(old, "A", "b");
+  const tip = edit(base, "A", "B", true);
+  writeFileSync(
+    fx.env["HOME"] + "/.gitconfig",
+    '[merge "spy"]\n driver = echo merge >> ../ledger.jsonl.calls\n',
+  );
+  writeFileSync(repo + "/.git/info/attributes", "d.lock merge=spy\n");
+  git("update-ref", "refs/remotes/origin/main", base);
+  const rows = [cleanRow(ref, old, head, "old"), cleanRow(ref, base, tip, "exact")];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    writeFileSync(ledger + ".calls", "");
+    const before = snapshot(repo);
+    const { actual } = fx.native(rows, base);
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 0);
+    assert.ok(existsSync(repo + "/../receipt"));
+    assert.equal(readFileSync(ledger + ".calls", "utf8"), "merge\nmerge\n");
+    if (attempt) assert.deepEqual(snapshot(repo), before);
+  }
 });

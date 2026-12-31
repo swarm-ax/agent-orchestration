@@ -39,7 +39,11 @@ export function controls(fx: Fixture, ref: string): Record<string, unknown>[][] 
 /** Rebases and merges that only a replay settles for the base engine: file modes, deletions beside a
  * merge attribute, renames, an automatic merge, full reviews
  * over three bases and content that both sides edit. */
-export function replays(fx: Fixture, ref: string): Record<string, unknown>[][] {
+export function replays(
+  fx: Fixture,
+  ref: string,
+  configs: Map<Record<string, unknown>[], string>,
+): Record<string, unknown>[][] {
   const { repo } = fx;
   type Edit = Record<string, string | null>;
   const at = (sha: string) => git(repo, ["checkout", "-qf", "--detach", sha]);
@@ -54,7 +58,7 @@ export function replays(fx: Fixture, ref: string): Record<string, unknown>[][] {
     }
     git(repo, ["commit", "-qm", "change"]);
     const sha = git(repo, ["rev-parse", "HEAD"]);
-    git(repo, ["branch", "keep-" + sha]);
+    git(repo, ["branch", "-f", "keep-" + sha]);
     return sha;
   };
   const text = (name: string, line = -1) =>
@@ -85,6 +89,52 @@ export function replays(fx: Fixture, ref: string): Record<string, unknown>[][] {
   at(head);
   git(repo, ["merge", "-q", "--no-ff", "-m", "merge", one]);
   const merge = git(repo, ["rev-parse", "HEAD"]);
+  // Make the histories before installing any executable configuration. The
+  // comparator selects the effective global config just for the relevant pair.
+  const driver = '[merge "npm"]\n driver = ../external merge %A\n';
+  const filters =
+    '[filter "lfs"]\n clean = ../external clean\n smudge = ../external smudge\n required = true\n';
+  const renormalize = filters + "[merge]\n renormalize = true\n";
+  const setup = { "d.lock": text("l"), "a.bin": text("l") };
+  const patch = { p: "p\n" },
+    changed = { p: "q\n" },
+    upstream = { "a.bin": "ptr2\n" },
+    lock = { "d.lock": "new\n" };
+  const configured = (config: string, rows: Record<string, unknown>[] | undefined) => {
+    if (!rows) throw Error("missing replay fixture");
+    configs.set(rows, config);
+    return rows;
+  };
+  const old = change(fx.base, setup);
+  const topic = change(old, patch),
+    update = change(old, lock);
+  at(topic);
+  git(repo, ["merge", "-q", "--no-ff", "-m", "driver merge", update]);
+  const joined = git(repo, ["rev-parse", "HEAD"]);
+  git(repo, ["branch", "keep-" + joined]);
+  const scenarios = [
+    configured(filters, rebase(setup, patch, upstream)[0]),
+    configured(filters, rebase(setup, patch, upstream, changed)[0]),
+    configured(renormalize, rebase(setup, patch, upstream)[0]),
+    configured(renormalize, rebase(setup, { "p.sh": "p" }, upstream)[0]),
+    configured(driver, rebase(setup, patch, lock)[0]),
+    configured(driver, rebase(setup, lock, patch)[0]),
+    configured(driver, rebase(setup, patch, lock, changed)[0]),
+    configured(driver, [full(old, topic, "old"), full(update, joined, "exact")]),
+    configured(
+      driver,
+      rebase(setup, { "d.lock": text("l", 29) }, { "d.lock": text("l", 0) }, { "d.lock": both })[0],
+    ),
+    configured(
+      renormalize,
+      rebase(setup, { "a.bin": text("l", 29) }, { "a.bin": text("l", 0) }, { "a.bin": both })[0],
+    ),
+  ];
+  writeFileSync(
+    fx.dir + "/external",
+    '#!/bin/sh\necho "$1" >> ../invocations\nif test "$1" != merge; then cat; fi\n',
+    { mode: 0o700 },
+  );
   return [
     ...rebase({ a: "a\n" }, { p: "p\n" }, { "run.sh": "u\n" }),
     ...rebase(union, { LOG: text("l", 29) }, { LOG: text("l", 0), gone: null }, { LOG: both }),
@@ -93,6 +143,7 @@ export function replays(fx: Fixture, ref: string): Record<string, unknown>[][] {
     [full(fx.base, head, "old"), full(one, merge, "merge")],
     patches.map(([base, tip], i) => full(base, tip, String(i))),
     overlap,
+    ...scenarios,
     // The next two run in a partial clone, online and then offline.
     overlap,
     overlap,

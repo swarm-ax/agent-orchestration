@@ -2,7 +2,6 @@
 // The evidence pass still uses Git's actual merge and remerge diff.
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
-import { checkDrivers } from "./range-snapshot.ts";
 import { matchesUnionBlob } from "./version-union-conflict.ts";
 
 type Range = { base: string; head: string };
@@ -142,7 +141,6 @@ function probeContent(git: Git, old: Range, next: Range) {
     old,
     next,
   );
-  if (same === true) checkDrivers(git, next.base, old.head, old.base);
   return { same, shared: seen.shared };
 }
 // `unsure` is the probe's answer when only ORT can decide an overlapping change.

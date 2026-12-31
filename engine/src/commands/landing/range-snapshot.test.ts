@@ -27,7 +27,7 @@ void test("a new range snapshot rereads objects, and mutable or failed reads nev
   assert.equal(calls, 5);
 });
 
-void test("cache a negative ancestry answer but retry an error and recheck drivers", () => {
+void test("cache a negative ancestry answer but retry an error and never cache replays", () => {
   const calls: string[] = [];
   const git = rangeSnapshot((args) => {
     calls.push(String(args[0]));
@@ -35,23 +35,5 @@ void test("cache a negative ancestry answer but retry an error and recheck drive
   });
   for (let i = 0; i < 3; i++) git(["merge-base", "--is-ancestor", a, b]);
   for (let i = 0; i < 2; i++) git(["merge-tree", "--write-tree", a, b]);
-  assert.deepEqual(calls, [
-    "merge-base",
-    "merge-base",
-    "config",
-    "merge-tree",
-    "config",
-    "merge-tree",
-  ]);
-});
-
-void test("inconclusive config reads retain the base replay", () => {
-  for (const answer of [result(0), result(128), { ...result(1), stderr: "warning" }]) {
-    const git = rangeSnapshot((args) => {
-      if (args[0] === "config") return answer;
-      assert.equal(args[0], "show");
-      return result(0);
-    });
-    assert.equal(git(["show", "--remerge-diff", a]).code, 0);
-  }
+  assert.deepEqual(calls, ["merge-base", "merge-base", "merge-tree", "merge-tree"]);
 });
