@@ -15,7 +15,7 @@ import {
   type readArgs,
   verificationOff,
 } from "./result.ts";
-import { observationAdvisory, verified } from "./verdict-settings.ts";
+import { observationAdvisory, settingsDeferral, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 
 type Args = ReturnType<typeof readArgs>;
@@ -100,6 +100,7 @@ export function expectedObservation(
     if (ready === undefined) return undefined;
     if (!ready.journal.verify({ invalidates: () => true })) throw new Error("state changed");
   } catch (error) {
+    if (settingsDeferral(error)) return undefined;
     return deferKeepingReason(error, "state on disk");
   }
   const { row, write, status, advisory } = ready;

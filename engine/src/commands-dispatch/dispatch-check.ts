@@ -215,10 +215,11 @@ function expectedCheck(
     const rung = plainExpected(args, ref, expected);
     const recorded = rung === undefined ? undefined : expectedObservation(args, ref, rung, env);
     if (recorded !== undefined) return recorded;
-    // A final review binds the turn of its observation.
+    // Python supplies the retry command for a final review without any turn evidence.
     if (
       args.flags.has("--final-review") &&
-      (args.flags.has("--worker-run") || !args.flags.has("--observed"))
+      !args.flags.has("--worker-run") &&
+      !args.flags.has("--observed")
     )
       deferNow("an observation records a gate");
     return directCheck(args, env, hooks);

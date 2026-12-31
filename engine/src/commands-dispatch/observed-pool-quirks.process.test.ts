@@ -414,7 +414,7 @@ providers:
     },
   },
   {
-    name: "the flags path keeps a pool that excludes default with Python",
+    name: "the flags path records a hold when the pool excludes default",
     args: [
       "--ref",
       ref,
@@ -438,8 +438,7 @@ providers:
       "assets.yaml": poolAssets("work", "    probe:\n      kind: claude\n"),
       "catalog.local.yaml": "quirks:\n  work:\n    standard_service_tiers: [calm]\n",
     },
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
   {
     name: "an executed model suffixed with the receipt effort names the same model",

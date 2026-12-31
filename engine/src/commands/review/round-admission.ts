@@ -93,7 +93,8 @@ function outsideScope(row: ad.PyObject) {
     return true;
   }
   const skill = row.get("component") === "skill:agent-orchestration";
-  return skill || event === "gate" || event === "usage" || event === "quota-sample";
+  if (skill || event === "gate" || event === "usage") return true;
+  return event === "quota-sample" || ad.observationOnly(row);
 }
 /**
  * What another command than `review-round` cannot rule out: it states its own range and hold text, so
