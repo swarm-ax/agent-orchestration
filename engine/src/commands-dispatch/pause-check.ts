@@ -17,7 +17,7 @@ import { snapshotRefs } from "./thread-snapshot.ts";
 import { PULL, PULL_URL } from "./verdict-subject.ts";
 
 const MARKER = "<!-- orch:paused ";
-const MARKER_LINE = pythonRegex(String.raw`(?:^|[\r\n])<!-- orch:paused `);
+export const MARKER_LINE = pythonRegex(String.raw`(?:^|[\r\n])<!-- orch:paused `);
 // `owner/repo#N`, or `#N`, which Python reads in the plan's repository.
 const CANONICAL = pythonRegex(
   String.raw`^ref (?:[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)?#([1-9][0-9]*)\Z`,
@@ -32,7 +32,7 @@ const OPAQUE = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._#-]*\Z`);
 const localRef = (ref: string, number: string | undefined, wanted: string | undefined): boolean =>
   (number === undefined && wanted !== undefined) || PULL.test(ref);
 // Text that this port and Python strip and split the same way.
-const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+export const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The plan's text, as `open` follows links; `undefined` when a link leads nowhere. */
@@ -144,7 +144,13 @@ const ISSUE_URL = pythonRegex(
 );
 const SHORT_FORGE = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+#([1-9][0-9]{0,8})\Z`);
 const PLAN_REF = pythonRegex(String.raw`^plan:[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
-const FIELD_CONTROL = pythonRegex(String.raw`[\x1c-\x1f]`);
+// A claim whose item is not a number (`github.com/o/r#own-1`, `#own-1`): Python's `_ref_key` leaves it
+// as typed, so only an equal label or record names it.
+const NAMED_CLAIM = pythonRegex(
+  String.raw`^(?:github\.com/[a-z0-9_.~-]+/[a-z0-9_.~-]+)?#(?![0-9]+\Z)[a-z0-9][a-z0-9_.:-]*\Z`,
+  "i",
+);
+export const FIELD_CONTROL = pythonRegex(String.raw`[\x1c-\x1f]`);
 
 function refNumberOf(ref: string): string | undefined {
   return (
@@ -156,7 +162,7 @@ function refNumberOf(ref: string): string | undefined {
   );
 }
 
-function isScopeRef(ref: string): boolean {
+export function isScopeRef(ref: string): boolean {
   return (
     OPAQUE.test(ref) ||
     PULL.test(ref) ||
@@ -164,6 +170,7 @@ function isScopeRef(ref: string): boolean {
     ISSUE_URL.test(ref) ||
     SHORT_FORGE.test(ref) ||
     PLAN_REF.test(ref) ||
+    NAMED_CLAIM.test(ref) ||
     BARE.test(ref)
   );
 }
@@ -208,7 +215,7 @@ function scopeMayHold(
 }
 
 /** The ref-only path of Python's work_hold, with uncertain input left for Python. */
-function clearOfRef(
+export function clearOfRef(
   path: string,
   text: string,
   keys: readonly string[],

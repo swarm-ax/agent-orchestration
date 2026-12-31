@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { reportEntries } from "./report-entries.ts";
+import { reportEntry } from "./report-entries.ts";
+
+function reportEntries(
+  rows: readonly (readonly [number, Record<string, unknown>])[],
+  options: Parameters<typeof reportEntry>[2],
+): (readonly [number, Record<string, unknown>])[] {
+  const kept: (readonly [number, Record<string, unknown>])[] = [];
+  for (const [pos, row] of rows) {
+    const entry = reportEntry(pos, row, options);
+    if (entry !== null) kept.push(entry);
+  }
+  return kept;
+}
 
 function evidence(event: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return { event, repo: "app", ts: "2026-12-01T00:00:00Z", ...extra };

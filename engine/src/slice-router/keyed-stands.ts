@@ -34,8 +34,7 @@ export function stands(command: string, ns: Ns, caller: Parameters<KeyedRun>[2])
   const { root, label } = admission;
   const { map } = admission.assets;
   const aliases = repoAliases(map);
-  const named = (name: string) =>
-    ad.repoOf(name, { cwd: root, env }, (repo) => aliases.get(repo) ?? repo);
+  const named = (name: string) => ad.repoOf(name, { cwd: root, env }, aliases);
   const assets = given(ns.assets) ? ns.assets : assetsPath(env, env.HOME ?? "");
   const at = { cwd, env, repoRoot: root, assetsPath: assets };
   const selection = command === "dispatch-check" ? text(ns.selection) : undefined;

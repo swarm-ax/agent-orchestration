@@ -16,20 +16,22 @@ type ReviewSummary = {
 };
 
 /** What the state and the output come from. */
-export type Seen = { tiers: TierChanges } & (
-  | { kind: "paused"; holds: readonly string[]; health: HealthSummary }
-  | { kind: "closed"; holds: readonly string[]; health: HealthSummary }
-  | {
-      kind: "observed";
-      threads: readonly Thread[];
-      holds: readonly string[];
-      ready: string | undefined;
-      pending: boolean;
-      stale: StaleHint | undefined;
-      review: ReviewSummary;
-      health: HealthSummary;
-    }
-);
+export type Seen =
+  | { kind: "error"; message: string }
+  | ({ tiers: TierChanges } & (
+      | { kind: "paused"; holds: readonly string[]; health: HealthSummary }
+      | { kind: "closed"; holds: readonly string[]; health: HealthSummary }
+      | {
+          kind: "observed";
+          threads: readonly Thread[];
+          holds: readonly string[];
+          ready: string | undefined;
+          pending: boolean;
+          stale: StaleHint | undefined;
+          review: ReviewSummary;
+          health: HealthSummary;
+        }
+    ));
 
 const quoted = (pairs: readonly string[][]): string =>
   `[${pairs.map((pair) => `[${pair.map((v) => JSON.stringify(v)).join(", ")}]`).join(", ")}]`;

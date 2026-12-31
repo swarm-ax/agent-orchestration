@@ -7,8 +7,129 @@ import { record } from "./contracts.ts";
 import type { Settings } from "./daemon-settings.ts";
 import { dispatch } from "./dispatcher.ts";
 import { emitReply, engineDir, lossy, lossyEnvironment } from "./rpc-wire.ts";
+import { runtimeSettings } from "./slice-router/router.ts";
+import { readFile, wireAssets } from "./slice-router/wire-assets.ts";
 
 export { assets };
+
+const KNOWN_ENGINES = new Set(["ts", "hybrid", "python"]);
+const KNOWN_DAEMON_BACKENDS = new Set(["ts", "python"]);
+
+function safeId(value: unknown): string | number | null {
+  if (!record(value) || !Object.hasOwn(value, "id")) return null;
+  const id = value.id;
+  if (typeof id === "string") return id;
+  return typeof id === "number" && Number.isFinite(id) && Math.abs(id) <= Number.MAX_SAFE_INTEGER
+    ? id
+    : null;
+}
+
+function isNotification(value: unknown): boolean {
+  return (
+    record(value) &&
+    value.jsonrpc === "2.0" &&
+    typeof value.method === "string" &&
+    !Object.hasOwn(value, "id")
+  );
+}
+
+/** Emit a JSON-RPC -32000 refusal preserving safe ids and keeping notifications silent. */
+export function refuseBytes(input: Buffer, message: string): number {
+  const raw = input.toString("utf8");
+  const entry = (id: string | number | null) => ({
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32000, message },
+  });
+  let parsed: unknown;
+  let valid = !lossy(raw);
+  if (valid) {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      valid = false;
+    }
+  }
+  if (!valid) {
+    process.stdout.write(JSON.stringify(entry(null)) + "\n");
+    return 1;
+  }
+  if (Array.isArray(parsed) && parsed.length > 0) {
+    const replies = parsed
+      .filter((item) => !isNotification(item))
+      .map((item) => entry(safeId(item)));
+    if (replies.length > 0) process.stdout.write(JSON.stringify(replies) + "\n");
+    return 1;
+  }
+  if (!isNotification(parsed)) process.stdout.write(JSON.stringify(entry(safeId(parsed))) + "\n");
+  return 1;
+}
+
+async function readStdinBytes(): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) if (Buffer.isBuffer(chunk)) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
+function nativeRpcRefusal(reason: string): string {
+  return `error: ${reason}; action: run skills/agent-orchestration/scripts/orch --rpc on Node 26+ (this native binary cannot run local RPC without Python)`;
+}
+
+function rpcPythonRefusal(reason: string): string {
+  return `error: ${reason}; action: unset AO_ALLOW_PYTHON or run a supported TypeScript form via scripts/orch --rpc`;
+}
+
+function rpcEngineError(reason: string): string {
+  return `error: ${reason}; action: set AO_ENGINE to ts, hybrid, or python (and AO_DAEMON_BACKEND to ts or python), or unset them, and retry`;
+}
+
+export function checkRpcEngine(
+  env: NodeJS.ProcessEnv,
+): { kind: "unknown" | "python"; message: string } | undefined {
+  const noPython = env.AO_ALLOW_PYTHON === "0";
+  const aoEngine = env.AO_ENGINE ?? "";
+  if (aoEngine !== "" && !KNOWN_ENGINES.has(aoEngine))
+    return { kind: "unknown", message: rpcEngineError(`invalid AO_ENGINE value: ${aoEngine}`) };
+  const daemonBackend = env.AO_DAEMON_BACKEND ?? "";
+  if (daemonBackend !== "" && !KNOWN_DAEMON_BACKENDS.has(daemonBackend))
+    return {
+      kind: "unknown",
+      message: rpcEngineError(`invalid AO_DAEMON_BACKEND value: ${daemonBackend}`),
+    };
+  if (noPython && (aoEngine === "python" || daemonBackend === "python"))
+    return {
+      kind: "python",
+      message: rpcPythonRefusal(
+        aoEngine === "python"
+          ? "AO_ENGINE=python requested while AO_ALLOW_PYTHON=0"
+          : "AO_DAEMON_BACKEND=python requested while AO_ALLOW_PYTHON=0",
+      ),
+    };
+  try {
+    const path = assets();
+    const text = readFileSync(path, "utf8");
+    if (!text.includes("engine")) return undefined;
+    const loaded = wireAssets(path, readFile);
+    if ("error" in loaded) return undefined;
+    const parsed = runtimeSettings(loaded.assets, env, {
+      defaultEngine: "ts",
+      allowPython: !noPython,
+    });
+    if (parsed.error === null) return undefined;
+    if (parsed.error.includes("preferences.runtime.engine"))
+      return { kind: "unknown", message: rpcEngineError(parsed.error) };
+    if (noPython && parsed.error.includes("Python is unavailable"))
+      return {
+        kind: "python",
+        message: rpcPythonRefusal(
+          "preferences.runtime.engine=python requested while AO_ALLOW_PYTHON=0",
+        ),
+      };
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
 
 export async function settings(server = false): Promise<Settings> {
   const defaults: Settings = {
@@ -67,18 +188,38 @@ export function keyed(request: unknown): boolean {
 }
 
 export async function rpcDispatch(native?: boolean): Promise<number | undefined> {
-  if (!(await settings()).enabled || lossyEnvironment())
+  const noPython = process.env.AO_ALLOW_PYTHON === "0";
+  if (lossyEnvironment()) return dispatch(["--rpc"], undefined, native);
+  const engineProblem = checkRpcEngine(process.env);
+  if (engineProblem !== undefined && (engineProblem.kind === "unknown" || noPython))
+    return refuseBytes(await readStdinBytes(), engineProblem.message);
+  if (!(await settings()).enabled) {
+    if (noPython)
+      return refuseBytes(
+        await readStdinBytes(),
+        native === true
+          ? nativeRpcRefusal("daemon is disabled")
+          : rpcPythonRefusal("daemon is disabled and Python fallback is blocked"),
+      );
     return dispatch(["--rpc"], undefined, native);
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) if (Buffer.isBuffer(chunk)) chunks.push(chunk);
-  const input = Buffer.concat(chunks);
+  }
+  const input = await readStdinBytes();
   const raw = input.toString("utf8");
+  const blocked = (reason: string): number =>
+    refuseBytes(input, native === true ? nativeRpcRefusal(reason) : rpcPythonRefusal(reason));
   if (!lossy(raw)) {
+    let parsed: unknown;
     try {
-      if (!retryable(JSON.parse(raw))) return dispatch(["--rpc"], input, native);
+      parsed = JSON.parse(raw);
     } catch {
-      return dispatch(["--rpc"], input, native);
+      return noPython
+        ? blocked("request cannot be parsed locally for daemon RPC")
+        : dispatch(["--rpc"], input, native);
     }
+    if (!retryable(parsed))
+      return noPython
+        ? blocked("unkeyed mutation must run locally")
+        : dispatch(["--rpc"], input, native);
     let reply: string | undefined;
     if (native === true) {
       const client = await import("./daemon-client.ts");
@@ -86,7 +227,9 @@ export async function rpcDispatch(native?: boolean): Promise<number | undefined>
       try {
         identity = client.checkoutIdentity(engineDir(true));
       } catch {
-        return dispatch(["--rpc"], input, native);
+        return noPython
+          ? blocked("daemon identity is unavailable")
+          : dispatch(["--rpc"], input, native);
       }
       reply = await client.remote(raw, identity);
     } else {
@@ -98,5 +241,7 @@ export async function rpcDispatch(native?: boolean): Promise<number | undefined>
       return process.exitCode === 1 ? 1 : 0;
     }
   }
-  return dispatch(["--rpc"], input, native);
+  return noPython
+    ? blocked(lossy(raw) ? "request contains invalid UTF-8" : "daemon is unavailable")
+    : dispatch(["--rpc"], input, native);
 }

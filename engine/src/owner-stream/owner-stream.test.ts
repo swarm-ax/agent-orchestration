@@ -16,6 +16,7 @@ import { test, afterEach } from "node:test";
 import { pythonRegex } from "../parity/regex.ts";
 import { classifySender, project, projectT3, quoteSnippet, render, writePrivate } from "./entry.ts";
 import type { OwnerEntry, RecordValue } from "./entry.ts";
+import type { Quality } from "./projector.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -33,25 +34,68 @@ function owner(ts: number, text: string): OwnerEntry {
   return { ts, text, sender: "owner", anchor: "Question?", anchorResolved: true };
 }
 
-void test("standing file watermark keeps older messages until the file is saved", () => {
+void test("standing file mtime and message age never drop owner messages", () => {
   const dir = root();
   const file = join(dir, "standing");
-  const now = 100_000_000;
+  const now = 1_000_000_000;
   writeFileSync(file, "literal standing\n");
-  const opts = {
-    entries: [owner(now - 5 * 3_600_000, "older")],
+  utimesSync(file, (now - 10_000) / 1000, (now - 10_000) / 1000);
+  const entries = [
+    owner(now - 7 * 24 * 3_600_000, "week old order"),
+    owner(now - 3 * 3_600_000, "three hour order"),
+  ];
+  const result = render({
+    entries: Object.assign(entries, { quality: verifiedQuality() }),
     standingFiles: [file],
-    handoff: "handoff",
+    handoff: "",
     nowMs: now,
     stateRoot: dir,
     key: "test",
-  };
-  utimesSync(file, (now - 6 * 3_600_000) / 1000, (now - 6 * 3_600_000) / 1000);
-  assert.match(render(opts).text, pythonRegex("older"));
-  utimesSync(file, (now - 3_600_000) / 1000, (now - 3_600_000) / 1000);
-  const text = render(opts).text;
-  assert.doesNotMatch(text, pythonRegex("older"));
-  assert.match(text, pythonRegex("literal standing\\n"));
+  });
+  assert.equal(result.truncated, false);
+  assert.match(result.text, pythonRegex("completeness: complete\\n"));
+  assert.match(result.text, pythonRegex("week old order(?:.|\\n)*three hour order"));
+  assert.match(result.text, pythonRegex("literal standing\\n"));
+});
+
+void test("inline truncation downgrades a complete stream to partial", () => {
+  const dir = root();
+  const entries = [owner(1, "old " + "a".repeat(18000)), owner(2, "newest")];
+  const result = render({
+    entries: Object.assign(entries, { quality: verifiedQuality() }),
+    standingFiles: [],
+    handoff: "",
+    nowMs: 3,
+    stateRoot: dir,
+    key: "test",
+  });
+  assert.equal(result.truncated, true);
+  assert.match(result.text, pythonRegex("completeness: partial\\n"));
+  assert.match(result.text, pythonRegex("WARNING: INCOMPLETE_OWNER_STREAM"));
+  assert.doesNotMatch(result.text, pythonRegex("completeness: complete"));
+});
+
+void test("T3 feed is complete only for a contiguous non-empty range from zero", () => {
+  const feed = (positions: number[]) => ({
+    thread: { threadId: "synthetic-thread" },
+    hasMore: false,
+    items: positions.map((position) => ({
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "web",
+      text: "Synthetic order",
+      position,
+    })),
+  });
+  for (const positions of [[], [0, 1, 3], [0, 1, 1], [1, 2]]) {
+    const result = projectT3(feed(positions));
+    assert.equal(result.entries.quality.completeness, "incomplete", JSON.stringify(positions));
+    assert.equal(result.lastPosition, undefined, JSON.stringify(positions));
+  }
+  const result = projectT3(feed([2, 0, 1]));
+  assert.equal(result.entries.quality.completeness, "complete");
+  assert.equal(result.entries.quality.authorship, "verified");
+  assert.equal(result.lastPosition, 2);
 });
 
 void test("missing standing files retain all entries with an actionable advisory", () => {
@@ -112,7 +156,7 @@ void test("private writes reject repositories and use mode 0600", () => {
   assert.equal(readFileSync(file, "utf8"), "synthetic");
 });
 
-void test("retains untimestamped entries after standing file cutoff", () => {
+void test("retains untimestamped entries alongside a standing file", () => {
   const dir = root();
   const file = join(dir, "standing");
   writeFileSync(file, "synthetic");
@@ -127,6 +171,11 @@ void test("retains untimestamped entries after standing file cutoff", () => {
   });
   assert.match(result.text, pythonRegex("retained"));
 });
+
+function verifiedQuality(): Quality {
+  const counts = { unknown: 0, skipped: 0, corrupt: 0, truncated: 0, warnings: [] };
+  return { ...counts, completeness: "complete", authorship: "verified" };
+}
 
 function claude(role: string, content: unknown, timestamp = 1, sessionId = "session"): RecordValue {
   return { type: role, timestamp, sessionId, message: { role, content } };

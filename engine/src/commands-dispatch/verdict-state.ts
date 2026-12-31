@@ -5,9 +5,9 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs, withoutPython } from "./result.ts";
+import { statedSubject } from "./verdict-claim.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
-import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 import {
   boundCandidate,
   type DispatchRole,
@@ -33,14 +33,15 @@ import {
   selectAncestors,
   dispatchSubjectOf,
   dispatchReviewRow,
-  suffixedSubject,
+  withOldRows,
   type Subject,
 } from "./verdict-subject.ts";
 
 export { observedIdentity } from "./observed-identity.ts";
 export { contextMismatch } from "./expected-context.ts";
-export { buildDispatchInvalidates, checkRetroEntries };
+export { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 export { selectAncestors };
+export { requireSettledOldRows } from "./verdict-subject.ts";
 export type BoundGuard = { workerRun: string; legacy: boolean; worker: string | undefined };
 
 function checkedRun(
@@ -115,7 +116,9 @@ export function requireAttempt(
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
-  const suffixed = suffixedSubject(ref, repo, accepted, where);
+  // A range or `--repo-name` changes how Python reads a claim, which is not modelled.
+  const unclaimable = range !== undefined || args.flags.has("--repo-name");
+  const suffixed = statedSubject(ref, repo, accepted, where, unclaimable);
   if (!shorthand && unverifiedIdentity(row) && suffixed === undefined)
     deferNow("unverified receipt");
   const observed = args.flags.has("--observed");
@@ -130,9 +133,11 @@ export function requireAttempt(
   const ancestryTip: { value?: string } = {};
   const root = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const ancestry = selectAncestors(root, assets, () => ancestryTip.value, journal);
-  const workerScope = shorthand
+  const found = shorthand
     ? undefined
     : (suffixed ?? workerSubject(ref, repo, assets, where, ancestry));
+  // A final review and `--repo-name` read those rows for more than this verdict models.
+  const workerScope = withOldRows(found, assets, row.run_id, [unclaimable, args.flags]);
   const identity = workerScope === undefined ? shorthandIdentity(ref) : workerScope.identity;
   if (orchestrator && run.includes("%")) deferNow("an encoded worker turn");
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, identity))
@@ -317,6 +322,7 @@ function itemHistory(
 ): History {
   if (selecting) return selectionHistory(row, subject, source, rounds);
   if (!allowSameOther) return;
+  if (subject.oldRow?.(row) === true) return "skip";
   if (legacyLocal(row, subject)) {
     if (row.event === "review-round") rounds.push(parsedRow(source));
     return "skip";

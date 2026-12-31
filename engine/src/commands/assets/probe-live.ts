@@ -43,30 +43,13 @@ function badGroup(g: YamlValue): boolean {
   return badP || (Array.isArray(ms) && ms.some((m) => typeof m !== "string"));
 }
 
-type Extra = readonly (readonly [string, "codex" | "claude"])[];
-const HOMES = [
-  ["config_dir", "settings.json", "claude"],
-  ["codex_home", "config.toml", "codex"],
-] as const;
-
-// A pool's own account directory holds a fast-tier default too.
-function accountConfigs(a: YamlMap, r: Pre): Extra {
-  const extra: [string, "codex" | "claude"][] = [];
-  for (const p of listP(a)) {
-    const c = p.get("probe");
-    if (!h.isMap(c)) continue;
-    for (const [key, file, backend] of HOMES) {
-      if (!c.has(key)) continue;
-      const dir = c.get(key);
-      if (typeof dir !== "string") res.deferNow("probe home");
-      if (h.has(dir))
-        extra.push([join(h.callerPath(r.cwd, h.expandUser(dir, r.home)), file), backend]);
-    }
-  }
-  return extra;
-}
-
-function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean): void {
+// The report runs before sampling too, so a grant it cannot read defers before any side effect.
+function checkDefer(
+  a: YamlMap,
+  ps: readonly YamlMap[],
+  r: Pre,
+  existed: boolean,
+): defaults.FastTierDefault[] {
   h.checkFollowups(a, r.harness, r.p.available !== undefined, true);
   if (existed) {
     for (const p of ps) {
@@ -74,32 +57,9 @@ function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean
       if (Array.isArray(gs) && gs.some(badGroup)) res.deferNow("bad group");
     }
   }
-  checkFastTier(r, existed ? accountConfigs(a, r) : []);
-}
-
-function checkFastTier(r: Pre, extra: Extra) {
-  const cx = h.expandUser(h.has(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home);
-  const cl = h.expandUser(
-    h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude",
-    r.home,
-  );
-  const checks: readonly (readonly [string, "codex" | "claude"])[] = [
-    [join(h.callerPath(r.cwd, cx), "config.toml"), "codex"],
-    [join(h.callerPath(r.cwd, cl), "settings.json"), "claude"],
-    ...extra,
-  ];
-  for (const [f, backend] of checks) {
-    try {
-      if (
-        r.ops.lstat(f) !== undefined &&
-        ((r.p.catalog !== undefined && r.catalog?.has("quirks") === true) ||
-          defaults.hasFastTierDefault(f, backend, r.raw))
-      )
-        res.deferNow("fast-tier");
-    } catch {
-      res.deferNow("fast-tier");
-    }
-  }
+  const fast = defaults.fastTierDefaults(a, r);
+  defaults.fastTierReport(fast, a, r.now.ms);
+  return fast;
 }
 
 function mergeActs(nextIn: string[], st: Ctx, a: YamlMap, emits: h.ProbeEmit[]) {
@@ -159,9 +119,17 @@ function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
   }
 }
 
-function refreshApprovals(base: string | undefined, a: YamlMap, st: Pre) {
-  const opts = st.catalog === undefined ? undefined : { catalog: st.catalog };
-  const approvals = h.planProbeApprovals(a, st.raw, st.now.ms, opts);
+function refreshApprovals(
+  base: string | undefined,
+  a: YamlMap,
+  st: Pre,
+  fast: readonly defaults.FastTierDefault[],
+) {
+  const kept = new Set(fast.map((d) => defaults.resolvePoolId(a, d.provider)));
+  const approvals = h.planProbeApprovals(a, st.raw, st.now.ms, {
+    catalog: st.catalog,
+    preserveFast: (target) => kept.has(defaults.resolvePoolId(a, target)),
+  });
   const lines = approvals.apply(pe.prepareAssetsLines(base, st.nowIso), st.nowIso);
   return { lines, notices: approvals.notices };
 }
@@ -176,8 +144,8 @@ function applyPlan(
   const a = exists ? h.admitProbe(base ?? "", st.harness) : new Map<string, YamlValue>();
   checkSamplePreferences(a, base, st);
   const ps = discovery.visible(a, listP(a), st);
-  if (exists) checkDefer(a, ps, st, true);
-  const refreshed = prepared ?? refreshApprovals(exists ? base : undefined, a, st);
+  const fast = checkDefer(a, ps, st, exists);
+  const refreshed = prepared ?? refreshApprovals(exists ? base : undefined, a, st, fast);
   let next = refreshed.lines;
   const clr = [...refreshed.notices];
   if (exists)
@@ -198,13 +166,13 @@ function applyPlan(
     : (pe.finalizeAssetsText([], m.next) ?? "");
   const merged = body ?? base ?? "";
   const text = h.stampUndated(merged, a, st.nowIso);
+  // Python reads the grants again from the assets it just wrote.
+  const updated = st.p.available === undefined && !fast.length ? a : h.admitProbe(text, st.harness);
   return {
     bytes: body === undefined && text === merged ? undefined : Buffer.from(text, "utf8"),
     emits,
-    summary: discovery.probeFollowups(
-      st.p.available === undefined ? a : h.admitProbe(text, st.harness),
-      st,
-    ),
+    fastTier: defaults.fastTierReport(fast, updated, st.now.ms),
+    summary: discovery.probeFollowups(updated, st),
     tally: m.tally,
     worst: m.worst,
   };
@@ -258,7 +226,11 @@ function commitLive(
       note,
       ...h.formatProbeOutput(dry.emits, st.p.full),
       ...dry.summary.lines,
-      discovery.decision(dry.tally, true, dry.summary),
+      ...defaults.fastTierLines(
+        dry.fastTier,
+        discovery.decision(dry.tally, true, dry.summary),
+        st.p.full,
+      ),
     ]);
   }
   const rerun = o?.rerunArgv ?? ["orch.py", "probe", ...argv];
@@ -298,7 +270,11 @@ function commitLive(
   return res.handled(out.worst, [
     ...h.formatProbeOutput(emits, st.p.full),
     ...out.summary.lines,
-    discovery.decision(out.tally, false, out.summary),
+    ...defaults.fastTierLines(
+      out.fastTier,
+      discovery.decision(out.tally, false, out.summary),
+      st.p.full,
+    ),
   ]);
 }
 
@@ -314,7 +290,7 @@ function readProbeAssets(raw: string, ops: tx.AssetsFileOps, init: boolean): str
 }
 
 const loadCatalog = (c: string | undefined, r: string, s: boolean) =>
-  c === undefined ? undefined : (defaults.loadCatalogOrEmpty(c, r, s) ?? res.deferNow("catalog"));
+  defaults.loadCatalogOrEmpty(c, r, s) ?? res.deferNow("catalog");
 
 function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   const source = o?.env ?? process.env;
@@ -363,8 +339,8 @@ export function runLiveProbeCommand(
     const pre = loadPreflight(argv, options);
     const { env, p, now, raw, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
-    checkDefer(a, ps, pre, existed);
-    const refreshed = refreshApprovals(preText, a, pre);
+    const fast = checkDefer(a, ps, pre, existed);
+    const refreshed = refreshApprovals(preText, a, pre, fast);
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");

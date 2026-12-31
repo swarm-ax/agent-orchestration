@@ -147,9 +147,7 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     if (project === null)
       return handled(1, [action("repair the repository's surface policy and rerun surface")]);
     const current =
-      repo === ""
-        ? undefined
-        : logCheckoutRepo(surfaceLocation(scope, root), (name) => name, policy, false);
+      repo === "" ? undefined : logCheckoutRepo(surfaceLocation(scope, root), new Map(), policy);
     const otherRepo = otherRepository(repo, current, prefs);
     const at = (key: keyof typeof DEFAULTS) => option(prefs, project, key);
     const fires = [

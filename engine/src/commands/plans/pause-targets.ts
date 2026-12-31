@@ -4,6 +4,7 @@ import { truthy } from "../../reviewer-selection/catalog.ts";
 import { shown } from "../../supervision/text.ts";
 import { deferNow } from "../shared/result.ts";
 import { findMatch, findPlanOwner, isThreadIdWithin, missingItem } from "./item-meta.ts";
+import type { Plan } from "./plan-file.ts";
 import {
   CLOSED_STATES,
   holdOf,
@@ -20,8 +21,6 @@ import { unescape, type Layout } from "./table.ts";
 import { storedTags } from "./thread-tags.ts";
 
 export { pauseHost, type PauseInput } from "./pause-host.ts";
-
-type Plan = Parameters<typeof findPlanOwner>[0];
 
 export function pauseItem(plan: Plan, selector: string, home: string): string {
   const layout = pauseLayout(plan);
@@ -82,7 +81,11 @@ function collectChildren(
   return children;
 }
 
-function owningThread(plan: Plan, snapshot: PauseSnapshot, maxLen: number): string | undefined {
+export function owningThread(
+  plan: Pick<Plan, "plain" | "span">,
+  snapshot: PauseSnapshot,
+  maxLen: number,
+): string | undefined {
   const fromPlan = findPlanOwner(plan, maxLen);
   if (fromPlan !== undefined) return fromPlan;
   const open: SnapshotThread[] = [];
@@ -164,7 +167,12 @@ export function formatScopeList(scopes: readonly string[]): string {
   return shown(scopes.join(", "), 100);
 }
 
-export function pauseOutput(plan: Plan, key: string, due: readonly YamlMap[]): string[] {
+export function pauseOutput(
+  plan: Plan,
+  key: string,
+  due: readonly YamlMap[],
+  full: boolean,
+): string[] {
   const layout = pauseLayout(plan);
   const only: Records = new Map([[key, ""]]);
   const snapshot = readPauseSnapshot(plan.path);
@@ -173,7 +181,7 @@ export function pauseOutput(plan: Plan, key: string, due: readonly YamlMap[]): s
     ...(due.length === 0 ? [] : followupTargets(plan, layout, only, snapshot.threads, due)),
   ];
   if (targets.length === 0) return [`action: ${holdOf(plan.path, key)}`];
-  if (targets.length <= 10) return [...targets, `action: ${CANCEL}`];
+  if (full || targets.length <= 10) return [...targets, `action: ${CANCEL}`];
   return [
     ...targets.slice(0, 10),
     `… ${targets.length - 10} more (rerun with --full)`,

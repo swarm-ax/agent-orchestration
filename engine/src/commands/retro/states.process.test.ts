@@ -370,7 +370,6 @@ const cases: Case[] = [
   ].map((rest) => c(`usage ${rest.join(" ")}`, via(...rest), tracked(BOUND, live))),
   // flags and values this port does not decide
   ...[
-    ["--assets", "a.yaml"],
     ["--ledger", "l.jsonl"],
     ["--repo-dir", "."],
     ["--plans-dir", "p"],
