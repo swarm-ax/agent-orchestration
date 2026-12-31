@@ -268,7 +268,7 @@ const cases: Case[] = [
       setup: (box) => fifo(join(box.home, "ledger.jsonl")),
     }),
   ),
-  ...[["--dry-run"], ["--full"], ["--phase", "start"], ["--role", "invalid"]].map((flags) =>
+  ...[["--dry-run"], ["--full"], ["--phase", "start"]].map((flags) =>
     d(`friction with ${flags.join(" ")}`, [rub({}, ...flags)]),
   ),
   c("argparse rejects invalid friction metadata", [rub({}, "--role", "invalid")]),
