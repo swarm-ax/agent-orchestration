@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runLiveProbeCommand } from "./entry-probe-live.ts";
 import { probeAntigravity } from "./probe-sampler-antigravity.ts";
+import { probeClaude } from "./probe-sampler-claude.ts";
 import type { AssetsHooks } from "./transaction.ts";
 
 const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
@@ -39,14 +40,28 @@ const REPORT =
 const AGY = `#!/bin/sh
 set -eu
 printf '%s\\n' "$*" >> "$HOME/sampler.calls"
+"$HOME/assets-writer"
+cat "$HOME/readout.json"
+`;
+const REPLACE_ASSETS = `#!/bin/sh
+set -eu
 cp "$HOME/competing.yaml" "$HOME/writer.yaml"
 mv "$HOME/writer.yaml" "$HOME/assets.yaml"
-cat "$HOME/readout.json"
+`;
+const ORCH_WRITER = `#!/bin/sh
+set -eu
+set -- "$PROBE_WRITER_COMMAND" "$PROBE_WRITER_PROVIDER" "$PROBE_WRITER_VALUE" --assets "$HOME/assets.yaml" --now "$PROBE_WRITER_NOW"
+if [ "$PROBE_WRITER_COMMAND" = exhaust ]; then
+  set -- "$@" --ledger "$HOME/writer-ledger.jsonl" --run-id probe-race-writer
+fi
+python3 -I -B "$PROBE_WRITER_ORCH" "$@" > "$HOME/writer.stdout"
 `;
 
 // During sampling             Native answer       Exit   Kept bytes
 // Unrelated row or other view  Python probe result  0     Writer + sample
 // Only updated or encoding    Python probe result  0     Latest comment/BOM + sample
+// Failed probe, good sibling  Python probe result  0     Writer + successful sample
+// Only probe fails            Python probe result  0     Writer, no history
 // Sampled row status           Native retry         1     Writer, no history
 // Sampled row removed/renamed  Native retry         1     Writer, no history
 // Alias or active view change  Native retry         1     Writer, no history
@@ -89,10 +104,16 @@ const cases = [
   ],
 ] as const;
 
-function fixture(t: TestContext, competing: string, initial = BASE, selected = "selected") {
+function fixture(
+  t: TestContext,
+  competing: string,
+  initial = BASE,
+  selected: string | null = "selected",
+) {
   const cwd = mkdtempSync(join(tmpdir(), "ao-probe-save-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "agy"), AGY, { mode: 0o700 });
+  writeFileSync(join(cwd, "assets-writer"), REPLACE_ASSETS, { mode: 0o700 });
   writeFileSync(join(cwd, "competing.yaml"), competing);
   writeFileSync(join(cwd, "readout.json"), JSON.stringify(READOUT));
   const file = join(cwd, "assets.yaml");
@@ -105,8 +126,7 @@ function fixture(t: TestContext, competing: string, initial = BASE, selected = "
     ledger,
     "--now",
     NOW,
-    "--provider",
-    selected,
+    ...(selected === null ? [] : ["--provider", selected]),
     "--full",
   ];
   const env = {
@@ -125,6 +145,17 @@ function fixture(t: TestContext, competing: string, initial = BASE, selected = "
 
 type Fixture = ReturnType<typeof fixture>;
 
+function orchWriter(f: Fixture, command: "exhaust" | "status", provider: string, value: string) {
+  writeFileSync(join(f.cwd, "assets-writer"), ORCH_WRITER, { mode: 0o700 });
+  Object.assign(f.env, {
+    PROBE_WRITER_ORCH: ORCH,
+    PROBE_WRITER_NOW: NOW,
+    PROBE_WRITER_COMMAND: command,
+    PROBE_WRITER_PROVIDER: provider,
+    PROBE_WRITER_VALUE: value,
+  });
+}
+
 function python(f: Fixture) {
   const out = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...f.args], {
     cwd: f.cwd,
@@ -138,7 +169,14 @@ function python(f: Fixture) {
 function native(f: Fixture, hooks?: AssetsHooks) {
   return runLiveProbeCommand(f.args, {
     env: f.env,
-    samplers: { antigravity: (cfg, now, ctx) => probeAntigravity(cfg, now, ctx, { env: f.env }) },
+    samplers: {
+      antigravity: (cfg, now, ctx) => probeAntigravity(cfg, now, ctx, { env: f.env }),
+      claude: (cfg, now, ctx) =>
+        probeClaude(cfg, now, ctx, {
+          env: f.env,
+          request: () => assert.fail("the Claude fixture has no credentials"),
+        }),
+    },
     ...(hooks === undefined ? {} : { hooks }),
   });
 }
@@ -190,6 +228,53 @@ for (const [label, competing, action] of cases) {
   });
 }
 
+void test("live probe save: a changed failed probe leaves the successful sample intact", (t) => {
+  const claude =
+    '  - id: claude\n    status: ok\n    probe: {kind: claude, config_dir: "~/.claude-fixture"}\n';
+  const initial = BASE.replace(OTHER, claude).replace("spare: {}", "claude: {}");
+  const py = fixture(t, initial, initial, null);
+  const ts = fixture(t, initial, initial, null);
+  for (const f of [py, ts])
+    orchWriter(f, "exhaust", "claude", "You've hit your weekly limit · resets Jan 2, 3am");
+  const expected = python(py);
+  assertSampledOnce(py);
+  assert.equal(expected.exitCode, 0, expected.stdout + expected.stderr);
+  assert.ok(expected.stdout.includes("probed 2 provider(s) (1 ok, 1 unverified)"));
+  assert.ok(readFileSync(py.file, "utf8").includes("id: claude\n    status: exhausted\n"));
+  assert.deepEqual(native(ts), { ...expected, stdout: expected.stdout.replaceAll(py.cwd, ts.cwd) });
+  assertSampledOnce(ts);
+  assert.deepEqual(readFileSync(ts.file), readFileSync(py.file));
+  assert.equal(history(ts), history(py));
+});
+
+void test("live probe save: a changed row merges when the only probe fails", (t) => {
+  const initial = BASE.replaceAll("id: work", "id: antigravity").replace(
+    "work: {",
+    "antigravity: {",
+  );
+  const py = fixture(t, initial, initial, "antigravity");
+  const ts = fixture(t, initial, initial, "antigravity");
+  for (const f of [py, ts]) {
+    orchWriter(f, "status", "antigravity", "low");
+    writeFileSync(join(f.cwd, "readout.json"), "not JSON\n");
+  }
+  const expected = python(py);
+  assertSampledOnce(py);
+  assert.deepEqual(expected, {
+    status: "handled",
+    exitCode: 0,
+    stdout:
+      "antigravity: unverified (agy output is not JSON)\n" +
+      "action: probed 1 provider(s) (1 unverified); run select to apply them\n",
+    stderr: "",
+  });
+  assert.ok(readFileSync(py.file, "utf8").includes("id: antigravity\n    status: low\n"));
+  assert.deepEqual(native(ts), expected);
+  assertSampledOnce(ts);
+  assert.deepEqual(readFileSync(ts.file), readFileSync(py.file));
+  assert.ok(!readdirSync(ts.cwd).some((name) => name.startsWith("ledger")));
+});
+
 void test("live probe save: an alias claims a sampled fallback ID", (t) => {
   const initial = `providers:\n${OTHER}`;
   const competing = initial + "    aliases: {t3: [antigravity]}\n";
@@ -208,7 +293,7 @@ void test("live probe save: an alias claims a sampled fallback ID", (t) => {
   assertSampledOnce(ts);
 });
 
-void test("live probe save: keep the writer's status after an earlier expiry was reported", (t) => {
+void test("live probe save: report approval cleanup when a writer supersedes expiry cleanup", (t) => {
   const reset = "2026-12-24T00:00:00+00:00";
   const initial = BASE.replace(
     OTHER,
@@ -231,9 +316,33 @@ void test("live probe save: keep the writer's status after an earlier expiry was
       ),
     stderr: "",
   });
-  assert.deepEqual(native(ts), expected);
+  assert.deepEqual(native(ts), {
+    ...expected,
+    stdout: expected.stdout.replace("spare: expired lockout cleared -> ok\n", ""),
+  });
   assertSampledOnce(ts);
   assert.deepEqual(readFileSync(ts.file), readFileSync(py.file));
+  assert.equal(history(ts), history(py));
+});
+
+void test("live probe save: only report expiry cleanup applied to the writer's document", (t) => {
+  const expired = "    exhausted_until: 2026-12-24T00:00:00+00:00\n";
+  const initial = BASE.replace(OTHER, OTHER.replace("ok", "exhausted") + expired);
+  const py = fixture(t, initial, initial);
+  const ts = fixture(t, initial, initial);
+  for (const f of [py, ts]) orchWriter(f, "status", "spare", "low");
+  const expected = python(py);
+  assert.deepEqual(expected, {
+    status: "handled",
+    exitCode: 0,
+    stdout: "spare: expired lockout cleared -> ok\n" + REPORT,
+    stderr: "",
+  });
+  assert.deepEqual(native(ts), { ...expected, stdout: REPORT });
+  assertSampledOnce(ts);
+  const bytes = readFileSync(ts.file, "utf8");
+  assert.ok(bytes.includes("id: spare\n    status: low\n" + expired));
+  assert.equal(bytes.replace(expired, ""), readFileSync(py.file, "utf8"));
   assert.equal(history(ts), history(py));
 });
 
