@@ -1936,7 +1936,9 @@
   },
   {
     "args": ["retro-check", "--repo", "orchard", "--dispatch", "12", "--claim", "c-1", "--release"],
-    "expect": "deferred: no retro lock yet",
+    "expect": "handled: refusal",
+    "exitCode": 1,
+    "pythonFiles": ["home/.config/agent-orchestration/ledger.jsonl.retro.lock.sqlite"],
     "stage": 3
   },
   {

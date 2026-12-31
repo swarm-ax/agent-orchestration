@@ -19,6 +19,7 @@ import {
 } from "./store.ts";
 
 export { appendPreflight, requireSafeWriteLock } from "./store.ts";
+export { SKIP_NOTE, SKIP_REASON } from "./write-policy.ts";
 export { safeAttemptTarget } from "./log-handback-select.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
@@ -40,10 +41,6 @@ export const unlocatedNow = (flags: Flags, vars: LedgerMutationEnv["env"]): bool
   text(flags, "--ledger") === "" &&
   text(flags, "--assets") === "" &&
   (vars[ASSETS_ENV] ?? "") === "";
-
-export const SKIP_REASON =
-  "--now and no explicit ledger location; to record it, rerun with --ledger <ledger.jsonl>";
-export const SKIP_NOTE = `note: ledger write skipped with ${SKIP_REASON}`;
 
 /** The row's timestamp for a writer that has no skipped-write answer: that case defers. */
 export function stampOf(flags: Flags, env: LedgerMutationEnv): string {

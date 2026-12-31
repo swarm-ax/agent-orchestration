@@ -193,7 +193,7 @@ const cases: Case[] = [
         claim: 5,
         phase: "end",
       }),
-      { ...live, ...later },
+      live,
     ),
   ),
   c("numeric claim stays open", timed(), tracked(rows(start({ claim: 5 }), filing()), live)),

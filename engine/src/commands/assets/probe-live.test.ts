@@ -265,14 +265,16 @@ void test("Check #62: defer paths perform zero mkdirp, lockfile, or write operat
   assert.equal(r2.status, "defer");
   assert.deepEqual(touched, []);
 
-  // 3. --now without an explicit ledger location must defer before creating assets.
+  // 3. An unsupported quota archive must defer before creating assets.
+  const ledger = join(home, "ledger.jsonl");
+  writeFileSync(ledger + ".rollup", "unsupported archive\n");
   const samplers: ProbeSamplers = {
     codex: () => ({
       ok: true,
       result: { used_percent: 20, window: "5h", resets_at: "2026-12-25T17:00:00+00:00" },
     }),
   };
-  const r3 = runLiveProbeCommand(["--init", "--now", NOW], {
+  const r3 = runLiveProbeCommand(["--init", "--now", NOW, "--ledger", ledger], {
     env: makeEnv(home),
     home,
     ops: spyOps,

@@ -3,7 +3,7 @@ import type { YamlValue } from "../core/entry.ts";
 import { blockerAt, completionActions, completionRetry, logCommand } from "./handback-actions.ts";
 import { handbackAttribution, handbackSnapshot } from "./handback-attribution.ts";
 import { handbackCatalog } from "./handback-catalog.ts";
-import { prepareCompletion } from "./handback-completion.ts";
+import { prepareCompletion, type StageCompletion } from "./handback-completion.ts";
 import { handbackLookup } from "./handback-lookup.ts";
 import { observeHandbacks } from "./handback-observe.ts";
 import type { ReportRequest } from "./handback-report.ts";
@@ -22,6 +22,9 @@ const completionOutput = (exit: number, lines: string[]): string =>
 
 const handbackClock = (explicit: number | undefined): number => explicit ?? Date.now() * 1000;
 
+const shouldRecord = (auto: boolean, fields: string[]): boolean =>
+  auto && fields.every((value) => value !== "");
+
 export function routeUnfinished(
   env: LedgerEnv,
   request: ReportRequest,
@@ -29,6 +32,7 @@ export function routeUnfinished(
   line: number,
   header: string[],
   validation: { invalid: boolean; invalidEffective: boolean },
+  stage?: StageCompletion,
 ): LedgerCommandResult {
   const { ref: raw, catalog: catalogName } = request;
   const settings = handbackLookup(env, request);
@@ -55,19 +59,19 @@ export function routeUnfinished(
       ...header,
       `action: supply ${missing.join(", ")} and run ${request.rerunDesign()}`,
     ]);
-  const prepared =
-    auto && [repo, ref, run, effective].every((value) => value !== "")
-      ? prepareCompletion(
-          env,
-          request,
-          lookup,
-          completion,
-          snapshot,
-          canonicalLogRung(effective, load()) ?? deferNow("handback effective rung needs Python"),
-          (path, savedRung) =>
-            completionRetry(path, logCommand(request, repo, ref, run, savedRung)),
-        )
-      : undefined;
+  const record = shouldRecord(auto, [repo, ref, run, effective]);
+  const prepared = record
+    ? prepareCompletion(
+        env,
+        request,
+        lookup,
+        completion,
+        snapshot,
+        canonicalLogRung(effective, load()) ?? deferNow("handback effective rung needs Python"),
+        stage,
+        (path, savedRung) => completionRetry(path, logCommand(request, repo, ref, run, savedRung)),
+      )
+    : undefined;
   const observation: string[] = [];
   const count =
     limit && effective && (!blocked || blockedView !== undefined)
@@ -86,7 +90,7 @@ export function routeUnfinished(
       completion,
       lookup,
       count,
-      blocked ? line : undefined,
+      blocked ? (stage ? "receipt" : line) : undefined,
     );
     const result = prepared.record();
     if (result.status === "defer") return result;

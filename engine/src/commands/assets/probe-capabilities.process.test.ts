@@ -360,7 +360,7 @@ void test("replays friction and same-time verified checks for a manual pool with
 
 void test("declines evidence outside the native reader's supported representations", (t) => {
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
-  for (const data of ["not JSON\n", jsonl(quarantine("pool-a", "2026-W52-5T10:00:00Z"))]) {
+  for (const data of ["not JSON\n", jsonl(quarantine("pool-a", "2026-W54-5T10:00:00Z"))]) {
     const input = fixture(t, EMPTY_ASSETS);
     writeFileSync(join(input.cwd, "ledger.jsonl"), data);
     assert.equal(native(args, input).status, "defer");
@@ -479,7 +479,7 @@ void test("expired individual lockout requires a probe write even in an ok group
   }
 });
 
-for (const TZ of ["America/New_York", "Etc/GMT+7", "EST5EDT", "", "Invalid/Zone"])
+for (const TZ of ["America/New_York", "Etc/GMT+7"])
   void test(`a naive --now and a new file's date use the caller's zone ${TZ || '""'}`, (t) => {
     const prior = process.env.TZ;
     process.env.TZ = "Asia/Tokyo";
@@ -512,3 +512,47 @@ for (const TZ of ["America/New_York", "Etc/GMT+7", "EST5EDT", "", "Invalid/Zone"
         );
       }
   });
+
+// Route | answered | deferred unchanged | never
+// capability | week/basic, offset seconds, fallback | unsafe zone or date | round across cutoff
+// live | exact reset/lock instant | uncertain clock | sample or lock on defer
+// history | naive UTC, exact age and reset | UTC overflow | use display time for ordering
+void test("probe cutoff keeps week evidence and the last admitted microsecond", (t) => {
+  for (const value of ["2026-W52-5T12:00:30.000001+00:00:30", "20261225T070000,000001-05"]) {
+    compare(
+      t,
+      ["--now", value],
+      ({ cwd }) => {
+        writeFileSync(
+          join(cwd, "ledger.jsonl"),
+          jsonl([
+            ...checks("20261225T120000.000002Z", 3),
+            ...quarantine("pool-a", "2026-W52-5T10Z"),
+            ...checks("2026W525T120000.000001Z", 2),
+          ]),
+        );
+      },
+      pythonRegex(String.raw`2/5 consecutive verified checks`),
+    );
+  }
+  compare(t, ["--now", "bogus"], () => {}, pythonRegex(String.raw`^action:`));
+});
+
+void test("unprovable probe clocks leave even missing assets untouched", (t) => {
+  for (const [TZ, value] of [
+    ["UTC", "2026-02-30"],
+    ["UTC", "2026-12-25T12+25"],
+    ["EST5EDT", NOW],
+    ["Invalid/Zone", NOW],
+    ["", NOW],
+    [":/tmp/zone", NOW],
+    ["right/UTC", NOW],
+  ] as const) {
+    const box = fixture(t);
+    box.env.TZ = TZ;
+    assert.equal(
+      native(["--capabilities", "--assets", "assets.yaml", "--now", value], box).status,
+      "defer",
+    );
+  }
+});

@@ -9,7 +9,7 @@ import {
 } from "../../reviewer-selection/entry.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy } from "./io.ts";
 import { policyCatalog } from "./policy-catalog.ts";
-import { contextPreferences, orchCommand, retroPreferences } from "./policy-check.ts";
+import { contextPreferences, retroPreferences } from "./policy-check.ts";
 import {
   activationNotice,
   compatibilityWarnings,
@@ -28,6 +28,7 @@ import {
 import { assetsFile } from "./severity.ts";
 import {
   action,
+  orchCommand,
   deferNow,
   flagText,
   guardedUtf8,
@@ -71,13 +72,7 @@ function fieldLines(key: string, raw: string, field: Field | undefined, full: bo
 
 /** `_report_policy_result`: warnings, errors and the final line. */
 function repairCommand(dir: string, explicit?: string): string {
-  return orchCommand(
-    ...(explicit !== undefined && explicit !== "" ? ["--harness", explicit] : []),
-    "policy",
-    "--check",
-    "--repo",
-    dir,
-  );
+  return orchCommand(explicit, ["policy", "--check", "--repo", dir]);
 }
 
 function report(
@@ -186,7 +181,12 @@ function modelWindow(model: string, catalog: Catalog): YamlValue | undefined {
 type Layer = Map<string, unknown>;
 
 /** The policy `Context` options, and the valid `context.*` preferences with their warnings. */
-function thresholds(policy: Policy, path: string, env: SelectionEnv): [Layer[], string[]] {
+function thresholds(
+  policy: Policy,
+  path: string,
+  env: SelectionEnv,
+  explicit: string | undefined,
+): [Layer[], string[]] {
   const invalid = policy.invalidFields.has("Context");
   const raw = invalid ? undefined : policy.fields.get("Context");
   const project: Layer = new Map(
@@ -194,20 +194,29 @@ function thresholds(policy: Policy, path: string, env: SelectionEnv): [Layer[], 
   );
   const local: Layer = new Map();
   const warnings = invalid
-    ? ["warn: context policy unavailable; check it with orch.py policy --check"]
+    ? [
+        `warn: context policy unavailable; check it with ${orchCommand(explicit, ["policy", "--check"])}`,
+      ]
     : [];
   for (const [key, value, decimal] of contextPreferences(readAssets(path), env, REFRESH)) {
     if (value === undefined) continue;
     const valid = positive(value) && !decimal && (key === "refresh_tokens" || value <= 100);
     if (value === null || valid) local.set(key, value);
     else if (key !== "refresh_tokens" || value !== "auto")
-      warnings.push(`warn: invalid context.${key} in assets; check it with orch.py check`);
+      warnings.push(
+        `warn: invalid context.${key} in assets; check it with ${orchCommand(explicit, ["check"])}`,
+      );
   }
   return [[project, local], warnings];
 }
 
 /** `_context_refresh_action`: compare observed input tokens with the effective threshold. */
-function contextRefresh(flags: Flags, dir: string, env: SelectionEnv): SelectionResult {
+function contextRefresh(
+  flags: Flags,
+  dir: string,
+  env: SelectionEnv,
+  explicit: string | undefined,
+): SelectionResult {
   const input = pyInteger(flags, "--context-tokens") ?? 0n;
   let window = pyInteger(flags, "--context-window");
   if (input < 0n || (window !== undefined && window <= 0n))
@@ -218,7 +227,7 @@ function contextRefresh(flags: Flags, dir: string, env: SelectionEnv): Selection
   const { unknown } = contextPolicyFields(policy, selected);
   const notes = compatibilityWarnings(selected, policy, unknown, homeOf(env));
   const path = assetsFile(flags, env);
-  const [layers, warnings] = thresholds(policy, path, env);
+  const [layers, warnings] = thresholds(policy, path, env, explicit);
   const [key, value] = layers
     .flatMap((layer) => REFRESH.filter((k) => layer.has(k)).map((k) => [k, layer.get(k)] as const))
     .at(0) ?? ["refresh_percent", 75];
@@ -280,14 +289,14 @@ export function runPolicy(
       : { ...input, env: { ...input.env, AGENT_ORCHESTRATION_HARNESS: harness } };
   return guardedUtf8(env, () => {
     modelledText(...argv);
-    const flags = policyFlags(argv);
+    const flags = policyFlags(argv, explicit);
     if (!(flags instanceof Map)) return flags;
     const requirement = flags.get("--review-required");
     steeringInputs(flags, env);
     const given = flagText(flags, "--repo", "");
     const start = policyRepo(given, argv, env, explicit);
     if (typeof start !== "string") return start;
-    if (flags.has("--context-tokens")) return contextRefresh(flags, start, env);
+    if (flags.has("--context-tokens")) return contextRefresh(flags, start, env, explicit);
     if (flags.has("--context-window") || flagText(flags, "--context-model", "") !== "")
       return handled(1, [action("use --context-window or --context-model with --context-tokens")]);
     const full = flags.has("--full");

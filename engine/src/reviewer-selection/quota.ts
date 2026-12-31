@@ -113,12 +113,12 @@ function sampledWindows(scope: YamlMap): YamlMap[] {
 }
 
 /** `_scope_exhausted_until(scope, now)`. */
-function exhaustedUntil(scope: YamlMap, now: Now): number | undefined {
+function exhaustedUntil(scope: YamlMap, now: Now, read: typeof parseTime): number | undefined {
   const windows = sampledWindows(scope).filter((window) => window.get("status") === "exhausted");
-  const resets = windows.map((window) => parseTime(window.get("resets_at"), now));
+  const resets = windows.map((window) => read(window.get("resets_at"), now));
   if (resets.includes(undefined)) return undefined;
   const lockSource = scope.get("exhausted_until");
-  const lock = parseTime(
+  const lock = read(
     truthy(lockSource) ? lockSource : windows.length > 0 ? undefined : scope.get("resets_at"),
     now,
   );
@@ -134,14 +134,18 @@ export type ScopeState = { readonly status: string; readonly expired: boolean };
 
 /** `_scope_state(scope, now)`. */
 export function scopeState(scope: YamlMap, now: Now): ScopeState {
+  return scopeStateWithReader(scope, now, parseTime);
+}
+
+export function scopeStateWithReader(scope: YamlMap, now: Now, read: typeof parseTime): ScopeState {
   const raw = scope.has("status") ? scope.get("status") : "ok";
   const status = typeof raw === "string" ? raw : "";
   if (status !== "exhausted") return { status, expired: false };
-  const until = exhaustedUntil(scope, now);
+  const until = exhaustedUntil(scope, now, read);
   if (until === undefined || until > now.ms) return { status, expired: false };
   const low = sampledWindows(scope).some((window) => {
     if (window.get("status") !== "low") return false;
-    const reset = parseTime(window.get("resets_at"), now);
+    const reset = read(window.get("resets_at"), now);
     return reset === undefined || reset > now.ms;
   });
   return { status: low ? "low" : "ok", expired: true };

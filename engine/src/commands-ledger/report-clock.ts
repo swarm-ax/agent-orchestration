@@ -28,7 +28,7 @@ function zonePath({ TZ, TZDIR }: Caller): string | undefined {
   return path.startsWith(root + "/") ? path : undefined;
 }
 
-function systemOffset(caller: Caller, at: Date): number | undefined {
+export function systemOffset(caller: Caller, at: Date): number | undefined {
   try {
     const path = zonePath(caller);
     if (path === undefined) return undefined;

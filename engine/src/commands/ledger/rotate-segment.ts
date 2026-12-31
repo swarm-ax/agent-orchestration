@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { dirname } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
@@ -64,4 +65,16 @@ export function nextArchive(real: string): string {
         String(Number(last.charAt(firstBelowNine - 1)) + 1) +
         "0".repeat(last.length - firstBelowNine);
   return `${real}.archive-${number}`;
+}
+
+/** Validate the segment namespace even when only the second row of a batch might rotate. */
+export function checkRotationSegments(real: string): void {
+  if (isAbsent(dirname(real))) return;
+  for (const suffix of suffixesOf(real)) {
+    if (!suffix.startsWith(".archive-") && !suffix.startsWith(".rollup")) continue;
+    const info = lstatSync(real + suffix, { throwIfNoEntry: false });
+    if (info?.isFile() !== true || (suffix !== ".rollup" && !SEGMENT.test(suffix)))
+      deferNow("quota history archive needs Python");
+    if (suffix === ".rollup") rollupThrough(real + suffix);
+  }
 }

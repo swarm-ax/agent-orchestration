@@ -5,17 +5,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { runDispatchCheck } from "./entry.ts";
 import type { DispatchEnv } from "./result.ts";
 import {
   flags,
   lines,
   paused,
+  pull,
   receipt,
   ref,
   round,
   rounds,
   sandbox,
+  shasOf,
   type Fields,
 } from "./verdict-harness.process.test.ts";
 
@@ -338,3 +341,58 @@ void test("cross-repo object appearing after the first read cannot admit stale e
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+// A local plan reviewed on the call's range appears after the first read: Python would hold, so no
+// attempt may write. Python's plan match does not read the project.
+const calls = [
+  ["a receipt", flags()],
+  ["--expected", flags({ "--selection": null, "--expected": "claude:claude-opus-5-5@high" })],
+] as const;
+for (const [form, args] of calls)
+  // `--expected` takes no review lock, so only the first point reaches it.
+  for (const point of form === "--expected"
+    ? (["beforeLock"] as const)
+    : (["beforeLock", "insideLock"] as const))
+    for (const repo of ["r", "q"])
+      void test(`${form} | ${point} | a local plan of repository ${repo} appears`, () => {
+        const base = realpathSync(mkdtempSync(join(tmpdir(), "admit-plan-")));
+        try {
+          const boxAt = (side: string) => {
+            spawnSync("mkdir", [join(base, side)]);
+            return sandbox({ name: form, prepare: (at) => void pull(at) }, join(base, side));
+          };
+          const rows = lines(
+            ...["implementation", "review-round"].map((event) => ({
+              event,
+              repo,
+              ref: "plan:work",
+              run_id: "later-1",
+              ...shasOf(),
+              ts: "2026-03-02T11:30:00+00:00",
+            })),
+          );
+          const appear = (home: string): void => appendFileSync(join(home, "ledger.jsonl"), rows);
+          const a = boxAt("a");
+          const before = readFileSync(join(a.home, "ledger.jsonl"), "utf8");
+          let ran = false;
+          const out = runDispatchCheck(
+            args,
+            { cwd: a.cwd, assetsPath: join(a.home, "assets.yaml"), repoRoot: a.work, env: a.env },
+            {
+              [point]: (attempt: number) => {
+                if (attempt !== 0 || ran) return;
+                ran = true;
+                appear(a.home);
+              },
+            },
+          );
+          const c = boxAt("c");
+          appear(c.home);
+          assert.match(c.python([...args]).stdout, pythonRegex("hold review"));
+          assert.ok(ran, "the change did not happen");
+          assert.equal(out.status, "defer", JSON.stringify(out));
+          assert.equal(readFileSync(join(a.home, "ledger.jsonl"), "utf8"), before + rows);
+        } finally {
+          rmSync(base, { recursive: true, force: true });
+        }
+      });
