@@ -347,6 +347,10 @@ void test("a new head makes only older notices of the same thread obsolete", (t)
   assert.deepEqual(f.pending(), ["t2 a"]);
   addWatch(f.dir, wanted({ thread: "t2", head: OTHER }), NOW);
   assert.deepEqual(f.pending(), []);
+  // Nor is a notice older because its own head was never read.
+  endWatch(f.dir, addWatch(f.dir, wanted({ head: null }), NOW), CLOSED, NOW);
+  addWatch(f.dir, wanted(), NOW);
+  assert.deepEqual(f.pending(), ["t1 "]);
 });
 
 void test("cancelling drops the notices of that pull request and of no other", (t) => {
