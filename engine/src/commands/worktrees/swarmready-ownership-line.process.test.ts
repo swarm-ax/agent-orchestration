@@ -117,7 +117,13 @@ void test("the default without an exporter keeps the checkout and explains how t
   assert.equal(report.ok, true);
   const line = report.line ?? "";
   assert.ok(line.includes("sessions exporter missing"));
-  assert.ok(line.includes("export AO_WORKTREES_SESSIONS_COMMAND='["));
+  assert.ok(
+    line.includes(
+      `export AO_WORKTREES_SESSIONS_COMMAND='["swarmready","worktree","sessions","--harness","t3","--lookup-timeout-ms","60000"]'`,
+    ),
+  );
+  assert.ok(line.includes("For another harness, configure its exporter"));
+  assert.ok(line.includes("orch worktrees ownership --help"));
   assert.ok(line.includes("exact checkout ownership evidence"));
   assert.ok(line.includes("orch worktrees --retire --path DIR"));
 });

@@ -17,6 +17,7 @@ import {
   exportTimeoutMs,
   sessionsCommandEnv,
   timeoutEnv,
+  t3SessionsSetup,
   text,
   type Claim,
   type Row,
@@ -345,8 +346,9 @@ export async function runOwnership(args: string[]): Promise<number> {
     if (values.help === true) {
       process.stdout.write(`${usage}
 Plans and ledger are read alongside assets. An active plan item without a Branch or path needs a valid export listing all its threads; one that names no thread only keeps unclaimed checkouts protected. An unclaimed checkout stays unknown even when all sources are idle. Sessions require a complete, repository-scoped export less than 15 minutes old.
-Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json and repeats with --thread-id ID for each missing plan thread. Each call is stopped after ${timeoutEnv} milliseconds (default 60000). SwarmReady has its own shorter lookup limit, so pass it in the command:
-${sessionsCommandEnv}='["swarmready","worktree","sessions","--harness","HARNESS","--lookup-timeout-ms","60000"]'
+Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json and repeats with --thread-id ID for each missing plan thread. Each call is stopped after ${timeoutEnv} milliseconds (default 60000). For T3 Code, set the SwarmReady lookup limit in the command:
+${t3SessionsSetup}
+For another harness, set ${sessionsCommandEnv} to its own exporter argv in the format above.
 Sessions export (plain JSON or in data of a successful SwarmReady v1 envelope): {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, run?, pendingBackgroundTasks?, checkout?: "none", path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;
