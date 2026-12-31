@@ -298,3 +298,60 @@ void test("receipts for different outcomes of the same active watch coexist", as
   assert.deepEqual(f.exits().sort(), [`${watch.id}.closed.json`, `${watch.id}.dequeued.json`]);
   assert.deepEqual(f.record()?.watch, watch);
 });
+
+for (const route of ["busy", "closed before queued reply"] as const) {
+  void test(`an intervening ${route} poll preserves the identity for close`, async (t) => {
+    const f = waitFixture(t);
+    const watch = f.add();
+    let release: (() => void) | undefined;
+    t.after(() => release?.());
+    const end = () => assert.ok(endWatch(f.dir, watch, { outcome: "closed", url: "" }, Date.now()));
+    const intervening = () => {
+      if (route === "busy") {
+        release = tryLock(join(f.dir, "state.lock"), 0);
+        assert.ok(release);
+      } else {
+        end();
+      }
+      return {};
+    };
+    const terminal = () => {
+      if (release !== undefined) {
+        release();
+        release = undefined;
+        end();
+      }
+      return closed;
+    };
+    assert.equal((await f.wait([() => ({}), intervening, terminal])).code, 5);
+    assert.deepEqual(
+      f.record()?.pending.map(({ id }) => id),
+      [watch.id],
+    );
+    assert.deepEqual(f.exits(), [`${watch.id}.closed.json`]);
+  });
+}
+
+void test("an intervening busy requeue cannot receipt an earlier departure", async (t) => {
+  const f = waitFixture(t);
+  const watch = f.add();
+  let release: (() => void) | undefined;
+  t.after(() => release?.());
+  const requeue = () => {
+    assert.ok(endWatch(f.dir, watch, { outcome: "dequeued", url: "" }, Date.now()));
+    release = tryLock(join(f.dir, "state.lock"), 0);
+    assert.ok(release);
+    return {};
+  };
+  const departure = () => {
+    release?.();
+    release = undefined;
+    return unqueued;
+  };
+  assert.equal((await f.wait([() => ({}), requeue, departure, () => unqueued])).code, 4);
+  assert.deepEqual(
+    f.record()?.pending.map(({ id }) => id),
+    [watch.id],
+  );
+  assert.deepEqual(f.exits(), []);
+});
