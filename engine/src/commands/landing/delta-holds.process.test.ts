@@ -153,3 +153,14 @@ void test("a finding of another base that only a replay compares defers before i
   const reason = "cross-base delta";
   assert.deepEqual(fx.native(rows, up).actual, { status: "defer", reason });
 });
+void test("a rebased fix that the range matcher can only replay defers before it", (t) => {
+  const fx = fixture(t);
+  const { two, up, other, rebased } = shared(fx);
+  const rows = [
+    fx.review("other", other, {}, up),
+    fx.review("one", two, findings, up),
+    fx.review("fix", rebased, { delta_from: two, resolves: ["one"] }, up),
+  ];
+  const reason = "replay of a rewritten delta";
+  assert.deepEqual(fx.native(rows, up).actual, { status: "defer", reason });
+});
