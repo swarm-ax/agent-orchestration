@@ -4,7 +4,7 @@ import { pythonRegex as rx } from "../../parity/regex.ts";
 import type { Entry } from "../review/ledger-read.ts";
 import { isCommitSha, isTelemetry, reviewCommit, type Git } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
-import { given, landCheckCommand, optStr, type LandArgs } from "./command.ts";
+import { given, landCheckCommand, optStr, withoutPython, type LandArgs } from "./command.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import { aliasRepo } from "./identity.ts";
 import { isPlainRef } from "./plain-ref.ts";
@@ -33,8 +33,11 @@ export function planRefArgumentHold(a: LandArgs): string | undefined {
     !given(a, "target")
   )
     return INVALID;
+  const github = a["adapter"] === "github";
+  // An arbitrary executable can write even on read. Standalone retains its existing exact-only path.
+  if (!github && !withoutPython()) throw new Defer("plan transfer executable adapter");
   if (
-    !local(label) ||
+    (github ? !safe(label) || claim(label) || a["plan"] === true : !local(label)) ||
     !targetShape.test(optStr(a, "target") ?? "") ||
     ["operation", "receipt", "clear_followup"].some((key) => optStr(a, key) !== undefined)
   )
@@ -60,16 +63,22 @@ function validatePlanPayload(raw: Entry[1]): void {
 }
 
 // Check the original response before prepareRange can fetch objects or report forge CI.
-export function requirePlanProof(a: LandArgs, raw: Entry[1], git: Git): void {
+export function requirePlanProof(
+  a: LandArgs,
+  raw: Entry[1],
+  git: Git,
+  remoteRepo: (url: string) => string | null,
+): void {
   const target = optStr(a, "target") ?? "";
   const item = parseForgeItem(target);
+  const url = git(["remote", "get-url", "--", "origin"]).text.trim();
   if (
     !item ||
     target !== raw.get("target") ||
     item.repo !== raw.get("repo") ||
     a["ref"] !== target ||
     git(["remote"]).text.trim() !== "origin" ||
-    git(["remote", "get-url", "--", "origin"]).text.trim() !== `https://${item.repo}.git`
+    (a["adapter"] === "github" ? remoteRepo(url) !== item.repo : url !== `https://${item.repo}.git`)
   )
     throw new Defer("plan transfer live identity");
   validatePlanPayload(raw);
