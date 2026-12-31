@@ -1,11 +1,12 @@
 // `orch queue-watch`: register pull requests, run the service, or report what it is doing.
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { serve } from "./daemon.ts";
-import { githubGet } from "./github.ts";
+import { ghTransport } from "./github.ts";
 import {
   addWatch,
   healthProblem,
@@ -14,24 +15,25 @@ import {
   readWatch,
   removeWatch,
   REPO_SLUG,
+  serviceRunning,
+  SHA,
   stateDir,
   type Env,
 } from "./store.ts";
 
 const USAGE =
   "usage: queue-watch add <pr> --repo <owner/name> [--head <sha>] [--thread <id>] [--label <queue-label>]... [--inspect <command>] | remove <pr> --repo <owner/name> | status | serve [--interval <sec 5..120>] [--once]";
-// Only a loopback address may replace the API: the request carries the caller's token.
 const NUMBER = pythonRegex("^[1-9][0-9]*$");
-const LOOPBACK = pythonRegex(String.raw`^http://127\.0\.0\.1:[0-9]+$`);
 
 const out = (line: string): void => console.log(line);
 
 function status(dir: string): number {
   const health = readHealth(dir);
-  const problem = healthProblem(health, Date.now());
-  if (health === undefined || health.stopped) out("queue-watch: not running");
-  else if (problem !== undefined) out(`queue-watch: unhealthy (${problem})`);
-  else out(`queue-watch: running pid=${health.pid} last_ok=${health.lastOkAt}`);
+  const running = serviceRunning(dir);
+  const problem = healthProblem(dir, Date.now());
+  if (problem !== undefined) out(`queue-watch: unhealthy (${problem})`);
+  else if (!running || health === undefined) out("queue-watch: not running");
+  else out(`queue-watch: running pid=${health.pid} last_ok=${health.lastOkAt || "never"}`);
   const watches = listRecords(join(dir, "watches"));
   out(`watches: ${watches.length}`);
   for (const path of watches) {
@@ -40,7 +42,7 @@ function status(dir: string): number {
     else out(`#${watch.pr} ${watch.repo} head=${watch.head || "-"} thread=${watch.thread}`);
   }
   out(`notices waiting for delivery: ${listRecords(join(dir, "outbox")).length}`);
-  if (health === undefined || health.stopped || problem !== undefined)
+  if (!running || problem !== undefined)
     out("action: keep watching with cli.ts wait (or your PR-watch tool) until the service runs");
   return 0;
 }
@@ -60,26 +62,27 @@ type Values = ReturnType<typeof parseArgs<{ options: typeof OPTIONS }>>["values"
 function start(dir: string, values: Values, env: Env): Promise<number> {
   const interval = Number(values.interval ?? "30");
   if (!(Number.isInteger(interval) && interval >= 5 && interval <= 120)) throw new Error(USAGE);
-  const override = env["AO_QUEUE_WATCH_API"] ?? "";
-  const api = LOOPBACK.test(override) ? override : "";
-  const service = { dir, get: githubGet(env, api), log: out };
+  const service = { dir, github: ghTransport(env), log: out, now: Date.now };
   return serve(service, interval * 1000, values.once === true);
 }
 
 function add(dir: string, values: Values, env: Env, repo: string, pr: number): void {
   const thread = values.thread ?? env["T3CODE_THREAD_ID"] ?? "";
   if (thread === "") throw new Error("no thread to notify; action: pass --thread <id>");
+  const head = (values.head ?? "").toLowerCase();
+  if (head !== "" && !SHA.test(head))
+    throw new Error("--head is not a full commit SHA; action: pass the one gh pr view shows");
   addWatch(dir, {
+    id: randomUUID(),
     repo,
     pr,
-    head: values.head ?? "",
+    head,
     thread,
     labels: (values.label ?? []).map((label) => label.toLowerCase()),
     inspect: values.inspect ?? "",
-    at: new Date().toISOString(),
   });
   out(`watching: ${repo}#${pr} thread=${thread}`);
-  const problem = healthProblem(readHealth(dir), Date.now());
+  const problem = healthProblem(dir, Date.now());
   if (problem !== undefined)
     out(`warning: queue-watch is unhealthy (${problem}); action: run orch queue-watch status`);
 }

@@ -1,25 +1,25 @@
 // The long-running check: conditional reads of each watched repository's open pull requests, and a
 // notice in the outbox for every watched one that closed, moved its head or left the queue.
 // Delivering the outbox is a separate step, so a service without an adapter only records.
-import { mkdirSync, rmSync, statSync, watch as watchFolder, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, watch as watchFolder } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 
-import type { Get } from "./github.ts";
+import type { Transport } from "./github.ts";
 import {
+  endWatch,
+  HEARTBEAT_MS,
   listRecords,
-  noticePath,
-  readRecord,
   readWatch,
-  removeWatch,
-  watchPath,
+  serviceLock,
+  tryLock,
+  updateWatch,
   writeHealth,
-  writeRecord,
   type Health,
   type Watch,
 } from "./store.ts";
 
-type Outcome = "merged" | "closed" | "head-changed" | "dequeued";
+type Outcome = "merged" | "closed" | "head-changed" | "dequeued" | "unavailable";
 type Pull = {
   number: number;
   head: string;
@@ -30,11 +30,20 @@ type Pull = {
 };
 export type Service = {
   dir: string;
-  get: Get;
+  github: Transport;
   log: (line: string) => void;
+  now: () => number;
 };
-/** The last list of each repository, to answer a 304. */
-type Session = Map<string, { etag: string; pulls: Pull[] }>;
+type Session = {
+  stopped: () => boolean;
+  /** Last answer of each path, for its 304. */
+  replies: Map<string, { etag: string; pulls: Pull[] }>;
+  /** Watches whose pull request GitHub does not show, by watch id. */
+  missing: Map<string, { since: number; retryAt: number }>;
+  /** Requests that used quota since `hourStart`. */
+  spent: number;
+  hourStart: number;
+};
 type RawPull = {
   number: number;
   state: string;
@@ -46,7 +55,34 @@ type RawPull = {
 };
 
 const KEEP_MS = 7 * 86_400_000;
+const HOUR_MS = 3_600_000;
 const MAX_DELAY_MS = 120_000;
+/** Shortest time between checks, however often the folder changes. */
+const MIN_GAP_MS = 1_000;
+/** A fifth of GitHub's hourly quota, which the user's other tools share. */
+const MAX_SPENT = 1_000;
+const PAGE = 100;
+const MAX_PAGES = 10;
+const MISSING_RETRY_MS = 10 * 60_000;
+const MISSING_END_MS = 24 * HOUR_MS;
+
+/** A failure in our own words: only these reach the log and the health record. */
+class CheckError extends Error {
+  /** Set when the rest of the check must not run; the next one waits at least this long. */
+  readonly pauseMs: number | undefined;
+  constructor(message: string, pauseMs?: number) {
+    super(message);
+    this.pauseMs = pauseMs;
+  }
+}
+
+function toCheckError(error: unknown): CheckError {
+  if (error instanceof CheckError) return error;
+  const code = (error as NodeJS.ErrnoException).code;
+  return new CheckError(
+    `unexpected failure (${typeof code === "string" ? code : "bad answer or state"})`,
+  );
+}
 
 function parsePull(raw: RawPull): Pull {
   return {
@@ -67,57 +103,84 @@ function classify(pull: Pull, watch: Watch): Outcome | undefined {
   return watch.labels.length > 0 && !queued ? "dequeued" : undefined;
 }
 
-/** A 304 costs no quota on an authenticated request, so an idle queue is nearly free. */
-async function openPulls(service: Service, session: Session, repo: string): Promise<Pull[]> {
-  const prior = session.get(repo);
-  const path = `/repos/${repo}/pulls?state=open&per_page=100`;
-  const reply = await service.get(path, prior?.etag ?? "");
+/** One request at a time, inside the hourly budget. `undefined` for a 404. */
+async function read(service: Service, session: Session, path: string): Promise<Pull[] | undefined> {
+  if (session.stopped()) throw new CheckError("stopping", 0);
+  if (service.now() - session.hourStart >= HOUR_MS) {
+    session.hourStart = service.now();
+    session.spent = 0;
+  }
+  if (session.spent >= MAX_SPENT)
+    throw new CheckError(
+      `used its ${MAX_SPENT} requests of this hour`,
+      session.hourStart + HOUR_MS - service.now(),
+    );
+  const prior = session.replies.get(path);
+  const reply = await service.github.get(path, prior?.etag ?? "");
+  // An authenticated 304 costs no quota.
   if (reply.status === 304 && prior !== undefined) return prior.pulls;
-  if (reply.status !== 200) throw new Error(`HTTP ${reply.status} for GET ${path}`);
-  const pulls = (JSON.parse(reply.body) as RawPull[]).map(parsePull);
-  session.set(repo, { etag: reply.etag, pulls });
+  session.spent += 1;
+  session.replies.delete(path);
+  if (reply.status === 404) return undefined;
+  if (reply.status !== 200) throw new CheckError(reply.error || "unusable answer", reply.pauseMs);
+  const raw: unknown = JSON.parse(reply.body);
+  const pulls = (Array.isArray(raw) ? (raw as RawPull[]) : [raw as RawPull]).map(parsePull);
+  session.replies.set(path, { etag: reply.etag, pulls });
   return pulls;
 }
 
-/** False once another process replaced or removed the watch this check read. */
-const unchanged = (path: string, watch: Watch): boolean => readWatch(path)?.at === watch.at;
+/** Newest first, so it stops at the page that shows the last watched pull request. */
+async function openPulls(
+  service: Service,
+  session: Session,
+  repo: string,
+  watches: Watch[],
+): Promise<Map<number, Pull>> {
+  const found = new Map<number, Pull>();
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const path = `/repos/${repo}/pulls?state=open&per_page=${PAGE}&page=${page}`;
+    const pulls = (await read(service, session, path)) ?? [];
+    for (const pull of pulls) found.set(pull.number, pull);
+    if (pulls.length < PAGE || watches.every((watch) => found.has(watch.pr))) break;
+  }
+  return found;
+}
 
-async function check(service: Service, watch: Watch, listed: Pull | undefined): Promise<void> {
-  const path = watchPath(service.dir, watch.repo, watch.pr);
+function finish(service: Service, watch: Watch, outcome: Outcome, url: string): void {
+  const { id, repo, pr, head, thread, inspect } = watch;
+  const detectedAt = new Date(service.now()).toISOString();
+  const notice = { id, repo, pr, head, thread, outcome, url, inspect, detectedAt };
+  if (endWatch(service.dir, watch, outcome === "merged" ? undefined : notice))
+    service.log(`${outcome}: ${repo}#${pr}`);
+}
+
+async function check(
+  service: Service,
+  session: Session,
+  watch: Watch,
+  listed: Pull | undefined,
+): Promise<void> {
   let pull = listed;
   if (pull === undefined || classify(pull, watch) !== undefined) {
-    // The list can be older than the watch, or longer than one page: decide on a direct read.
-    const reply = await service.get(`/repos/${watch.repo}/pulls/${watch.pr}`, "");
-    if (reply.status !== 200) {
-      service.log(`dropped: ${watch.repo}#${watch.pr} does not exist`);
-      removeWatch(service.dir, watch.repo, watch.pr);
+    const missing = session.missing.get(watch.id);
+    const now = service.now();
+    if (missing !== undefined && now < missing.retryAt) return;
+    // The list can be older than the watch, or longer than its pages: decide on a direct read.
+    pull = (await read(service, session, `/repos/${watch.repo}/pulls/${watch.pr}`))?.[0];
+    if (pull === undefined) {
+      // A 404 can also be lost access, so it ends the watch only when it lasts.
+      const since = missing?.since ?? now;
+      if (now - since >= MISSING_END_MS) finish(service, watch, "unavailable", "");
+      else session.missing.set(watch.id, { since, retryAt: now + MISSING_RETRY_MS });
       return;
     }
-    pull = parsePull(JSON.parse(reply.body) as RawPull);
   }
+  session.missing.delete(watch.id);
   const outcome = classify(pull, watch);
-  if (!unchanged(path, watch)) return;
-  if (outcome === undefined) {
-    if (watch.head === "") {
-      watch.head = pull.head;
-      writeRecord(path, watch);
-    }
-    return;
-  }
-  const head = watch.head === "" ? pull.head : watch.head;
-  if (outcome !== "merged")
-    writeRecord(noticePath(service.dir, watch.repo, watch.pr, head), {
-      repo: watch.repo,
-      pr: watch.pr,
-      head,
-      thread: watch.thread,
-      outcome,
-      url: pull.url,
-      inspect: watch.inspect,
-      detectedAt: new Date().toISOString(),
-    });
-  removeWatch(service.dir, watch.repo, watch.pr);
-  service.log(`${outcome}: ${watch.repo}#${watch.pr}`);
+  const adopts = watch.head === "";
+  if (adopts) watch.head = pull.head;
+  if (outcome !== undefined) finish(service, watch, outcome, pull.url);
+  else if (adopts) updateWatch(service.dir, watch);
 }
 
 const readWatches = (dir: string): Watch[] =>
@@ -126,69 +189,81 @@ const readWatches = (dir: string): Watch[] =>
     return watch === undefined ? [] : [watch];
   });
 
-/** One check of every watch. Returns the last failure; the other repositories are still checked. */
-async function cycle(service: Service, session: Session): Promise<string> {
-  let failure = "";
+/** One check of every watch. Returns the last failure; what can still be checked is. */
+async function cycle(service: Service, session: Session): Promise<CheckError | undefined> {
+  // A field, not a `let`: `note` sets it, which narrowing cannot see.
+  const last: { failure: CheckError | undefined } = { failure: undefined };
+  const note = (repo: string, error: unknown): CheckError => {
+    const { message, pauseMs } = toCheckError(error);
+    last.failure = new CheckError(`${repo}: ${message}`, pauseMs);
+    return last.failure;
+  };
   const watches = readWatches(service.dir);
-  for (const repo of new Set(watches.map((watch) => watch.repo))) {
+  const repos = [...new Set(watches.map((watch) => watch.repo))];
+  for (const path of session.replies.keys())
+    if (!repos.some((repo) => path.startsWith(`/repos/${repo}/`))) session.replies.delete(path);
+  for (const id of session.missing.keys())
+    if (!watches.some((watch) => watch.id === id)) session.missing.delete(id);
+  for (const repo of repos) {
+    const mine = watches.filter((watch) => watch.repo === repo);
+    let pulls: Map<number, Pull>;
     try {
-      const pulls = await openPulls(service, session, repo);
-      for (const watch of watches.filter((item) => item.repo === repo))
-        await check(
-          service,
-          watch,
-          pulls.find((pull) => pull.number === watch.pr),
-        );
+      pulls = await openPulls(service, session, repo, mine);
     } catch (error) {
-      failure = `${repo}: ${error instanceof Error ? error.message : String(error)}`;
+      if (note(repo, error).pauseMs !== undefined) return last.failure;
+      continue;
     }
+    for (const watch of mine)
+      try {
+        await check(service, session, watch, pulls.get(watch.pr));
+      } catch (error) {
+        if (note(repo, error).pauseMs !== undefined) return last.failure;
+      }
   }
-  for (const folder of ["outbox", "wait-exited"])
-    for (const path of listRecords(join(service.dir, folder)))
-      if (Date.now() - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { force: true });
-  return failure;
+  for (const path of listRecords(join(service.dir, "outbox")))
+    if (service.now() - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { force: true });
+  return last.failure;
 }
 
-function alive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-function takeLock(path: string): void {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      writeFileSync(path, String(process.pid), { flag: "wx", mode: 0o600 });
-      return;
-    } catch {
-      const owner = Number(readRecord(path));
-      if (alive(owner))
-        throw new Error(
-          `queue-watch already runs as pid ${owner}; action: orch queue-watch status (remove ${path} only if that process is something else)`,
-        );
-      rmSync(path, { force: true });
-    }
-  }
-  throw new Error(`cannot take ${path}; action: check that its folder is writable and rerun`);
+/** Writes health when it changes, and a heartbeat while something is watched. */
+function healthWriter(service: Service, health: Health): () => void {
+  let written = "";
+  let writtenAt = 0;
+  return () => {
+    const { activeWatches, consecutiveErrors, lastError, lastOkAt, stopped } = health;
+    const errors = Math.min(consecutiveErrors, 3);
+    const state = JSON.stringify([activeWatches, errors, lastError, lastOkAt === "", stopped]);
+    const due = activeWatches > 0 && service.now() - writtenAt >= HEARTBEAT_MS;
+    if (state === written && !due) return;
+    writeHealth(service.dir, health);
+    written = state;
+    writtenAt = service.now();
+  };
 }
 
 /** Checks on every change under `watches/` and, as the safety net, every `intervalMs`. */
 export async function serve(service: Service, intervalMs: number, once: boolean): Promise<number> {
   const folder = join(service.dir, "watches");
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const lock = join(service.dir, "watch.lock");
-  takeLock(lock);
-  let changed = false;
+  // Longer than the instant in which `status` tests the same lock.
+  const release = tryLock(serviceLock(service.dir), 1_000);
+  if (release === undefined)
+    throw new Error("queue-watch already runs; action: orch queue-watch status");
   // A field, not a `let`: the signal handler sets it, which narrowing cannot see.
-  const signalled: { stop: boolean } = { stop: false };
-  let wake = (): void => {};
+  const signalled = { stop: false };
+  const session: Session = {
+    stopped: () => signalled.stop,
+    replies: new Map(),
+    missing: new Map(),
+    spent: 0,
+    hourStart: service.now(),
+  };
+  let changed = false;
+  let wake = (_force: boolean): void => {};
   const stop = (): void => {
     signalled.stop = true;
-    wake();
+    service.github.cancel();
+    wake(true);
   };
   if (!once) {
     process.on("SIGTERM", stop);
@@ -196,51 +271,64 @@ export async function serve(service: Service, intervalMs: number, once: boolean)
   }
   const watcher = watchFolder(folder, () => {
     changed = true;
-    wake();
+    wake(false);
   });
-  const session: Session = new Map();
+  const nap = (ms: number, untilChange: boolean): Promise<void> =>
+    new Promise<void>((resolve) => {
+      if (session.stopped() || (untilChange && changed)) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => wake(true), ms);
+      wake = (force) => {
+        if (!force && !untilChange) return;
+        wake = () => {};
+        clearTimeout(timer);
+        resolve();
+      };
+    });
   const health: Health = {
     pid: process.pid,
-    lastOkAt: new Date().toISOString(),
-    activeWatches: 0,
+    startedAt: new Date(service.now()).toISOString(),
+    lastOkAt: "",
+    activeWatches: readWatches(service.dir).length,
     consecutiveErrors: 0,
     lastError: "",
     stopped: false,
   };
+  const saveHealth = healthWriter(service, health);
   try {
-    while (!signalled.stop) {
+    saveHealth();
+    while (!session.stopped()) {
       changed = false;
       const failure = await cycle(service, session);
-      if (failure === "") {
+      if (session.stopped()) break;
+      if (failure === undefined) {
         health.consecutiveErrors = 0;
-        health.lastOkAt = new Date().toISOString();
+        health.lastOkAt = new Date(service.now()).toISOString();
       } else {
         health.consecutiveErrors += 1;
-        service.log(`error: ${failure}`);
+        service.log(`error: ${failure.message}`);
       }
-      health.lastError = failure;
+      health.lastError = failure?.message ?? "";
       health.activeWatches = readWatches(service.dir).length;
-      writeHealth(service.dir, health);
+      saveHealth();
       if (once) break;
-      const delay = Math.min(intervalMs * 2 ** health.consecutiveErrors, MAX_DELAY_MS);
-      await new Promise<void>((resolve) => {
-        if (changed || signalled.stop) {
-          resolve();
-          return;
-        }
-        const timer = setTimeout(() => wake(), delay);
-        wake = () => {
-          wake = () => {};
-          clearTimeout(timer);
-          resolve();
-        };
-      });
+      if (failure === undefined) {
+        const gap = Math.min(MIN_GAP_MS, intervalMs);
+        await nap(gap, false);
+        await nap(intervalMs - gap, true);
+      } else {
+        // A folder change does not shorten this one: the failure would only repeat.
+        const backoff = Math.min(intervalMs * 2 ** health.consecutiveErrors, MAX_DELAY_MS);
+        await nap(Math.max(backoff, failure.pauseMs ?? 0), false);
+      }
     }
   } finally {
     watcher.close();
     health.stopped = true;
-    writeHealth(service.dir, health);
-    rmSync(lock, { force: true });
+    saveHealth();
+    release();
   }
   // Only a single check reports its failure; a service told to stop stopped cleanly.
   return once && health.consecutiveErrors > 0 ? 1 : 0;

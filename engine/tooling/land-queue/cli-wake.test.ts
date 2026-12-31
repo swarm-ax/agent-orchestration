@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 
 import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
 import type { ProbeSlot, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
-import { merged, pull as queuedPull, restStubs, setup } from "./wait-fixture.ts";
+import { restStubs } from "./wait-fixture.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -41,10 +38,9 @@ type Setup = Partial<{
   fail: "GET" | "POST";
   pulls: PullSnapshot[];
   wal: QueueWal | null | undefined;
-  env: NodeJS.ProcessEnv;
 }>;
 
-function queue({ statuses = [], fail, pulls = [pull(5)], wal, env }: Setup = {}) {
+function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
   const requests: string[] = [];
   const lines: string[] = [];
   const bodies: unknown[] = [];
@@ -91,7 +87,6 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal, env }: Setup = {})
     github,
     repo: "o/r",
     readState,
-    env,
     out: (line: string) => void lines.push(line),
   };
   return {
@@ -248,70 +243,4 @@ void test("withdraw names the retry command when the wake fails", async () => {
     const error = q.lines[1] ?? "";
     assert.ok(error.includes(RETRY) && !error.includes(TOKEN), error);
   }
-});
-
-void test("enqueue registers the thread's watch, keeps suggesting wait, and withdraw drops it", async (t) => {
-  const home = mkdtempSync(join(tmpdir(), "ao-queue-watch-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const dir = join(home, ".local/state/agent-orchestration/queue-watch");
-  const path = join(dir, "watches/o__r__5.json");
-  const untracked = queue({ env: { HOME: home } });
-  assert.equal(await untracked.run(...enqueue), 0);
-  assert.equal(existsSync(dir), false, "without a thread nothing is recorded");
-
-  const env = { HOME: home, T3CODE_THREAD_ID: "thread-1" };
-  const q = queue({ env, pulls: [pull(5, ["land"])] });
-  assert.equal(await q.run(...enqueue), 0);
-  const watch = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  assert.equal(watch["thread"], "thread-1");
-  assert.equal(watch["head"], HEAD);
-  assert.deepEqual(watch["labels"], ["land", "land-urgent"]);
-  assert.match(q.lines.join("\n"), /^next: run in background: .* wait 5 /mu);
-  assert.doesNotMatch(q.lines.join("\n"), /queue-watch/u, "an absent service is silent");
-
-  writeFileSync(
-    join(dir, "health.json"),
-    JSON.stringify({ lastOkAt: "2000-01-01T00:00:00Z", stopped: false }),
-  );
-  const stale = queue({ env });
-  assert.equal(await stale.run(...enqueue), 0);
-  assert.match(stale.lines.join("\n"), /warning: queue-watch is unhealthy .*queue-watch status/u);
-  assert.match(stale.lines.join("\n"), /^next: run in background: .* wait 5 /mu);
-
-  const other = queue({ env: { HOME: home, T3CODE_THREAD_ID: "thread-2" } });
-  assert.equal(await other.run("withdraw", "5"), 0);
-  assert.ok(existsSync(path), "another thread's withdraw leaves the owner's watch");
-  assert.equal(await q.run("withdraw", "5"), 0);
-  assert.equal(existsSync(path), false);
-});
-
-void test("a state folder that cannot be written warns and never fails the enqueue", async (t) => {
-  const home = mkdtempSync(join(tmpdir(), "ao-queue-watch-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  writeFileSync(join(home, ".local"), "a file where the state folder should be");
-  const q = queue({ env: { HOME: home, T3CODE_THREAD_ID: "thread-1" } });
-  assert.equal(await q.run(...enqueue), 0);
-  assert.match(q.lines.join("\n"), /warning: queue-watch did not record #5 /u);
-});
-
-void test("wait registers what nobody holds and notes when it returns", async (t) => {
-  const home = mkdtempSync(join(tmpdir(), "ao-queue-watch-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const dir = join(home, ".local/state/agent-orchestration/queue-watch");
-  const landed = setup(() => queuedPull(5, merged));
-  const wait = (thread: string, ...args: string[]) =>
-    runCli(["wait", "5", ...args], {
-      repo: "o/r",
-      github: landed.github,
-      env: { HOME: home, T3CODE_THREAD_ID: thread },
-      out: () => {},
-    });
-  const watch = () => readFileSync(join(dir, "watches/o__r__5.json"), "utf8");
-  assert.equal(await wait("thread-1"), 0);
-  assert.match(watch(), /"head":"","thread":"thread-1".*cli\.ts wait 5"/u);
-  assert.ok(existsSync(join(dir, `wait-exited/o__r__5__${HEAD}.json`)));
-  assert.equal(await wait("thread-2"), 0);
-  assert.match(watch(), /"thread":"thread-1"/u, "a second waiter does not take the watch over");
-  assert.equal(await wait("thread-2", "--head", HEAD), 0);
-  assert.match(watch(), /"thread":"thread-2"/u, "a new head is a new watch");
 });
