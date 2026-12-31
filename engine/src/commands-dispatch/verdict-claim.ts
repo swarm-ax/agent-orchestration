@@ -7,7 +7,16 @@ import { preference } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { Accepted } from "./receipt-lookup.ts";
-import { action, type DispatchEnv, type DispatchResult, handled, withoutPython } from "./result.ts";
+import {
+  action,
+  deferNow,
+  type DispatchEnv,
+  type DispatchResult,
+  handled,
+  withoutPython,
+} from "./result.ts";
+import { unprovenForeignPull } from "./verdict-foreign.ts";
+import { shorthandScope } from "./verdict-repo-name.ts";
 import {
   canonicalRepo,
   numbered,
@@ -15,6 +24,8 @@ import {
   suffixedSubject,
   type Subject,
 } from "./verdict-subject.ts";
+
+export { namedRepository } from "./verdict-repo-name.ts";
 
 // The spellings of a proven claim. `github.com/o/r#N` and a pull URL have their own reader.
 const CLAIMED = pythonRegex(
@@ -89,7 +100,7 @@ function strings(value: unknown): string[] {
 
 /** Python never matches a `PR-N` receipt to its own ref, so it refuses before it reads the
  * observation. Modelled where no other row could hold the call first. */
-export function claimRefusal(
+function claimRefusal(
   ref: string,
   accepted: Accepted,
   flags: ReadonlyMap<string, string | boolean>,
@@ -126,4 +137,34 @@ export function claimRefusal(
     return labels.some((label) => label.includes("%") || names(label));
   });
   return related ? undefined : handled(1, [action("pass the same --ref used for select")]);
+}
+
+function refusedRef(
+  ref: string,
+  found: Accepted,
+  checkout: DispatchEnv,
+  repoDir: boolean,
+  byName: boolean,
+): DispatchResult | undefined {
+  // `--repo-dir` names the checkout whose remotes would prove the ref.
+  const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
+  const unproven = unprovenForeignPull(ref, found, proving);
+  if (unproven !== undefined) return unproven;
+  const scoped = shorthandScope(ref, found, checkout, repoDir, byName);
+  if (scoped.status === "defer") deferNow(scoped.reason);
+  return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
+}
+
+/** The claim and ref refusals Python gives a receipt outside a final review. */
+export function plainRefusal(
+  ref: string,
+  accepted: Accepted,
+  flags: ReadonlyMap<string, string | boolean>,
+  checkout: DispatchEnv,
+  byName: boolean,
+): DispatchResult | undefined {
+  return (
+    claimRefusal(ref, accepted, flags) ??
+    refusedRef(ref, accepted, checkout, flags.has("--repo-dir"), byName)
+  );
 }

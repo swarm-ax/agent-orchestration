@@ -6,6 +6,7 @@ import {
   pristine,
 } from "./expected-refusal.ts";
 import { normalizeObserved, observedFile, requireBinding } from "./observed.ts";
+import { pausedHold } from "./pause-hold.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
@@ -27,15 +28,13 @@ import {
   handled,
   type readArgs,
 } from "./result.ts";
-import { claimRefusal } from "./verdict-claim.ts";
+import { namedRepository, plainRefusal } from "./verdict-claim.ts";
 import {
   finalCheckout,
   finalRange,
   mismatchedImplementerRange,
   rangeRetry,
-  unprovenForeignPull,
 } from "./verdict-final.ts";
-import { namedRepository, shorthandScope } from "./verdict-repo-name.ts";
 import { directObserved, runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const named = ["--worker-run", "--harness", "--observed"];
@@ -52,22 +51,6 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
     const raw = flagValue(args, name);
     if (raw !== undefined && (!isAscii(raw) || !isPrintable(raw))) deferNow("observed value");
   }
-}
-
-function refusedRef(
-  ref: string,
-  found: Parameters<typeof unprovenForeignPull>[1],
-  checkout: DispatchEnv,
-  repoDir: boolean,
-  byName: boolean,
-): DispatchResult | undefined {
-  // `--repo-dir` names the checkout whose remotes would prove the ref.
-  const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
-  const unproven = unprovenForeignPull(ref, found, proving);
-  if (unproven !== undefined) return unproven;
-  const scoped = shorthandScope(ref, found, checkout, repoDir, byName);
-  if (scoped.status === "defer") deferNow(scoped.reason);
-  return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
 }
 
 /** Python refuses an incompatible receipt range before decoding the observation. */
@@ -148,15 +131,8 @@ function selectionRefusal(
     const held = namedRepository(ref, repoName, attemptArgs.flags, found, checkout);
     if (held !== undefined) return held;
     if (!attemptArgs.flags.has("--final-review")) {
-      const refusal =
-        claimRefusal(ref, found, attemptArgs.flags) ??
-        refusedRef(
-          ref,
-          found,
-          checkout,
-          attemptArgs.flags.has("--repo-dir"),
-          repoName !== undefined,
-        );
+      const byName = repoName !== undefined;
+      const refusal = plainRefusal(ref, found, attemptArgs.flags, checkout, byName);
       if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };
@@ -262,6 +238,9 @@ export function runDispatchCheck(
   const { args } = parsed;
   const result = guarded(() => {
     const env = withDispatchOptions(args, defaultEnv);
+    // Python checks the pause before it reads the receipt or the observation.
+    const held = pausedHold(args, env);
+    if (held !== undefined) return held;
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));
     return expectedCheck(args, env, hooks);
