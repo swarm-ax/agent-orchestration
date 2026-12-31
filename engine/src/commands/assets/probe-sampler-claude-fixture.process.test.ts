@@ -33,6 +33,7 @@ else:
         def __exit__(self, *args): pass
         def read(self): return json.dumps(body).encode()
     calls = []
+    real = urllib.request.urlopen
     def request(req, timeout):
         calls.append(1)
         event = cfg.get("event")
@@ -51,6 +52,9 @@ else:
         assert req.get_header("Authorization") == "Bearer fixture"
         assert req.get_header("Anthropic-beta") == "oauth-2025-04-20"
         assert req.get_header("Accept") == "application/json"
+        if cfg.get("loopback"):
+            wire = urllib.request.Request(cfg["loopback"], headers=dict(req.header_items()))
+            return real(wire, timeout=cfg["timeout"])
         if status == 0:
             raise OSError("mock transport failure")
         if status >= 300:
@@ -91,6 +95,12 @@ export function oracle(
 export function credentials(dir: string, contents: unknown): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, ".credentials.json"), JSON.stringify(contents));
+}
+
+// Shell lines for a stand-in curl: answer as curl does, expanding its own -w argument.
+export function stubReply(body: string, code: string, headers: string): string {
+  return `printf '%s%s%s %s%s' '${body}' "\${7%%%\\{http_code\\}*}" '${code}' '${headers}' "\${7##*%\\{header_json\\}}"
+`;
 }
 
 // Imported by the other differential cases. Run this contract only as a test entry.

@@ -19,6 +19,7 @@ import {
   sandbox,
   oracle,
   credentials,
+  stubReply,
 } from "./probe-sampler-claude-fixture.process.test.ts";
 void test("Claude matches the Python OAuth request, window order, rounding and spend details", async (t) => {
   const env = sandbox(t);
@@ -241,8 +242,7 @@ done
 IFS= read -r auth && [ "$auth" = "Authorization: Bearer fixture" ] || exit 1
 IFS= read -r beta && [ "$beta" = "anthropic-beta: oauth-2025-04-20" ] || exit 1
 IFS= read -r accept && [ "$accept" = "Accept: application/json" ] || exit 1
-printf '%s\n%s' 'unread error body' '429 {"retry-after":["90"]}'
-`,
+${stubReply("unread error body", "429", '{"retry-after":["90"]\n}')}`,
     { mode: 0o700 },
   );
   const got = probeClaude(
@@ -373,17 +373,18 @@ void test("Claude settles curl framing, redirects and missing headers once", asy
   credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
   const count = join(env.HOME, "calls");
   const cacheDir = join(env.HOME, "cache");
-  for (const [wire, status, retry] of [
-    ["302 {}", 302, ""],
-    ["401 {}", 401, ""],
-    ["500 {}", 500, ""],
-    ["000 {}", 0, ""],
-    ["200 {}", 0, ""],
-    ["429 ", 429, ""],
-    ["429 []", 429, ""],
-    ['429 {"server":["test"],\n"retry-after":["120"]}', 429, "120"],
-    ['429 {"retry-after":[42]}', 429, ""],
-    ['429 {"retry-after":["90","12"]}', 429, "90"],
+  for (const [code, headers, status, retry] of [
+    ["302", "{}", 302, ""],
+    ["401", "{}", 401, ""],
+    ["500", "{}", 500, ""],
+    ["000", "{}", 0, ""],
+    ["200", "{}", 0, ""],
+    ["429", "", 429, ""],
+    ["429", "[]", 429, ""],
+    ["429", '{"server":["test"],\n"retry-after":["120"]\n}', 429, "120"],
+    ["429", '{"retry-after":[42]}', 429, ""],
+    ["429", '{"retry-after":"9"}', 429, ""],
+    ["429", '{"retry-after":["90","12"]}', 429, "90"],
   ] as const) {
     rmSync(cacheDir, { recursive: true, force: true });
     writeFileSync(count, "");
@@ -394,8 +395,7 @@ echo x >> "$HOME/calls"
 while IFS= read -r line; do :; done
 case "$*" in *fixture*|*-L*|*--location*) exit 1;; esac
 echo fixture >&2
-printf '\\n%s' '${wire}'
-`,
+${stubReply("", code, headers)}`,
       { mode: 0o700 },
     );
     const got = probeClaude(

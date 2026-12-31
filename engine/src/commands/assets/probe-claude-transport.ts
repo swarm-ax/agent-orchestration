@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 
@@ -38,8 +39,12 @@ function findCurl(env: s.Env): string {
 }
 
 function requestWithCurl(env: s.Env, headers: Record<string, string>): Reply | undefined {
+  // The body and headers are untrusted and curl spreads header_json over several lines.
+  // A mark unknown to the server delimits the write-out and proves it arrived complete.
+  const mark = `ao-${randomUUID()}`;
+  const writeOut = `\n${mark} %{http_code} %{header_json}${mark}`;
   // -q disables curlrc; the Authorization header goes through stdin.
-  const args = ["-qs", "-m", "15", "-H", "@-", "-w", "\n%{http_code} %{header_json}", URL];
+  const args = ["-qs", "-m", "15", "-H", "@-", "-w", writeOut, URL];
   const executable = findCurl(env);
   let result;
   try {
@@ -57,20 +62,21 @@ function requestWithCurl(env: s.Env, headers: Record<string, string>): Reply | u
     return undefined;
   }
   if (result.error && !result.pid) return undefined;
-  if (result.status !== 0) return { status: 0 };
-  // curl may emit one header per line. Only the write-out prefix starts
-  // with an HTTP code. Newlines inside header values are JSON escapes.
-  let end = result.stdout.lastIndexOf(10);
-  while (end > 0 && result.stdout[end + 1] === 34) end = result.stdout.lastIndexOf(10, end - 1);
-  if (end < 0 || result.stdout[end + 4] !== 32) return { status: 0 };
-  const code = result.stdout.subarray(end + 1, end + 4).toString("utf8");
-  const status = DIGITS.test(code) ? Number(code) : 0;
-  if (status < 200 || status > 599) return { status: 0 };
-  if (status < 300) return { status, body: decodeJson(result.stdout.subarray(0, end)) };
-  if (status !== 429) return { status };
-  const headersOut = decodeJson(result.stdout.subarray(end + 5));
-  if (!s.isRecord(headersOut)) return { status };
-  const retry = headersOut["retry-after"];
+  const out = result.stdout;
+  const open = `\n${mark} `;
+  const start = out.indexOf(open);
+  const at = start + open.length;
+  const end = out.indexOf(mark, at);
+  if (start < 0 || end < 0) return { status: 0 };
+  const status = Number(out.subarray(at, at + 3).toString("utf8"));
+  // Like urllib, a status and its headers stand even when the error body is cut
+  // short (exit 18) or times out (exit 28). A successful body must be complete.
+  if (status < 300)
+    return result.status === 0
+      ? { status, body: decodeJson(out.subarray(0, start)) }
+      : { status: 0 };
+  const headersOut = decodeJson(out.subarray(at + 4, end));
+  const retry = s.isRecord(headersOut) ? headersOut["retry-after"] : undefined;
   return { status, retryAfter: s.isList(retry) && typeof retry[0] === "string" ? retry[0] : "" };
 }
 
