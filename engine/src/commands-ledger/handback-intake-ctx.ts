@@ -8,12 +8,12 @@ import { localStamp } from "../commands/ledger/clock.ts";
 import { ledgerBeside, sealParts, type Target } from "../commands/ledger/common.ts";
 import { logAssets, type LogAssets } from "../commands/ledger/log-assets.ts";
 import { explicitRepo, logCheckoutRepo } from "../commands/ledger/log-repo.ts";
-import { preference, pyRepr, type YamlMap } from "../core/entry.ts";
+import { preference, preferenceInt, pyRepr, type YamlMap } from "../core/entry.ts";
 import { handbackCheckout } from "./handback-checkout.ts";
 import { climbs } from "./sandbox.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
-export { localStamp, preference, pyRepr };
+export { localStamp, preference, preferenceInt, pyRepr };
 
 export function autoClassify(assets: YamlMap): boolean {
   const value = preference(assets, "handback.auto_classify");

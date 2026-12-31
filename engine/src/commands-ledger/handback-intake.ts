@@ -129,5 +129,10 @@ export function handbackIntake(
     identity,
     seal,
   );
-  return { ...action, stdout: summary + "\n" + action.stdout };
+  return {
+    status: "handled",
+    exitCode: action.exitCode,
+    stdout: summary + "\n" + action.stdout,
+    stderr: action.stderr,
+  };
 }

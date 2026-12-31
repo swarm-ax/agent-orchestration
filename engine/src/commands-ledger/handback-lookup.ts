@@ -3,10 +3,10 @@ import { dirname, join, resolve } from "node:path";
 import { repoKey } from "../commands/landing/identity.ts";
 import { flagStamp } from "../commands/ledger/clock.ts";
 import { namedLedger } from "../commands/ledger/log-assets.ts";
-import { preferenceInt, type YamlMap } from "../core/entry.ts";
+import type { YamlMap } from "../core/entry.ts";
 import { text } from "./argv.ts";
 import { handbackCheckout, handbackRef } from "./handback-checkout.ts";
-import { autoClassify } from "./handback-intake-ctx.ts";
+import { autoClassify, preferenceInt } from "./handback-intake-ctx.ts";
 import type { ReportRequest } from "./handback-report.ts";
 import type { LedgerEnv } from "./types.ts";
 
