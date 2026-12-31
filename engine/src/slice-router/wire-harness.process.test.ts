@@ -89,7 +89,7 @@ await test("a prefixed command outside the verified list is left to Python", (t)
   }
 });
 
-function checkout(t: TestContext) {
+function checkout(t: TestContext, retroLane: boolean) {
   const dir = mkdtempSync(join(tmpdir(), "wire-prefixed-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const seed = join(dir, "seed");
@@ -99,11 +99,10 @@ function checkout(t: TestContext) {
       encoding: "utf8",
     }).trim();
   mkdirSync(seed);
-  const policy = "## Orchestration\n- Repo-name: demo\n- Review-signal: none\n";
-  writeFileSync(
-    join(seed, "AGENTS.md"),
-    policy + '- Retro lanes: {"default": "direct"}\n- Retro land: required-checks\n',
-  );
+  const policy = "## Orchestration\n- Repo-name: demo\n";
+  const retro = '- Retro lanes: {"default": "direct"}\n- Retro land: required-checks\n';
+  writeFileSync(join(seed, "AGENTS.md"), policy + (retroLane ? retro : ""));
+  writeFileSync(join(seed, "selection.yaml"), "version: 1\nproviders: [{id: codex, status: ok}]\n");
   writeFileSync(
     join(seed, "threads.json"),
     '{"threads": [{"threadId": "worker", "status": "idle"}]}',
@@ -185,7 +184,18 @@ const matrix = {
     retry: { args: ["--repo", "missing"] },
   },
   select: {
-    success: { args: [...available, "--complexity", "standard", "--risk", "low"], native: true },
+    success: {
+      args: [
+        ...available,
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--assets",
+        "selection.yaml",
+      ],
+      native: true,
+    },
     choice: { args: ["--available", "codex:gpt-5.4", "--role", "reviwer"], native: true },
     retry: { args: ["--available", "x:unknown"] },
   },
@@ -225,7 +235,7 @@ const matrix = {
         "--author-role",
         "implementer",
         "--ledger",
-        "ledger.jsonl",
+        "{scope-ledger}",
         "--full",
       ],
       native: true,
@@ -239,7 +249,7 @@ const matrix = {
   },
   "land-check": {
     success: {
-      args: ["--ref", "PR-1", "--risk", "low", "--base", "{base}", "--head", "{head}"],
+      args: ["--ref", "PR-1", "--risk", "low", "--plan", "--base", "{base}", "--head", "{head}"],
       native: true,
     },
     choice: { args: ["--ref", "x", "--risk", "hgh"], native: true },
@@ -266,16 +276,18 @@ const matrix = {
 } satisfies Record<string, Route>;
 
 function state(home: string) {
+  // The row ID and timestamp are generated per write. Explicit receipt fingerprints are compared.
+  const rowMetadata = pythonRegex(`"(ts|idempotency_key)"(: ?)"[^"]+"`, "g");
   return Object.fromEntries(
     readdirSync(home, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile() && !entry.parentPath.startsWith(join(home, ".git")))
+      .filter((entry) => entry.isFile() && !entry.parentPath.startsWith(join(home, "home", ".git")))
       .map(({ name, parentPath }) => {
         const path = join(parentPath, name);
         const contents = path.endsWith(".lock.sqlite")
           ? "<SQLite lock>"
           : readFileSync(path, "utf8")
               .replaceAll(home, "<home>")
-              .replaceAll(pythonRegex(`"ts"(: ?)"[^"]+"`, "g"), '"ts"$1"<timestamp>"');
+              .replaceAll(rowMetadata, '"$1"$2"<generated>"');
         return [path.slice(home.length + 1), contents];
       }),
   );
@@ -290,23 +302,45 @@ function exercise(
   shape: Shape,
   keyed: boolean,
 ) {
-  const home = join(dir, "run");
+  // The receipt fingerprint includes absolute paths. Reset this path from the seed for each engine.
+  const runDir = join(dir, "run");
+  const home = join(runDir, "home");
   cpSync(seed, home, { recursive: true });
-  if (command === "scope" || command === "dispatch-check" || command === "surface") {
+  if (
+    command === "scope" ||
+    command === "dispatch-check" ||
+    command === "surface" ||
+    command === "land-check"
+  ) {
     const local = join(home, ".local", "state", "agent-orchestration");
     mkdirSync(local, { recursive: true });
     writeFileSync(join(local, "host-id"), "a".repeat(32) + "\n");
   }
-  const args = shape.args.map((arg) => arg.replace("{base}", base).replace("{head}", head));
+  if (command === "dispatch-check")
+    mkdirSync(join(home, ".config", "agent-orchestration"), { recursive: true });
+  if (command === "retro-check" && shape.args.length === 2) {
+    rmSync(join(home, ".git"), { recursive: true });
+    rmSync(join(home, "AGENTS.md"));
+  }
+  const args = shape.args.map((arg) =>
+    arg
+      .replace("{base}", base)
+      .replace("{head}", head)
+      .replace("{scope-ledger}", join(runDir, "ledger.jsonl")),
+  );
+
   if (keyed) args.push("--idempotency-key", "k1");
-  const env = mode === "native" ? { AO_ALLOW_PYTHON: "0" } : {};
+  const env = {
+    ...(mode === "native" ? { AO_ALLOW_PYTHON: "0" } : {}),
+    ...(command === "dispatch-check" && keyed ? { AO_LEDGER_CACHE: "0" } : {}),
+  };
   const trace = (keyed ? ["demo", "demo", "other"] : ["demo"]).map((harness) =>
     run(home, mode === "python", ["--harness=" + harness, command, ...args], env).map((part) =>
       typeof part === "string" ? part.replaceAll(home, "<home>") : part,
     ),
   );
-  const files = state(home);
-  rmSync(home, { recursive: true });
+  const files = state(runDir);
+  rmSync(runDir, { recursive: true });
   return { trace, files };
 }
 
@@ -321,7 +355,7 @@ for (const [command, route] of Object.entries<Route>(matrix)) {
   })) {
     if (shape === undefined) continue;
     await test(`prefixed ${command}: ${kind}`, (t) => {
-      const initial = checkout(t);
+      const initial = checkout(t, command === "retro-check" && kind === "retry");
       const keyed = kind === "keyed";
       const oracle = exercise(initial, "python", command, shape, keyed);
       const [[code, stdout, stderr] = []] = oracle.trace;

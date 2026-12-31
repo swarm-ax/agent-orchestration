@@ -67,6 +67,17 @@ await test("a deferred command, or one that is not ported, leaves the work to Py
   }
 });
 
+await test("prefixed commands outside the allowlist defer before usage or config reads", async () => {
+  for (const args of [["log", "--help"], ["followups"], ["board", "--nudge"]]) {
+    const argv = ["--harness=demo", ...args];
+    for (const allowPython of [true, false]) {
+      const { log, options } = harness({ allowPython });
+      assert.equal(await runPorted(argv, options), allowPython ? undefined : 1);
+      assert.deepEqual([log.reads, log.loads, log.out], [0, 0, ""]);
+    }
+  }
+});
+
 await test("the default engine, a python pin and bad settings never load a handler", async () => {
   const cases: Record<string, Partial<WireOptions>> = {
     "no assets file": { read: () => undefined },
