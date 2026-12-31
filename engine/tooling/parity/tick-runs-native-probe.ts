@@ -21,7 +21,7 @@ try {
     writeFileSync(ledger, `${line}\n`);
     let said = "answered";
     try {
-      requireNoFastRuns(undefined, new Map(), ledger, new Set(["t-1"]));
+      requireNoFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), { env: process.env });
     } catch (error) {
       said = error instanceof Error ? error.message : String(error);
     }

@@ -151,7 +151,7 @@ export function summaryVersion(spec: LedgerSummarySpec): string {
   );
 }
 
-export function ledgerCacheDir(env: Env = process.env): string | undefined {
+export function ledgerCacheDir(env: Env): string | undefined {
   for (const [raw, sfx] of [
     [env.XDG_CACHE_HOME ?? "", ""],
     [env.HOME ?? "", ".cache"],
@@ -171,20 +171,13 @@ function canonicalArchivePath(archivePath: string): string {
   }
 }
 
-export function cachePathForArchive(
-  archivePath: string,
-  env: Env = process.env,
-): string | undefined {
+export function cachePathForArchive(archivePath: string, env: Env): string | undefined {
   const dir = ledgerCacheDir(env);
   if (dir === undefined) return undefined;
   return join(dir, `${sha256(canonicalArchivePath(archivePath))}.json`);
 }
 
-function reducedCachePath(
-  archivePath: string,
-  version: string,
-  env: Env = process.env,
-): string | undefined {
+function reducedCachePath(archivePath: string, version: string, env: Env): string | undefined {
   const dir = ledgerCacheDir(env);
   if (dir === undefined) return undefined;
   return join(dir, `${sha256(canonicalArchivePath(archivePath))}.${version.slice(0, 16)}.json`);
@@ -398,7 +391,7 @@ function summarizeFd(fd: number, f: FilterSets): Acc {
 export function loadArchiveSummary(
   archivePath: string,
   spec: LedgerSummarySpec,
-  env: Env = process.env,
+  env: Env,
   options: LoadOptions = {},
 ): LoadedArchive {
   const kept = new Set<unknown>(spec.keptEvents);
@@ -451,7 +444,7 @@ export function loadArchiveSummary(
 export function loadArchiveSummaries(
   archivePaths: readonly string[],
   spec: LedgerSummarySpec,
-  env: Env = process.env,
+  env: Env,
   options: LoadOptions = {},
 ): ArchiveBatch {
   requireStrict(spec);
@@ -522,7 +515,7 @@ function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): 
 export function loadArchiveReduced<T>(
   archivePath: string,
   spec: ReducedArchiveSpec<T>,
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "afterRead" | "nowNs" | "maxCacheBytes"> = {},
 ): ReducedArchiveResult<T> {
   const version = sha256(JSON.stringify([LEDGER_SUMMARY_FORMAT, spec.id, spec.version]));
@@ -573,7 +566,7 @@ export function loadArchiveReduced<T>(
 
 export function persistReducedWrites(
   pending: readonly PendingReducedWrite[],
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "nowNs"> = {},
 ): number {
   const dir = pending.length === 0 ? undefined : ensureCacheDir(env);
@@ -603,7 +596,7 @@ function ensureCacheDir(env: Env): string | undefined {
 
 export function persistArchiveSummaries(
   pending: readonly PendingArchiveWrite[],
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "nowNs"> = {},
 ): number {
   const nowNs = options.nowNs ?? defaultNowNs;
@@ -730,7 +723,7 @@ const REVIEW_SPEC: ReducedArchiveSpec<GovernanceArchiveSummary> = {
 
 export function loadGovernanceArchive(
   archivePath: string,
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "afterRead" | "nowNs" | "reviewLines"> = {},
 ): LoadedGovernanceArchive {
   const {
@@ -748,7 +741,7 @@ export function loadGovernanceArchive(
 
 export function loadGovernanceArchives(
   archivePaths: readonly string[],
-  env: Env = process.env,
+  env: Env,
   options: LoadOptions = {},
 ): GovernanceArchiveBatch {
   const [entries, pending]: [GovernanceArchiveEntry[], PendingReducedWrite[]] = [[], []];
@@ -790,6 +783,6 @@ export function loadGovernanceArchives(
 
 export const persistGovernanceSummaries = (
   pending: readonly PendingReducedWrite[],
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "nowNs"> = {},
 ): number => persistReducedWrites(pending, env, options);

@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { openPlans } from "../../host/plans.ts";
 import { boardBacklog } from "./board-backlog.ts";
-import { check, PLANS, type Spec } from "./host-harness.process.test.ts";
+import { runBoard } from "./entry.ts";
+import { check, NOW, PLANS, type Spec } from "./host-harness.process.test.ts";
 import { plan, row } from "./owner-harness.process.test.ts";
 
 // The ranking lines and filing proposal of `board` over ledger friction, against Python's.
@@ -159,4 +168,42 @@ void test("board leaves a plan it cannot stat to the plan reader", () => {
   } finally {
     rmSync(pdir, { recursive: true, force: true });
   }
+});
+
+void test("board keeps the backlog summary under the caller's cache folder", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "board-cache-"));
+  const held = process.env.XDG_CACHE_HOME;
+  t.after(() => {
+    if (held === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = held;
+    rmSync(box, { recursive: true, force: true });
+  });
+  const state = join(box, "home");
+  const work = join(box, "work");
+  mkdirSync(state);
+  mkdirSync(work);
+  const assetsPath = join(state, "assets.yaml");
+  writeFileSync(assetsPath, "providers: []\n");
+  writeFileSync(join(state, "ledger.jsonl.archive-0000000000000001"), unlinked);
+  writeFileSync(join(state, "ledger.jsonl"), unlinked);
+  const caller = join(box, "caller-cache");
+  const other = join(box, "process-cache");
+  process.env.XDG_CACHE_HOME = other;
+  // Past the cache's racy-stat window, so the archive's lines may be saved.
+  const later = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => later);
+  const vars = {
+    PATH: process.env.PATH ?? "",
+    HOME: state,
+    LANG: "C.UTF-8",
+    XDG_CACHE_HOME: caller,
+  };
+  const actual = runBoard(["--now", NOW], { cwd: work, assetsPath, home: state, env: vars });
+  assert.equal(actual.status, "handled", JSON.stringify(actual));
+  const saved = (cache: string): string[] => {
+    const dir = join(cache, "agent-orchestration", "ledger-summary");
+    return existsSync(dir) ? readdirSync(dir) : [];
+  };
+  assert.equal(saved(caller).length, 1);
+  assert.deepEqual(saved(other), []);
 });

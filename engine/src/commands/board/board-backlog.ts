@@ -35,7 +35,7 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
     const assetsPath = resolve(env.cwd, env.assetsPath);
     const vars = env.env ?? process.env;
     const at = parseInstant(now)?.micros ?? deferNow("time needs Python");
-    const rows = backlogRows(join(dirname(assetsPath), "ledger.jsonl"));
+    const rows = backlogRows(join(dirname(assetsPath), "ledger.jsonl"), vars);
     // A model event appended since the first ledger read is among these rows.
     quietRows(
       rows.map(({ row }) => row),

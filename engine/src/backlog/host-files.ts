@@ -73,10 +73,7 @@ export function assetsText(path: string): string {
 }
 
 /** The backlog's rows, streamed, so the read is bounded by what is kept and not by file size. */
-export function backlogRows(
-  path: string,
-  env: Env = process.env,
-): ReturnType<typeof readBacklogLedger> {
+export function backlogRows(path: string, env: Env): ReturnType<typeof readBacklogLedger> {
   const base = basename(path);
   if (!isAbsent(path + ".order") || !isAbsent(path + ".usage.jsonl"))
     deferNow("ledger requires the ordered two-stream reader");
