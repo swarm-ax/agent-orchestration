@@ -12,6 +12,7 @@ import { runScope, type ScopeRequest } from "./scope.ts";
 
 export interface ScopeCommandContext {
   globalHarness?: string | undefined;
+  harnessArgv?: readonly string[] | undefined;
   cwd: string;
   env: Readonly<Record<string, string | undefined>>;
   home?: string | undefined;
@@ -65,7 +66,7 @@ export function runScopeCommand(
   argv: readonly string[],
   ctx: ScopeCommandContext,
 ): ScopeCommandResult {
-  const parsed = parseScope(["scope", ...argv], ctx);
+  const parsed = parseScope([...(ctx.harnessArgv ?? []), "scope", ...argv], ctx);
   if (parsed.status !== "ok") return parsed;
   const ns = parsed.namespace;
   if (ns.idempotency_key !== undefined) return defer("scope --idempotency-key needs Python");
@@ -118,7 +119,11 @@ function diffScope(
       },
     );
     if (receipt && range !== undefined) {
-      const result = scopeReceipt(ns, ctx, root, git, range, outcome.lines, ["scope", ...argv]);
+      const result = scopeReceipt(ns, ctx, root, git, range, outcome.lines, [
+        ...(ctx.harnessArgv ?? []),
+        "scope",
+        ...argv,
+      ]);
       // Python prints the receipt before reporting a failed diff.
       return result.status === "handled" && result.exitCode === 0
         ? {

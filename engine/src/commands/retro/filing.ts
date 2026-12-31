@@ -8,6 +8,7 @@ import {
   refuse,
   type RetroCommandResult,
   type RetroEnv,
+  orchWords,
 } from "../../commands-retro/types.ts";
 import { ledgerAt, stampOf } from "../ledger/common.ts";
 import { failureAssets } from "../ledger/log-assets.ts";
@@ -55,6 +56,7 @@ function run(argv: readonly string[], env: RetroEnv): RetroCommandResult {
     severity: flagText(flags, "--severity"),
     issue: flagText(flags, "--issue"),
     release: flags.has("--release"),
+    orch: orchWords(env),
     closed: repeated.get("--closed-issue") ?? [],
     kept: ["--assets", "--ledger", "--now"].flatMap((name) => {
       const value = flagText(flags, name);

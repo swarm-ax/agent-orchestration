@@ -97,11 +97,11 @@ const durable = () =>
     read(assets).replace("preferences:", "preferences:\n  daemon:\n    durability: on"),
   );
 
-void test("Node recognizes a Python receipt with the same explicit harness", () => {
+void test("a prefixed keyed log is left to Python, whose receipt stands", () => {
   const first = call(true, ["--harness", "demo", ...keyed(friction)]);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   const before = host();
-  assert.deepEqual(call(false, ["--harness=demo", ...keyed(friction)]), first);
+  assert.equal(call(false, ["--harness=demo", ...keyed(friction)]).status, 97);
   assert.deepEqual(host(), before);
   assert.equal(effects(), 1);
 });

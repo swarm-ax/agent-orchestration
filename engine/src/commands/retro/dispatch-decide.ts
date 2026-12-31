@@ -43,6 +43,7 @@ export type Ask = {
   /** `--assets` and `--ledger` as given: a retry command repeats them. */
   assets?: string | undefined;
   ledger?: string | undefined;
+  orch: readonly string[];
 };
 export type Host = { ledger: string; assets: string; aliases: ReadonlyMap<string, string> };
 export type Clock = { ts: string; now: number };
@@ -279,9 +280,9 @@ function admit(host: Host, ask: Ask, entries: Entry[], recent: Recent, clock: Cl
   };
 }
 
-function retry({ repo, rawRepo, ref, rawDispatch, claim, signature, assets, ledger }: Ask): string {
+function retry({ repo, rawRepo, ref, rawDispatch, claim, signature, assets, ledger, orch }: Ask): string {
   const command = [
-    "orch.py",
+    ...orch,
     "retro-check",
     "--repo",
     rawRepo ?? repo,

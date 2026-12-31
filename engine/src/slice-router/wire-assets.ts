@@ -109,11 +109,13 @@ export function routeContext(
   assets: unknown,
   env: Env,
   options: WireOptions,
-  globalHarness?: string,
+  typed?: Pick<RouteContext, "globalHarness" | "harnessArgv">,
 ): RouteContext {
   const { defaultEngine, allowPython, lastPython, selectCapture } = options;
+  const { globalHarness, harnessArgv } = typed ?? {};
   return {
     ...(globalHarness === undefined ? {} : { globalHarness }),
+    ...(harnessArgv === undefined || harnessArgv.length === 0 ? {} : { harnessArgv }),
     assets,
     env,
     ...(defaultEngine === undefined ? {} : { defaultEngine }),

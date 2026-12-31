@@ -25,6 +25,7 @@ export type Ask = {
   closed: readonly string[];
   /** The location flags as given, in the order a retry command repeats them. */
   kept: readonly string[];
+  orch: readonly string[];
 };
 type Numbered = { line: number; row: Row };
 type State = {
@@ -123,7 +124,7 @@ function sameRows(rows: readonly number[], prior: unknown): boolean {
 
 function retry(ask: Ask, suggested: string): string {
   const closed = ask.closed.flatMap((issue) => ["--closed-issue", issue]);
-  const command = ["orch.py", "retro-check", "--repo", ask.rawRepo, "--file", ask.file];
+  const command = [...ask.orch, "retro-check", "--repo", ask.rawRepo, "--file", ask.file];
   command.push("--claim", ask.claim ?? "", "--rows", ask.rows ?? "", "--severity", suggested);
   return [...command, ...closed, ...ask.kept].map(shellQuote).join(" ");
 }

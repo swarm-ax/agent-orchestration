@@ -14,7 +14,7 @@ export const landCheck: Handler = (argv, { cwd, env, home, assetsPath }, ctx) =>
   const landingLock = { meter: ctx.route.lockMeter, timedOut: false };
   ctx.route.landingLock = landingLock;
   return landCheckCmd(
-    ["land-check", ...argv],
+    [...(ctx.route.harnessArgv ?? []), "land-check", ...argv],
     {
       cwd,
       globalHarness: ctx.route.globalHarness,

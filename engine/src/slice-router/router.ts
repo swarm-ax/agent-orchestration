@@ -82,6 +82,8 @@ export function pythonRefusal({ lastPython }: RuntimeOptions): string {
 export interface RouteContext extends RuntimeOptions {
   /** Explicit CLI value, distinct from an inherited harness for receipts and retries. */
   globalHarness?: string | undefined;
+  /** The leading `--harness` words as typed; Python's retry lines quote them. */
+  harnessArgv?: readonly string[] | undefined;
   /** Parsed assets document; only `preferences.runtime.*` is read. */
   assets: unknown;
   env: Env;

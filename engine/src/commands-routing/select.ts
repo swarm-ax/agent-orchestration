@@ -269,7 +269,7 @@ function selectWithOffers(
 ): RoutingResult {
   const res = guarded(
     () => evaluateSelection(flags, request, resolved, env),
-    request.argv,
+    [...(env.harnessArgv ?? []), "select", ...request.argv],
     onInputRefusal,
   );
   // A retry may have replaced the context. Never print a note on defer.

@@ -23,8 +23,13 @@ import orch
 sys.exit(orch.main(sys.argv[2:]))
 `;
 
-function runPython(cwd: string, args: readonly string[], env: Record<string, string>) {
-  const argv = ["-B", "-c", ORACLE, SCRIPTS, "review-round", ...args];
+function runPython(
+  cwd: string,
+  args: readonly string[],
+  env: Record<string, string>,
+  lead: readonly string[] = [],
+) {
+  const argv = ["-B", "-c", ORACLE, SCRIPTS, ...lead, "review-round", ...args];
   const done = spawnSync("python3", argv, { cwd, env, encoding: "utf8", timeout: 30_000 });
   return { rc: done.status, stdout: done.stdout, stderr: done.stderr };
 }
@@ -324,16 +329,18 @@ for (const brief of [false, true]) {
   });
 }
 
-void test("target warnings precede full retry advisory", (t) => {
+for (const lead of [[], ["--harness", "demo"]]) {
+  void test("target warnings precede full retry advisory " + lead.join(" "), (t) => {
   const { repo, box, args } = scene(t, { extra: ["--full"] });
   repo.git("update-ref", "-d", "refs/remotes/origin/main");
   args[1] = "#7";
   const argv = [...args, box.tsLedger];
-  const py = runPython(repo.cwd, argv, box.env);
+  const py = runPython(repo.cwd, argv, box.env, lead);
   writeFileSync(box.tsLedger, "");
   const result = runReviewRoundCommand(argv, {
     cwd: repo.cwd,
     env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+    ...(lead.length === 0 ? {} : { globalHarness: lead[1], harnessArgv: lead }),
   });
   assert.equal(result.status, "handled");
   assert.ok(
@@ -342,3 +349,4 @@ void test("target warnings precede full retry advisory", (t) => {
   );
   assert.equal(result.stdout, py.stdout);
 });
+}

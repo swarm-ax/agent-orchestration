@@ -21,6 +21,7 @@ export function dispatchSliceBNative(
   try {
     const base = {
       globalHarness: ctx.route.globalHarness,
+      harnessArgv: ctx.route.harnessArgv,
       cwd: ctx.cwd,
       env: ctx.route.env,
       home: ctx.home ?? ctx.route.env.HOME,

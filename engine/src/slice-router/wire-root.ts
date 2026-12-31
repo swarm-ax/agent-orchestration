@@ -64,14 +64,46 @@ options:
   -h, --help  show this help message and exit
 `;
 
-type Invocation = ReturnType<typeof splitLeadingHarness> & { argv: string[]; env: Env };
+/**
+ * Commands whose printed `orch.py` retries keep a leading `--harness` as `orch.py` does. Any other
+ * command called with one is Python's: add it here only after checking every command it prints.
+ */
+export const PREFIXED_COMMANDS: ReadonlySet<string> = new Set([
+  "classify",
+  "surface",
+  "severity",
+  "policy",
+  "select",
+  "dispatch-check",
+  "scope",
+  "review-round",
+  "land-check",
+  "retro-check",
+  "snapshot",
+]);
+
+/**
+ * These take the flag from the call alone. Their guards read `AGENT_ORCHESTRATION_HARNESS` as the
+ * user's own override, so the flag is not copied into it.
+ */
+const FLAG_ONLY: ReadonlySet<string> = new Set(["retro-check", "snapshot"]);
+
+type Invocation = ReturnType<typeof splitLeadingHarness> & {
+  argv: string[];
+  env: Env;
+  harnessArgv: string[];
+};
 
 export function invocation(original: readonly string[], base: Env): Invocation {
   const { cmd, subArgv, globalHarness } = splitLeadingHarness(original);
   const harness = strip(globalHarness ?? "");
-  const env = harness !== "" ? { ...base, AGENT_ORCHESTRATION_HARNESS: harness } : base;
+  const env =
+    harness !== "" && !FLAG_ONLY.has(cmd ?? "")
+      ? { ...base, AGENT_ORCHESTRATION_HARNESS: harness }
+      : base;
   const argv = cmd === undefined ? [] : [cmd, ...subArgv];
-  return { cmd, subArgv, argv, env, globalHarness };
+  const harnessArgv = original.slice(0, original.length - argv.length);
+  return { cmd, subArgv, argv, env, globalHarness, harnessArgv };
 }
 
 export function rootAnswer({

@@ -10,7 +10,15 @@ export type RetroEnv = {
   /** Process environment; variables that steer git, caches or the engine make every command defer. */
   env?: Readonly<Record<string, string | undefined>>;
   skillVersion?: string | undefined;
+  /** The leading `--harness`, which printed commands repeat. */
+  globalHarness?: string | undefined;
 };
+
+/** The words every `orch.py` command starts with (`_orch_command`). */
+export const orchWords = ({ globalHarness }: RetroEnv): string[] =>
+  globalHarness === undefined || globalHarness === ""
+    ? ["orch.py"]
+    : ["orch.py", "--harness", globalHarness];
 
 export type RetroCommandResult = CommandResult;
 

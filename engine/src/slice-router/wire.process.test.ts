@@ -135,7 +135,6 @@ await test("leading harness and root options match orch.py without a Python brid
     ["--harness", "a/b", "surface"],
     ["--harness=demo", "classify", ...rubric],
     ["--harness", "first", "--harness=demo", "surface"],
-    ["--harness", "demo", "log", "--event", "bogus"],
   ])
     expectHandled(args, { AO_ENGINE: "ts" });
   const overlay =
@@ -143,6 +142,7 @@ await test("leading harness and root options match orch.py without a Python brid
     [0, 1, 2, 3, 4].map((n) => `        P${n}: Custom ${n}\n`).join("");
   expectHandled(["--harness=first", "--harness", "demo", "severity"], { AO_ENGINE: "ts" }, overlay);
   expectBridge(["--harness", "demo", "board", "--help"], { AO_ENGINE: "ts" });
+  expectBridge(["--harness", "demo", "log", "--event", "bogus"], { AO_ENGINE: "ts" });
   expectBridge(["--harness=demo", "surface"], { AO_ENGINE: "python" });
 });
 

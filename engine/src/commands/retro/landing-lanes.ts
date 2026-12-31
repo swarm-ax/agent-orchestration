@@ -386,11 +386,12 @@ export function retroVerification(
   base: string,
   head: string,
   repoDir: string | undefined,
+  orch: readonly string[] = ["orch.py"],
 ): string {
   if (value !== "required-checks") return `run \`${value}\` on this final revision before landing`;
   const args = ["--ref", "<ref>", "--risk", "<risk>", "--base", base, "--head", head];
   if (repoDir !== undefined) args.push("--repo", repoDir);
-  const cmd = (parts: readonly string[]) => ["orch.py", ...parts].map(shellQuote).join(" ");
+  const cmd = (parts: readonly string[]) => [...orch, ...parts].map(shellQuote).join(" ");
   const manual = cmd(["land-check", ...args]);
   const adapter = cmd([
     "land-check",
