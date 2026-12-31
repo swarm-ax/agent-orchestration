@@ -24,7 +24,9 @@ await test("selection suggestions cannot bypass orchCommand", async (t) => {
       .replaceAll("\\norch.py classify: error:", "")
       .replaceAll("\\norch.py ${command}: error:", "")
       .replaceAll("\\norch.py ${spec.command}: error:", "");
-    const bare = text.split("\n").filter((line) => line.includes("orch.py"));
+    const bare = text
+      .split("\n")
+      .filter((line) => /orch\.py|scripts\/orch|orchCommand\((?:undefined|void 0)/u.test(line));
     assert.deepEqual(
       bare,
       [],

@@ -459,9 +459,7 @@ export async function runPorted(
   const started = Date.now();
   const base = options.env ?? process.env;
   const parsed = invocation(argv, base);
-  const root = rootAnswer(parsed);
   const read = options.read ?? readFile;
-  if (root) return optedIn(argv, base, read, options) && writeUsage(options, root);
   if (!hasRoutableCommand(parsed)) return undefined;
   const { cmd: command, env, globalHarness } = parsed;
   const follow = options.follow?.get(command);

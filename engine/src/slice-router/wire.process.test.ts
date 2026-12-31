@@ -123,7 +123,7 @@ function expectRefused(args: string[], env: Record<string, string>) {
 
 const engine = (name: string) => `preferences:\n  runtime:\n    engine: ${name}\n`;
 
-await test("leading harness and root options match orch.py without a Python bridge", () => {
+await test("root help and invalid prefixes stay with Python when available", () => {
   for (const args of [
     ["--help"],
     ["-h"],
@@ -131,20 +131,21 @@ await test("leading harness and root options match orch.py without a Python brid
     ["--harness"],
     ["--harness", "--help"],
     ["--harness=demo"],
-    ["--harness=demo", "classify", ...rubric],
-    ["--harness", "first", "--harness=demo", "surface"],
   ])
-    expectHandled(args, { AO_ENGINE: "ts" });
+    expectBridge(args, { AO_ENGINE: "ts" });
+});
+
+await test("only admitted prefixed forms run without the Python bridge", () => {
+  expectHandled(["--harness=demo", "classify", ...rubric], { AO_ENGINE: "ts" });
+  expectHandled(["--harness", "first", "--harness=demo", "surface"], { AO_ENGINE: "ts" });
   const overlay =
     "harnesses:\n  demo:\n    preferences:\n      severity_scale:\n" +
     [0, 1, 2, 3, 4].map((n) => `        P${n}: Custom ${n}\n`).join("");
   expectHandled(["--harness=first", "--harness", "demo", "severity"], { AO_ENGINE: "ts" }, overlay);
   expectBridge(["--harness", "demo", "board", "--help"], { AO_ENGINE: "ts" });
   expectBridge(["--harness", "demo", "log", "--event", "bogus"], { AO_ENGINE: "ts" });
-  expectBridge(
-    ["--har", "demo", "select", "--available", "x:y", "--implementer", "m", "--ref", "#7"],
-    { AO_ENGINE: "ts" },
-  );
+  const pick = ["--available", "x:y", "--implementer", "m", "--ref", "#7"];
+  expectBridge(["--har", "demo", "select", ...pick], { AO_ENGINE: "ts" });
   expectBridge(["--harness=demo", "surface"], { AO_ENGINE: "python" });
 });
 

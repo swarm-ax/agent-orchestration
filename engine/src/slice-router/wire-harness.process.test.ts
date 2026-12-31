@@ -6,10 +6,12 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { PORTED_COMMANDS } from "./router.ts";
 import { allowsPrefix, invocation } from "./wire-root.ts";
 
 const cli = testCliEntry();
+const launcher = pythonRegex(String.raw`(?:orch\.py|scripts/orch)\s+`);
 const admitted = PORTED_COMMANDS.filter((name) =>
   allowsPrefix(invocation(["--harness=demo", name], {})),
 );
@@ -96,7 +98,7 @@ for (const [command, examples] of Object.entries(cases)) {
       for (const line of result.text.split("\n")) {
         if (line.startsWith("usage: ") || line.startsWith("orch.py " + command + ": error:"))
           continue;
-        for (const suffix of line.split("orch.py ").slice(1))
+        for (const suffix of line.split(launcher).slice(1))
           assert.ok(suffix.startsWith("--harness demo "), line);
       }
     });
