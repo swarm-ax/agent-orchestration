@@ -5,6 +5,7 @@ import {
   plainExpected,
   pristine,
 } from "./expected-refusal.ts";
+import { policyHold } from "./harness-scope.ts";
 import { normalizeObserved, observedFile, requireBinding } from "./observed.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
@@ -104,7 +105,7 @@ function selectionRefusal(
     let assets: ReturnType<typeof receiptAssets>;
     try {
       const journal = openDispatchJournal(prepared, checkout, observedFile(rawObs, checkout));
-      assets = receiptAssets(checkout, prepared.assetsPath);
+      assets = receiptAssets(checkout, prepared.assetsPath, flagValue(args, "--harness"));
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, use);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
@@ -251,6 +252,8 @@ export function runDispatchCheck(
   const { args } = parsed;
   const result = guarded(() => {
     const env = withDispatchOptions(args, defaultEnv);
+    const held = policyHold(args, env);
+    if (held !== undefined) return held;
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));
     return expectedCheck(args, env, hooks);

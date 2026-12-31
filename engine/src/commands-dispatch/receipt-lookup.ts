@@ -1,8 +1,7 @@
 import { dirname } from "node:path";
 
-import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
-import { dispatchPolicyField } from "../commands/selection/policy-fields.ts";
-import { isWholeDecimal, preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
+import { parseJson, readAssets } from "../commands/selection/io.ts";
+import { isWholeDecimal, preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { withBareNumber } from "./bare-number.ts";
 import {
@@ -14,9 +13,9 @@ import {
   type LedgerEntry,
   type ReadJournal,
 } from "./dispatch-ledger.ts";
+import { harnessAssets, requireQuietPolicy } from "./harness-scope.ts";
 import { requireNoPause } from "./pause-check.ts";
 import {
-  checkSkillVersion,
   isAscii,
   isRung,
   literalPath,
@@ -143,20 +142,7 @@ function validReceipt(row: Fields): boolean {
   return Object.values(scores).every((value) => validScore(value, escalation));
 }
 
-function requireQuietPolicy(root: string): void {
-  const check: FieldCheck = (key, value) =>
-    key === "Skill-version" ? [] : dispatchPolicyField(key, value, root).errors;
-  const policy = readPolicy(root, check, false);
-  checkSkillVersion(policy.fields.get("Skill-version"));
-  if (
-    policy.invalidFields.has("Skill-version") ||
-    policy.errors.some((error) => error.startsWith("cannot read "))
-  )
-    deferNow("repository policy needs Python");
-}
-
 function requirePlainAssets(assets: YamlMap): void {
-  if (assets.has("harnesses")) deferNow("harness overlays");
   if ((preference(assets, "ledger.layout") ?? "single") !== "single") deferNow("ledger layout");
   const providers = assets.get("providers") ?? [];
   if (!Array.isArray(providers)) return deferNow("providers shape");
@@ -282,9 +268,9 @@ export function openDispatchJournal(
   return journal;
 }
 
-export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
+export function receiptAssets(env: DispatchEnv, assetsPath: string, harness?: string): YamlMap {
   requireQuietPolicy(env.repoRoot);
-  const assets = readAssets(assetsPath);
+  const assets = harnessAssets(readAssets(assetsPath), harness, env);
   requirePlainAssets(assets);
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   // Defers any value of `dispatch.verify` that Python refuses.
