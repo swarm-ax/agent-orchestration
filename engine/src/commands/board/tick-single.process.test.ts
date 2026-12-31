@@ -335,6 +335,20 @@ void test("orch.py reports the child plan that an open row links", () => {
   assert.ok(stdout.includes("child health: t-9 | plan graft "), stdout);
 });
 
+void test("falls back to the unique open orchestrator thread for child health", () => {
+  const setup = () => {
+    edit(plan, "- Owner thread: t-1\n", "");
+    writeFileSync(snapshot, `{"repo": "orchard", "threads": [${owner}]}\n`);
+    delegating("pendiente");
+  };
+  build(setup);
+  const mine = engine(["harvest.threads.json"]);
+  assert.equal(mine.outcome.code, 0, mine.outcome.stderr);
+  assert.ok(mine.outcome.stdout.includes("child health: t-9 | plan graft "), mine.outcome.stdout);
+  build(setup);
+  assert.deepEqual(comparable(mine, true), comparable(python(["harvest.threads.json"]), true));
+});
+
 for (const [label, root, stem, over] of [
   ["short", existsSync("/tmp") ? "/tmp" : tmpdir(), "h", false],
   ["long", base, "h".repeat(120), true],
@@ -595,6 +609,79 @@ void test("single tick prints the approved global tier notice before child healt
   const crossing = oracle.stdout.indexOf("crossing:");
   assert.ok(notice >= 0 && notice < health && health < crossing, oracle.stdout);
   assert.deepEqual(native, oracle);
+});
+
+const withoutPlan: ReadonlyArray<readonly [string, string[], () => void]> = [
+  ["a snapshot without a plan", ["harvest.threads.json"], () => rmSync(plan)],
+  [
+    "a snapshot without a plan or owner_thread and a #ref",
+    ["harvest.threads.json"],
+    () => {
+      rmSync(plan);
+      writeFileSync(
+        snapshot,
+        `{"repo": "orchard", "threads": [{"id": "w-1", "ref": "#42", "state": "running", "role": "implementer"}]}\n`,
+      );
+    },
+  ],
+  [
+    "an empty snapshot without a plan",
+    ["harvest.threads.json"],
+    () => {
+      rmSync(plan);
+      writeFileSync(snapshot, `{"repo": "orchard", "threads": []}\n`);
+    },
+  ],
+  [
+    "a snapshot without a plan beside a sibling child plan",
+    ["harvest.threads.json"],
+    () => {
+      rmSync(plan);
+      delegating("pendiente");
+    },
+  ],
+  [
+    "a snapshot without a plan or assets file",
+    ["harvest.threads.json"],
+    () => {
+      rmSync(plan);
+      rmSync(assets);
+    },
+  ],
+  [
+    "a snapshot with a plan and no assets file",
+    ["harvest.threads.json"],
+    () => {
+      rmSync(assets);
+    },
+  ],
+  [
+    "a snapshot without a plan under --managed",
+    ["--managed", "harvest.threads.json"],
+    () => rmSync(plan),
+  ],
+];
+
+for (const [name, args, change] of withoutPlan)
+  void test(`answers ${name}: tick ${args.join(" ")}`, () => {
+    build(change);
+    const mine = engine(args);
+    assert.notEqual(mine.outcome.code, null, mine.outcome.stderr);
+    build(change);
+    const oracle = python(args);
+    assert.deepEqual(unlocked(mine), unlocked(oracle));
+  });
+
+void test("defers a snapshot without a plan, assets, or ledger without writing", () => {
+  build(() => {
+    rmSync(plan);
+    rmSync(assets);
+    rmSync(ledger);
+  });
+  const before = tree(box);
+  const run = engine(["harvest.threads.json"]);
+  assert.equal(run.outcome.code, null, run.outcome.stdout);
+  assert.deepEqual(tree(box), before);
 });
 
 void test("single tick emits implementer escalation advisory matching Python", () => {

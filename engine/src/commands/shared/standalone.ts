@@ -1,10 +1,8 @@
 /**
  * Set while the engine answers without Python (#618 LA-2). The identity readers then pass over what
- * only the retired identity layer read, and note the local plan a hold should name. With Python
- * allowed nothing here changes a decision.
+ * only the retired identity layer read. With Python allowed nothing here changes a decision.
  */
 let active = false;
-let plan: string | undefined;
 
 export const withoutPython = (): boolean => active;
 
@@ -12,19 +10,17 @@ export const withoutPython = (): boolean => active;
 export const transfersSet = (value: unknown): boolean =>
   value !== undefined && !(active && value instanceof Map && value.size === 0);
 
-/** Notes the local plan behind the defer that follows; returns `reason` unchanged. */
-export function localPlan(reason: string, label: unknown): string {
-  if (active) plan = typeof label === "string" ? label : "";
+/** Names a local plan defer's reason; the plan's label no longer reaches any message. */
+export function localPlan(reason: string, _label: unknown): string {
   return reason;
 }
 
-/** Runs one synchronous dispatch without Python; `plan` is the label noted, `""` when unknown. */
-export function runWithoutPython<T>(work: () => T): { result: T; plan: string | undefined } {
-  [active, plan] = [true, undefined];
+/** Runs one synchronous dispatch without Python. */
+export function runWithoutPython<T>(work: () => T): T {
+  active = true;
   try {
-    const result = work();
-    return { result, plan };
+    return work();
   } finally {
-    [active, plan] = [false, undefined];
+    active = false;
   }
 }
