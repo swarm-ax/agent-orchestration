@@ -2,8 +2,17 @@
 // `swarmready` on PATH, through the CLI with Python disabled, against the Python oracle.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { delimiter, join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { makeRepoFixture } from "../landing/node-compositor-fixture.test.ts";
@@ -40,8 +49,21 @@ writeFileSync(
   "VERDICT: clean\nFINDINGS: none\nVERIFICATION: ran tests\n",
 );
 
+/** The host's PATH without `swarmready`: a directory that has one is replaced by links to the rest. */
+const PATH = (fx.env.PATH ?? process.env.PATH ?? "")
+  .split(delimiter)
+  .map((dir, index) => {
+    if (!existsSync(join(dir, "swarmready"))) return dir;
+    const links = join(fx.dir, `path-${index}`);
+    mkdirSync(links);
+    for (const name of readdirSync(dir))
+      if (name !== "swarmready") symlinkSync(resolve(dir, name), join(links, name));
+    return links;
+  })
+  .join(delimiter);
+
 /** Each side's answer over its own copy of the state directory. */
-function both(argv: readonly string[], vars: Readonly<Record<string, string>> = {}) {
+function both(argv: readonly string[]) {
   const answers = [
     ["python3", ORCH, PYTHON],
     [process.execPath, CLI, { AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" }],
@@ -52,7 +74,7 @@ function both(argv: readonly string[], vars: Readonly<Record<string, string>> = 
     cpSync(join(fx.dir, "state"), state, { recursive: true });
     const run = spawnSync(program, [script, ...argv, "--assets", join(state, "assets.yaml")], {
       cwd: fx.dir,
-      env: { ...fx.env, AO_NO_DAEMON: "1", ...vars, ...pins },
+      env: { ...fx.env, PATH, AO_NO_DAEMON: "1", ...pins },
       encoding: "utf8",
     });
     const stderr = run.stderr
@@ -87,14 +109,13 @@ void test("--available @file reads or refuses each file as Python does", () => {
 
 void test("--from-report defers unrecorded where the evidence store can act, and runs elsewhere", () => {
   const argv = [...round, ...setting, "--from-report", join(fx.dir, "report.md")];
-  // The test runner's PATH holds no swarmready.
   const { python, engine } = both(argv);
   assert.deepEqual(engine, python);
   assert.equal(engine.status, 0);
   const state = join(fx.dir, "deferred");
   cpSync(join(fx.dir, "state"), state, { recursive: true });
   const before = readdirSync(state);
-  const env = { ...fx.env, PATH: `${bin}:${fx.env.PATH ?? process.env.PATH}`, AO_NO_DAEMON: "1" };
+  const env = { ...fx.env, PATH: `${bin}${delimiter}${PATH}`, AO_NO_DAEMON: "1" };
   const args = [...argv.slice(1), "--assets", join(state, "assets.yaml")];
   assert.deepEqual(runReviewRoundCommand(args, { cwd: fx.dir, env, home: fx.env.HOME }), {
     status: "defer",
@@ -103,12 +124,15 @@ void test("--from-report defers unrecorded where the evidence store can act, and
   assert.deepEqual(readdirSync(state), before);
 });
 
-void test("a file the bounded reader refuses but Python reads defers", () => {
+void test("a file the shared reader refuses in its own words defers to Python", () => {
   writeFileSync(join(fx.dir, "large.txt"), "codex:m\n" + "#".repeat(1024 * 1024));
-  const a = { available: "@ large.txt" };
-  const read = () => expandAvailable(a, "review-round", { cwd: fx.dir, env: {} });
-  assert.throws(read, { message: "--available file needs Python" });
-  assert.equal(a.available, "@ large.txt");
+  symlinkSync("loop.txt", join(fx.dir, "loop.txt"));
+  for (const available of ["@ large.txt", "@/dev/null", "@loop.txt"]) {
+    const a = { available };
+    const read = () => expandAvailable(a, "review-round", { cwd: fx.dir, env: {} });
+    assert.throws(read, { message: "--available file needs Python" }, available);
+    assert.equal(a.available, available);
+  }
 });
 
 void test("a capabilities file implies t3, and the overlay's pools filter the offers", () => {

@@ -11,14 +11,16 @@ import { effectiveHarness, harnessAliases } from "../../reviewer-selection/entry
 import type { CommandResult } from "../shared/result.ts";
 import { checkInlineAvailable, defer, type Env, type RoundAssets } from "./node-round-helpers.ts";
 
-/** The shared reader refuses a regular file over this size, which Python reads whole. */
 const MAX_AVAILABLE_BYTES = 1024 * 1024;
-function oversized(file: string): boolean {
+const MISSING = new Set(["ENOENT", "EACCES", "ENOTDIR"]);
+/** Whether the shared reader refuses the file in its own words: a device or pipe, a file over its
+ * size limit, or a path error it does not report as Python does. Python reads or names each. */
+function needsPython(file: string): boolean {
   try {
     const info = statSync(file);
-    return info.isFile() && info.size > MAX_AVAILABLE_BYTES;
-  } catch {
-    return false; // The reader below names a path that cannot be read.
+    return !info.isDirectory() && !(info.isFile() && info.size <= MAX_AVAILABLE_BYTES);
+  } catch (error) {
+    return !MISSING.has((error as NodeJS.ErrnoException).code ?? "");
   }
 }
 
@@ -37,7 +39,7 @@ export function expandAvailable(
     checkInlineAvailable(raw);
     return { env };
   }
-  if (oversized(resolve(cwd, raw.slice(1).trimStart())))
+  if (needsPython(resolve(cwd, raw.slice(1).trimStart())))
     return defer("--available file needs Python");
   const source = { capabilities: false };
   let pairs: string[] = [];
