@@ -83,7 +83,6 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const ref = dispatchRef(dispatch);
   const claim = flagText(flags, "--claim");
   const signature = flagText(flags, "--signature");
-  if (isAbsent(ledger)) deferNow("ledger absent");
   const match = () => {
     const { rows, inexact } = releaseRows(ledger, repo);
     const clock = nowFromFlags(flags, at.env);
@@ -97,13 +96,19 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const state = prior.row?.reservation_state;
   const writes = state === "reserved" || state === "confirmed";
   if (writes) exactly(prior);
+  // A row arriving under the lock may need Python, and a defer must leave nothing behind. The lock
+  // file is permanent (unlinking it would let two writers hold it), so never defer under a lock this
+  // run creates. The dispatch that wrote a live reservation took it, so none to write is expected.
+  const fresh = isAbsent(ledger + ".retro.lock.sqlite");
+  if (fresh && writes) deferNow("no retro lock yet");
   // Validate the writer before creating the lock. Only a newly arrived reservation
   // can require a writer we did not already prepare.
   const prepared = writes ? prepareRetroWrite(at.env, ledger) : undefined;
   // A row that arrived meanwhile may need Python. Deferring from under the lock hands over before
   // any ledger row, and Python takes the same lock.
   return withRetroLock(at.env, ledger, () => {
-    const found = match();
+    // Under a new lock the read before it stands: this release then precedes any row since.
+    const found = fresh ? prior : match();
     const { row, clock } = found;
     if (row === undefined) return handled(1, [RELEASE_MISSING]);
     const result = updated(row, "release", clock.ts);

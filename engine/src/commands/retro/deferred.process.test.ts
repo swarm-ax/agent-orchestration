@@ -65,6 +65,10 @@ function runCli(cwd: string, argv: string[], env: Record<string, string>) {
   return { exitCode: done.status, stdout: done.stdout, stderr: done.stderr };
 }
 
+/** The retro lock the dispatch of a reservation leaves behind; a release defers without one. */
+const seedRetroLock = (cfg: string): void =>
+  writeFileSync(join(cfg, "ledger.jsonl.retro.lock.sqlite"), "", { mode: 0o600 });
+
 function gitRepo(dir: string, policyText?: string): { base: string; head: string } {
   mkdirSync(join(dir, ".agents"), { recursive: true });
   writeFileSync(
@@ -571,6 +575,7 @@ void test("dispatch release matches missing claims, releases once and checks lay
     const work = join(box, "work");
     mkdirSync(cfg, { recursive: true });
     mkdirSync(work, { recursive: true });
+    seedRetroLock(cfg);
     const assetsPath = join(cfg, "assets.yaml");
     const ledger = join(cfg, "ledger.jsonl");
     const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
@@ -598,6 +603,7 @@ void test("dispatch release matches missing claims, releases once and checks lay
     // Matching reservation is released natively (writes a released row under lock)
     const cfg2 = join(box, "cfg2");
     mkdirSync(cfg2, { recursive: true });
+    seedRetroLock(cfg2);
     const stateDir = join(box, ".local/state/agent-orchestration");
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(join(stateDir, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
@@ -643,6 +649,7 @@ void test("dispatch release matches missing claims, releases once and checks lay
     // Releasing an expired reservation reports already expired with no new write
     const cfg3 = join(box, "cfg3");
     mkdirSync(cfg3, { recursive: true });
+    seedRetroLock(cfg3);
     const ledger3 = join(cfg3, "ledger.jsonl");
     const pastExp = `${new Date(Date.now() - 30_000).toISOString().slice(0, 19)}+00:00`;
     writeFileSync(
@@ -1006,6 +1013,7 @@ void test("F5, F6, F7, F8, F9 regressions", () => {
     const work = join(box, "work");
     mkdirSync(cfg, { recursive: true });
     mkdirSync(work, { recursive: true });
+    seedRetroLock(cfg);
     const ledger = join(cfg, "ledger.jsonl");
     const assetsPath = join(cfg, "assets.yaml");
     const env = makeEnv(box);

@@ -19,6 +19,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream, type RetroCommandResult } from "./entry.ts";
 
 const SKILL = join(import.meta.dirname, "../../../../skills/agent-orchestration");
@@ -31,6 +32,7 @@ const NOW = "2026-12-20T12:00:00-05:00";
 const LIVE = "2026-12-20T11:00:00-05:00";
 const RELEASE = ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"];
 const ARCHIVE = "ledger.jsonl.archive-0000000000000001";
+const LOCK = "ledger.jsonl.retro.lock.sqlite";
 
 const lines = (...rows: object[]): string => rows.map((row) => JSON.stringify(row) + "\n").join("");
 const HELD = lines({
@@ -51,8 +53,11 @@ type Box = {
   env: Record<string, string>;
 };
 
-/** One sandbox with assets, so both engines take the configured-host route. */
-function sandbox(segments: Segments): Box {
+/**
+ * One sandbox with assets, so both engines take the configured-host route. `locked`: with the retro
+ * lock that the dispatch of any reservation leaves behind.
+ */
+function sandbox(segments: Segments, locked = true): Box {
   const root = mkdtempSync(join(tmpdir(), "retro-stream-"));
   const cfg = join(root, "cfg");
   const work = join(root, "work");
@@ -62,6 +67,7 @@ function sandbox(segments: Segments): Box {
   const assetsPath = join(cfg, "assets.yaml");
   writeFileSync(assetsPath, "providers: []\n");
   for (const [name, content] of Object.entries(segments)) writeFileSync(join(cfg, name), content);
+  if (locked) holdLockDb(join(cfg, LOCK)).release();
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: root,
@@ -83,6 +89,12 @@ const segmentsOf = (cfg: string): string[] =>
     .filter((name) => name === "ledger.jsonl" || name.startsWith("ledger.jsonl.archive-"))
     .sort()
     .map((name) => readFileSync(join(cfg, name), "latin1").replaceAll(KEY, "$1<key>"));
+
+/** Every file beside the ledger with its bytes. */
+const tree = (cfg: string): [string, string][] =>
+  readdirSync(cfg)
+    .sort()
+    .map((name) => [name, readFileSync(join(cfg, name), "latin1")]);
 
 const port = (box: Box, argv: string[]): RetroCommandResult =>
   runRetroUpstream("retro-check", [...argv, "--now", NOW], {
@@ -122,6 +134,17 @@ const answered: Case[] = [
     argv: RELEASE,
     segments: { [ARCHIVE]: HELD + OVER, "ledger.jsonl": filler(1) },
   },
+  {
+    name: "release of an archived reservation with no active file",
+    argv: RELEASE,
+    segments: { [ARCHIVE]: HELD },
+  },
+  {
+    name: "release with no match and no active file",
+    argv: RELEASE,
+    segments: { [ARCHIVE]: filler(1) },
+  },
+  { name: "release with no ledger at all", argv: RELEASE, segments: {} },
   {
     name: "release that the active file supersedes",
     argv: RELEASE,
@@ -220,6 +243,7 @@ for (const each of answered) {
       const { exitCode, stdout, stderr } = result;
       assert.deepEqual({ exitCode, stdout, stderr }, python(real, each.argv));
       assert.deepEqual(segmentsOf(mine.cfg), segmentsOf(real.cfg));
+      assert.deepEqual(readdirSync(mine.cfg).sort(), readdirSync(real.cfg).sort());
     } finally {
       for (const box of [mine, real]) rmSync(box.root, { recursive: true, force: true });
     }
@@ -230,9 +254,9 @@ for (const each of deferred) {
   void test(`defers without a write: ${each.name}`, () => {
     const box = sandbox(each.segments);
     try {
-      const before = [readdirSync(box.cfg).sort(), segmentsOf(box.cfg)];
+      const before = tree(box.cfg);
       assert.equal(port(box, each.argv).status, "defer");
-      assert.deepEqual([readdirSync(box.cfg).sort(), segmentsOf(box.cfg)], before);
+      assert.deepEqual(tree(box.cfg), before);
     } finally {
       rmSync(box.root, { recursive: true, force: true });
     }
@@ -245,8 +269,9 @@ for (const path of ["ledger.jsonl/", "ledger.jsonl/.", "missing/../ledger.jsonl"
     const box = sandbox({ "ledger.jsonl": HELD });
     try {
       const argv = [...RELEASE, "--ledger", `${box.cfg}/${path}`];
+      const before = tree(box.cfg);
       assert.equal(port(box, argv).status, "defer");
-      assert.deepEqual(readdirSync(box.cfg).sort(), ["assets.yaml", "ledger.jsonl"]);
+      assert.deepEqual(tree(box.cfg), before);
     } finally {
       rmSync(box.root, { recursive: true, force: true });
     }
@@ -289,6 +314,44 @@ for (const field of FIELDS)
     }
   });
 
+// A late row could only defer from under the lock, and the permanent lock file is never removed, so
+// a release that must write on a host without one is left to Python.
+void test("defers without a write: a reservation to release and no retro lock yet", () => {
+  const box = sandbox({ [ARCHIVE]: HELD, "ledger.jsonl": "" }, false);
+  try {
+    const before = tree(box.cfg);
+    assert.equal(port(box, RELEASE).status, "defer");
+    assert.deepEqual(tree(box.cfg), before);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+// Nothing to write: the lock is created as Python does, and a row arriving meanwhile is not read.
+for (const [name, segments] of [
+  ["no ledger", {}],
+  ["no matching reservation", { [ARCHIVE]: filler(1) }],
+] as [string, Segments][])
+  void test(`matches and creates the retro lock: ${name}`, (t) => {
+    const [mine, real] = [sandbox(segments, false), sandbox(segments, false)];
+    const late = HELD.replace("{", '{"n":9007199254740993,');
+    const ran = during(
+      t,
+      mine,
+      () => existsSync(join(mine.cfg, LOCK)),
+      () => appendFileSync(`${mine.cfg}/ledger.jsonl`, late),
+    );
+    const result = port(mine, RELEASE);
+    assert.ok(result.status === "handled", result.status === "defer" ? result.reason : "");
+    assert.equal(ran(), false, "the ledger was listed again under the new lock");
+    // The listings below are the test's own.
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    const { exitCode, stdout, stderr } = result;
+    assert.deepEqual({ exitCode, stdout, stderr }, oracle(t, real));
+    assert.deepEqual(readdirSync(mine.cfg).sort(), readdirSync(real.cfg).sort());
+  });
+
 // Another writer acting while the release reads.
 
 /** Runs `act` once, inside the first listing of the ledger folder that `ready` accepts. */
@@ -312,7 +375,11 @@ function during(t: TestContext, box: Box, ready: () => boolean, act: () => void)
   return () => done;
 }
 
-const locked = (box: Box) => (): boolean => existsSync(`${box.cfg}/ledger.jsonl.retro.lock.sqlite`);
+const locked = (box: Box) => (): boolean => {
+  const free = tryLockDb(join(box.cfg, LOCK));
+  free?.release();
+  return free === undefined;
+};
 
 function rotate(box: Box): void {
   renameSync(`${box.cfg}/ledger.jsonl`, `${box.cfg}/${ARCHIVE}`);
@@ -384,13 +451,18 @@ const LATE: [string, () => string][] = [
 for (const [name, late] of LATE)
   void test(`${name} under the lock is left to Python`, (t) => {
     const box = sandbox({ "ledger.jsonl": HELD });
+    const before = tree(box.cfg);
     const ran = during(t, box, locked(box), () =>
       appendFileSync(`${box.cfg}/ledger.jsonl`, late()),
     );
     const result = port(box, RELEASE);
     assert.ok(ran(), "nothing appended");
     assert.equal(result.status, "defer");
-    assert.equal(fs.readFileSync(`${box.cfg}/ledger.jsonl`, "utf8"), HELD + late());
+    // Only the other writer's row: the lock and everything else are as they were.
+    assert.deepEqual(
+      tree(box.cfg),
+      before.map(([file, bytes]) => [file, file === "ledger.jsonl" ? HELD + late() : bytes]),
+    );
     // What the router runs next, over the tree the port left.
     const real = sandbox({ "ledger.jsonl": HELD + late() });
     const after = oracle(t, box);
@@ -407,7 +479,6 @@ void test("35 rotations in a row complete under 48 descriptors", (t) => {
   const script = `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
-import { join } from "node:path";
     const folder = fs.realpathSync(${JSON.stringify(box.cfg)});
     const ledger = folder + "/ledger.jsonl";
     const list = fs.readdirSync;
