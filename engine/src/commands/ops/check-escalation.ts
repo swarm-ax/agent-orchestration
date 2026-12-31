@@ -26,14 +26,21 @@ function copyMap(source: YamlMap): YamlMap {
 }
 
 /** Remove the preferences we validate before checking the remaining assets. */
-export function escalationPreferences(assets: YamlMap): { assets: YamlMap; errors: string[] } {
+export function escalationPreferences(assets: YamlMap): {
+  assets: YamlMap;
+  namespace: string[];
+  orchestrator: string[];
+  phase: string[];
+} {
   const prefs = assets.get("preferences");
-  if (!(prefs instanceof Map)) return { assets, errors: [] };
+  const layout: string[] = [];
+  const orchestrator: string[] = [];
+  const phase: string[] = [];
+  if (!(prefs instanceof Map)) return { assets, namespace: layout, orchestrator, phase };
   const copy = copyMap(prefs);
-  const errors: string[] = [];
   const esc = copy.get("escalation");
   if (esc !== undefined && !(esc instanceof Map)) {
-    if (esc !== null) errors.push("assets preferences.escalation: must be a map");
+    if (esc !== null) layout.push("assets preferences.escalation: must be a map");
     copy.delete("escalation");
   }
   for (const [namespace, key, expected, low, high] of RULES) {
@@ -49,12 +56,17 @@ export function escalationPreferences(assets: YamlMap): { assets: YamlMap; error
           value >= low &&
           value <= high);
     if (!valid)
-      errors.push(
+      (key === "max_escalations" ? orchestrator : phase).push(
         `assets preferences.${namespace}.${key}: bad value ${display(value)} (expected ${expected})`,
       );
     const next = copyMap(group);
     next.delete(key);
     copy.set(namespace, next);
   }
-  return { assets: copyMap(assets).set("preferences", copy), errors };
+  return {
+    assets: copyMap(assets).set("preferences", copy),
+    namespace: layout,
+    orchestrator,
+    phase,
+  };
 }

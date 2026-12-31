@@ -1,8 +1,10 @@
+import { hasDroppedGitStateEnv } from "../core/entry.ts";
 import { uncertainC6, evaluateC6Guard, type CrossFamilyC6Context } from "../host/discovery-c6.ts";
 import { transitionAdmission } from "../host/discovery-guard.ts";
 import { cooled } from "./history.ts";
 import { viewed } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
+import { deferNow, type RoutingEnv } from "./types.ts";
 
 type Call = {
   implementer: string;
@@ -15,7 +17,10 @@ export function reviewerItemC6(
   c6: CrossFamilyC6Context,
   host: SelectHost,
   call: Call,
+  env: RoutingEnv["env"],
 ): string[] | undefined {
+  // Identity probes inherit Git overrides that selection cannot reproduce. Defer before C6.
+  if (hasDroppedGitStateEnv(env)) deferNow("GIT_* variables need Python");
   // Python has no C6. Even a failure preparing the provider view must block dispatch.
   let held: string[] | undefined;
   try {

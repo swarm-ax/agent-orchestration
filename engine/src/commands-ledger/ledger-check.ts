@@ -20,14 +20,21 @@ import {
 } from "../commands/ledger/lock-probe.ts";
 import { hasOddArchive, LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
-import { parseFlags, text, type Spec } from "./argv.ts";
+import { parseLocated, text, type Spec } from "./location.ts";
 import { requireEmptySandbox } from "./sandbox.ts";
 import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 const LEDGER_CHECK: Spec = {
   command: "ledger-check",
-  valued: { "--now": null, "--repo": null, "--ledger": null },
-  switches: ["--full"],
+  valued: {
+    "--now": null,
+    "--repo": null,
+    "--ledger": null,
+    "--assets": null,
+    "--repo-dir": null,
+    "--plans-dir": null,
+  },
+  switches: ["--full", "--repair", "--migrate"],
   required: [],
 };
 /**
@@ -47,7 +54,7 @@ function auditedFolder(
   if (!lockAbsent) requirePlainLock(lock);
   const folder = dirname(lock);
   const guard = databaseGuard(folder);
-  const history = historyAssets(env.cwd, env.assetsPath, vars, guard, true, false, false);
+  const history = historyAssets(env.cwd, env.assetsPath, vars, guard, false);
   const { assets, rotateAt } = history;
   requireDailyDefaults(assets);
   const ttlHours = receiptTtlHours(assets, history.text);
@@ -73,6 +80,7 @@ function auditedFolder(
     needsLock,
     options: {
       repoKey: (name) => history.repoKey(name),
+      snapshotRepo: (name) => history.snapshotRepo(name),
       ttlHours,
       plansDir,
       ...(repo === undefined ? {} : { repo }),
@@ -80,9 +88,10 @@ function auditedFolder(
   };
 }
 
-export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
+export function runLedgerCheck(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    const flags = parseFlags(LEDGER_CHECK, argv);
+    const unported = "--repo-dir --plans-dir --repair --migrate";
+    const { flags, env } = parseLocated(LEDGER_CHECK, argv, input, unported);
     const now = auditTime(text(flags, "--now"));
     const repoArg = text(flags, "--repo");
     const folder = dirname(resolve(env.cwd, env.assetsPath));

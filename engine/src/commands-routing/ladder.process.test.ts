@@ -394,11 +394,18 @@ const deferred: Case[] = [
     env: { GIT_DIR: "../repo/.git", GIT_WORK_TREE: "../repo" },
     python: "repair the policy",
   },
-  ...["--ref", "--run-id", "--rubric", "--phase"].map((flag) => ({
+  ...["--ref", "--run-id", "--phase"].map((flag) => ({
     name: `recording flag ${flag}`,
     args: ladder("1", offers, flag, flag === "--phase" ? "plan" : "x"),
     assets: plain,
   })),
 ];
+
+// Python refuses a bad rubric before it ranks, and so does the port.
+ranked.push({
+  name: "a refused rubric",
+  args: ladder("1", offers, "--rubric", "x"),
+  assets: plain,
+});
 
 await compare(ranked, deferred);

@@ -234,7 +234,7 @@ function prepare(request: RetireRequest): Prepared {
     try {
       const run: Run = {
         request,
-        env,
+        env: { ...env, AO_SWARMREADY_BIN: located.path },
         binary: located.path,
         root,
         darwin: request.platform === "darwin",

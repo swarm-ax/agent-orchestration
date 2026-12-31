@@ -10,15 +10,13 @@ import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import { defaultClosing, readLedger } from "./node-reviews.ts";
 import {
-  defaultTipCatalog,
+  checkoutDiagnostics,
   nodeCheckoutGit,
   nodeReadJson,
   nodeTargetReader,
   readTip,
   repoOf,
-  tipFamilies,
   tipFields,
-  type TipCatalog,
 } from "./node-target.ts";
 type Env = p9a.NodeLandingEnv;
 // Python queue and merge receipts have no lineage side effect in daemon-free runs.
@@ -46,7 +44,6 @@ export type NodePreflightFactsOptions = Record<"repoDir" | "ledgerPath", string>
   assets: YamlMap;
   emit: Emit;
   full?: boolean;
-  catalog?: TipCatalog;
   decidedAssets?: f.DecidedAssets;
   closing?: f.ClosingPorts;
   onPrepared?: (pf: f.LandingPreflight) => void;
@@ -67,7 +64,7 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     full: opts.full === true,
     out,
   };
-  const prepGit: f.PreparePorts = { ...p9a.nodeLocalGit(o), observePreflight: () => undefined };
+  const prepGit = p9a.nodeLocalGit(o);
   const range = (a: ld.LandArgs): f.RangeReadPorts => {
     const [adm, dl] = [p9a.nodeAdmissionPorts(o, a, dec), a["_wait_checks_deadline"]];
     const ad = { raw: a, ledgerRealpath: files.realpath(lp) };
@@ -75,7 +72,11 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     return {
       read: (x) => {
         const raw = p9a.nodeForgeCall(o, x, "read", null, opt) as f.PyObject;
-        if (ld.optStr(a, "plan_ref") !== undefined) ld.requirePlanProof(a, raw, git);
+        if (ld.optStr(a, "plan_ref") !== undefined) {
+          if (ld.normalizeCanonicalTarget(a["target"])?.canonical !== a["target"])
+            defer("plan transfer target");
+          ld.requirePlanProof(a, raw, git, f.landingRemoteRepo);
+        }
         return raw;
       },
       hasForgeRepo: p9a.hasForgeRepo(o),
@@ -87,51 +88,80 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
       closingIssues: p9a.f1ClosingIssues(o),
     };
   };
-  const families = () => tipFamilies(opts.catalog ?? defaultTipCatalog(o));
-  const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1], families);
+  const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1]);
   const st = (a: ld.LandArgs) =>
     p9a.nodeStatusPorts(o, a, opts.closing ?? receiptClosing(o, lp, d));
   return {
-    target: nodeTargetReader(o, d, as, out, families),
+    target: nodeTargetReader(o, d, as, out),
     reconcileMergedReceipt: (a) => f.reconcileMergedGithubReceipt(st(a), a, d),
     prepare: (a, once, saved) => {
-      const r = f.preparedLanding({ range: range(a), git: prepGit, repoDir: d }, a, once, saved);
+      const local: f.PreparePorts = {
+        ...prepGit,
+        observePreflight: () => undefined,
+        exec: (req) => {
+          if (ld.named(a, "plan_ref") && req.args.includes("--no-write-fetch-head"))
+            defer("plan transfer fetch");
+          return prepGit.exec(req);
+        },
+      };
+      const r = f.preparedLanding({ range: range(a), git: local, repoDir: d }, a, once, saved);
       opts.onPrepared?.(r.preflight);
       return { a: r.a, prepared: r.prepared };
     },
     reportForgeCi: (s) => f.reportRangeCi(ci, lp, s),
     missingTarget: (a) => missingTarget(o, d, a),
     realpath: (p) => files.realpath(f.expandUser(p, env)),
-    checkoutCompatibility: () => ({ warnings: [], hold: rev.compatibility(d, { ...env }) ?? null }),
+    checkoutCompatibility: () => checkoutDiagnostics(d, env),
     reviewOptions: (p) => rev.reviewOptions({ map: as, text: "" }, p) as ld.JsonObject,
-    identityPolicy: (t) => (t === null ? sel() : readTip(d, t, git, false, families))?.parsed ?? {},
+    identityPolicy: (t) => (t === null ? sel() : readTip(d, t, git, false))?.parsed ?? {},
   };
 }
 
 export type NodePolicyFactsOptions = Record<"repoDir" | "ledgerPath", string> &
   Record<"assets" | "rawAssets", YamlMap> & {
     a: ld.LandArgs;
-    /** The arguments an admission hold replays, when they differ from `a`. */
-    admissionArgs?: ld.LandArgs | undefined;
+    replay: ld.LandArgs;
     targetPolicy: ld.JsonObject;
     entries?: () => readonly rev.Entry[];
   };
 
-export const logRepo = (o: Env, cwd: string, aliases: ld.Aliases): string =>
-  repoOf("", { cwd, env: o.env }, (n) => ld.aliasRepo(n, aliases) ?? n);
+export const logRepo = (o: Env, cwd: string, aliases: ld.Aliases): string | null =>
+  repoOf("", { cwd, env: o.env }, aliases) ?? null;
 
 export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.PolicyFacts {
   const { a, repoDir: d, assets: as, targetPolicy: tp, ledgerPath: lp } = opts;
   const git = nodeCheckoutGit(o, d);
-  return {
-    router: p9a.minimalIdentityRouter(as, null, () =>
-      p9a.unnamedAdmission(
-        opts.admissionArgs ?? a,
-        opts.entries?.() ?? readLedger(lp),
-        rev.reviewOptions({ map: as, text: "" }, tp).max_rounds,
-        () => rev.projectRepoName(d),
-      ),
+  let router = p9a.minimalIdentityRouter(as, null, () =>
+    p9a.unnamedAdmission(
+      a["plan"] === true ? opts.replay : a,
+      opts.entries?.() ?? readLedger(lp),
+      rev.reviewOptions({ map: as, text: "" }, tp).max_rounds,
+      () => rev.projectRepoName(d),
+      {
+        replay: opts.replay,
+        hasForgeRemote: () => f.hasSimpleFetchEndpoint(git),
+        catalog:
+          ld.optStr(a, "catalog") ??
+          f.pyJoin(f.pySplit(rev.catalogFile(undefined))[0], "scripts/../catalog.yaml"),
+        ledgerPath: lp,
+      },
     ),
+  );
+  if (ld.named(a, "plan_ref") && a["adapter"] === "github") {
+    const catalog =
+      ld.optStr(a, "catalog") ??
+      f.pyJoin(f.pySplit(rev.catalogFile(undefined, o.env))[0], "scripts/../catalog.yaml");
+    const observed = a["_observed_range"];
+    const links: unknown = observed instanceof Map ? observed.get("linked_issues") : null;
+    const ctx = { git, aliases: ld.repoAliases(as), repoDir: d, ledger: lp, catalog, links };
+    const original = router;
+    router = {
+      admissionHold: (repo) => ld.planRefusal(a, repo, opts.entries?.() ?? readLedger(lp), ctx),
+      bundle: () => original.bundle(),
+    };
+  }
+  return {
+    router,
     now: () => stampToNow(nowIso(a["now"])),
     checkoutRef: (ref) => rev.reviewCheckoutRef(git, ref),
     projectRepoName: () => rev.projectRepoName(d) ?? null,

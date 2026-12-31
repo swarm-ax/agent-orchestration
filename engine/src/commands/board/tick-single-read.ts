@@ -26,6 +26,12 @@ export function readQuiet(env: BoardEnv, parsed: Parsed, host: TickHost, when: T
       tiers: readTierChanges(env, host, new Set()),
     };
   }
+  if (parsed.flags.has("--managed") && !open.hasSpan) {
+    return {
+      kind: "error",
+      message: "rebuild the managed plan's Current state before supervising",
+    };
+  }
   const managed = parsed.flags.has("--managed")
     ? managedTick(plan, open, open.threads, host)
     : undefined;

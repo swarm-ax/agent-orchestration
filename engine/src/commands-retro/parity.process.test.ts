@@ -396,7 +396,10 @@ const cases: Case[] = [
     ...later,
   }),
   c("git variable", retro("--repo", "r"), { env: { GIT_DIR: "/x" }, ...later }),
-  c("engine variable", retro("--repo", "r"), { env: { AO_ENGINE: "node" }, ...later }),
+  c("ledger variable", retro("--repo", "r"), { env: { AO_NO_DAEMON: "1" }, ...later }),
+  c("unread variables", retro("--repo", "r"), {
+    env: { ORCH_BIN: "/nonexistent/orch", AO_CMD_GUARD: "1", GIT_PAGER: "x", AO_NATIVE: "0" },
+  }),
   c("orchestration variable", retro("--repo", "r"), {
     env: { AGENT_ORCHESTRATION_HARNESS: "codex" },
     ...later,
@@ -471,7 +474,10 @@ const cases: Case[] = [
   }),
   c("invalid Git directory", backlog("--repo", "r"), { files: { ".git/HEAD": "x" } }),
   c("checkout policy", backlog("--repo", "r"), { files: { "AGENTS.md": "x" } }),
-  c("engine variable", backlog("--repo", "r"), { env: { AO_NATIVE: "0" }, ...later }),
+  c("ledger variable", backlog("--repo", "r"), { env: { AO_LEDGER_INDEX: "0" }, ...later }),
+  c("unread variables", backlog("--repo", "r"), {
+    env: { ORCH_BIN: "/nonexistent/orch", AO_CMD_GUARD: "1", GIT_PAGER: "x", AO_NATIVE: "0" },
+  }),
   c("plans path is unreadable", backlog("--repo", "r", "--plans-dir", "file"), {
     files: { file: "" },
     ...later,

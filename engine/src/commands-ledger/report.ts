@@ -8,10 +8,18 @@ import { resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
-import { parseFlags, text, type Spec } from "./argv.ts";
+import {
+  parseLocated,
+  text,
+  type Spec,
+  flagStamp,
+  keptAssets,
+  SKIP_NOTE,
+  unlocatedNow,
+} from "./location.ts";
+import { reportClock } from "./report-clock.ts";
 import { configuredReportContext, defaultReportContext } from "./report-host.ts";
-import { recordReport, reportLedger } from "./report-lock.ts";
-import { climbs } from "./sandbox.ts";
+import { recordedReport, recordReport, reportLedger } from "./report-lock.ts";
 import {
   deferNow,
   guarded,
@@ -27,24 +35,42 @@ const REPORT: Spec = {
     "--event": null,
     "--kind": ["update", "ack", "resource-release", "no-reply"],
     "--ledger": null,
+    "--assets": null,
+    "--now": null,
+    "--available": null,
+    "--repo": null,
+    "--repo-dir": null,
+    "--conversation-language": null,
+    "--plan": null,
+    "--item": null,
+    "--state": null,
   },
-  switches: [],
+  switches: ["--full"],
   required: ["--event", "--kind"],
 };
 
 const BOARD_HINT = "run orch.py board --mine '<your-thread-id>'";
 
-function formatAction(seen: boolean, silent: boolean, kind: string, language: string): string {
+function formatAction(
+  seen: boolean,
+  silent: boolean,
+  kind: string,
+  language: string,
+  assets: string,
+): string {
   if (seen || silent) return "action: none";
   const report = `report once in ${language}`;
-  return kind === "update" ? `action: ${report}; then ${BOARD_HINT}` : `action: ${report}`;
+  if (kind !== "update") return `action: ${report}`;
+  return `action: ${report}; then ${BOARD_HINT}${keptAssets(assets)}`;
 }
 
-export function runReport(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
+export function runReport(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    const flags = parseFlags(REPORT, argv);
+    const unported =
+      "--available --repo --repo-dir --conversation-language --plan --item --state --full";
+    const { flags, env, given } = parseLocated(REPORT, argv, input, unported);
     const assets = resolve(env.cwd, env.assetsPath);
-    if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || climbs(env.assetsPath))
+    if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//"))
       deferNow("assets path needs Python");
     const event = text(flags, "--event");
     if (!safeRef(event)) deferNow("event id needs Python");
@@ -55,6 +81,9 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
         "rerun report from the reporting checkout",
         "error: the caller environment is unavailable",
       );
+    const clock = reportClock(caller, new Date());
+    const now = text(flags, "--now");
+    const ts = now === "" ? clock : flagStamp(now);
     const ctx = isAbsent(assets)
       ? defaultReportContext(env)
       : configuredReportContext({ ...env, env: caller });
@@ -65,7 +94,12 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
     const silent =
       kind === "no-reply" || ((kind === "ack" || kind === "resource-release") && !ctx.acks);
     const ledger = reportLedger(text(flags, "--ledger"), assets, env.cwd);
+    if (unlocatedNow(flags, caller)) {
+      const recorded = recordedReport(ledger, ctx.repo, event, [SKIP_NOTE]);
+      return handled(0, [SKIP_NOTE, formatAction(recorded, silent, kind, ctx.language, given)]);
+    }
     const seen = recordReport({
+      ts,
       ledger,
       repo: ctx.repo,
       event,
@@ -75,6 +109,6 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
       caller,
       skillVersion: env.skillVersion,
     });
-    return handled(0, [formatAction(seen, silent, kind, ctx.language)]);
+    return handled(0, [formatAction(seen, silent, kind, ctx.language, given)]);
   });
 }

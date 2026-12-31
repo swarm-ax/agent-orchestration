@@ -5,8 +5,8 @@ import {
   plainExpected,
   pristine,
 } from "./expected-refusal.ts";
-import { policyHold } from "./harness-scope.ts";
 import { normalizeObserved, observedFile, requireBinding } from "./observed.ts";
+import { entryHold } from "./pause-hold.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
@@ -28,13 +28,12 @@ import {
   handled,
   type readArgs,
 } from "./result.ts";
-import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
+import { namedRepository, plainRefusal } from "./verdict-claim.ts";
 import {
   finalCheckout,
   finalRange,
   mismatchedImplementerRange,
   rangeRetry,
-  unprovenForeignPull,
 } from "./verdict-final.ts";
 import { directObserved, runVerdict, type LoadedAttempt } from "./verdict.ts";
 
@@ -54,19 +53,24 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
   }
 }
 
-function refusedRef(
-  ref: string,
-  found: Parameters<typeof unprovenForeignPull>[1],
+/** Python's identity admission can hold a pull request receipt for a local plan that reviewed the
+ * same range. Such a plan needs an `implementation` and a `review-round` row; which rows form one
+ * is not modelled. A shorthand receipt has its own check in `shorthandScope`. */
+function requireNoLocalPlan(found: ReturnType<typeof readReceipt>): void {
+  if (typeof found === "string" || found.row.exact_shorthand === true) return;
+  const { entries } = found.view;
+  const has = (event: string): boolean => entries.some(({ row }) => row.event === event);
+  if (has("implementation") && has("review-round")) deferNow("local plan");
+}
+
+/** Python refuses an incompatible receipt range before decoding the observation. */
+function receiptRangeRefusal(
+  args: ReturnType<typeof readArgs>,
+  found: ReturnType<typeof readReceipt>,
   checkout: DispatchEnv,
-  repoDir: boolean,
 ): DispatchResult | undefined {
-  // `--repo-dir` names the checkout whose remotes would prove the ref.
-  const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
-  const unproven = unprovenForeignPull(ref, found, proving);
-  if (unproven !== undefined) return unproven;
-  const scoped = shorthandScope(ref, found, checkout, repoDir);
-  if (scoped.status === "defer") deferNow(scoped.reason);
-  return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
+  if (typeof found === "string") return undefined;
+  return rangeRetry(args, found, checkout) ?? mismatchedImplementerRange(args, found, checkout);
 }
 
 function selectionRefusal(
@@ -109,14 +113,10 @@ function selectionRefusal(
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, use);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
+      requireNoLocalPlan(found);
       if (checkRangeFirst) {
-        // Python refuses an incompatible receipt range before decoding the observation.
-        if (typeof found !== "string") {
-          const refusal =
-            rangeRetry(attemptArgs, found, checkout) ??
-            mismatchedImplementerRange(attemptArgs, found, checkout);
-          if (refusal !== undefined) return refusal;
-        }
+        const refusal = receiptRangeRefusal(attemptArgs, found, checkout);
+        if (refusal !== undefined) return refusal;
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
       }
     } catch (error) {
@@ -136,13 +136,11 @@ function selectionRefusal(
     finalRange(attemptArgs);
     if (found.row.role === "orchestrator" && attemptArgs.flags.has("--final-review"))
       deferNow("orchestrator receipt");
-    if (repoName !== undefined) {
-      if (found.row.exact_shorthand === true) deferNow("a shorthand receipt");
-      if (!matchesRepoName(repoName, found.row.repo, assets))
-        deferNow("the receipt is for another repository");
-    }
+    const held = namedRepository(ref, repoName, attemptArgs.flags, found, checkout);
+    if (held !== undefined) return held;
     if (!attemptArgs.flags.has("--final-review")) {
-      const refusal = refusedRef(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
+      const byName = repoName !== undefined;
+      const refusal = plainRefusal(ref, found, attemptArgs.flags, checkout, byName);
       if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };
@@ -169,9 +167,8 @@ function withDispatchOptions(
   return { ...defaultEnv, assetsPath: literal };
 }
 
-// `holdingIdentity` converts these defers into exit-3 holds under `AO_ALLOW_PYTHON=0`. On the newly
-// ported flag-based `--expected` path, Python accepts these identity cases (exit 0) and uses its
-// own action text for `repo_transfers`, so keep them as a plain deferral matching base behavior.
+// Python accepts these identity cases on the flag-based `--expected` path (exit 0) and words
+// `repo_transfers` itself, so they all stay one plain deferral, never a `holdingIdentity` hold.
 const DIRECT_FLAGS_IDENTITY_OR_TRANSFER = new Set([
   "repository transfers",
   "repo_transfers needs Python",
@@ -252,7 +249,7 @@ export function runDispatchCheck(
   const { args } = parsed;
   const result = guarded(() => {
     const env = withDispatchOptions(args, defaultEnv);
-    const held = policyHold(args, env);
+    const held = entryHold(args, env);
     if (held !== undefined) return held;
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));

@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { fileURLToPath } from "node:url";
+
+import { engineFile } from "./engine-paths.ts";
 
 /**
  * The command as SKILL.md names it, relative to the skill folder. New action lines name it, not
@@ -34,7 +35,7 @@ export function skillFile(
   if (configured !== undefined && isValidSkillDir(configured)) return join(configured, name);
   const cli = env.AO_PYTHON_CLI ?? "";
   if (isAbsolute(cli)) return join(dirname(dirname(resolved(cli))), name);
-  return join(fileURLToPath(new URL("../../skills/agent-orchestration", import.meta.url)), name);
+  return join(engineFile("../skills/agent-orchestration"), name);
 }
 
 /** Python resolves its own script before it looks for the skill folder around it. */

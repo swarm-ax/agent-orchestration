@@ -161,7 +161,8 @@ def main():
     if hasattr(signal, "SIGRTMIN"):
         for number in range(signal.SIGRTMIN, signal.SIGRTMAX + 1):
             signal.signal(number, exit_signal)
-    script = Path(__file__).resolve().parents[1] / "skills/agent-orchestration/scripts/orch.py"
+    # The Node bundle carries this file as text and names the installed orch.py itself.
+    script = Path(globals().get("ORCH_SCRIPT") or Path(__file__).resolve().parents[1] / "skills/agent-orchestration/scripts/orch.py")
     if sys.argv[1:2] == ["--cli"]:
         os.environ["_AO_LAUNCHER_PID"] = str(os.getpid())  # the engine's own Python answer
         sys.argv = [str(script), *sys.argv[2:]]

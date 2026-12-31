@@ -3,8 +3,9 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { flagText, type Flags } from "../../commands-retro/argv.ts";
 import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
+import { resolveRewrites } from "../shared/blank-path.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
-import { PLAIN_REPO } from "./deferred.ts";
+import { retroRepo } from "./deferred.ts";
 
 /** Python opens the name as given, so a `..` follows the link before it. */
 function plain(path: string): string {
@@ -23,10 +24,14 @@ export function locate(
   env: RetroEnv,
 ): { env: RetroEnv; repo: string; ledger: string } {
   if (hasSteeringEnv(env.env)) deferNow("steering variable");
-  const repo = flagText(flags, "--repo") ?? "";
-  if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
-  const assetsPath = resolve(env.cwd, plain(flagText(flags, "--assets") ?? env.assetsPath));
+  const repo = retroRepo(flagText(flags, "--repo") ?? "");
+  const assets = plain(flagText(flags, "--assets") ?? env.assetsPath);
+  // Python opens the assets file under that name; it normalises only the ledger's.
+  if (resolveRewrites(assets)) deferNow("path needs Python");
+  const assetsPath = resolve(env.cwd, assets);
   const given = flagText(flags, "--ledger");
+  // `resolve` would drop a trailing "/", which Python's open refuses.
+  if (given !== undefined && resolveRewrites(given)) deferNow("path needs Python");
   const ledger =
     given === undefined
       ? join(dirname(assetsPath), "ledger.jsonl")

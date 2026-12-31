@@ -200,6 +200,8 @@ await test("inputDigest changes when lockfile, bundler config, build script, or 
     "tooling/guard/hook.ts",
     "contracts/cli-v1.json",
     "contracts/swarmready-tools.json",
+    "contracts/wire-v1.json",
+    "bridge.py",
   ];
   for (const file of covered) {
     const full = join(engine, file);

@@ -171,7 +171,7 @@ for (const order of ["forward", "reverse", "empty"]) {
     for (const ref of [forge, "PR-1"]) {
       const args =
         ref === forge ? ["--cap", "--base", base, "--head", tip] : ["--self", "--run-id", "next"];
-      const py = compare(ref, args, order === "forward" ? history : undefined);
+      const py = compare(ref, args);
       if (order === "forward")
         assert.ok(py.stdout.includes("local plan plan/x overlaps"), py.stdout);
     }

@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
+import { bridgeArgs } from "../bridge-script.ts";
 import { PYTHON_UNAVAILABLE } from "../daemon-path.ts";
-import { bridge } from "../dispatcher.ts";
 import { permitsRequest, requestEngineError } from "../rpc-backend.ts";
+import { selfEntry } from "../self-entry.ts";
 import { ToolInputError } from "./ops.ts";
 import type { Send } from "./tools.ts";
 
-const worker = fileURLToPath(new URL("../cli.ts", import.meta.url));
+const worker = selfEntry();
 const deferred = '{"status":"defer"}\n';
 
 export function canForwardToDaemon(request: unknown, env: NodeJS.ProcessEnv): boolean {
@@ -36,7 +36,7 @@ function runChild(
       }
       const child = spawn(
         ts ? process.execPath : python,
-        ts ? [worker, "--rpc-worker"] : ["-I", bridge],
+        ts ? [worker, "--rpc-worker"] : bridgeArgs("", env),
         { stdio: ["pipe", "pipe", "ignore"], env },
       );
       let output = "";

@@ -127,7 +127,7 @@ function capHoldResult(
 ): RoutingResult {
   // The hold's commands repeat --ledger.
   if (env.ledgerPath !== undefined) deferNow("--ledger hold needs Python");
-  if (prepared.call.range && !host.journal.verify())
+  if ((prepared.call.range || host.queryOnly === true) && !host.journal.verify())
     deferNow("review inputs changed during select");
   if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
   if (prepared.call.runId !== undefined && prepared.call.runId !== "") lockCapHold(host, env);
@@ -156,7 +156,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
         ? rankTracked({ ...call, onEmpty }, host, call.context.harness)
         : rankReviewer({ ...call, onEmpty }, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
-    const c6Hold = reviewerItemC6(call.c6, host, call);
+    const c6Hold = reviewerItemC6(call.c6, host, call, env.env);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
     if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
   }

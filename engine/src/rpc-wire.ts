@@ -1,15 +1,13 @@
 import { Buffer } from "node:buffer";
 import { isAbsolute, resolve } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
 import { daemonReply, isRpcResponse } from "./contracts.ts";
+import { engineFile } from "./engine-paths.ts";
 
 export function engineDir(native?: boolean): string {
   const dir = process.env.AO_ENGINE_DIR ?? "";
-  return native === true && isAbsolute(dir)
-    ? resolve(dir)
-    : resolve(fileURLToPath(new URL("..", import.meta.url)));
+  return native === true && isAbsolute(dir) ? resolve(dir) : resolve(engineFile(""));
 }
 
 function recoverId(reply: unknown): string | number | null {

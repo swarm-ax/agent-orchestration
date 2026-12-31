@@ -1,13 +1,13 @@
 import { existsSync } from "node:fs";
 import type { Socket } from "node:net";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { checkoutIdentity, remote as send } from "./daemon-client.ts";
+import { engineFile } from "./engine-paths.ts";
 import { envCheckoutRoot, isCheckoutRoot, selfEntry } from "./self-entry.ts";
 import { skillFile } from "./skill-dir.ts";
 
-const moduleRoot = fileURLToPath(new URL("../", import.meta.url));
+const moduleRoot = engineFile("");
 const isBundle = selfEntry().endsWith(".mjs");
 const envCheckout = isBundle ? envCheckoutRoot() : undefined;
 const candidateRoot = envCheckout ?? moduleRoot;

@@ -7,7 +7,7 @@ import { reviewAuthorRuns } from "../commands/review/node-round-helpers.ts";
 import { readRegularFile } from "../regular-file.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
-import { capped } from "./verdict-holds.ts";
+import { budgetHistory, capped } from "./verdict-holds.ts";
 import type { Slot, Stop } from "./verdict-range.ts";
 import type { Plan } from "./verdict-rows.ts";
 
@@ -132,7 +132,7 @@ type Seen = {
   call: CycleCall;
   history: History;
   snapshots: rev.Row[];
-  rounds: rev.Row[];
+  rounds: readonly rev.Row[];
   cycle: rev.CorrectionCycle;
   pending: (locked: boolean) => CycleAnswer;
 };
@@ -156,30 +156,25 @@ function refused(seen: Seen, receipt: rev.Row, ledger: string): CycleAnswer | un
     if (cycle.changed || reserved.selection !== slot.selection) return pending(false);
     if (!rev.sameRun(worker, slot.run)) return pending(true);
   }
-  if (slot.selection === "") return undecided();
+  // Replay can recover the cycle ID from earlier rows, but Python indexes the active row.
+  if (slot.selection === "" || !Object.hasOwn(reserved, "cycle")) return undecided();
   const same = ["cycle", "base", "head"].every((key) => receipt[key] === reserved[key]);
   if (!same || (call.bound && !rev.truthy(worker))) return pending(true);
   return dependent(call, ledger, history, rounds) ? hold(SEPARATE, true) : undefined;
 }
 
 /** The replay or the first binding of the reserved slot. */
-function bindSlot({ call, history, snapshots, cycle }: Seen): CycleAnswer {
+function bindSlot({ call, history, snapshots, cycle }: Seen, ports: Ports): CycleAnswer {
   const { slot } = call;
   const reserved = cycle.slot;
   // `claim` refuses a `--base` other than the reserved one with its own text.
   if (reserved.base !== slot.base || reserved.head !== slot.head) return undecided();
-  if (rev.truthy(reserved.worker_run)) return { replayed: true };
-  // The reservation transitions refuse a turn or selection that another reservation holds.
-  const taken = snapshots.some(
-    (row) =>
-      rev.truthy(row.worker_run) &&
-      (rev.sameRun(row.worker_run, slot.run) || row.selection === slot.selection),
-  );
-  if (taken)
+  if (!ports.allowsDispatchBinding(cycle, slot.selection, slot.run))
     return hold(
       "rerun select --final-review and dispatch-check with fresh selection and worker IDs",
       true,
     );
+  if (rev.truthy(reserved.worker_run)) return { replayed: true };
   return { claim: bindRow(reserved, history.caps[snapshots.indexOf(reserved)], call) };
 }
 
@@ -199,7 +194,8 @@ export function correctedCycle(call: CycleCall, history: History): CycleAnswer {
   const options = cappedOptions(ports, history);
   if (options === undefined)
     return rev.truthy(decision?.cap_v1) ? hold(rev.CORRECTION_DISABLED, false) : undecided();
-  const rounds = history.rounds.map((row) => rev.reviewRow(row));
+  // `review-round --resolves` repeats a round: the spend is counted over one row a turn.
+  const rounds = budgetHistory(history.rounds, { repo, ref });
   let cycle: rev.CorrectionCycle;
   try {
     const before = { rounds, snapshots, decision: decision ?? {}, final: {} };
@@ -212,5 +208,5 @@ export function correctedCycle(call: CycleCall, history: History): CycleAnswer {
   const pending = (locked: boolean): CycleAnswer =>
     hold(ports.validateCycle({ ref, repo }, cycle, options) ?? undecided(), locked);
   const seen = { call, history, snapshots, rounds, cycle, pending };
-  return decided(seen) ?? refused(seen, receipt, view.real) ?? bindSlot(seen);
+  return decided(seen) ?? refused(seen, receipt, view.real) ?? bindSlot(seen, ports);
 }

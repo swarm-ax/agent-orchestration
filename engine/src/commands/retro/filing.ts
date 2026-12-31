@@ -1,6 +1,6 @@
 // `retro-check --file GROUP`: decides before the first write and again under the retro lock,
 // writing at most one `filing` row.
-import { flagText, parseArgs, type ArgsSpec } from "../../commands-retro/argv.ts";
+import { flagText, literalRepo, parseArgs, type ArgsSpec } from "../../commands-retro/argv.ts";
 import {
   deferNow,
   guarded,
@@ -45,10 +45,10 @@ function decorated(repo: string, row: Row): Row {
 }
 
 function run(argv: readonly string[], env: RetroEnv): RetroCommandResult {
-  const { flags, repeated } = parseArgs(SPEC, argv);
+  const { flags, repeated } = parseArgs(SPEC, argv, literalRepo);
   const vars = env.env ?? {};
-  const ask: Ask = {
-    repo: flagText(flags, "--repo") ?? "",
+  const request = {
+    rawRepo: flagText(flags, "--repo") ?? "",
     file: flagText(flags, "--file") ?? deferNow("not a filing"),
     claim: flagText(flags, "--claim"),
     rows: flagText(flags, "--rows"),
@@ -61,10 +61,11 @@ function run(argv: readonly string[], env: RetroEnv): RetroCommandResult {
       return value === undefined ? [] : [name, value];
     }),
   };
-  if (ask.severity !== undefined && (ask.issue !== undefined || ask.release))
+  if (request.severity !== undefined && (request.issue !== undefined || request.release))
     refuse("use --severity when reserving a new --file GROUP");
   const at = locate(flags, env);
   const { repo } = at;
+  const ask: Ask = { ...request, repo };
   const assets = failureAssets(env.cwd, at.env.assetsPath, vars, undefined);
   const ledger = ledgerAt(assets, at.ledger).real;
   const ts = stampOf(flags, { ...at.env, env: vars, skillVersion: env.skillVersion ?? "" });

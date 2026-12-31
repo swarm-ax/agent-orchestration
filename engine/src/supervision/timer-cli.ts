@@ -10,9 +10,9 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
 import { assetsPath, loadAssets, preference } from "../core/assets.ts";
+import { engineFile } from "../engine-paths.ts";
 import { consultsLocal, tickSources } from "./sources.ts";
 import { readText } from "./state.ts";
 import { detectScheduler, planTimer, spawnRunner as run } from "./timer-install.ts";
@@ -96,7 +96,7 @@ function under(env: Env, home: string, key: string, fallback: string): string {
 }
 
 function unitTarget(env: Env, home: string, minutes: number): UnitTarget {
-  const pinned = fileURLToPath(new URL("../../node_modules/.bin/node", import.meta.url));
+  const pinned = engineFile("node_modules/.bin/node");
   const assets = env.AGENT_ORCHESTRATION_ASSETS;
   const cache = under(
     env,
@@ -107,7 +107,7 @@ function unitTarget(env: Env, home: string, minutes: number): UnitTarget {
   return {
     minutes,
     node: existsSync(pinned) ? pinned : process.execPath,
-    entry: fileURLToPath(new URL("./entry.ts", import.meta.url)),
+    entry: engineFile("src/supervision/entry.ts"),
     ...(assets !== undefined && assets !== "" ? { assets } : {}),
     cacheDir: join(cache, "agent-orchestration", "node-compile-cache"),
     home,

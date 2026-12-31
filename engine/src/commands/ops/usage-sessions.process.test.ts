@@ -200,6 +200,11 @@ harnesses:
     ),
   },
   {
+    name: "a ledger row behind a byte order mark",
+    files: { ...session(request("a")), [LEDGER]: "\ufeff" + recorded(1) },
+  },
+  { name: "a bad ledger row", files: { ...session(request("a")), [LEDGER]: "{bad\n" } },
+  {
     name: "an existing ledger",
     files: { ...session(request("a")), [LEDGER]: recorded(3) },
   },
@@ -341,10 +346,6 @@ const deferred: Scenario[] = [
     name: "a ledger about to rotate",
     files: { ...session(request("a")), [LEDGER]: `{"pad":"${"x".repeat(2 * 1024 * 1024)}"}\n` },
   },
-  {
-    name: "a ledger row behind a byte order mark",
-    files: { ...session(request("a")), [LEDGER]: "\ufeff" + recorded(1) },
-  },
   ...[
     ["a float", "models:\n  - id: claude-opus-5-5\n    context_window: 1234.0\n"],
     ["a float on the next flow line", flow("\n  1234.0")],
@@ -362,7 +363,6 @@ const deferred: Scenario[] = [
       [`${CFG}assets.yaml`]: ENABLED + "    usage_source_bytes: 100000000.0\n",
     },
   },
-  { name: "a bad ledger row", files: { ...session(request("a")), [LEDGER]: "{bad\n" } },
   { name: "a partial ledger row", files: { ...session(request("a")), [LEDGER]: "{" } },
   { name: "a split ledger", files: { ...session(request("a")), [`${LEDGER}.order`]: "S" } },
   { name: "plan files", files: { ...session(request("a")), [`${CFG}plans/a.md`]: "# A\n" } },
@@ -532,3 +532,14 @@ await test("Claude row cap commits only the prefix and counts skips up to the ex
     for (const dir of [py, ts]) rmSync(dir, { recursive: true, force: true });
   }
 });
+
+await compare([
+  {
+    name: "a harness pool override changes no session entry",
+    files: {
+      ...session(request("a")),
+      [`${CFG}assets.yaml`]: `${ENABLED}providers:\n  - id: claude\nharnesses:\n  t3:\n    providers:\n      claude: {service_tier: fast, effort_key: reasoningEffort}\n`,
+    },
+    env: { T3CODE_THREAD_ID: "t-1" },
+  },
+]);

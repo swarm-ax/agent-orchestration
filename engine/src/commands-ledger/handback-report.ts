@@ -3,10 +3,11 @@ import { resolve } from "node:path";
 import type { LogAssets } from "../commands/ledger/log-assets.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import type { Flags } from "./argv.ts";
+import { validationErrors } from "./handback-actions.ts";
 import { delivered, intakeExpectedRepo } from "./handback-delivery.ts";
 import { handbackIntake, pyRepr } from "./handback-intake.ts";
 import { readReport, reportStatus, reportTexts, userPath } from "./handback-text.ts";
-import { routeUnfinished, validationErrors } from "./handback-unfinished.ts";
+import { routeUnfinished } from "./handback-unfinished.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 export { pyRepr, userPath };
@@ -19,6 +20,8 @@ export type ReportRequest = {
   runId: string;
   effective?: string;
   repo?: string;
+  repoDir: string;
+  catalog: string;
   receipt: string;
   hasIntakeFlags?: boolean;
   /** `orch.py handback ...` as the corrective command spells it, without `--design-block`. */
