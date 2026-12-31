@@ -46,6 +46,8 @@ class ReleaseWeightsTest(unittest.TestCase):
             if argv[:3] == ["gh", "run", "list"]:
                 if case == "failure":
                     return 1, "offline"
+                if "nightly-unit-suite.yml" in argv:
+                    return 0, "[]"
                 runs = [] if case == "no run" else [{"databaseId": 123, "headSha": "other" if case == "other" else base}]
                 return 0, json.dumps(runs)
             if argv[:2] == ["gh", "api"] and "commits/" in argv[2]:
@@ -100,7 +102,7 @@ class ReleaseWeightsTest(unittest.TestCase):
                 workflow = argv[argv.index("--workflow") + 1]
                 list_workflows.append((workflow, tuple(argv)))
                 if workflow == "validate.yml":
-                    return 0, json.dumps([{"databaseId": 123, "headSha": base}])
+                    return 0, json.dumps([] if case == "no_exact_merge_group" else [{"databaseId": 123, "headSha": base}])
                 if workflow == "nightly-unit-suite.yml":
                     if case == "nightly_list_error":
                         return 1, "nightly lookup failed"
@@ -140,6 +142,11 @@ class ReleaseWeightsTest(unittest.TestCase):
             self.assertEqual(attempts, ["123"])
             self.assertEqual(workflows, ["validate.yml"])
             self.assertIn("CI run 123", body)
+        elif case == "no_exact_merge_group":
+            self.assertEqual(content, {"a": 3.0})
+            self.assertEqual(attempts, ["456"])
+            self.assertEqual(workflows, ["validate.yml", "nightly-unit-suite.yml"])
+            self.assertIn("CI run 456", body)
         elif case in ("partial_merge_group_complete_nightly", "zero_shard_merge_group_complete_nightly"):
             self.assertEqual(content, {"a": 3.0})
             self.assertEqual(attempts, ["123", "456"])
@@ -164,6 +171,9 @@ class ReleaseWeightsTest(unittest.TestCase):
 
     def test_complete_merge_group_does_not_query_nightly(self):
         self.exercise_nightly_fallback("complete_merge_group")
+
+    def test_no_exact_merge_group_uses_nightly(self):
+        self.exercise_nightly_fallback("no_exact_merge_group")
 
     def test_partial_merge_group_uses_most_recent_complete_nightly(self):
         self.exercise_nightly_fallback("partial_merge_group_complete_nightly")

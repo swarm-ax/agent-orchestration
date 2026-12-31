@@ -19,7 +19,14 @@ const VISIBLE = (
   "-h --help --full --assets --now --catalog --capabilities --ledger --init --provider " +
   `${LOW} ${EXHAUSTED} --available --fresh`
 ).split(" ");
-const CAPABILITY_FLAGS = new Set(["--capabilities", "--full", "--assets", "--ledger", "--now"]);
+const CAPABILITY_FLAGS = new Set([
+  "--capabilities",
+  "--full",
+  "--fresh",
+  "--assets",
+  "--ledger",
+  "--now",
+]);
 const PROBE_SPEC: ArgparseSpec = {
   command: "probe",
   usageTail: "",

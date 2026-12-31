@@ -1,6 +1,6 @@
 // #617 B7a P10a: CLI adapter for `orch.py review-round` wired through Slice B (under `ts` only).
 import { landCheckNamespace, precheckLandBeforeWrite } from "../landing/entry-p9b.ts";
-import { helpText } from "../shared/help.ts";
+import { helpText, reviewRoundReplayHelp } from "../shared/help.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import {
   deferCapFlags,
@@ -30,7 +30,7 @@ export function runReviewRoundCommand(
     lockMeter?: LockMeter | undefined;
   },
 ): ScopeCommandResult {
-  const help = helpText("review-round", argv, ctx.env);
+  const help = helpText("review-round", argv, ctx.env) ?? reviewRoundReplayHelp(argv, ctx.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   if (isReviewRoundForgeStateRefusal(argv)) return runReviewRoundForgeStateRefusal(ctx);
   let safe;

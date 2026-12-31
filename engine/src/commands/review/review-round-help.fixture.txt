@@ -1,0 +1,25 @@
+usage: orch.py review-round [options] [--assets FILE]
+options:
+  -h, --help                     show this help message and exit
+  --repo, --repo-name NAME       canonical repo name
+  --repo-dir DIR                 target checkout for review policy
+  --ref REF                      (required) stable item or PR label across rounds
+  --run-id RUN_ID                reviewer run ID or unique self-review pass ID
+  --forge-state FILE             existing landing adapter JSON with checks for the reviewed head
+  --result RESULT                default: findings (choices: clean|findings|regression|design-gap)
+  --finding-class CLASS[=COUNT]  regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other (repeatable)
+  --from-report FILE             read VERDICT: FINDINGS: and optional ITEMS: with --adjudicate JSON
+  --self                         record an implementer's self-review pass
+  --text-only                    check PR text, or check a committed delta with --base, --head and --delta-from
+  --base SHA                     full reviewed merge-base
+  --head SHA                     reviewed commit or tree SHA from git write-tree before full review. For a tree, use --brief with --base
+  --delta-from SHA               previous head with a round already recorded on this base
+  --rebase-from SHA|BASE..HEAD   previous range for a range-diff review (combine with --delta-from REBASED_SHA to review a fix on top)
+  --merge-from SHA|BASE..HEAD    previous range for a merge resolution review
+  --resolves RUN_ID              verified earlier findings (repeatable, same run ID adds resolutions)
+  --evidence RESULT              command result label or URL (repeatable)
+  --dirty                        mark evidence from an uncommitted tree
+  --reviewer P:M@E               reviewer's effective instance, model, and effort
+  --implementer MODEL            effective implementing model
+  --report URL                   link to the independent review report
+example: python3 scripts/orch.py review-round --ref PR-42 --run-id "$REVIEW_RUN_ID" --base "$base" --head "$head" --evidence unit:passed --result clean
