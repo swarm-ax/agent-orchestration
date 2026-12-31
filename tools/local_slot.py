@@ -117,39 +117,42 @@ def _native_host_capacity():
     return available
 
 
-def _try_extra_native_slot(directory, count, room):
-    """A slot past the first one is limited by memory only: the host's and the cgroup's."""
-    available = _native_host_capacity()
-    if isinstance(available, str):
-        return None, available
-    candidate = None
+def _native_lock(index):
+    return f"native-build-{index}.lock.sqlite" if index else "native-build.lock.sqlite"
+
+
+def _try_native_slot(directory, count, room):
+    """Give one native build a slot at once and each further one only with memory to spare."""
+    # Slot 0 first and outside the try: without it the caller runs without a slot and says why.
+    index = 0
+    candidate = try_lock(os.path.join(directory, _native_lock(index)))
     try:
-        for index in range(1, count):
-            own = f"native-build-{index}.lock.sqlite"
-            candidate = try_lock(os.path.join(directory, own))
-            if candidate is not None:
-                break
+        while candidate is None and index + 1 < count:
+            index += 1
+            candidate = try_lock(os.path.join(directory, _native_lock(index)))
         if candidate is None:
             return None, None
         # Hold the candidate before listing siblings so simultaneous starts see each other.
-        busy = first = 0
+        others = 0
         for name in os.listdir(directory):
-            if name == own or re.fullmatch(r"native-build(-[1-9][0-9]*)?\.lock\.sqlite", name) is None:
+            if name == _native_lock(index) or re.fullmatch(r"native-build(-[1-9][0-9]*)?\.lock\.sqlite", name) is None:
                 continue
             other = try_lock(os.path.join(directory, name), create=False)
-            if other is None and name == "native-build.lock.sqlite":
-                first = 1
-            elif other is None:
-                busy += 1
+            if other is None:
+                others += 1
             else:
                 other.close()
-        needed = 24 + 12 * busy
-        if available < needed * 2**20:
-            return None, f"host MemAvailable below {needed} GiB for concurrent native builds"
-        # A first build that has just started has not used its share of the cgroup limit yet.
-        reserved = 12 * (first + busy + 1)
-        if room < reserved * 2**30:
-            return None, f"less than {reserved} GiB left in the cgroup for concurrent native builds"
+        if others:
+            available = _native_host_capacity()
+            if isinstance(available, str):
+                return None, available
+            needed = 24 + 12 * (others - 1)
+            if available < needed * 2**20:
+                return None, f"host MemAvailable below {needed} GiB for concurrent native builds"
+            # A build that has just started has not used its share of the cgroup limit yet.
+            reserved = 12 * (others + 1)
+            if room < reserved * 2**30:
+                return None, f"less than {reserved} GiB left in the cgroup for concurrent native builds"
         db, candidate = candidate, None
         return db, None
     except (OSError, sqlite3.Error) as error:
@@ -163,7 +166,7 @@ def _report_wait(kind, count, share, full, short, block):
     wanted = ("a free verification slot" if kind == "verify" else
               "a free native-build slot" if count > 1 else f"the {kind} slot")
     reason = (f"memory (cgroup at {int(share * 100)}% of its limit, full avg10={full:g})" if short
-              else f"{wanted} (slot 0 busy; extra slots unavailable: {block})" if block is not None
+              else f"{wanted} (other native builds are running: {block})" if block is not None
               else f"{wanted} ({count} of {count} busy)")
     override = ("" if short or block is not None else "AO_VERIFY_SLOTS=N or " if kind == "verify" else
                 "AO_NATIVE_BUILD_SLOTS=N or " if count > 1 else "")
@@ -174,7 +177,8 @@ def _wait_for_lock(kind, now, sleep, memory, headroom):
     count = (slot_count() if kind == "verify" else
              _slot_count("AO_NATIVE_BUILD_SLOTS", NATIVE_SLOT_LIMIT) if kind == "native-build" else 1)
     directory = _directory()
-    names = [f"slot-{index}" for index in range(count)] if kind == "verify" else [kind]
+    names = ([f"slot-{index}" for index in range(count)] if kind == "verify" else
+             [kind] if kind == "replay" else [])
     started, noticed = now(), False
     while True:
         share, full = memory()
@@ -184,8 +188,8 @@ def _wait_for_lock(kind, now, sleep, memory, headroom):
             if db is not None:
                 return db
         block = None
-        if not short and kind == "native-build" and count > 1:
-            db, block = _try_extra_native_slot(directory, count, headroom())
+        if not short and kind == "native-build":
+            db, block = _try_native_slot(directory, count, headroom())
             if db is not None:
                 return db
         if not noticed and now() - started >= 5:

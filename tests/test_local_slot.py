@@ -127,7 +127,7 @@ class LocalSlot(unittest.TestCase):
                 self.stderr.truncate()
                 with local_slot.verify_slot("native-build", now=clock.now,
                                             sleep=clock.sleep if reason else no_wait,
-                                            memory=lambda: (0, 0), headroom=lambda: room) as waited:
+                                            memory=lambda: (0, 0), headroom=lambda room=room: room) as waited:
                     self.taken("native-build" if reason else "native-build-1")
                     self.assertEqual(waited, 6 if reason else 0)
                     if reason:

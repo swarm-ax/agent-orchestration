@@ -612,3 +612,28 @@ void test("cgroup headroom counts droppable cache as free and ignores unlimited 
   writeFileSync(join(limited, "memory.stat"), "inactive_file 300\nslab_reclaimable 100\n");
   assert.equal(cgroupHeadroom([open, limited]), 500);
 });
+
+void test(
+  "a freed first slot does not let a build skip the memory rule",
+  { skip: process.platform !== "linux" },
+  (t) => {
+    const { dir, lines } = sandbox(t, { AO_NATIVE_BUILD_SLOTS: "3" });
+    mkdirSync(dir);
+    const running = lock(dir, "native-build-1");
+    t.after(() => {
+      if (running.isOpen) running.close();
+    });
+    let room = 24 * 2 ** 30 - 1;
+    const host = clock(running, 6);
+    const slot = acquireVerifySlot("native-build", {
+      ...host,
+      readHostFile: () => `MemAvailable: ${64 * 2 ** 20} kB`,
+      headroom: () => room,
+    });
+    assert.equal(slot.waitedMs, 6_000);
+    assert.equal(lines[0]?.includes("less than 24 GiB left in the cgroup"), true);
+    slot.release();
+    room = 0;
+    acquireVerifySlot("native-build", { ...noWait, headroom: () => room }).release();
+  },
+);

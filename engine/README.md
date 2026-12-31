@@ -71,7 +71,7 @@ unsupported. CI builds, smoke-tests and discards the executables.
 
 Local native builds have no fixed concurrency limit: memory decides. The first
 slot (shared with older checkouts) needs only the cgroup memory pressure check
-that every slot applies. Each further build also needs readable Linux host
+that every slot applies. Each build that starts while another one runs also needs readable Linux host
 metrics, at least 24 GiB of host `MemAvailable` plus 12 GiB for each other extra
 slot held, and, under a cgroup memory limit, 12 GiB of unused limit for itself
 and for each build already running, the first one included. Droppable file cache counts as free. Set

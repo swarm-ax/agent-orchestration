@@ -122,40 +122,48 @@ function nativeHostCapacity(read: (path: string) => string): number | string {
   return Number(memory);
 }
 
-/** A slot past the first one is limited by memory only: the host's and the cgroup's. */
-function tryExtraNativeSlot(
+const nativeLock = (index: number) =>
+  index === 0 ? "native-build.lock.sqlite" : `native-build-${index}.lock.sqlite`;
+
+/**
+ * One native build always runs; each further one needs memory, on the host and under the cgroup
+ * limit. Every slot passes the same check, so a freed first slot cannot skip it.
+ */
+function tryNativeSlot(
   directory: string,
   count: number,
   room: number,
   read = readText,
 ): { db?: DatabaseSync; block?: string } {
-  const available = nativeHostCapacity(read);
-  if (typeof available === "string") return { block: available };
-
-  let candidate: DatabaseSync | undefined;
+  // Slot 0 first and outside the try: without it the caller runs without a slot and says why.
+  let index = 0;
+  let candidate = tryLock(join(directory, nativeLock(index)));
   try {
-    let index = 1;
-    for (; index < count && candidate === undefined; index++)
-      candidate = tryLock(join(directory, `native-build-${index}.lock.sqlite`));
+    while (candidate === undefined && ++index < count)
+      candidate = tryLock(join(directory, nativeLock(index)));
     if (candidate === undefined) return {};
     // Hold the candidate before listing siblings so simultaneous starts see each other.
-    const own = `native-build-${index - 1}.lock.sqlite`;
-    let busy = 0;
-    let first = 0;
+    const own = nativeLock(index);
+    let others = 0;
     for (const name of readdirSync(directory)) {
       if (name === own || !/^native-build(-[1-9][0-9]*)?\.lock\.sqlite$/u.test(name)) continue;
       const other = tryLock(join(directory, name), false);
-      if (other === undefined && name === "native-build.lock.sqlite") first = 1;
-      else if (other === undefined) busy++;
+      if (other === undefined) others++;
       else other.close();
     }
-    const needed = 24 + 12 * busy;
-    if (available < needed * 2 ** 20)
-      return { block: `host MemAvailable below ${needed} GiB for concurrent native builds` };
-    // A first build that has just started has not used its share of the cgroup limit yet.
-    const reserved = 12 * (first + busy + 1);
-    if (room < reserved * 2 ** 30)
-      return { block: `less than ${reserved} GiB left in the cgroup for concurrent native builds` };
+    if (others > 0) {
+      const available = nativeHostCapacity(read);
+      if (typeof available === "string") return { block: available };
+      const needed = 24 + 12 * (others - 1);
+      if (available < needed * 2 ** 20)
+        return { block: `host MemAvailable below ${needed} GiB for concurrent native builds` };
+      // A build that has just started has not used its share of the cgroup limit yet.
+      const reserved = 12 * (others + 1);
+      if (room < reserved * 2 ** 30)
+        return {
+          block: `less than ${reserved} GiB left in the cgroup for concurrent native builds`,
+        };
+    }
     const db = candidate;
     candidate = undefined;
     return { db };
@@ -184,7 +192,7 @@ function reportWait(
   const reason = short
     ? `memory (cgroup at ${percent}% of its limit, full avg10=${memory.full})`
     : block !== undefined
-      ? `${wanted} (slot 0 busy; extra slots unavailable: ${block})`
+      ? `${wanted} (other native builds are running: ${block})`
       : `${wanted} (${count} of ${count} busy)`;
   const override =
     short || block !== undefined
@@ -207,7 +215,12 @@ function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
         ? slotCount("AO_NATIVE_BUILD_SLOTS", NATIVE_SLOT_LIMIT)
         : 1;
   const directory = slotDirectory();
-  const names = kind === "verify" ? Array.from({ length: count }, (_, i) => `slot-${i}`) : [kind];
+  const names =
+    kind === "verify"
+      ? Array.from({ length: count }, (_, i) => `slot-${i}`)
+      : kind === "replay"
+        ? [kind]
+        : [];
   const started = host.now();
   let noticed = false;
   for (;;) {
@@ -217,14 +230,14 @@ function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
       const db = tryLock(join(directory, `${name}.lock.sqlite`));
       if (db !== undefined) return db;
     }
-    const extra =
-      !short && kind === "native-build" && count > 1
-        ? tryExtraNativeSlot(directory, count, host.headroom?.() ?? Infinity, host.readHostFile)
+    const native =
+      !short && kind === "native-build"
+        ? tryNativeSlot(directory, count, host.headroom?.() ?? Infinity, host.readHostFile)
         : undefined;
-    if (extra?.db !== undefined) return extra.db;
+    if (native?.db !== undefined) return native.db;
     if (!noticed && host.now() - started >= 5_000) {
       noticed = true;
-      reportWait(kind, count, memory, short, extra?.block);
+      reportWait(kind, count, memory, short, native?.block);
     }
     host.sleep(150 + Math.random() * 200);
   }
