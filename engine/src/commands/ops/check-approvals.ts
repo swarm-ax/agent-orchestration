@@ -28,7 +28,8 @@ function validPercent(value: YamlValue | undefined): value is number {
 
 function conditionError(when: YamlValue): string | undefined {
   if (!(when instanceof Map)) return `when: expected a map, got ${reprYaml(when)}`;
-  for (const [key, value] of when) {
+  for (const key of when.keys()) {
+    const value = when.get(key) ?? null;
     const field = `when.${key}`;
     if (key === "min_headroom") {
       if (!validPercent(value))
