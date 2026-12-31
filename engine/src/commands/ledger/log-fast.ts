@@ -3,6 +3,7 @@ import { isWholeDecimal, type YamlMap } from "../../core/entry.ts";
 import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
 import { PyFloat } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
+import { providerConfig } from "./log-assets-view.ts";
 import type { LogAssets } from "./log-assets.ts";
 import { rowLine } from "./note.ts";
 
@@ -48,8 +49,8 @@ export function fastMultiplier(catalog: YamlMap, assets: LogAssets, provider: st
   const providers = assets.assets.get("providers");
   if (providers !== undefined && providers !== null && !Array.isArray(providers))
     return deferNow("fast provider configuration needs Python");
-  const pool = providers?.find((each) => each instanceof Map && each.get("id") === canonical);
-  const probe = inferProbe(pool instanceof Map ? pool : new Map([["id", provider]]), canonical);
+  const pool = providerConfig(assets.assets, canonical);
+  const probe = inferProbe(pool ?? new Map([["id", provider]]), canonical);
   if (probe === UNPROVEN) return deferNow("fast provider probe needs Python");
   const backend = probe instanceof Map ? probe.get("kind") : undefined;
   const quirks = catalog.get("quirks");
