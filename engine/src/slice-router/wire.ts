@@ -500,9 +500,18 @@ export async function runPorted(
   const early = earlyProbe(argv, parsed, options);
   if (early !== undefined) return early.code;
   if (options.allowPython === false) return withoutPython(argv, options);
+  if (!hasRoutableCommand(parsed)) return undefined;
+  return runRouted(argv, parsed, options, base);
+}
+
+async function runRouted(
+  argv: readonly string[],
+  parsed: ReturnType<typeof invocation> & { cmd: string },
+  options: WireOptions,
+  base: Env,
+): Promise<number | undefined> {
   const started = Date.now();
   const read = options.read ?? readFile;
-  if (!hasRoutableCommand(parsed)) return undefined;
   const { cmd: command, env, globalHarness } = parsed;
   const follow = options.follow?.get(command);
   if (!ported.has(command) && follow === undefined) return undefined;

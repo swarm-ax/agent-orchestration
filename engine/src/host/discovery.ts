@@ -215,6 +215,12 @@ export function extractDiscoveryProviders(
   return { providers, pairs, odd };
 }
 
+function cacheScope(data: Record<string, unknown>, strict: boolean): { cacheHarness?: string } {
+  return strict && data.schema === 1 && typeof data.harness === "string"
+    ? { cacheHarness: data.harness }
+    : {};
+}
+
 /** Parse `--available @file` payload as orch.py `_expand_available` / `_t3_available_pairs` does. */
 export function parseAvailableFileContent(
   pathLabel: string,
@@ -238,20 +244,12 @@ export function parseAvailableFileContent(
   if (isRec(data) && Array.isArray(data.providers)) {
     const { providers, pairs, odd } = extractDiscoveryProviders(data, true, strict);
     if (odd) return { ok: false, reason: "capabilities JSON has odd provider shape", defer: true };
-    const cacheHarness =
-      strict && data.schema === 1 && typeof data.harness === "string" ? data.harness : undefined;
     return pairs.length === 0
       ? {
           ok: false,
           reason: `${pathLabel} (capabilities JSON lists no provider that can run a child task)`,
         }
-      : {
-          ok: true,
-          pairs,
-          providers,
-          capabilities: true,
-          ...(cacheHarness === undefined ? {} : { cacheHarness }),
-        };
+      : { ok: true, pairs, providers, capabilities: true, ...cacheScope(data, strict) };
   }
   if (strict && (looksJson || text.startsWith("\ufeff")))
     return { ok: false, reason: "unsupported discovery file format", defer: true };

@@ -572,6 +572,19 @@ function readContextCapture(opts: AdmissionOptions, path: string | undefined) {
     : disc.readDiscoveryCache(path, opts.readCache);
 }
 
+function foreignProbeCache(
+  { command, globalHarness }: AdmissionOptions,
+  found: disc.DiscoveryCache | undefined,
+  harness: string | undefined,
+): boolean {
+  return (
+    command === "probe" &&
+    disc.trimOpt(globalHarness) !== undefined &&
+    found !== undefined &&
+    found.harness !== harness
+  );
+}
+
 function makeCtx(opts: AdmissionOptions) {
   const { command: cmd, argv, env, cwd } = opts;
   const dispatch = disc.discoveryHarnessContext(env, opts.globalHarness);
@@ -592,11 +605,7 @@ function makeCtx(opts: AdmissionOptions) {
       ? safePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
       : undefined;
   const found = readContextCapture(opts, path);
-  const foreignProbeCache =
-    cmd === "probe" &&
-    disc.trimOpt(opts.globalHarness) !== undefined &&
-    found !== undefined &&
-    found.harness !== h;
+  const foreign = foreignProbeCache(opts, found, h);
   const now = opts.now ?? new Date();
   const { ex, conflict } = hosted
     ? resolveHostedCapture(
@@ -605,15 +614,15 @@ function makeCtx(opts: AdmissionOptions) {
         { env, cwd, environmentId: envId, assets, now, read: opts.readCache },
         !hasFlag(argv, "--available"),
       )
-    : { ex: foreignProbeCache ? undefined : found, conflict: undefined };
+    : { ex: foreign ? undefined : found, conflict: undefined };
   const canon = canonicalProviderResolver(assets, h);
   const excl = scanFlag(argv, "--exclude-provider").values;
   return {
     argv,
     h,
     envId,
-    path: foreignProbeCache ? undefined : path,
-    foreignProbeCache,
+    path: foreign ? undefined : path,
+    foreignProbeCache: foreign,
     ex,
     assets,
     assetsFile,

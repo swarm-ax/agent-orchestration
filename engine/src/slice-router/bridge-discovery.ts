@@ -176,23 +176,24 @@ function applyAdmitted(
     if (opts.passiveProbe === true) return { status: "defer" };
     emit(opts.stderr, 2, staleAdvice(opts.env, admitted.offlineNote));
   }
-  if (!injects) return run(ctx.argv);
+  return injects ? injectCache(ctx, opts, admitted.cachePath, admitted.harness) : run(ctx.argv);
+}
+
+function injectCache(ctx: Ctx, opts: Opts, path: string, harness: string | undefined): BridgeRun {
   const override = opts.env.AGENT_ORCHESTRATION_HARNESS;
   const scoped =
     ctx.cmd === "probe" ? trimOpt(override) !== undefined : (override ?? "").trim() !== "";
   const injectedHarness =
-    admitted.harness !== "t3" && ctx.globalHarness === undefined && !scoped
-      ? admitted.harness
-      : undefined;
+    harness !== "t3" && ctx.globalHarness === undefined && !scoped ? harness : undefined;
   const sep = ctx.argv.indexOf("--");
-  const offered = `@${admitted.cachePath}`;
+  const offered = `@${path}`;
   const av = ["--available", offered];
   const next =
     sep < 0 ? [...ctx.argv, ...av] : [...ctx.argv.slice(0, sep), ...av, ...ctx.argv.slice(sep)];
   const snapshot = ctx.cmd === "probe" ? readAvailableSnapshot(offered, opts.cwd) : undefined;
   const newProbeScope =
     ctx.cmd === "probe" && (ctx.globalHarness !== undefined || injectedHarness !== undefined);
-  if (newProbeScope && (snapshot?.ok !== true || snapshot.cacheHarness !== admitted.harness))
+  if (newProbeScope && (snapshot?.ok !== true || snapshot.cacheHarness !== harness))
     return { status: "defer" };
   return {
     status: "run",
