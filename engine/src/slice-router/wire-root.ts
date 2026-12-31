@@ -86,7 +86,8 @@ export function invocation(original: readonly string[], base: Env): Invocation {
   const { cmd, subArgv, globalHarness } = prefix;
   const harness = strip(globalHarness ?? "");
   const env = harness !== "" ? { ...base, AGENT_ORCHESTRATION_HARNESS: harness } : base;
-  const argv = cmd === undefined ? [] : [cmd, ...subArgv];
+  const command = prefix.deferredProbe === true ? "probe" : cmd;
+  const argv = command === undefined ? [] : [command, ...subArgv];
   return { ...prefix, argv, env };
 }
 
@@ -102,6 +103,7 @@ export function hasRoutableCommand(call: Invocation): call is Invocation & { cmd
 }
 
 export function rootAnswer({
+  argv,
   cmd,
   globalHarness,
 }: Invocation):
@@ -111,7 +113,7 @@ export function rootAnswer({
     return { status: "handled", exitCode: 0, stdout: ROOT_HELP, stderr: "" };
   let problem: string;
   if (cmd === "--harness") problem = "argument --harness: expected one argument";
-  else if (cmd === undefined && globalHarness !== undefined)
+  else if (argv.length === 0 && globalHarness !== undefined)
     problem = "the following arguments are required: <command>";
   else return undefined;
   return {

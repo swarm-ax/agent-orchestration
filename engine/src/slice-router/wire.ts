@@ -431,8 +431,6 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const encoding = encodingProblem(original, env);
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
-  if (parsed.deferredProbe === true)
-    return refuseDeferred(options, ["probe", ...subArgv], "--harness");
   const root = rootAnswer(parsed);
   const admitted = allowsPrefix(parsed);
   const help = helpWithoutPython(admitted ? argv : original);
