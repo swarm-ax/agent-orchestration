@@ -248,6 +248,7 @@ void test("unavailable with null head, refusal and a send-record cut preserve a 
   await run();
   assert.equal(record()?.pending.length, 1);
   assert.equal(record()?.delivered.length, 0);
+  f.time(START + 90_000);
   const path = recordPath(dir, watch.repo, watch.pr);
   f.accept = () => {
     renameSync(path, path + ".saved");

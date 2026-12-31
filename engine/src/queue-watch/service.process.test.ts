@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -27,7 +35,10 @@ const WATCH = {
 function fixture(t: TestContext, gh: string) {
   const home = mkdtempSync(join(tmpdir(), "ao-queue-service-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const env: NodeJS.ProcessEnv = { HOME: home, PATH: `${home}${delimiter}/usr/bin${delimiter}/bin` };
+  const env: NodeJS.ProcessEnv = {
+    HOME: home,
+    PATH: `${home}${delimiter}/usr/bin${delimiter}/bin`,
+  };
   const dir = stateDir(env);
   assert.ok(dir !== undefined);
   writeFileSync(join(home, "gh"), `#!/bin/sh\n${gh}\n`, { mode: 0o755 });
@@ -211,7 +222,10 @@ function deliveryFixture(t: TestContext, script = 'cat >"$HOME/sent"') {
     }
   };
   return {
-    ...f, active, enable, createDatabase,
+    ...f,
+    active,
+    enable,
+    createDatabase,
     sent: join(f.home, "sent"),
     record: () => readRecords(f.dir)[0]?.record,
   };
@@ -236,7 +250,10 @@ void test("delivery opts in, holds without a database or during a question, and 
   rmSync(join(f.home, "custom", "userdata"), { recursive: true });
   f.createDatabase(false);
   check();
-  assert.match(readFileSync(f.sent, "utf8"), /^Automatic tool notice\. This answers no question\./u);
+  assert.match(
+    readFileSync(f.sent, "utf8"),
+    /^Automatic tool notice\. This answers no question\./u,
+  );
   assert.equal(f.record()?.pending.length, 0);
   assert.equal(f.record()?.delivered.length, 1);
   rmSync(f.sent);
@@ -256,14 +273,21 @@ void test("opted-in delivery with no T3 leaves the notice untouched and stays qu
 });
 
 void test("the installed version changes during a send", { timeout: 8000 }, async (t) => {
-  const f = deliveryFixture(t, 'cat >"$HOME/sending"\nwhile [ ! -e "$HOME/finish" ]; do sleep 0.05; done\nmv "$HOME/sending" "$HOME/sent"');
+  const f = deliveryFixture(
+    t,
+    'cat >"$HOME/sending"\nwhile [ ! -e "$HOME/finish" ]; do sleep 0.05; done\nmv "$HOME/sending" "$HOME/sent"',
+  );
   f.enable();
-  f.createDatabase(false);
   f.env.AO_SKILL_DIR = f.home;
   const skill = join(f.home, "SKILL.md");
   writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
   const child = f.start(CLI);
   const exited = once(child, "exit");
+  await until(() => f.record()?.pending[0]?.held?.reason === "snapshot-unreadable");
+  f.createDatabase(false);
+  const watchPath = readRecords(f.dir)[0]?.path;
+  assert.ok(watchPath);
+  writeFileSync(watchPath, readFileSync(watchPath));
   await until(() => existsSync(join(f.home, "sending")));
   writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
   renameSync(skill + ".new", skill);

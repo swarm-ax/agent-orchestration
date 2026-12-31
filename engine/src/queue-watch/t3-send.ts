@@ -14,6 +14,7 @@ type T3SendAdapter = Readonly<{
   /** Null means the caller cannot establish T3 question safety. */
   database: string | null;
   send(thread: string, text: string): Promise<boolean>;
+  sendPrepared(thread: string, text: string): Promise<boolean>;
 }>;
 
 async function activeBinary(home: string): Promise<string | null> {
@@ -103,21 +104,23 @@ export async function createT3SendAdapter(
   onFailure: (reason: string) => void,
   deadline: Deadline = {},
 ): Promise<T3SendAdapter | null> {
-  const configuredHome = env["T3CODE_HOME"]?.trim();
-  const home = resolve(
-    configuredHome === undefined || configuredHome === ""
-      ? join(env["HOME"] ?? homedir(), ".t3")
-      : configuredHome,
-  );
-  if ((await activeBinary(home)) === null) return null;
+  const configured = env["T3CODE_HOME"]?.trim() ?? "";
+  const userHome = env["HOME"] ?? homedir();
+  let path = configured;
+  if (configured === "") path = join(userHome, ".t3");
+  else if (configured === "~") path = userHome;
+  else if (configured.startsWith("~/") || configured.startsWith("~\\"))
+    path = join(userHome, configured.slice(2));
+  const home = resolve(path);
+  const binary = await activeBinary(home);
+  if (binary === null) return null;
   const childEnv = { ...env, T3CODE_HOME: home };
 
-  async function send(thread: string, text: string): Promise<boolean> {
+  async function sendTo(binary: string | null, thread: string, text: string): Promise<boolean> {
     if (!thread.trim() || thread.startsWith("-") || thread.includes("\0")) {
       onFailure("Invalid T3 thread argument");
       return false;
     }
-    const binary = await activeBinary(home);
     const reason =
       binary !== null
         ? await sendNotice(binary, childEnv, thread, text, deadline).catch(
@@ -129,5 +132,10 @@ export async function createT3SendAdapter(
     return false;
   }
 
-  return { database: await databasePath(home), send };
+  return {
+    database: await databasePath(home),
+    send: async (thread, text) => sendTo(await activeBinary(home), thread, text),
+    // Resolve the executable before the service checks question safety.
+    sendPrepared: (thread, text) => sendTo(binary, thread, text),
+  };
 }

@@ -176,6 +176,9 @@ void test("enqueue keeps the wait hint unless the service is healthy and deliver
     const q = queue({ env: { ...env, AGENT_ORCHESTRATION_ASSETS: assets } });
     assert.equal(await q.run(...enqueue), 0);
     assert.equal(records(dir)[0]?.watch?.thread, env.T3CODE_THREAD_ID);
-    assert.equal(q.lines.some((line) => line.startsWith("next: run in background:")), health !== "t3");
+    assert.equal(
+      q.lines.some((line) => line.startsWith("next: run in background:")),
+      health !== "t3",
+    );
   }
 });
