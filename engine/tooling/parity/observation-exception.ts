@@ -17,8 +17,7 @@ export interface Difference {
   readonly engine: Run;
   /** Python over the same ledger without its observation-only rows. */
   readonly counterfactual: Run;
-  /** Python over `oracleLedger(rows)`; without it a `land-check` that omitted a row the reminder
-   * may read is not the exception. */
+  /** Python over `oracleLedger(rows)`; without it no `land-check` is the exception. */
   readonly oracle?: Run | undefined;
   /** The ledger rows the first two runs read. */
   readonly rows: readonly unknown[];
@@ -71,14 +70,6 @@ function plain(value: unknown): boolean {
   return Object.values(value).every(plain);
 }
 
-/** An omitted row the retro reminder may read, or one in a form the oracle cannot vouch for: the
- * others are read by no count, so leaving them inert reproduces them. */
-function counts(row: unknown): boolean {
-  if (!observationOnly(row)) return false;
-  const event = field(row, "event");
-  return !plain(row) || event === "friction" || event === "filing";
-}
-
 /** The one verified identity another row of the ledger gives the omitted row's item. */
 function donor(omitted: Fields, rows: readonly unknown[]): Fields | undefined {
   const mine = record(omitted.ref_identity);
@@ -97,10 +88,12 @@ function donor(omitted: Fields, rows: readonly unknown[]): Fields | undefined {
   return others.length === 0 ? only : undefined;
 }
 
-/** The ledger the oracle reads: each omitted friction row under its item's verified identity, so
- * that Python counts it, and every other omitted row inert in its place, so that no row number
- * moves. Undefined unless that is exact: a row that is not plain JSON, an omitted filing, whose
- * reservations and releases decide what counts, or a friction row with no identity to take. */
+/** The ledger the oracle reads: the real one, row for row, since a filing reserves and a retro
+ * defers rows by line number. Each omitted friction row takes its item's verified identity, so that
+ * Python counts it, and every other omitted row, which no count reads, stays inert in its place.
+ * `rows` holds one entry per ledger line. Undefined unless that is exact: a row that is not plain
+ * JSON, an omitted filing, whose reservations and releases decide what counts, or a friction row
+ * with no identity to take. */
 export function oracleLedger(rows: readonly unknown[]): readonly unknown[] | undefined {
   if (!rows.every(plain)) return undefined;
   const countable = rows.map((row) => {
@@ -115,8 +108,9 @@ export function oracleLedger(rows: readonly unknown[]): readonly unknown[] | und
   return countable.includes(undefined) ? undefined : countable;
 }
 
-/** Whether `land-check` answered as the oracle does, apart from the counterfactual only in the
- * retro reminder, which counts the ledger's real friction rows. */
+/** Whether `land-check` answered as the oracle does. The counterfactual lacks the omitted rows, so
+ * its row numbers, and with them its retro reminder, are never the truth: it vouches only for the
+ * rest of stdout. */
 function reminded({ engine, counterfactual, oracle, rows }: Difference): boolean {
   if (oracle === undefined || oracleLedger(rows) === undefined) return false;
   if (engine.exit !== oracle.exit || engine.stderr !== oracle.stderr) return false;
@@ -124,11 +118,8 @@ function reminded({ engine, counterfactual, oracle, rows }: Difference): boolean
   const ours = split(engine.stdout);
   const theirs = split(counterfactual.stdout);
   if (ours.rest !== theirs.rest || ours.due.length > 1 || theirs.due.length > 1) return false;
-  if (engine.stdout === counterfactual.stdout) return true;
-  const [at] = ours.due;
-  const [before] = theirs.due;
   const last = engine.stdout.split("\n").findLastIndex((line) => line !== "");
-  return at !== undefined && at !== last && (before === undefined || before === at);
+  return !ours.due.includes(last);
 }
 
 export function knownException(difference: Difference): boolean {
@@ -140,8 +131,6 @@ export function knownException(difference: Difference): boolean {
     engine.exit === counterfactual.exit &&
     engine.stderr === counterfactual.stderr &&
     engine.wrote === counterfactual.wrote &&
-    (held === "landing" && rows.some(counts)
-      ? reminded(difference)
-      : engine.stdout === counterfactual.stdout)
+    (held === "landing" ? reminded(difference) : engine.stdout === counterfactual.stdout)
   );
 }

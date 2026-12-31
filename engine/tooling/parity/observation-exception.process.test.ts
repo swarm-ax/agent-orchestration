@@ -185,7 +185,16 @@ void test("the retro reminder may differ only as the oracle says", () => {
   const rise = said(due(4, ", 1 P2"));
   const cases: Record<string, Difference> = {
     "a review hold": { ...reminder(said(due(3)), rise), python: call(3, hold) },
-    "no omitted friction row": reminder(said(due(3)), rise, rise, [verified, verified, failure]),
+    "the counterfactual's line where the oracle says another": reminder(
+      said(due(3)),
+      said(due(3)),
+      rise,
+      [verified, verified, failure],
+    ),
+    "equal text and no oracle": {
+      ...reminder(said(due(3)), said(due(3)), undefined, [verified, verified, failure]),
+      oracle: undefined,
+    },
     "no reminder from the engine": reminder(said(due(3)), said(), rise),
     "a reminder only the engine says": reminder(said(), said(due(3)), said()),
     "a reminder the engine lost": reminder(said(), said(), said(due(3))),
@@ -199,7 +208,11 @@ void test("the retro reminder may differ only as the oracle says", () => {
     ),
     "another action": reminder(said(due(3)), call(0, due(4) + "action: queued\n")),
     "a held oracle": reminder(said(due(3)), rise, { ...rise, exit: 3 }),
-    "a moved reminder": reminder(said("advisory: a\n", due(3)), said(due(4), "advisory: a\n")),
+    "a moved reminder": reminder(
+      said("advisory: a\n", due(3)),
+      said(due(4), "advisory: a\n"),
+      said("advisory: a\n", due(4)),
+    ),
     "two reminders": reminder(said(), said(due(3), due(3))),
     "the reminder last": reminder(
       call(0, "action: land now\n"),
