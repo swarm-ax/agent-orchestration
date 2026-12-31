@@ -11,7 +11,8 @@ export type AgyCaller = {
 };
 
 export type AgyPlan = {
-  readonly command: string;
+  /** Every agy on PATH, in the order to try while none has started. */
+  readonly commands: readonly string[];
   readonly args: string[];
   readonly options: { cwd: string; env: Env; timeout: number };
 };
@@ -35,18 +36,18 @@ export function resolveAgy(
   const path = Object.hasOwn(env, "PATH") ? env.PATH : undefined;
   if (path === "") return undefined;
   const child: Record<string, string | undefined> = { ...env };
-  for (const dir of (path ?? "/bin:/usr/bin").split(":")) {
-    const command = pyJoin(pyJoin(cwd, dir), "agy");
-    if (!executable(command)) continue;
-    if (home !== undefined && typeof home !== "string") deferNow("unknown probe account");
-    if (home !== undefined && home !== "")
-      child.HOME =
-        expandUser(home, child.HOME) ?? deferNow("agy home needs caller account resolution");
-    return {
-      command,
-      args: ["-p", "/usage", "--output-format", "json"],
-      options: { cwd, env: child, timeout: 20000 },
-    };
-  }
-  return undefined;
+  const commands = (path ?? "/bin:/usr/bin")
+    .split(":")
+    .map((dir) => pyJoin(pyJoin(cwd, dir), "agy"))
+    .filter((command) => executable(command));
+  if (commands.length === 0) return undefined;
+  if (home !== undefined && typeof home !== "string") deferNow("unknown probe account");
+  if (home !== undefined && home !== "")
+    child.HOME =
+      expandUser(home, child.HOME) ?? deferNow("agy home needs caller account resolution");
+  return {
+    commands,
+    args: ["-p", "/usage", "--output-format", "json"],
+    options: { cwd, env: child, timeout: 20000 },
+  };
 }

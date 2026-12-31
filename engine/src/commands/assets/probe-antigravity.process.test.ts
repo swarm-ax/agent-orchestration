@@ -373,3 +373,47 @@ void test("a program built for this CPU runs once", async (t) => {
   assert.deepEqual(await native(f), py);
   assert.deepEqual(calls(f), []);
 });
+
+// `!` marks an agy held open for writing, which the system refuses to start (ETXTBSY).
+// Python goes on to the next agy only while none has started.
+const EXIT = "#!/bin/sh\nexit 7\n";
+const SECOND = `#!/bin/sh\necho second >> "$HOME/calls"\n${GOOD}\n`;
+for (const [name, scripts, count, reason] of [
+  ["a busy agy, then a good one", ["!" + EXIT, SECOND], 1],
+  ["two busy ones, then a good one", ["!" + EXIT, "!" + EXIT, SECOND], 1],
+  ["only a busy agy", ["!" + SECOND], 0],
+  ["an agy that starts and fails, then a good one", [EXIT, SECOND], 0],
+  ["an agy that starts and is killed, then a good one", ["#!/bin/sh\nkill -9 $$\n", SECOND], 0],
+  ["a busy agy, then one that may not start", ["!" + EXIT, "exit 3\n", SECOND], 1, uncertain],
+] as const) {
+  void test(`agy start matches Python: ${name}`, async (t) => {
+    const path = scripts.map((_, i) => `ROOT/${i}`).join(":");
+    const f = box(t, { rows: A, args: TARGET, path });
+    const held: number[] = [];
+    const release = () => held.splice(0).forEach((fd) => fs.closeSync(fd));
+    t.after(release);
+    const seed = () => {
+      release();
+      f.seed();
+      for (const [i, script] of scripts.entries()) {
+        const file = join(f.home, String(i), "agy");
+        fs.mkdirSync(join(f.home, String(i)));
+        fs.writeFileSync(file, script.replace("!#", "#"), { mode: 0o700 });
+        if (script.startsWith("!")) held.push(fs.openSync(file, "r+"));
+      }
+    };
+    seed();
+    const py = oracle(f);
+    assert.equal(calls(f).length, count, py.stdout);
+    const expected = tree(f);
+    seed();
+    const before = tree(f);
+    const { reasons, ...run } = await traced(f);
+    assert.deepEqual(reasons, reason === undefined ? [] : [reason]);
+    assert.deepEqual(
+      run,
+      reason === undefined ? py : { status: undefined, stdout: "", stderr: "" },
+    );
+    assert.deepEqual(tree(f), reason === undefined ? expected : before);
+  });
+}

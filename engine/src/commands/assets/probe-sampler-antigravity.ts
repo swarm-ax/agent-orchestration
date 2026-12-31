@@ -120,15 +120,20 @@ type AgyRun = {
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-function runAgy({ command, args, options }: AgyPlan): AgyRun {
-  return spawnSync(command, args, {
-    cwd: options.cwd,
-    env: options.env,
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: options.timeout,
-    killSignal: "SIGKILL",
-    maxBuffer: Infinity,
-  });
+function runAgy({ commands, args, options }: AgyPlan): AgyRun {
+  for (const command of commands) {
+    const res = spawnSync(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: options.timeout,
+      killSignal: "SIGKILL",
+      maxBuffer: Infinity,
+    });
+    // Without a pid no process started, so no request was made and the next agy may run.
+    if (res.pid !== 0) return res;
+  }
+  throw new Error("no agy started");
 }
 
 function agyFailure(error: unknown): sampler.ProbeSampleOutcome {
@@ -180,7 +185,7 @@ export function prepareAntigravity(
   const plan = resolveAgy({ cwd, env, home: cfg.home });
   if (plan === undefined)
     return { installed: false, sample: () => sampler.unverified("agy CLI not installed") };
-  if (!certainlyStarts(plan.command)) deferNow("agy may not start");
+  if (!plan.commands.every((command) => certainlyStarts(command))) deferNow("agy may not start");
   const group = typeof cfg.group === "string" ? cfg.group : "";
   return { installed: true, sample: (now) => readUsage(plan, now, catalog, group, run) };
 }
