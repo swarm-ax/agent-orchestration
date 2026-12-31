@@ -20,16 +20,6 @@ type Env = nf.p9a.NodeLandingEnv;
 export type LandCheckCmdOptions = Omit<Env, "out"> &
   Partial<{ home: string; closing: f.ClosingPorts; private: Record<string, unknown> }>;
 
-const DEFERRED_LAND_FIELDS: readonly string[] = [
-  "scope",
-  "old_base",
-  "old_head",
-  "candidate_sha256",
-  "candidate_manifest_sha256",
-  "unexecuted",
-  "adjudication_ids",
-];
-
 function sameLandRef(
   rawRef: unknown,
   ref: string,
@@ -53,7 +43,7 @@ function checkPriorReviewRow(
   const rowBase = raw.get("base");
   if (rowRef !== ref || !rh.isStr(rowBase) || raw.get("dirty") !== false)
     rh.defer("alt-unbound-dirty");
-  for (const field of DEFERRED_LAND_FIELDS) if (raw.has(field)) rh.defer("review " + field);
+  for (const field of nr.deferredFields) if (raw.has(field)) rh.defer("review " + field);
   const cross =
     rowBase !== base ||
     raw.get("head") !== head ||
@@ -109,7 +99,7 @@ export function precheckLandBeforeWrite(
 ): void {
   const { a, path, repoDir, ref, record, assets } = ctx;
   if (a.merge_from !== undefined && a.merge_from !== null) rh.defer("review scope");
-  for (const field of DEFERRED_LAND_FIELDS)
+  for (const field of nr.deferredFields)
     if (Object.hasOwn(record, field)) rh.defer("review " + field);
   if (rh.isSet(a.rebase_from)) rh.defer("--rebase-from --land");
   if (rh.isSet(a.delta_from) || rh.isStr(record.delta_from)) rh.defer("--delta-from --land");

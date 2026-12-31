@@ -14,7 +14,13 @@ import {
   requirePlainAvoid,
   verificationOff,
 } from "./result.ts";
-import { hold, type DispatchSettings } from "./settings-hold.ts";
+import {
+  hold,
+  passDigest,
+  type Binding,
+  type CheckedSettings,
+  type DispatchSettings,
+} from "./settings-hold.ts";
 import {
   canonicalPool,
   executedModel,
@@ -29,8 +35,8 @@ import {
   type VerifiedSettings,
 } from "./settings-normalize.ts";
 
-export { canonicalPool, isStandardTier } from "./settings-normalize.ts";
-export type { DispatchSettings } from "./settings-hold.ts";
+export { isStandardTier } from "./settings-normalize.ts";
+export type { CheckedSettings, DispatchSettings } from "./settings-hold.ts";
 
 const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const RUNG = pythonRegex(
@@ -53,6 +59,9 @@ export type FileObservation = {
   supplied: string | undefined;
   relaxed: boolean;
   worker: string | undefined;
+  /** Original worker spelling for gate evidence and same-thread recovery. */
+  rawWorker?: string | undefined;
+  implicitDefaultTier?: boolean;
   catalog: Catalog;
   /** Why Python refuses the observation, once nothing it checks first has answered. */
   problem?: string;
@@ -65,7 +74,7 @@ export function requirePlainChecks(assets: YamlMap): void {
 }
 
 /** What `bind` writes for an `off` verdict: the rung as the receipt spells it. */
-export function offSettings(rung: unknown, executed: string | undefined): VerifiedSettings {
+export function offSettings(rung: unknown, executed: string | undefined): DispatchSettings {
   const [, provider = "", model = "", effort = ""] = RUNG.exec(String(rung)) ?? deferNow("rung");
   return {
     off: true,
@@ -294,20 +303,55 @@ export function checkedSettings(
     aliasHarness: string | undefined;
     assetsPath: string;
   },
-  binding?: { run: string; worker: string | undefined },
-): DispatchSettings {
+  binding?: Binding,
+  file?: FileObservation,
+): CheckedSettings {
   const { assets, assetsPath, catalog, aliasHarness } = scope;
+  if (file?.implicitDefaultTier === true && receipt.service_tier !== "default")
+    args.flags.delete("--service-tier");
   try {
-    return verified(receipt, observedFlags(args), assets, assetsPath, catalog, aliasHarness);
+    const settings = verified(
+      receipt,
+      observedFlags(args),
+      assets,
+      assetsPath,
+      catalog,
+      aliasHarness,
+    );
+    if (settings.missing.length > 0) return { settings: { ...settings }, fingerprint: undefined };
+    const { provider, model, effort } = settings.requested;
+    return {
+      settings: { ...settings },
+      fingerprint: () =>
+        passDigest(
+          args,
+          settings.reported,
+          scope,
+          { provider, model, effort, service_tier: "default" },
+          binding,
+        ),
+    };
   } catch (error) {
     if (
       !settingsDeferral(error) ||
-      ["--observed", "--resumed", "--final-review"].some((flag) => args.flags.has(flag))
+      args.flags.has("--final-review") ||
+      (args.flags.has("--observed") && !args.flags.has("--resumed"))
     )
       throw error;
     const [, provider = "", model = "", effort = ""] = RUNG.exec(String(receipt.rung)) ?? [];
     const tier = receipt.service_tier;
     if (typeof tier !== "string" || !serviceTiers.includes(tier)) throw error;
-    return hold(args, { provider, model, effort, service_tier: tier }, scope, binding, assetsPath);
+    return {
+      settings: hold(
+        args,
+        { provider, model, effort, service_tier: tier },
+        scope,
+        binding,
+        assetsPath,
+        receipt.candidates,
+        file?.rawWorker,
+      ),
+      fingerprint: undefined,
+    };
   }
 }

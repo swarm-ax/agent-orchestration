@@ -129,8 +129,10 @@ const LOCK_WAIT_SECONDS = 30;
 export function parsedLine(
   row: Iterable<[string, PyJson]>,
   seal: { host: string; key: string; version: string },
+  ordered = false,
 ): string {
   const event = new Map(row);
+  if (ordered) event.delete("_ledger_order");
   event.set("host_id", seal.host).set("idempotency_key", seal.key);
   return `${compact(event.set("skill_version", seal.version))}\n`;
 }

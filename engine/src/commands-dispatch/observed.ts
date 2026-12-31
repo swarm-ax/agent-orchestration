@@ -126,7 +126,12 @@ export function normalizeObserved(
   const catalog = readDispatchCatalog(args, env.cwd, path);
   const raw = payload(args, file, env);
   if (typeof raw === "string") return refused(args, catalog, raw);
-  const seen = dispatchObservation(harness, raw, assets, catalog);
+  const { settings: seen, implicitDefaultTier } = dispatchObservation(
+    harness,
+    raw,
+    assets,
+    catalog,
+  );
   const values = settingsKeys.map((key) => setting(seen.get(key)));
   const turn = observationTurn(args, seen, use);
   if (typeof turn === "string") return refused(args, catalog, turn);
@@ -142,7 +147,16 @@ export function normalizeObserved(
     if (value !== undefined) args.flags.set(key, value);
   });
   const relaxed = omitWorker || [provider, model, effort].includes(undefined);
-  return { worker: omitWorker ? undefined : worker, catalog, run, supplied, relaxed };
+  const rawWorker = seen.get("worker");
+  return {
+    worker: omitWorker ? undefined : worker,
+    rawWorker: typeof rawWorker === "string" && rawWorker !== "" ? rawWorker : undefined,
+    implicitDefaultTier,
+    catalog,
+    run,
+    supplied,
+    relaxed,
+  };
 }
 
 function isFinalReviewReceipt(found: Accepted): boolean {
@@ -176,7 +190,10 @@ export function requireBinding(
     !isFinalReviewReceipt(found)
   ) {
     if (file === undefined || found.selectCount !== 0) deferNow("observed binding needs Python");
-    file.problem = MISSING_TURN;
-    args.flags.set("--worker-run", "unobserved");
+    // Resumed checks compare before demanding a turn. Only a non-mismatch needs to bind.
+    if (!args.flags.has("--resumed")) {
+      file.problem = MISSING_TURN;
+      args.flags.set("--worker-run", "unobserved");
+    }
   }
 }

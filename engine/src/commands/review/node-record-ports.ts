@@ -182,6 +182,7 @@ export function nodeRecordPorts(
   },
 ): Reconciling {
   const { a, repoDir: dir, repo, assets, env, cwd, print, retry } = o;
+  const { path, aliases } = inp;
   const [git, batchGit, files] = [
     io.checkoutGit({ cwd: dir, env }),
     inputGit(dir, env),
@@ -215,6 +216,17 @@ export function nodeRecordPorts(
         roles: ["orchestrator"],
         shadowMatch: match,
       });
+    const allowSameFamily = ad.rangeDiscovery({
+      args: a,
+      policy: inp.options.cross_family_high_risk,
+      assets: assets.map,
+      now: () => h.stampToNow(h.nowIso(a.now)),
+      path,
+      effective: eff,
+      names: seen,
+      aliases,
+      match: (row, hit) => match(row, hit, "scope"),
+    });
     const input = {
       effective: eff,
       n: t.n,
@@ -240,13 +252,9 @@ export function nodeRecordPorts(
           env,
           chainAutomaticMerges: h.isSet(inp.options.chain_automatic_merges),
           crossFamilyHighRisk: h.isSet(inp.options.cross_family_high_risk),
+          allowSameFamily,
         },
       });
-    const rawAvail = h.named(a.review_discovery) ?? h.named(a.available);
-    const allowSameFamily = (): boolean => {
-      if (rawAvail === undefined || !ad.truthy(inp.options.cross_family_high_risk)) return true;
-      return h.defer("range-diff cross-family discovery requires Python");
-    };
     return h.validateReviewEvidence({
       ...input,
       context: {
@@ -254,12 +262,7 @@ export function nodeRecordPorts(
         repoDir: dir,
         commandArgs: a,
         catalog,
-        authorFor: ad.implementationReceipts(
-          inp.path,
-          String(eff.repo),
-          String(eff.ref),
-          inp.aliases,
-        ),
+        authorFor: ad.implementationReceipts(path, String(eff.repo), String(eff.ref), aliases),
         rangeAuthorRuns: ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(eff, k))
           ? new Set([...t.implementers, ...orchestratorRuns()])
           : t.implementers,

@@ -69,6 +69,10 @@ const ROWS: [string, Fields[]][] = [
 ];
 
 const answered: Case[] = [
+  beside("a mismatch beside old rows", [bind()], {
+    args: flags({ "--effort": "low", "--assets": "../home/assets.yaml" }),
+    oracleExitCode: 3,
+  }),
   beside("two rounds under a wider host cap", [bind(), ...rounds(2)], {
     files: {
       "assets.yaml": assets.replace("preferences:\n", "preferences:\n  review: {max_rounds: 5}\n"),
@@ -187,7 +191,6 @@ const doubts: Case[] = [
   ...spent,
   ...limits,
   ...linked,
-  deferred("a mismatch beside old rows", [bind()], { args: flags({ "--effort": "low" }) }),
   deferred("at the cap", [bind(), ...rounds(3)]),
   deferred("an old round", [old("review-round", { round: 1, outcome: "findings" }), ...rounds(1)]),
   deferred("an old cap", [old("review-cap", { decision: "final-review" })]),

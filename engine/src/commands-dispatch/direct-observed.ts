@@ -14,17 +14,17 @@ import {
   verificationOff,
 } from "./result.ts";
 import { finalSlot, requireClaimLocks, requireKeptBase, shadowOf } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
+import { budgetOptions, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
   checkedSettings,
-  type DispatchSettings,
+  type CheckedSettings,
   observationAdvisory,
   offSettings,
   requirePlainChecks,
 } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
-import { record, type PreparedAttempt } from "./verdict-write.ts";
+import { prepareDispatchGate, record, type PreparedAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
 type DirectUse = Exclude<ObservedUse, "bound">;
@@ -92,21 +92,34 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
       deferNow("Git ancestry changed during dispatch-check");
     if (hold !== undefined) return hold;
   }
-  const compared = (): DispatchSettings | DispatchResult => {
+  const compared = (): CheckedSettings | DispatchResult => {
     requirePlainChecks(assets);
     if ("problem" in expected) return handled(1, [action(expected.problem)]);
     if (observed?.problem !== undefined) return handled(1, [action(observed.problem)]);
     const catalog = catalogOf(observed, args, env.cwd, assetsPath, journal);
-    return checkedSettings(args, expected, { assets, assetsPath, catalog, aliasHarness });
+    return checkedSettings(
+      args,
+      expected,
+      { assets, assetsPath, catalog, aliasHarness },
+      undefined,
+      observed,
+    );
   };
   // Verification off bypasses the settings comparison.
-  const settings = off ? offSettings("none:none@none", undefined) : compared();
-  if ("status" in settings) return settings;
+  const comparison = off
+    ? { settings: offSettings("none:none@none", undefined), fingerprint: undefined }
+    : compared();
+  if ("status" in comparison) return comparison;
+  const { settings } = comparison;
   journal.addCheck(ancestry.unchanged);
   watchGatesIndex(journal, view.real, { gate: "dispatch-check", repo, ref });
-  const gateIndex = precheckDispatchGate(view.real, repo, ref);
-  if (use === "direct-final")
-    requireClaimLocks(view.real, gateIndex && settings.missing.length === 0);
+  const { exists, resolution } = prepareDispatchGate(
+    comparison,
+    view.real,
+    { repo, ref },
+    args.flags.has("--final-review"),
+  );
+  if (use === "direct-final") requireClaimLocks(view.real, exists && settings.missing.length === 0);
   const advisory =
     harness === "t3" && settings.missing.length > 0
       ? observationAdvisory({ ...settings, executed: null }, advisoryRun)
@@ -119,6 +132,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
       receipt: null,
       subject: { repo, ref, identity: subject.identity },
       settings,
+      resolution,
       now,
       harness,
       run,
