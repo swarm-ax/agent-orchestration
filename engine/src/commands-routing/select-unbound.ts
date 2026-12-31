@@ -5,9 +5,9 @@ import { receiptScores } from "./receipt-scores.ts";
 import { boundAction, receiptFields } from "./record-rows.ts";
 import { rankReviewer } from "./reviewer-rank.ts";
 import { rankTracked } from "./tracked-rank.ts";
-import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import { action, deferNow, type RoutingEnv, type RoutingResult } from "./types.ts";
 import { unboundInputs, type Offers } from "./unbound-inputs.ts";
-import { writeUnbound } from "./unbound-write.ts";
+import { unboundGate, writeUnbound } from "./unbound-write.ts";
 
 export function selectUnbound(flags: Flags, offers: Offers, env: RoutingEnv): RoutingResult {
   const { call, host, harness, repo } = unboundInputs(flags, offers, env);
@@ -35,10 +35,13 @@ export function selectUnbound(flags: Flags, offers: Offers, env: RoutingEnv): Ro
   );
 
   const contract = text(flags, "--role") === "reviewer" ? REPORT_CONTRACT : [];
-  const result = handled(0, [
-    ...contract,
-    ...pick.notes,
-    action(boundAction(pick.action, call.runId)),
-  ]);
-  return writeUnbound(host, env, row, call.runId, result);
+  const result = [...contract, ...pick.notes, action(boundAction(pick.action, call.runId))];
+  return writeUnbound(
+    host,
+    env,
+    row,
+    call.runId,
+    result,
+    unboundGate(flags, host, env, repo, stamp.now),
+  );
 }

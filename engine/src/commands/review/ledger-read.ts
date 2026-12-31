@@ -26,6 +26,8 @@ export interface ReadOptions {
   readonly events?: readonly string[];
   /** `strict=True`: an unreadable ledger raises instead of ending the rows. */
   readonly strict: boolean;
+  /** Python JSON semantics for an unbound receipt recheck after lock acquisition. */
+  readonly lastKeyWins?: boolean;
   readonly validate?: boolean;
   /** Defer on a marked row, for a caller that would otherwise drop what `json.loads` reads. */
   readonly refuseMark?: boolean;
@@ -130,14 +132,15 @@ function decoded(line: string, options: ReadOptions): PyObject | undefined | nul
     return undefined;
   let value;
   try {
-    value = quick === undefined ? pyJsonLoads(line) : reviewJson(line);
+    value =
+      quick === undefined || options.lastKeyWins === true ? pyJsonLoads(line) : reviewJson(line);
   } catch (error) {
     if (error instanceof JsonDecodeError) return null;
     throw error;
   }
   if (!isDict(value)) return null;
   if (!asked(value.get("event"))) return undefined;
-  if (quick === undefined) reviewJson(line);
+  if (quick === undefined && options.lastKeyWins !== true) reviewJson(line);
   return value;
 }
 

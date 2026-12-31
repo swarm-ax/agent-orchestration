@@ -25,9 +25,29 @@ const args = [
   "2026-11-20T21:00:00Z",
 ];
 const scripts = resolve(import.meta.dirname, "../../../skills/agent-orchestration/scripts");
+const rival = String.raw`
+import os,sys,subprocess
+from pathlib import Path
+event=sys.argv[1]
+host=Path(os.environ["XDG_STATE_HOME"])/"agent-orchestration"/"host-id"
+ledger=Path(os.environ["AGENT_ORCHESTRATION_ASSETS"]).with_name("ledger.jsonl")
+if event=="host-edit": host.write_text("new")
+if event=="host-delete": host.unlink()
+if event=="host-empty": host.write_text("")
+if event=="host-duplicate":
+    assert host.exists()
+    ledger.write_text('{"event":"select-receipt","run_id":"turn-a"}\n')
+if event=="keys":
+    ledger.write_text('{"event":"select","run_id":"turn-a","run_id":"turn-b"}\n')
+if event=="gate":
+    subprocess.run([sys.executable,"-I",sys.argv[2]+"/orch.py","select","--available","other:missing","--complexity","standard","--risk","low","--run-id","other","--now","2026-11-20T21:00:00Z"],stdout=subprocess.DEVNULL,timeout=10)
+    assert Path(str(ledger)+".gates.json").exists()
+`;
 const oracle = String.raw`
 import sys, os, contextlib
-sys.path.insert(0,sys.argv.pop(1))
+scripts=sys.argv.pop(1)
+sys.path.insert(0,scripts)
+rival=sys.argv.pop(1)
 import orch
 ledger=orch._sibling_module("orch_ledger")
 original=ledger._sqlite_lock
@@ -36,6 +56,9 @@ event=sys.argv.pop(1)
 def locked(path,*args,**kwargs):
     global event
     if path.endswith(".write.lock.sqlite"):
+        if event.startswith("host-") or event in ("gate","keys"):
+            import subprocess
+            subprocess.run([sys.executable,"-I","-c",rival,event,scripts],check=True,timeout=12)
         assets=os.environ["AGENT_ORCHESTRATION_ASSETS"]
         if event=="remove": os.unlink(assets)
         if event=="replace":
@@ -61,6 +84,14 @@ if event=="interrupt":
 sys.exit(orch.main())
 `;
 function before(b: Box, event: string) {
+  if (event.startsWith("host-") || ["gate", "keys"].includes(event)) {
+    const r = spawnSync("python3", ["-I", "-c", rival, event, scripts], {
+      env: { ...b.env.env, _AO_HANDED_OFF: "1" },
+      cwd: b.work,
+      timeout: 12000,
+    });
+    assert.equal(r.status, 0);
+  }
   const file = b.env.assetsPath;
   if (event === "remove") fs.unlinkSync(file);
   if (event === "replace") {
@@ -91,6 +122,12 @@ function effects(b: Box) {
     });
 }
 for (const event of [
+  "host-edit",
+  "host-delete",
+  "host-empty",
+  "host-duplicate",
+  "gate",
+  "keys",
   "ok",
   "outside",
   "review",
@@ -105,6 +142,15 @@ for (const event of [
       fixture((p) => {
         fs.unlinkSync(b.ledger);
         fs.unlinkSync(p.ledger);
+        if (event.startsWith("host-"))
+          for (const box of [p, b]) {
+            box.env.env = { ...box.env.env, AO_HOST_ID: "" };
+            const dir = join(box.root, "home", "state", "agent-orchestration");
+            if (event !== "host-duplicate") {
+              fs.mkdirSync(dir, { recursive: true });
+              fs.writeFileSync(join(dir, "host-id"), "old");
+            }
+          }
         if (event === "outside")
           for (const box of [p, b]) {
             fs.rmSync(join(box.work, ".git"), { recursive: true });
@@ -116,7 +162,7 @@ for (const event of [
             : args;
         const expected = spawnSync(
           "python3",
-          ["-I", "-c", oracle, scripts, event, "select", ...argv],
+          ["-I", "-c", oracle, scripts, rival, event, "select", ...argv],
           {
             env: { ...p.env.env, _AO_HANDED_OFF: "1" },
             cwd: p.work,
@@ -127,7 +173,7 @@ for (const event of [
         assert.ifError(expected.error);
         assert.equal(
           expected.status,
-          ["rival", "interrupt"].includes(event) ? 1 : 0,
+          ["host-duplicate", "rival", "interrupt"].includes(event) ? 1 : 0,
           expected.stderr,
         );
         const original = fs.writeSync;
@@ -152,13 +198,35 @@ for (const event of [
             ...b.env,
             selectHooks: { beforeLock: () => before(b, event) },
           });
-          assert.deepEqual(actual, {
-            kind: "handled",
-            exitCode: expected.status,
-            stdout: expected.stdout,
-            stderr: expected.stderr,
-          });
-          assert.deepEqual(effects(b), effects(p));
+          const normalize = (value: string, box: Box) =>
+            value.replaceAll(box.root, "ROOT").replaceAll(pythonRegex("[0-9a-f]{32}", "g"), "UUID");
+          assert.deepEqual(
+            { ...actual, stderr: actual.kind === "handled" ? normalize(actual.stderr, b) : "" },
+            {
+              kind: "handled",
+              exitCode: expected.status,
+              stdout: expected.stdout,
+              stderr: normalize(expected.stderr, p),
+            },
+          );
+          const snapshot = (box: Box) => {
+            const dir = join(box.root, "home", "state", "agent-orchestration");
+            const id = join(dir, "host-id");
+            return normalize(
+              JSON.stringify([
+                effects(box),
+                fs.existsSync(id) ? fs.readFileSync(id, "utf8") : null,
+                fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [],
+              ]),
+              box,
+            );
+          };
+          assert.equal(snapshot(b) === snapshot(p), true, "writes differ");
+          if (event === "gate") {
+            assert.equal(fs.existsSync(b.ledger + ".gates.json"), false);
+            const last = fs.readFileSync(b.ledger, "utf8").trimEnd().split("\n").at(-1);
+            assert.equal(last?.includes('"reason":"resolved-changed"'), true);
+          }
         } finally {
           fs.writeSync = original;
           syncBuiltinESMExports();
@@ -169,6 +237,8 @@ for (const event of [
 }
 
 for (const kind of [
+  ".order",
+  ".usage.jsonl",
   "fifo",
   "directory",
   "gate",
@@ -176,6 +246,7 @@ for (const kind of [
   "catalog",
   "plans",
   "redirect",
+  "existing-link",
   "unknown",
 ]) {
   await test("unbound receipt defers before effects: " + kind, () =>
@@ -183,10 +254,17 @@ for (const kind of [
       const argv = [...args];
       if (kind !== "cache") fs.unlinkSync(b.ledger);
       const local = join(b.root, "home", "catalog.local.yaml");
+      if (kind.startsWith(".")) fs.writeFileSync(b.ledger + kind, "");
       if (kind === "directory") fs.mkdirSync(local);
       if (kind === "fifo") assert.equal(spawnSync("mkfifo", [local]).status, 0);
       if (kind === "gate") fs.writeFileSync(b.ledger + ".gates.json", "{}");
       if (kind === "redirect") fs.symlinkSync("missing", b.ledger);
+      if (kind === "existing-link") {
+        fs.writeFileSync(b.ledger + ".target", "");
+        fs.symlinkSync(b.ledger + ".target", b.ledger);
+      }
+      if (kind === "existing-link" || kind.startsWith("."))
+        b.env.env = { ...b.env.env, AO_LEDGER_CACHE: "0" };
       if (kind === "catalog" || kind === "plans") {
         assert.equal(spawnSync("mkfifo", [local]).status, 0);
         argv.push(kind === "catalog" ? "--catalog" : "--plans-dir", local);
