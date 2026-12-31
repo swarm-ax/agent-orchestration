@@ -2,11 +2,12 @@ import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { repoKey } from "../landing/identity.ts";
 import { flagStamp } from "../ledger/clock.ts";
+import { deferNow } from "../shared/result.ts";
 
 const REPORT_SPEC: Spec = {
   command: "retro-check",
   usageTail: " (scale: --full --help)",
-  valued: { "--repo": null, "--now": null },
+  valued: { "--repo": null, "--claim": null, "--now": null },
   switches: [],
   required: ["--repo"],
   exclusive: [],
@@ -14,10 +15,17 @@ const REPORT_SPEC: Spec = {
 
 export function reportInputs(argv: readonly string[]): {
   repo: string;
+  claim: string | undefined;
   rawNow: string | undefined;
 } {
   const flags = parseFlags(REPORT_SPEC, argv);
-  return { repo: repoKey(flagText(flags, "--repo") ?? ""), rawNow: flagText(flags, "--now") };
+  const claim = flagText(flags, "--claim");
+  if (claim === "") deferNow("an empty claim");
+  return {
+    repo: repoKey(flagText(flags, "--repo") ?? ""),
+    claim,
+    rawNow: flagText(flags, "--now"),
+  };
 }
 
 const NAIVE_TS = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z`);

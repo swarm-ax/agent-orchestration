@@ -8,6 +8,7 @@ export {
   parseAssets,
   preference,
   preferenceBoolean,
+  preferenceInt,
   preferenceNumber,
   preferenceString,
   preferenceStrings,

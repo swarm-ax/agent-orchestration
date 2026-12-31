@@ -480,7 +480,6 @@ void test("where the engine cannot read a receipt, binding or assets as Python d
     receipt({ ...RECEIPT, ts: 20261223 }),
     receipt({ ...RECEIPT, ts: "2026-W52-3T11:00:00+00:00" }),
     receipt({ ...RECEIPT, ts: "2026-12-23T11:00:00+00:00\u00a0" }),
-    assets("harnesses:\n  x: {}\n"),
     at({ "ledger.jsonl": ledger(RECEIPT, BOUND), "assets.yaml/unread": "" }),
     assets("providers: 5\n"),
     assets("providers: true\n"),
@@ -496,8 +495,19 @@ void test("where the engine cannot read a receipt, binding or assets as Python d
     at({ "ledger.jsonl/unread": "" }),
     at({ "ledger.jsonl": ledger(RECEIPT, BOUND) }, { catalog: "@missing.yaml" }),
   ];
+  const scoped =
+    "providers:\n  - id: openai\n    aliases: {x: [oa]}\nharnesses:\n  x: {providers: {openai: {}}}\n";
+  const overlaid = (harness: string | null) =>
+    at(
+      { "ledger.jsonl": ledger(RECEIPT, BOUND), "assets.yaml": scoped },
+      { current_harness: harness },
+    );
   compare(
     [
+      assets("harnesses:\n  x: {}\n"),
+      overlaid("x"),
+      overlaid("y"),
+      overlaid(null),
       assets("providers:\n  - id: \u00f1\n"),
       assets("providers:\n  - id: openai\n    aliases: [x, X]\n"),
     ],

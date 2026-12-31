@@ -532,3 +532,14 @@ await test("Claude row cap commits only the prefix and counts skips up to the ex
     for (const dir of [py, ts]) rmSync(dir, { recursive: true, force: true });
   }
 });
+
+await compare([
+  {
+    name: "a harness pool override changes no session entry",
+    files: {
+      ...session(request("a")),
+      [`${CFG}assets.yaml`]: `${ENABLED}providers:\n  - id: claude\nharnesses:\n  t3:\n    providers:\n      claude: {service_tier: fast, effort_key: reasoningEffort}\n`,
+    },
+    env: { T3CODE_THREAD_ID: "t-1" },
+  },
+]);
