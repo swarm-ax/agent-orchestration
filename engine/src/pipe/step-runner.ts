@@ -4,7 +4,7 @@ import process from "node:process";
 import cli from "../../contracts/cli-v1.json" with { type: "json" };
 import { isRpcResponse } from "../contracts.ts";
 import { strip } from "../core/yaml.ts";
-import { cliArgs, lossy, lossyEnvironment } from "../dispatcher.ts";
+import { bridgeArgs, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { selfEntry } from "../self-entry.ts";
@@ -183,7 +183,7 @@ export function defaultRunner(
   const deadline = performance.now() + timeoutMs;
   const child = spawnSync(
     ts ? process.execPath : "python3",
-    ts ? [worker, "--rpc-worker", "--pipe"] : ["-I", ...cliArgs(env), ...argv],
+    ts ? [worker, "--rpc-worker", "--pipe"] : [...bridgeArgs("", env), "--cli", ...argv],
     {
       input: ts
         ? "null\t" + JSON.stringify({ jsonrpc: "2.0", id: 1, method: "mutate", params }) + "\n"

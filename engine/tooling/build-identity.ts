@@ -15,6 +15,7 @@ import {
 
 const ENGINE_INPUT_ROOTS = ["src", "tooling/guard"] as const;
 export const ENGINE_INPUT_FILES = [
+  "bridge.py",
   "package.json",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",

@@ -12,6 +12,15 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { install, run } from "./installed-bundle.fixture.ts";
 
+const past = { name: "orch_query", arguments: { op: "history" } };
+/** The command status of the tool call `id`. */
+const toolStatus = (stdout: string, id: number): unknown =>
+  (
+    lines(stdout).find((reply) => reply.id === id)?.result?.structuredContent as
+      | { status?: number }
+      | undefined
+  )?.status;
+
 type Reply = { id?: unknown; result?: Record<string, unknown>; error?: unknown };
 const lines = (text: string): Reply[] =>
   text
@@ -40,7 +49,8 @@ await test("the installed Node bundle starts every transport", { timeout: 180_00
         request(3, "tools/call", {
           name: "orch_query",
           arguments: { op: "check", extra: ["--help"] },
-        }),
+        }) +
+        request(4, "tools/call", past),
     );
     assert.equal(reply.status, 0, reply.stderr);
     const [initialized, listed, called] = lines(reply.stdout).sort(
@@ -55,12 +65,18 @@ await test("the installed Node bundle starts every transport", { timeout: 180_00
     assert.ok(((listed?.result?.tools ?? []) as unknown[]).length > 0, reply.stdout);
     // The usage comes from a TypeScript worker that the bundle spawned from itself.
     assert.match(JSON.stringify(called?.result), /usage: orch.py check/u, reply.stdout);
+    // `history` defers to Python, over the bridge that the bundle carries.
+    assert.equal(toolStatus(reply.stdout, 4), 0, reply.stdout);
   });
+
+  const deferred = { command: "history", argv: ["--ledger", join(root, "empty.jsonl")] };
 
   await t.test("--rpc answers a query", async () => {
     const reply = await run(orch, ["--rpc"], env, request(1, "query", usage));
     assert.equal(reply.status, 0, reply.stderr);
     assert.match(reply.stdout, /usage: orch.py plan-check/u, reply.stderr);
+    const python = await run(orch, ["--rpc"], env, request(2, "query", deferred));
+    assert.match(python.stdout, /"status":0/u, python.stdout + python.stderr);
   });
 
   await t.test("pipe runs its steps", async () => {
@@ -116,6 +132,35 @@ await test("the installed Node bundle starts every transport", { timeout: 180_00
         body: request(3, "query", usage),
       });
       assert.match(await answered.text(), /usage: orch.py plan-check/u);
+      const tools = await run(
+        orch,
+        ["mcp"],
+        env,
+        request(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {} }) +
+          request(4, "tools/call", past),
+      );
+      assert.equal(toolStatus(tools.stdout, 4), 0, tools.stdout + tools.stderr + output);
+      assert.equal(child.exitCode, null, output);
+    } finally {
+      child.kill("SIGTERM");
+      await closed;
+    }
+  });
+
+  await t.test("a daemon on the Python backend serves over the bridge", async () => {
+    const python = { ...env, AO_DAEMON_BACKEND: "python" };
+    const child = spawn("sh", [orch, "daemon", "--foreground"], { env: python, cwd: env.HOME });
+    let output = "";
+    child.stdout.on("data", (text) => (output += String(text)));
+    child.stderr.on("data", (text) => (output += String(text)));
+    const closed = once(child, "close");
+    try {
+      for (let tries = 0; !output.includes("listening "); tries += 1) {
+        assert.ok(tries < 300 && child.exitCode === null, "the daemon did not start: " + output);
+        await delay(100);
+      }
+      const reply = await run(orch, ["--rpc"], python, request(1, "query", deferred));
+      assert.match(reply.stdout, /"status":0/u, reply.stdout + reply.stderr + output);
       assert.equal(child.exitCode, null, output);
     } finally {
       child.kill("SIGTERM");

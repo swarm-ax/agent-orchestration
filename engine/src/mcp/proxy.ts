@@ -1,11 +1,10 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import process from "node:process";
 
+import { bridgeArgs } from "../bridge-script.ts";
 import { PYTHON_UNAVAILABLE } from "../daemon-path.ts";
-import { bridge } from "../dispatcher.ts";
 import { permitsRequest, requestEngineError } from "../rpc-backend.ts";
-import { BRIDGE_UNAVAILABLE, selfEntry } from "../self-entry.ts";
+import { selfEntry } from "../self-entry.ts";
 import { ToolInputError } from "./ops.ts";
 import type { Send } from "./tools.ts";
 
@@ -37,7 +36,7 @@ function runChild(
       }
       const child = spawn(
         ts ? process.execPath : python,
-        ts ? [worker, "--rpc-worker"] : ["-I", bridge],
+        ts ? [worker, "--rpc-worker"] : bridgeArgs("", env),
         { stdio: ["pipe", "pipe", "ignore"], env },
       );
       let output = "";
@@ -86,7 +85,6 @@ function pythonSend(
       throw new ToolInputError(
         "This call requires Python; action: use a TypeScript-supported command or unset AO_ALLOW_PYTHON",
       );
-    if (!existsSync(bridge)) throw new ToolInputError(BRIDGE_UNAVAILABLE);
     const path = python();
     if (path === undefined)
       return { jsonrpc: "2.0", id: 1, error: { code: -32000, message: PYTHON_UNAVAILABLE } };

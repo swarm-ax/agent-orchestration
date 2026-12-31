@@ -1,6 +1,14 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -155,6 +163,27 @@ function stampPlugin(
   };
 }
 
+// The skill ships no bridge.py, so the bundle carries it (bridge-script.ts).
+function bridgePlugin(root: string): Plugin {
+  const marker = 'const EMBEDDED: string = "";';
+  let embedded = false;
+  return {
+    name: "ao-bridge-source",
+    transform: {
+      filter: { id: /bridge-script\.ts$/u },
+      handler(code) {
+        if (!code.includes(marker)) throw new Error("Missing the bridge.py marker");
+        embedded = true;
+        const source = JSON.stringify(readFileSync(join(root, "bridge.py"), "utf8"));
+        return { code: code.replace(marker, () => `const EMBEDDED: string = ${source};`) };
+      },
+    },
+    buildEnd(error) {
+      if (error === undefined && !embedded) throw new Error("The bundle did not load bridge.py");
+    },
+  };
+}
+
 function containsRootPath(text: string, root: string): boolean {
   const prefix = root.replace(/\/+$/u, "");
   if (prefix === "") return false;
@@ -226,7 +255,10 @@ export async function bundleSource(engineRoot: string, stamp: BuildStamp): Promi
   const bundle = await rolldown({
     ...inputOptions,
     cwd: realRoot,
-    plugins: [stampPlugin(realpathSync(join(realRoot, "src", "build-stamp.ts")), stamp)],
+    plugins: [
+      stampPlugin(realpathSync(join(realRoot, "src", "build-stamp.ts")), stamp),
+      ...(existsSync(join(realRoot, "src", "bridge-script.ts")) ? [bridgePlugin(realRoot)] : []),
+    ],
   });
   let text: string;
   try {
