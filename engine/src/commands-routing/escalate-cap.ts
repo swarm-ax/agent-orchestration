@@ -6,7 +6,7 @@ import { pyRepr } from "../core/entry.ts";
 import { requireResolvedCorrections, unscopedNumberedRow } from "./escalate-item.ts";
 import { recordCap } from "./escalate-record.ts";
 import type { Escalation } from "./escalate-step.ts";
-import { selectHold, type HeldItem } from "./select-holds.ts";
+import { selectHold, type HeldItem, type SelectHold } from "./select-holds.ts";
 import type { SelectHost } from "./select-host.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
@@ -16,7 +16,8 @@ export function escalationReviewHold(
   env: RoutingEnv,
   at: HeldItem,
   call: Escalation,
-): string | undefined {
+  ledger: string,
+): SelectHold {
   requireResolvedCorrections(host.rows);
   const legacy = (row: (typeof host.rows)[number]) => {
     if (unscopedNumberedRow(row, at))
@@ -25,14 +26,12 @@ export function escalationReviewHold(
       ? { ...row, ref_identity: at.item.identity }
       : row;
   };
-  const hold = selectHold(
-    { ...call, ref: call.printed, adjudicated: true },
+  return selectHold(
+    { ...call, ref: call.printed, adjudicated: true, escalationLedger: ledger },
     { ...host, rows: host.rows.map(legacy), unranked: host.unranked.map(legacy) },
     env,
     at,
   );
-  if (hold.advisories.length) deferNow("escalation review hold");
-  return hold.hold;
 }
 
 export function capAnswer(
@@ -41,7 +40,7 @@ export function capAnswer(
   at: HeldItem,
   { ref, printed, role }: Escalation,
   cap: number,
-  reviewHold: string | undefined,
+  review: SelectHold,
   options: {
     assets: string | true | undefined;
     ledger: string | true | undefined;
@@ -78,13 +77,13 @@ export function capAnswer(
     lines.push(
       "note: ledger write skipped with --now and no explicit ledger location; to record it, rerun with --ledger <ledger.jsonl>",
     );
-  if (!dry && !replay && !recordCap(host, env, repo, ref, role))
+  if (!dry && !replay && !recordCap(host, env, { repo, ref, role, review }))
     lines.push(
       `note: could not record friction signal; restore write access to ${pyRepr(typeof ledger === "string" && ledger !== "" ? ledger : host.ledger)}`,
     );
   return handled(3, [
     ...lines,
     `escalation cap reached (${cap} of ${cap}) for ${ref}`,
-    action(reviewHold ?? exhausted),
+    action(review.hold ?? exhausted),
   ]);
 }

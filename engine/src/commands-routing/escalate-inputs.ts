@@ -137,6 +137,7 @@ export function inputs(flags: Flags, current: Rung): Escalation {
     role,
     ref,
     read: readRef(rawRef, ref),
+    advised: rawRef,
     printed: rawRef.includes("://") ? rawRef : ref,
     cause: text(flags, "--cause"),
     complexity: text(flags, "--complexity"),

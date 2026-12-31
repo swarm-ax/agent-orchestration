@@ -24,6 +24,8 @@ import {
   type RoutingResult,
 } from "./types.ts";
 
+const IDENTITY_HOLD = "hold review; inspect identity";
+
 const withNotes = (notes: readonly string[], result: RoutingResult): RoutingResult =>
   result.kind === "defer" || notes.length === 0
     ? result
@@ -65,14 +67,19 @@ export function runHostedEscalation(
   const typed =
     ref?.changed === true ? { ...held, item: { ...held.item, identity: ref.identity } } : held;
   requireTypedLabel(host, typed, call);
-  const hold = escalationReviewHold(host, env, typed, call);
   const at = { ...typed, item: labelledItem(typed.item, call.ref) };
+  const ledger = text(flags, "--ledger") || host.ledger;
+  const review = escalationReviewHold(host, env, typed, call, ledger);
+  // Python admits the item's identity for every role, before it reads the approved target.
+  if (review.hold?.startsWith(IDENTITY_HOLD) === true)
+    return settle(handled(3, [action(review.hold)]), cooling);
   const approved = call.approved
     ? approvedStep(host, call, route, pairs, (answer) => settle(answer, cooling))
     : undefined;
-  if (hold !== undefined && call.role !== "orchestrator")
-    return settle(handled(3, [action(hold)]), cooling);
-  const notes = [...cooling, ...ignoredRoleFlags(flags, call.role)];
+  const early = [...cooling, ...review.advisories];
+  if (review.hold !== undefined && call.role !== "orchestrator")
+    return settle(handled(3, [action(review.hold)]), early);
+  const notes = [...early, ...ignoredRoleFlags(flags, call.role)];
   // A rung search that ends the call still owes the history's advisory.
   let owed: string[] = [];
   const answer = guarded(() => {
@@ -85,7 +92,7 @@ export function runHostedEscalation(
     if (past.done >= policy.cap)
       return withNotes(
         past.lines,
-        capAnswer(host, env, at, call, policy.cap, hold, escalationCapOptions(flags, env)),
+        capAnswer(host, env, at, call, policy.cap, review, escalationCapOptions(flags, env)),
       );
     owed = past.lines;
     const { to, score, pool, cross = "" } = approved ?? effortStep(host, call, route, pairs, env);
@@ -111,15 +118,15 @@ export function runHostedEscalation(
         runId: flags.has("--run-id") ? text(flags, "--run-id") : "auto",
         identity: ref?.identity ?? at.item.identity,
         flags,
+        review,
         ...(call.approved ? { approved: true } : {}),
       },
       host,
       env,
     );
-    const path = text(flags, "--ledger") || host.ledger;
     if ("refused" in recorded)
-      return withNotes([...past.lines, ...advisory], recorded.refused(path));
-    const detail = full ? [`logged escalate (${repo}) -> ${path}`] : [];
+      return withNotes([...past.lines, ...advisory], recorded.refused(ledger));
+    const detail = full ? [`logged escalate (${repo}) -> ${ledger}`] : [];
     return handled(0, [...past.lines, ...advisory, line, ...detail, action(act + recorded.follow)]);
   });
   return withNotes([...notes, ...owed], answer);

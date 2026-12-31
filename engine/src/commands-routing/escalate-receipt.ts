@@ -4,6 +4,8 @@ import { PyFloat, type PyJson } from "../commands/landing/forge/py-json.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
 import type { ReviewWrite } from "../commands/review/review-append.ts";
 import { text, type Flags } from "./argv.ts";
+import { marked } from "./escalate-marks.ts";
+import type { SelectHold } from "./select-holds.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
@@ -29,6 +31,7 @@ export type RecordCall = {
   runId: string;
   identity: Record<string, unknown>;
   flags: Flags;
+  review: SelectHold;
   approved?: boolean;
 };
 
@@ -83,8 +86,8 @@ export function escalationRows(
   if (given.approved === true) companion.set("approved", true);
   companion.set("ref_identity", identity);
   return {
-    receipt: receipt as unknown as Parameters<ReviewWrite>[0],
-    companion: companion as unknown as Parameters<ReviewWrite>[0],
+    receipt: marked(receipt as unknown as Parameters<ReviewWrite>[0], given.review),
+    companion: marked(companion as unknown as Parameters<ReviewWrite>[0], given.review),
   };
 }
 

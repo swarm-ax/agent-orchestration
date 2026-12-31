@@ -25,11 +25,15 @@ export type HeldCall = {
   rangeHead?: string | undefined;
   checkedPlan?: string;
   ref: string;
+  /** The spelling the advisory names, when it is not `ref`. */
+  advised?: string;
   repo?: string;
   repoDir?: string;
   trackedImplementer?: true;
   /** Count adjudicated rounds here; without it they defer to Python. */
   adjudicated?: true;
+  /** The ledger `escalate` was given. It admits a number's identity before it reads a review cap. */
+  escalationLedger?: string;
 };
 
 export type SelectHold = {
@@ -268,6 +272,9 @@ function itemLinkedIssues(
   return [...out];
 }
 
+/** The ref an advisory names: the typed one, where the call reads the item under another. */
+const advisedRef = ({ advised, ref }: HeldCall): string => advised ?? ref;
+
 /** The rows of the item only a tracked `select` without a range reads. */
 function provenRows(call: HeldCall, item: subject.Item) {
   const tracked = call.adjudicated === true && call.rangeFinal === undefined;
@@ -297,12 +304,15 @@ function numberedHeld(
     },
     repo,
     repoDir: call.repoDir ?? "",
-    ledger: join(dirname(host.plansDir), "ledger.jsonl"),
+    ledger: call.escalationLedger ?? join(dirname(host.plansDir), "ledger.jsonl"),
+    identityOnly: call.escalationLedger !== undefined,
   });
   return {
     hold,
     advisories:
-      hold === undefined ? [`advisory: ${ref} (cap) current=${capMarks[0]} shadow=unresolved`] : [],
+      hold === undefined
+        ? [`advisory: ${advisedRef(call)} (cap) current=${capMarks[0]} shadow=unresolved`]
+        : [],
     capMarks,
     roundRuns: Array.from(numbered.slots.keys()),
     linkedIssues: itemLinkedIssues([...host.rows, ...host.unranked], item),
@@ -347,7 +357,7 @@ function held(
     round,
   );
   const advisories = round
-    ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`]
+    ? [`advisory: ${advisedRef(call)} (cap) current=distinct shadow=unresolved`]
     : [...aliases];
   const shadowed = round ? true : undefined;
   const scope = {
