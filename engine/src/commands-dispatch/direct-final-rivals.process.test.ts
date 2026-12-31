@@ -10,10 +10,11 @@ import {
   cap,
   LOCKS,
   RIVAL,
+  plant,
   range,
-  rivalRows,
   type Row,
   runRows,
+  seed,
 } from "./direct-final-harness.process.test.ts";
 import { assets, identity, lines, ref, round, rounds } from "./verdict-harness.process.test.ts";
 
@@ -27,9 +28,18 @@ const action = (text: string) => pythonRegex(`^action: ${text}`, "mu");
 const capCommand = action("run orch\\.py --harness t3 review-round --cap ");
 const observedTurn = { provider: "claude", model: "claude-opus-5-5", service_tier: "default" };
 const shadow = round({ repo: "other", ref: "#12", ref_identity: undefined });
-const other = argv({ "--worker-run": RIVAL });
 const complete = { "--effort": "high" };
 const history = rounds(3);
+const claim = { status: 0, events: ["review-cap", "dispatch-check"] };
+const otherClaim = seed(argv({ "--worker-run": RIVAL }), claim);
+const sameClaim = seed(argv(), claim);
+// Another reviewer turn's verified check of the pull request, recorded before the cap.
+const earlier = seed(argv({ ...complete, "--worker-run": RIVAL }).slice(0, -1), {
+  status: 0,
+  events: ["dispatch-check"],
+  ledger: lines(...history.slice(0, 2)),
+});
+assert.ok(earlier.rows.includes(`"run_id":"${RIVAL}"`), earlier.rows);
 const decided = (...rows: Record<string, unknown>[]) => lines(...history, ...rows);
 const otherPull = { ...identity, item_id: "13" };
 const usedTurn = history.map((row, at) => (at === 2 ? { ...row, run_id: "run-1" } : row));
@@ -37,14 +47,14 @@ const usedTurn = history.map((row, at) => (at === 2 ? { ...row, run_id: "run-1" 
 const seeded: Row[] = [
   {
     name: "slot claimed by another turn",
-    ledger: decided(cap()) + rivalRows(other),
+    ledger: decided(cap()) + otherClaim.rows,
     expect: "deferred",
     exit: 3,
     oracle: capCommand,
   },
   {
     name: "slot claimed by the same turn",
-    ledger: decided(cap()) + rivalRows(argv()),
+    ledger: decided(cap()) + sameClaim.rows,
     expect: "deferred",
   },
   {
@@ -116,10 +126,9 @@ const seeded: Row[] = [
     oracle: capCommand,
   },
   {
-    name: "another turn's unclaimed check row",
-    ledger:
-      decided(cap()) +
-      rivalRows(argv({ "--worker-run": RIVAL, "--final-review": null }).slice(0, -1)),
+    name: "another turn's earlier check row",
+    ledger: lines(...history.slice(0, 2)) + earlier.rows + lines(...history.slice(2), cap()),
+    files: { "ledger.jsonl.gates.json": earlier.gates ?? "{}" },
     expect: "answered",
   },
   {
@@ -193,12 +202,12 @@ const locked: Row[] = [
   },
   {
     name: "another turn's claim appears inside the lock",
-    inject: { at: "insideLock", change: append(rivalRows(other)) },
+    inject: { at: "insideLock", change: plant(otherClaim) },
     expect: "deferred",
   },
   {
     name: "the same turn's claim appears inside the lock",
-    inject: { at: "insideLock", change: append(rivalRows(argv())) },
+    inject: { at: "insideLock", change: plant(sameClaim) },
     expect: "deferred",
   },
   {
@@ -221,12 +230,7 @@ const locked: Row[] = [
   },
   {
     name: "another turn's check row appears inside the lock",
-    inject: {
-      at: "insideLock",
-      change: append(
-        rivalRows(argv({ "--worker-run": RIVAL, "--final-review": null }).slice(0, -1)),
-      ),
-    },
+    inject: { at: "insideLock", change: plant(earlier) },
     expect: "answered",
   },
   {

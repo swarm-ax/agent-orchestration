@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -101,8 +102,9 @@ export type Spec = {
   /** Shapes the checkout further, after the pull request is committed. */
   prepare?: (repo: Checkout) => void;
   /** A change made inside the native call at `at` (first attempt only), and before the oracle's
-   * call. A native call that defers earlier gets it after its defer, before the fallback. */
-  inject?: { at: "beforeLock" | "insideLock"; change: (box: Sandbox) => void };
+   * call. The hook must run, unless `preLock` declares that the native call defers before it;
+   * then the change is made after the defer, before the Python fallback. */
+  inject?: { at: "beforeLock" | "insideLock"; change: (box: Sandbox) => void; preLock?: true };
 };
 
 export type Outcome = {
@@ -112,9 +114,51 @@ export type Outcome = {
   stderr: string;
 };
 
-/** Every file of the sandbox but Git's, byte for byte (caches included); lock databases only by
- * name and without the journal of a held lock, since taking a lock is no write. */
+const GIT_STATE = pythonRegex(String.raw`/\.git/(?:HEAD|config|packed-refs|refs/.*)$`);
+const unreadable = "<unreadable>";
+const read = (path: string): string => {
+  try {
+    return readFileSync(path, "latin1");
+  } catch {
+    return unreadable;
+  }
+};
+
+/** Every file of the sandbox byte for byte, caches included, and Git's refs and configuration;
+ * lock databases only by name and without the journal of a held lock, since taking a lock is no
+ * write. */
 function snapshot(box: Sandbox): Record<string, string> {
+  const base = join(box.home, "..");
+  return Object.fromEntries(
+    [box.home, box.work].flatMap((folder) =>
+      readdirSync(folder, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(entry.parentPath, entry.name))
+        .filter((path) => !path.includes(".lock.sqlite-"))
+        .filter((path) => !path.includes("/.git/") || GIT_STATE.test(path))
+        .sort()
+        .map((path) => [relative(base, path), path.includes(".lock.sqlite") ? "" : read(path)]),
+    ),
+  );
+}
+
+const KEY = pythonRegex('"idempotency_key":"([0-9a-f]{32})"', "gu");
+const DIGEST = pythonRegex('"inputs":"[0-9a-f]{64}"', "gu");
+
+/** Keys in order of first appearance: a key that two rows share keeps one label. */
+function labelKeys(text: string): string {
+  const labels = new Map<string, string>();
+  return text.replaceAll(KEY, (_, key: string) => {
+    const label = labels.get(key) ?? `K${labels.size}`;
+    labels.set(key, label);
+    return `"idempotency_key":"${label}"`;
+  });
+}
+
+/** The files the twins must share: Git and lock contents and caches by name only, row keys by
+ * their reuse pattern. A decision that names the sandbox's assets file hashes that path into the
+ * gate's `inputs`, which then differs between the twins by the path alone. */
+export function stateOf(box: Sandbox, namesPath = false): Record<string, string> {
   const base = join(box.home, "..");
   return Object.fromEntries(
     [box.home, box.work].flatMap((folder) =>
@@ -123,12 +167,24 @@ function snapshot(box: Sandbox): Record<string, string> {
         .map((entry) => join(entry.parentPath, entry.name))
         .filter((path) => !path.includes("/.git/") && !path.includes(".lock.sqlite-"))
         .sort()
-        .map((path) => [
-          relative(base, path),
-          path.includes(".lock.sqlite") ? "" : readFileSync(path, "latin1"),
-        ]),
+        .map((path) => {
+          if (path.endsWith(".sqlite") || path.endsWith("-cache.json"))
+            return [relative(base, path), "present"];
+          const text = labelKeys(read(path));
+          return [relative(base, path), namesPath ? text.replaceAll(DIGEST, '"inputs":"D"') : text];
+        }),
     ),
   );
+}
+
+/** Each row a call appends carries a key no other row has. */
+export function requireFreshKeys(before: string, box: Sandbox, side: string): void {
+  const after = read(join(box.home, "ledger.jsonl"));
+  assert.ok(after.startsWith(before), `${side} rewrote the ledger`);
+  const old = new Set([...before.matchAll(KEY)].map((match) => match[1]));
+  const added = [...after.slice(before.length).matchAll(KEY)].map((match) => match[1]);
+  assert.equal(new Set(added).size, added.length, `${side} reuses a key among its new rows`);
+  for (const key of added) assert.ok(!old.has(key), `${side} reuses an earlier row's key`);
 }
 
 function harnessCase(spec: Spec) {
@@ -157,7 +213,10 @@ function harnessCase(spec: Spec) {
 /** Twin sandboxes under one temporary folder, removed after `use` (or the promise it returns). */
 export function twins<T>(spec: Spec, use: (native: Sandbox, oracle: Sandbox) => T): T {
   const base = realpathSync(mkdtempSync("/tmp/dc-final-claim-"));
-  const remove = () => rmSync(base, { recursive: true, force: true });
+  const remove = () => {
+    chmodSync(base, 0o700);
+    rmSync(base, { recursive: true, force: true });
+  };
   let later = false;
   try {
     const [native, oracle] = ["a", "b"].map((side) => {
@@ -192,47 +251,56 @@ export function callNative(box: Sandbox, args: string[], hooks?: DispatchHooks):
 const printed = (text: string, from: Sandbox, to: Sandbox): string =>
   text.replaceAll(join(from.home, ".."), join(to.home, ".."));
 
-const DIGEST = pythonRegex('"inputs":"[0-9a-f]{64}"', "gu");
-/** The harness state; a decision that names the sandbox's assets file hashes that path into the
- * gate's `inputs`, which then differs between the twins by the path alone. */
-function stateOf(box: Sandbox, namesPath: boolean): Record<string, string> {
-  const state = box.state();
-  const gates = state["home/ledger.jsonl.gates.json"];
-  if (namesPath && gates !== undefined)
-    state["home/ledger.jsonl.gates.json"] = gates.replaceAll(DIGEST, '"inputs":"D"');
-  return state;
+/** The native call with the row's injection, which must reach its hook unless declared pre-lock. */
+function injected(spec: Spec, native: Sandbox, args: string[]) {
+  let atLock: Record<string, string> | undefined;
+  const fire = () => {
+    if (atLock !== undefined || spec.inject === undefined) return;
+    spec.inject.change(native);
+    atLock = snapshot(native);
+  };
+  const hooks = spec.inject === undefined ? undefined : { [spec.inject.at]: fire };
+  const actual = callNative(native, args, hooks);
+  if (spec.inject?.preLock === true) {
+    assert.equal(actual.status, "defer", "a declared pre-lock defer answered");
+    assert.equal(atLock, undefined, `a declared pre-lock defer reached ${spec.inject.at}`);
+  } else if (spec.inject !== undefined) {
+    assert.notEqual(atLock, undefined, `${spec.inject.at} never ran: ${JSON.stringify(actual)}`);
+  }
+  return { actual, atLock };
 }
 
 /** Runs the call on both sides. An answer must equal the oracle's output and files; a defer must
- * write nothing, and the Python fallback on the native sandbox must then equal the oracle. */
+ * write nothing. A defer after an injection is then run by Python on the native sandbox, which
+ * must answer as the oracle; without one, the untouched native sandbox equals the oracle's
+ * inputs byte for byte, so the oracle's run stands for that fallback. */
 export function compare(spec: Spec): Outcome {
   return twins(spec, (native, oracle) => {
     const file = spec.observation !== undefined || spec.observationText !== undefined;
     const args = spec.args ?? (file ? fileArgs() : argv());
+    const ledger = join(native.home, "ledger.jsonl");
     const before = snapshot(native);
-    let atLock: Record<string, string> | undefined;
-    const fire = () => {
-      if (atLock !== undefined || spec.inject === undefined) return;
-      spec.inject.change(native);
-      atLock = snapshot(native);
-    };
-    const hooks: DispatchHooks | undefined =
-      spec.inject === undefined ? undefined : { [spec.inject.at]: fire };
-    const actual = callNative(native, args, hooks);
+    assert.deepEqual(before, snapshot(oracle), "the twins start equal");
+    const start = read(ledger);
+    const { actual, atLock } = injected(spec, native, args);
     spec.inject?.change(oracle);
+    const oracleStart = read(join(oracle.home, "ledger.jsonl"));
     const expected = oracle.python(args);
     const answer = { status: expected.status, stdout: expected.stdout, stderr: expected.stderr };
     const namesPath = expected.stdout.includes(join(oracle.home, ".."));
+    requireFreshKeys(oracleStart, oracle, "oracle");
     if (actual.status === "defer") {
       assert.deepEqual(snapshot(native), atLock ?? before, "a native defer writes nothing");
-      if (atLock === undefined) spec.inject?.change(native);
-      const fallback = native.python(args);
-      assert.deepEqual(
-        [fallback.status, printed(fallback.stdout, native, oracle), fallback.stderr],
-        [expected.status, expected.stdout, expected.stderr],
-        "the Python fallback answers as the oracle",
-      );
-      assert.deepEqual(stateOf(native, namesPath), stateOf(oracle, namesPath));
+      if (spec.inject !== undefined) {
+        if (atLock === undefined) spec.inject.change(native);
+        const fallback = native.python(args);
+        assert.deepEqual(
+          [fallback.status, printed(fallback.stdout, native, oracle), fallback.stderr],
+          [expected.status, expected.stdout, expected.stderr],
+          "the Python fallback answers as the oracle",
+        );
+        assert.deepEqual(stateOf(native, namesPath), stateOf(oracle, namesPath));
+      }
       return { kind: "deferred", ...answer };
     }
     assert.equal(actual.status, "handled", JSON.stringify(actual));
@@ -240,29 +308,62 @@ export function compare(spec: Spec): Outcome {
       [actual.exitCode, actual.stdout, actual.stderr],
       [expected.status, printed(expected.stdout, oracle, native), expected.stderr],
     );
+    requireFreshKeys(atLock?.["home/ledger.jsonl"] ?? start, native, "engine");
     assert.deepEqual(stateOf(native, namesPath), stateOf(oracle, namesPath));
     return { kind: "answered", ...answer };
   });
 }
 
-const rivalRowsMemo = new Map<string, string>();
-/** The rows Python appends when `args` claims the slot alone: a real competitor's claim. */
-export function rivalRows(args: string[], ledger?: string): string {
-  const key = JSON.stringify([args, ledger]);
-  const known = rivalRowsMemo.get(key);
+/** `gates` is absent when the call leaves no gates file. */
+export type Seed = { rows: string; gates?: string };
+const seeds = new Map<string, Seed>();
+/** What Python writes when `args` runs alone on `ledger`: exactly `status`, and rows with each of
+ * `events`. A real competitor's rows, to seed or inject. */
+export function seed(
+  args: string[],
+  expect: { status: number; events: readonly string[]; ledger?: string },
+): Seed {
+  const key = JSON.stringify([args, expect]);
+  const known = seeds.get(key);
   if (known !== undefined) return known;
-  const rows = twins({ name: "rival", ...(ledger === undefined ? {} : { ledger }) }, (box) => {
+  const spec = { name: "seed", ...(expect.ledger === undefined ? {} : { ledger: expect.ledger }) };
+  const made = twins(spec, (box) => {
     const path = join(box.home, "ledger.jsonl");
     const start = readFileSync(path, "utf8");
     const run = box.python(args);
-    assert.ok(run.status === 0 || run.status === 3, run.stdout + run.stderr);
+    assert.equal(run.status, expect.status, `seed: ${run.stdout}${run.stderr}`);
     const end = readFileSync(path, "utf8");
-    assert.ok(end.startsWith(start));
-    return end.slice(start.length);
+    assert.ok(end.startsWith(start), "seed: the ledger was rewritten");
+    const rows = end.slice(start.length);
+    const events = rows
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => (JSON.parse(line) as { event?: unknown }).event);
+    for (const event of expect.events)
+      assert.ok(events.includes(event), `seed: no ${event} row in ${JSON.stringify(events)}`);
+    assert.notEqual(rows, "", "seed: no row written");
+    const gates = join(box.home, "ledger.jsonl.gates.json");
+    return existsSync(gates) ? { rows, gates: readFileSync(gates, "utf8") } : { rows };
   });
-  rivalRowsMemo.set(key, rows);
-  return rows;
+  seeds.set(key, made);
+  return made;
 }
+
+/** Appends a seed's rows to the sandbox's ledger and installs its gates file. */
+export const plant =
+  ({ rows, gates }: Seed) =>
+  (box: Sandbox): void => {
+    appendFileSync(join(box.home, "ledger.jsonl"), rows);
+    const path = join(box.home, "ledger.jsonl.gates.json");
+    if (gates === undefined) rmSync(path, { force: true });
+    else writeFileSync(path, gates);
+  };
+
+/** Appends `rows` to the sandbox's ledger. */
+export const append =
+  (rows: string) =>
+  (box: Sandbox): void =>
+    appendFileSync(join(box.home, "ledger.jsonl"), rows);
 
 export type Row = Spec & {
   expect: Outcome["kind"];
@@ -288,12 +389,6 @@ export async function runRows(prefix: string, rows: readonly Row[]): Promise<voi
     });
   }
 }
-
-/** Appends `rows` to the sandbox's ledger. */
-export const append =
-  (rows: string) =>
-  (box: Sandbox): void =>
-    appendFileSync(join(box.home, "ledger.jsonl"), rows);
 
 // The checks the cases rely on: twins start equal, a claim reaches the lock hook once, and the
 // snapshot behind "a native defer writes nothing" sees the claim's write. Files importing this

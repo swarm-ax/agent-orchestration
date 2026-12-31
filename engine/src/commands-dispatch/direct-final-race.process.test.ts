@@ -1,45 +1,140 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
 import { holdLockDb } from "../commands/shared/lock-db.ts";
-import { argv, RIVAL, twins } from "./direct-final-harness.process.test.ts";
-import { assets, root, type Sandbox } from "./verdict-harness.process.test.ts";
+import { signalGroup } from "../lifecycle-supervisor.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import {
+  argv,
+  requireFreshKeys,
+  RIVAL,
+  stateOf,
+  twins,
+} from "./direct-final-harness.process.test.ts";
+import { root, type Sandbox } from "./verdict-harness.process.test.ts";
 
-// Real two-process races for one final-review slot on the direct observation route (B11a, #3495):
-// engine and Python, or two engines, start while another process holds the reviews lock, so both
-// pre-read an unclaimed slot. Exactly one claims it; the race leaves the files, and each side the
-// output, that `orch.py` gives the same two calls in the winner's order.
+// Real two-process races for one final-review slot on the direct observation route (B11a, #3495).
+// Each contender is its own process group: the native engine (falling back to orch.py when it
+// defers) or orch.py alone. While this process holds the reviews lock, each contender reports on
+// fd 3 that it has read the free slot and reached the lock; only then is the lock released.
+// Exactly one claims the slot, by the backend the contender reports; the race leaves the files,
+// and each side the output, that `orch.py` gives the same two calls in the winner's order.
 
-const cli = new URL("../cli.ts", import.meta.url).pathname;
+const entry = new URL("./entry.ts", import.meta.url).href;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
-const nativeAssets = assets.replace("preferences:\n", "preferences:\n  runtime:\n    engine: ts\n");
-type Side = "engine" | "python";
-type Exit = { code: number | null; stdout: string; stderr: string };
+const DEADLINE_MS = 120_000;
+const GRACE_MS = 5_000;
+const BACKEND = pythonRegex("^backend (.*)$", "mu");
+const FALLBACK = pythonRegex('^python-fallback "[^"]+"$');
 
-function start(side: Side, box: Sandbox, args: string[]): Promise<Exit> {
-  const call = ["dispatch-check", ...args];
-  const [file, lead] =
-    side === "engine" ? [process.execPath, [cli, ...call]] : ["python3", [orch, ...call]];
-  const env =
-    side === "engine"
-      ? { ...box.env, AO_ENGINE: "ts", AO_NO_DAEMON: "1", XDG_STATE_HOME: join(box.home, "state") }
-      : box.env;
-  return new Promise((resolve) => {
-    const child = spawn(file, lead, {
-      cwd: box.cwd,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 60_000,
-      killSignal: "SIGKILL",
+// The engine's `dispatch-check` with a ready signal at its lock; a defer runs orch.py, as the
+// launcher does.
+const engineDriver = `
+import { writeSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+const [entry, orch, repoRoot, json] = process.argv.slice(1);
+const args = JSON.parse(json);
+const { runDispatchCheck } = await import(entry);
+const tell = (line) => writeSync(3, line + "\\n");
+let ready = false;
+const env = { cwd: process.cwd(), repoRoot, env: process.env, assetsPath: process.env.AGENT_ORCHESTRATION_ASSETS };
+const result = runDispatchCheck(args, env, {
+  beforeLock() {
+    if (!ready) tell("ready");
+    ready = true;
+  },
+});
+if (result.status === "defer") {
+  tell("backend python-fallback " + JSON.stringify(result.reason ?? ""));
+  const python = spawnSync("python3", [orch, "dispatch-check", ...args], { stdio: ["ignore", "inherit", "inherit"] });
+  process.exitCode = python.status ?? 1;
+} else {
+  tell("backend native");
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  process.exitCode = result.exitCode;
+}
+`;
+
+// orch.py's `dispatch-check` with a ready signal when it first asks for the reviews lock.
+const pythonDriver = `
+import json, os, sys
+from pathlib import Path
+cli, args = sys.argv[1:]
+sys.path.insert(0, str(Path(cli).parent))
+import orch
+lock = orch._reviews_lock
+told = []
+def signalled(*a, **k):
+    if not told:
+        told.append(True)
+        os.write(3, b"ready\\n")
+    return lock(*a, **k)
+orch._reviews_lock = signalled
+os.write(3, b"backend python\\n")
+sys.exit(orch.main(["dispatch-check", *json.loads(args)]))
+`;
+
+type Side = "engine" | "python";
+type Exit = { code: number | null; stdout: string; stderr: string; backend: string };
+type Contender = { child: ChildProcess; ready: Promise<void>; exit: Promise<Exit> };
+
+/** Children whose `close` fired: their group's pipes are all shut. */
+const shut = new WeakSet<ChildProcess>();
+
+/** Kills the contender's group until `close`: a grandchild can hold the pipes past its leader. */
+function killGroup(child: ChildProcess): void {
+  if (child.pid !== undefined && !shut.has(child)) signalGroup(child.pid, "SIGKILL");
+}
+
+/** Rejects once `ms` pass, killing the contender's process group first. */
+function deadline(child: ChildProcess, ms: number, what: string): Promise<never> {
+  return new Promise((_, reject) => {
+    const signal = AbortSignal.timeout(ms);
+    signal.addEventListener("abort", () => {
+      killGroup(child);
+      reject(new Error(`${what} within ${ms} ms`));
     });
-    const out = { stdout: "", stderr: "" };
-    child.stdout.on("data", (chunk: Buffer) => (out.stdout += chunk.toString("utf8")));
-    child.stderr.on("data", (chunk: Buffer) => (out.stderr += chunk.toString("utf8")));
-    child.on("close", (code) => resolve({ code, ...out }));
   });
+}
+
+function start(side: Side, box: Sandbox, args: string[]): Contender {
+  const [file, lead] =
+    side === "engine"
+      ? [process.execPath, ["--input-type=module", "-e", engineDriver, entry, orch, box.work]]
+      : ["python3", ["-c", pythonDriver, orch]];
+  const child = spawn(file, [...lead, JSON.stringify(args)], {
+    cwd: box.cwd,
+    env: box.env,
+    stdio: ["ignore", "pipe", "pipe", "pipe"],
+    detached: true,
+  });
+  const out = { stdout: "", stderr: "", signals: "" };
+  child.stdout?.on("data", (chunk: Buffer) => (out.stdout += chunk.toString("utf8")));
+  child.stderr?.on("data", (chunk: Buffer) => (out.stderr += chunk.toString("utf8")));
+  const closed = new Promise<Exit>((resolve) =>
+    child.on("close", (code) => {
+      shut.add(child);
+      const backend = BACKEND.exec(out.signals)?.[1] ?? "none";
+      resolve({ code, stdout: out.stdout, stderr: out.stderr, backend });
+    }),
+  );
+  const ready = new Promise<void>((resolve, reject) => {
+    child.stdio[3]?.on("data", (chunk: Buffer) => {
+      out.signals += chunk.toString("utf8");
+      if (out.signals.includes("ready\n")) resolve();
+    });
+    void closed.then((exit) =>
+      reject(new Error(`${side} exited before its lock: ${JSON.stringify(exit)}`)),
+    );
+  });
+  const ends = deadline(child, DEADLINE_MS, `${side} did not finish`);
+  const exit = Promise.race([closed, ends]);
+  ends.catch(() => undefined);
+  return { child, ready: Promise.race([ready, ends]), exit };
 }
 
 const rows = (box: Sandbox) =>
@@ -48,33 +143,58 @@ const rows = (box: Sandbox) =>
     .filter((line) => line !== "")
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 
-async function race(sides: [Side, Side]): Promise<void> {
-  const spec = { name: "race", files: { "assets.yaml": nativeAssets } };
-  await twins(spec, async (box, serial) => {
-    const runs = ["run-1", RIVAL];
-    const calls = runs.map((run) => argv({ "--worker-run": run }));
-    const held = holdLockDb(join(box.home, "ledger.jsonl.reviews.lock.sqlite"));
-    let pending: Promise<Exit>[];
+/** Holds the reviews lock until every contender has read the free slot and reached the lock. */
+async function contend(box: Sandbox, sides: readonly Side[], calls: string[][]): Promise<Exit[]> {
+  const held = holdLockDb(join(box.home, "ledger.jsonl.reviews.lock.sqlite"));
+  const contenders = sides.map((side, at) => start(side, box, calls[at] ?? []));
+  try {
     try {
-      pending = sides.map((side, at) => start(side, box, calls[at] ?? []));
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await Promise.all(contenders.map((one) => one.ready));
     } finally {
       held.release();
     }
-    const exits = await Promise.all(pending);
+    return await Promise.all(contenders.map((one) => one.exit));
+  } finally {
+    for (const one of contenders) killGroup(one.child);
+    await Promise.race([
+      Promise.allSettled(contenders.map((one) => one.exit)),
+      new Promise((resolve) => AbortSignal.timeout(GRACE_MS).addEventListener("abort", resolve)),
+    ]);
+    for (const one of contenders) for (const stream of one.child.stdio) stream?.destroy();
+  }
+}
+
+/** The backend each side must report: the engine claims natively and, losing, defers to Python. */
+function requireBackends(sides: readonly Side[], exits: Exit[], winner: number): void {
+  for (const [at, side] of sides.entries()) {
+    const backend = exits[at]?.backend ?? "none";
+    if (side === "python") assert.equal(backend, "python", "orch.py contender");
+    else if (at === winner) assert.equal(backend, "native", "the engine claims natively");
+    else assert.match(backend, FALLBACK, "the losing engine defers to orch.py");
+  }
+}
+
+async function race(sides: [Side, Side]): Promise<void> {
+  await twins({ name: "race" }, async (box, serial) => {
+    const runs = ["run-1", RIVAL];
+    const calls = runs.map((run) => argv({ "--worker-run": run }));
+    const initial = readFileSync(join(box.home, "ledger.jsonl"), "utf8");
+    const exits = await contend(box, sides, calls);
     const claims = rows(box).filter((row) => row.event === "review-cap" && "worker_run" in row);
     assert.equal(claims.length, 1, JSON.stringify({ exits, claims }));
     const winner = runs.indexOf(String(claims[0]?.worker_run));
     assert.ok(winner >= 0);
+    requireBackends(sides, exits, winner);
     const order = [winner, 1 - winner];
     const expected = order.map((at) => serial.python(calls[at] ?? []));
     const printed = (text: string) =>
       text.replaceAll(join(serial.home, ".."), join(box.home, ".."));
     for (const [step, at] of order.entries()) {
       const want = expected[step];
-      assert.ok(want !== undefined);
+      const got = exits[at];
+      assert.ok(want !== undefined && got !== undefined);
       assert.deepEqual(
-        exits[at],
+        { code: got.code, stdout: got.stdout, stderr: got.stderr },
         { code: want.status, stdout: printed(want.stdout), stderr: want.stderr },
         `${sides[at]} ${step === 0 ? "winner" : "loser"}`,
       );
@@ -82,7 +202,8 @@ async function race(sides: [Side, Side]): Promise<void> {
     assert.equal(expected[0]?.status, 0);
     assert.notEqual(expected[1]?.status, 0);
     assert.equal(rows(box).filter((row) => row.event === "dispatch-check").length, 1);
-    assert.deepEqual(box.state(), serial.state());
+    requireFreshKeys(initial, box, "race");
+    assert.deepEqual(stateOf(box), stateOf(serial));
   });
 }
 

@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
@@ -12,10 +12,21 @@ import {
 } from "./direct-final-harness.process.test.ts";
 import { assets, paused } from "./verdict-harness.process.test.ts";
 
-// The refusals orch.py can give an explicit final turn without a receipt (B11a, #3495), one or
-// more cases per reason, and the setting flags of a partial observation. Each native answer
-// matches `orch.py` byte for byte, files included; a defer writes nothing and leaves the call to
-// Python, whose refusal the case names.
+// The refusals orch.py can give an explicit final turn without a receipt (B11a, #3495), and the
+// setting flags of a partial observation. Each native answer matches `orch.py` byte for byte,
+// files included; a defer writes nothing and leaves the call to Python, whose refusal the case
+// names. Here and in direct-final-rivals.process.test.ts: the refusals and mismatch reasons of
+// orch_dispatch_check.py, the pause and Skill-version holds, and the final-slot holds of
+// `orch_review_cap.dispatch_hold`. Not covered:
+// - needing a receipt (`--selection`) or a recorded worker: "receipt already bound", its ref
+//   retry, "use the worker and turn already bound", `retry_dispatch`, and the refusal of an
+//   observation for another worker without a --worker-run to suggest;
+// - identity admission holds (read only with `--selection` or `--role orchestrator`);
+// - the cap's correction cycle and its update after a `land` final (`--available`, correction
+//   preferences);
+// - the `pay_per_use`, `approved_fast`, `approved_emergency`, `provider_policy` and
+//   `service_tier_policy` mismatch reasons, ProviderConfigurationError, and an unreadable plan
+//   file.
 
 const action = (text: string) => pythonRegex(`^action: ${text}`, "mu");
 const observed = {
@@ -24,7 +35,8 @@ const observed = {
   service_tier: "default",
   childRunId: "run-1",
 };
-const verifyOff = assets.replace("preferences:\n", "preferences:\n  dispatch:\n    verify: off\n");
+const withPreference = (text: string) => assets.replace("preferences:\n", `preferences:\n${text}`);
+const verifyOff = withPreference("  dispatch:\n    verify: off\n");
 
 const flagRows: Row[] = [
   { name: "provider flag missing", args: argv({ "--provider": null }), expect: "answered" },
@@ -119,6 +131,30 @@ const holds: Row[] = [
     oracle: pythonRegex(String.raw`^dispatch-check: mismatch \(effort\)$`, "mu"),
   },
   {
+    name: "observed model mismatches",
+    observation: { ...observed, model: "claude-sonnet-5-5" },
+    expect: "deferred",
+    exit: 3,
+    oracle: pythonRegex(String.raw`^dispatch-check: mismatch \(model\)$`, "mu"),
+  },
+  {
+    name: "observed service tier above the expected one",
+    observation: { ...observed, service_tier: "fast" },
+    expect: "deferred",
+    exit: 3,
+    oracle: pythonRegex(String.raw`^dispatch-check: mismatch \(service_tier`, "mu"),
+  },
+  {
+    name: "observed model avoided by preference",
+    observation: observed,
+    files: {
+      "assets.yaml": withPreference("  models:\n    avoid: [claude-opus-5-5]\n"),
+    },
+    expect: "deferred",
+    exit: 3,
+    oracle: pythonRegex(String.raw`^dispatch-check: mismatch \(model_policy\)$`, "mu"),
+  },
+  {
     name: "malformed expected rung",
     args: argv({ "--expected": "claude" }),
     expect: "answered",
@@ -160,6 +196,42 @@ const holds: Row[] = [
     name: "a plan pausing this pull request",
     files: paused("ref o/r#12"),
     expect: "answered",
+  },
+  {
+    name: "invalid dispatch verification setting",
+    files: { "assets.yaml": withPreference("  dispatch:\n    verify: maybe\n") },
+    expect: "deferred",
+    exit: 1,
+    oracle: action("set preferences.dispatch.verify to check or off"),
+  },
+  {
+    name: "unreadable selection catalog",
+    args: argv({ "--catalog": "missing-catalog.yaml" }),
+    expect: "deferred",
+    exit: 1,
+    oracle: action("restore the selection catalog before checking dispatch"),
+  },
+  {
+    name: "policy needing a newer skill",
+    prepare: (repo) =>
+      repo.commit("AGENTS.md", "## Orchestration\n\n- Repo-name: r\n- Skill-version: >=99.0.0\n"),
+    expect: "deferred",
+    exit: 3,
+    oracle: action("hold dispatch; "),
+  },
+  {
+    name: "unreadable ledger file",
+    prepare: (repo) => chmodSync(join(repo.work, "../home/ledger.jsonl"), 0o000),
+    expect: "deferred",
+    exit: 3,
+    oracle: action("hold review; restore access to the review ledger"),
+  },
+  {
+    name: "read-only ledger file",
+    prepare: (repo) => chmodSync(join(repo.work, "../home/ledger.jsonl"), 0o444),
+    expect: "deferred",
+    exit: 1,
+    oracle: action("restore ledger access and rerun"),
   },
   {
     name: "empty explicit turn",
