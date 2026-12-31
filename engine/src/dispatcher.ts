@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { exitStatus } from "./exit-status.ts";
 import { emitReply, lossy, lossyEnvironment } from "./rpc-wire.ts";
-import { selfEntry } from "./self-entry.ts";
+import { BRIDGE_UNAVAILABLE, present, selfEntry } from "./self-entry.ts";
 import { skillFile } from "./skill-dir.ts";
 import { feedStdin, giveStdin, stdinTaken } from "./stdin-handover.ts";
 
@@ -18,6 +18,13 @@ export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
 // The downloaded bundle ships no bridge.py, so it hands over like the native binary does.
 function packaged(native: boolean | undefined): boolean {
   return native === true || selfEntry().endsWith(".mjs");
+}
+
+/** `python3 -I <these> <argv>` answers a command; without `bridge.py` the installed `orch.py` does. */
+export function cliArgs(env: NodeJS.ProcessEnv): string[] {
+  return present(bridge)
+    ? [bridge, "--cli"]
+    : [env.AO_PYTHON_CLI ?? skillFile("scripts/orch.py", env)];
 }
 
 function bridgePath(native: boolean): string {
@@ -97,6 +104,11 @@ function launch(
   }
   const rpc = argv.length === 1 && argv[0] === "--rpc";
   const args = pythonArgs(argv, native);
+  if (rpc && !present(args[1] ?? "")) {
+    const error = { code: -32000, message: BRIDGE_UNAVAILABLE };
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error }) + "\n");
+    return 1;
+  }
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
   let child: ChildProcess | undefined;
   let cancelled: number | undefined;

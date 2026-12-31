@@ -8,6 +8,12 @@ import { skillFile } from "./skill-dir.ts";
 const thisFile = fileURLToPath(import.meta.url);
 const checkoutCli = resolve(join(dirname(thisFile), "cli.ts"));
 
+/** The downloaded engine ships no `bridge.py`, so it cannot hand an RPC request to Python. */
+export const BRIDGE_UNAVAILABLE =
+  "This request needs Python, which the installed engine cannot run over RPC; action: run it as a command with scripts/orch <command>";
+
+export const present = (path: string): boolean => existsSync(path);
+
 /** True when `engineRoot` is a source checkout containing `src/cli.ts`. */
 export function isCheckoutRoot(engineRoot: string): boolean {
   return existsSync(join(engineRoot, "src", "cli.ts"));

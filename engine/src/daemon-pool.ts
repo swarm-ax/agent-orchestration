@@ -14,7 +14,7 @@ import {
 import { PYTHON_UNAVAILABLE } from "./daemon-path.ts";
 import { bridge } from "./dispatcher.ts";
 import { signalGroup } from "./lifecycle-supervisor.ts";
-import { selfEntry } from "./self-entry.ts";
+import { BRIDGE_UNAVAILABLE, selfEntry } from "./self-entry.ts";
 
 const maxWorkersLimit = 16;
 const minTimeoutMs = 1_000;
@@ -287,6 +287,7 @@ export class LanePool {
 
   private blockPython(line: string, req: unknown, check: boolean, guard?: PoolOpts["guard"]) {
     const files = () => existsSync(bridge) && existsSync(scriptsRoot + "/orch.py");
+    if (!existsSync(bridge)) return rpcErrorReply(req, line, -32000, BRIDGE_UNAVAILABLE);
     if (this.opts.canUsePython?.() === false || (check && !files()))
       return rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE);
     return guard?.();

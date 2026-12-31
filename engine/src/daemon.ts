@@ -447,7 +447,9 @@ async function listen(args: ListenArgs): Promise<number> {
     try {
       const pyBacked = dispatcher.child !== undefined;
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
-      watchSources(sources.signal, stop, [engineRoot + "/src", ...pyPaths]);
+      // A downloaded bundle has no engine sources: its engine root is the installed skill.
+      const src = [engineRoot + "/src"].filter((dir) => existsSync(dir));
+      watchSources(sources.signal, stop, [...src, ...pyPaths]);
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
       const python = () => (canUsePython() ? (recorded?.path ?? "python3") : undefined);
       const run = { ...args, python };
@@ -519,11 +521,13 @@ async function runServer(
   let engineCheckedAt = -Infinity;
   let engineDirty = false;
   const engineCheckTtlMs = 250;
+  // Not `engineId`: a downloaded bundle names itself by its build stamp, not by a directory.
+  const engineDirectory = directoryId(engineRoot);
   function currentEngine(cached = false) {
     if (cached && !engineDirty && performance.now() - engineCheckedAt < engineCheckTtlMs)
       return true;
     try {
-      if (directoryId(engineRoot) === engineId && directoryId(scriptsPath) === scriptsId)
+      if (directoryId(engineRoot) === engineDirectory && directoryId(scriptsPath) === scriptsId)
         if (
           pythonState.scriptsId === undefined ||
           directoryId(scriptsRoot) === pythonState.scriptsId

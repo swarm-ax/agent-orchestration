@@ -1,14 +1,15 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
 import { PYTHON_UNAVAILABLE } from "../daemon-path.ts";
 import { bridge } from "../dispatcher.ts";
 import { permitsRequest, requestEngineError } from "../rpc-backend.ts";
+import { BRIDGE_UNAVAILABLE, selfEntry } from "../self-entry.ts";
 import { ToolInputError } from "./ops.ts";
 import type { Send } from "./tools.ts";
 
-const worker = fileURLToPath(new URL("../cli.ts", import.meta.url));
+const worker = selfEntry();
 const deferred = '{"status":"defer"}\n';
 
 export function canForwardToDaemon(request: unknown, env: NodeJS.ProcessEnv): boolean {
@@ -85,6 +86,7 @@ function pythonSend(
       throw new ToolInputError(
         "This call requires Python; action: use a TypeScript-supported command or unset AO_ALLOW_PYTHON",
       );
+    if (!existsSync(bridge)) throw new ToolInputError(BRIDGE_UNAVAILABLE);
     const path = python();
     if (path === undefined)
       return { jsonrpc: "2.0", id: 1, error: { code: -32000, message: PYTHON_UNAVAILABLE } };

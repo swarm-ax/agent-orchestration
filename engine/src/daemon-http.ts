@@ -1,17 +1,12 @@
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import process from "node:process";
 
+import wire from "../contracts/wire-v1.json" with { type: "json" };
 import { record } from "./contracts.ts";
-import {
-  deadlineMs,
-  singleLine,
-  validReply,
-  engineRoot,
-  engineVersion,
-} from "./daemon-checkout.ts";
+import { deadlineMs, singleLine, validReply, engineVersion } from "./daemon-checkout.ts";
 import { listening, maxRequest, oversizeReply } from "./daemon-frames.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -325,12 +320,11 @@ export async function startHttp(
     if (signal.aborted) return;
     const address = server.address();
     if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
-    const schema = readFileSync(engineRoot + "/contracts/wire-v1.json");
     const data = {
       pid: process.pid,
       engine_version: engineVersion,
       skill_version: engineVersion,
-      schema_hash: createHash("sha256").update(schema).digest("hex"),
+      schema_hash: createHash("sha256").update(JSON.stringify(wire)).digest("hex"),
       uds_path: path,
       http_url: "http://127.0.0.1:" + address.port + "/mcp",
       token,
