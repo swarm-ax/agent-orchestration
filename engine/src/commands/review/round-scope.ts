@@ -223,17 +223,20 @@ const isExact = (e: Entry, q: Req, al: ad.Aliases) => {
   return okK && x[2] === q.raw && canonProj(x[1], al) === q.repo;
 };
 /**
- * A numbered item under the request's own label on a non-GitHub forge, stored without a kind, so it
- * never completes a derivation. Admitted only once the request proves the identical stored identity.
+ * A numbered item on a non-GitHub forge, stored without a kind, so it never completes a derivation.
+ * Request, row and label must all be typed as `authority/path#item`: any other spelling is counted
+ * differently by Python, so it defers. Admitted once the request proves the identical identity.
  */
 const ownForge = (e: Entry, q: Req) => {
+  const [kind, repo, item] = e.decoded ?? [];
   const stored = e.row.get("ref_identity");
-  const item = e.decoded?.[0] === "unknown" ? e.decoded[2] : undefined;
+  const typed = `${repo}#${item}`;
   return (
-    e.rv === q.label &&
+    kind === "unknown" &&
     ad.isDict(stored) &&
     str(stored, "kind") === "unknown" &&
-    NUM.test(item ?? "")
+    NUM.test(item ?? "") &&
+    [e.rv, q.raw, q.label].every((spelling) => spelling === typed)
   );
 };
 const sameDecoded = (a?: Decoded, b?: Decoded) =>

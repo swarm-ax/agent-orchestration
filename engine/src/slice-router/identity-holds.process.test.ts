@@ -662,3 +662,90 @@ void test("review-round defers on a stored forge round without an identity", () 
   const ref = "forge.example/team/example#7";
   return afterPython([OTHER_FORGE], ref, ref, (row) => ({ ...row, ref_identity: undefined }));
 });
+
+/** Python writes a round as `first`; without Python `next` answers as Python does or defers. */
+async function likePythonOrDefers(
+  remotes: readonly [string, ...string[]],
+  first: string,
+  next: string,
+): Promise<"same" | "defer"> {
+  const [origin, ...extra] = remotes;
+  const forge = makeRepo({
+    remote: origin,
+    extraRemotes: extra.map((url, at): [string, string] => [`extra${at}`, url]),
+  });
+  const range = [forge.git("rev-parse", "HEAD~1"), forge.git("rev-parse", "HEAD")];
+  const box = makeBox("", "");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  const argv = (ref: string, run: string, ledger: string) =>
+    ["--ref", ref, "--run-id", run, "--result", "clean", "--evidence", "checks:green"].concat(
+      ["--repo-dir", forge.cwd, "--assets", box.assets, "--ledger", ledger, "--now", NOW],
+      ["--base", range[0] ?? "", "--head", range[1] ?? ""],
+    );
+  const seeded = runPython(forge.cwd, argv(first, "r1", box.pyLedger), env);
+  // A spelling Python itself refuses seeds nothing, so both then start from an empty ledger.
+  const before = seeded.rc === 0 ? readFileSync(box.pyLedger, "utf8") : "";
+  writeFileSync(box.tsLedger, before);
+  const call_ = ["review-round", ...argv(next, "r2", box.tsLedger)];
+  const alone = await call(call_, forge.cwd, env, false);
+  if (alone.code === 1) {
+    assert.equal(alone.out, "", alone.err);
+    assert.equal(readFileSync(box.tsLedger, "utf8"), before);
+    return "defer";
+  }
+  writeFileSync(box.pyLedger, before);
+  const python = runPython(forge.cwd, argv(next, "r2", box.pyLedger), env);
+  const label = `${first} then ${next}`;
+  assert.deepEqual([alone.code, alone.out], [python.rc, python.stdout], label);
+  assert.deepEqual(written(box.tsLedger), written(box.pyLedger), label);
+  return "same";
+}
+
+const SUB = "git@forge.example:team/sub-example.git";
+const TWIN = "git@forge.example:team-sub/example.git";
+
+for (const [name, remotes] of [
+  ["one remote", [SUB]],
+  ["two remotes", [SUB, TWIN]],
+] as const) {
+  void test(`review-round defers on a second round of a ref with a capital host (${name})`, async () => {
+    const ref = "FORGE.example/team/sub-example#7";
+    assert.equal(await likePythonOrDefers(remotes, ref, ref), "defer");
+  });
+}
+
+const PLAIN = "forge.example/team/sub-example#7";
+const SPELLINGS = [
+  PLAIN,
+  "FORGE.example/team/sub-example#7",
+  "forge.example/Team/sub-example#7",
+  "forge.example/team/sub-example.git#7",
+  "forge.example/team/sub-example/#7",
+  "forge.example/team/sub-example#7 ",
+  "https://forge.example/team/sub-example#7",
+  "https://forge.example/team/sub-example/pull/7",
+  "ssh://git@forge.example/team/sub-example#7",
+  "git@forge.example:team/sub-example#7",
+  "forge.example:22/team/sub-example#7",
+  "FORGE.example-team-sub-example#7",
+];
+
+void test("review-round answers every other spelling of a forge ref as Python does, or defers", async () => {
+  for (const remotes of [[SUB], [SUB, TWIN]] as const)
+    for (const spelling of SPELLINGS) {
+      await likePythonOrDefers(remotes, spelling, spelling);
+      if (spelling === PLAIN) continue;
+      await likePythonOrDefers(remotes, spelling, PLAIN);
+      await likePythonOrDefers(remotes, PLAIN, spelling);
+    }
+});
+
+void test("review-round answers a forge ref under capital path remotes as Python does, or defers", async () => {
+  const remote = "git@forge.example:Team/Sub.git";
+  for (const [first, next] of [
+    ["forge.example/Team/Sub#7", "forge.example/Team/Sub#7"],
+    ["forge.example/team/sub#7", "forge.example/Team/Sub#7"],
+    ["forge.example/Team/Sub#7", "forge.example/team/sub#7"],
+  ] as const)
+    await likePythonOrDefers([remote], first, next);
+});
