@@ -178,21 +178,22 @@ void test("the four, eight and twelve process shards cover and balance the eligi
   });
   // The native and exclusive groups run separately and do not need shard weights.
   const eligible = files.filter(isShardedProcessTest);
+  // Stale snapshot keys and unweighted files accumulate across pull requests, so they only warn
+  // here; added-weights.ts makes each change weigh the process tests it adds.
   assertProcessWeightHealth({
-    snapshot: loaded.snapshot,
+    snapshot: new Map([...loaded.snapshot].filter(([file]) => existing.has(file))),
     fragments: loaded.fragments,
     existing,
     eligible: new Set(eligible),
   });
+  const stale =
+    loaded.snapshot.size - [...loaded.snapshot.keys()].filter((f) => existing.has(f)).length;
   const missing = eligible.filter((file) => !processWeights.has(file));
-  assert.ok(
-    missing.length <= eligible.length * 0.15,
-    `More than 15% of process files are unweighted (${missing.length}/${eligible.length}). ` +
-      "For several recent successful TypeScript merge-group runs, run " +
-      "`gh run view <run-id> --log | rg '^ts-process .*process-file-duration .* [0-9]+ms$'` " +
-      "and update engine/tooling/test-timing/process-weights.json with per-file medians in seconds. " +
-      `Unweighted files: ${missing.join(", ")}`,
-  );
+  if (stale > 0 || missing.length > 0)
+    console.warn(
+      `warning: ${missing.length} process files lack weights and ${stale} weights are stale; ` +
+        "action: node engine/tooling/test-timing/refresh-weights.ts --log <ci-log> --write",
+    );
   for (const shardCount of [4, 8, 12]) {
     const shards = Array.from({ length: shardCount }, (_, index) =>
       processShard(eligible, `${index + 1}/${shardCount}`),
