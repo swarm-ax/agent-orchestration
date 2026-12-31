@@ -1,4 +1,4 @@
-// Native landing plan transfer and discovery, compared with the Python CLI.
+// Checkout, ledger, adapter and Python handoff probe for the plan transfer tests.
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -17,9 +17,9 @@ import {
   cleanRow,
   makeAdapter,
   makeRepoFixture,
-} from "./node-compositor-fixture.test.ts";
+} from "../../src/commands/landing/node-compositor-fixture.test.ts";
 
-const cli = new URL("../../cli.ts", import.meta.url).pathname;
+const cli = new URL("../../src/cli.ts", import.meta.url).pathname;
 export const target = "github.com/org/demo#7";
 export const plan = "plan-x";
 
@@ -156,4 +156,25 @@ function setup(t: TestContext) {
     live: ["--adapter", adapter],
     file: ["--forge-state", state],
   };
+}
+
+// Compare lock names and SQLite headers across different SQLite builds.
+// Gate telemetry allocates a fresh timestamp and idempotency key on each run.
+export function comparable(files: ReturnType<ReturnType<typeof fixture>["files"]>): unknown[] {
+  return files.map(([name, data]) =>
+    name !== "ledger.jsonl" || !data
+      ? [name, name.endsWith(".lock.sqlite") ? data.startsWith("SQLite format 3") : data]
+      : [
+          name,
+          data
+            .trimEnd()
+            .split("\n")
+            .map((line) => {
+              const row = JSON.parse(line) as Record<string, unknown>;
+              if (row["event"] !== "friction" && row["event"] !== "gate") return line;
+              const { ts: _ts, idempotency_key: _key, ...event } = row;
+              return event;
+            }),
+        ],
+  );
 }

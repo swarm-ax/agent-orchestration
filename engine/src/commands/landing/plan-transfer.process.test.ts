@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 
+import {
+  comparable,
+  fixture,
+  plan,
+  target,
+} from "../../../tooling/process-fixtures/plan-ref.fixture.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { git, appendRow, makeAdapter } from "./node-compositor-fixture.test.ts";
-import { fixture, plan, target } from "./plan-ref-fixture.process.test.ts";
 
 // Plan author runs, selection scope and enriched implementation receipts must
 // reach Python before any receipt or lock. Plain exact transfers stay native.
@@ -86,27 +91,6 @@ void test("a different implementer run still allows a receipt through Python", (
   assert.deepEqual(comparable(files), comparable(fx.files()));
   assert.notEqual(fx.receiptText(), null);
 });
-
-// Compare lock names and SQLite headers across different SQLite builds.
-// Gate telemetry allocates a fresh timestamp and idempotency key on each run.
-function comparable(files: ReturnType<ReturnType<typeof fixture>["files"]>) {
-  return files.map(([name, data]) =>
-    name !== "ledger.jsonl" || !data
-      ? [name, name.endsWith(".lock.sqlite") ? data.startsWith("SQLite format 3") : data]
-      : [
-          name,
-          data
-            .trimEnd()
-            .split("\n")
-            .map((line) => {
-              const row = JSON.parse(line) as Record<string, unknown>;
-              if (row["event"] !== "friction" && row["event"] !== "gate") return line;
-              const { ts: _ts, idempotency_key: _key, ...event } = row;
-              return event;
-            }),
-        ],
-  );
-}
 
 // Only an exact same-project mismatch overrides one-call discovery.
 for (const rows of ["plan", "missing", "cap"] as const) {

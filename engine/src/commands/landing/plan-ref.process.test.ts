@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { fixture, target, plan } from "../../../tooling/process-fixtures/plan-ref.fixture.ts";
 import type { Entry } from "../review/ledger-read.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import {
@@ -13,7 +14,6 @@ import {
   makeAdapter,
   makeRepoFixture,
 } from "./node-compositor-fixture.test.ts";
-import { fixture, target, plan } from "./plan-ref-fixture.process.test.ts";
 import { planBinding, planRepoIdentityHold } from "./plan-ref.ts";
 
 type PyJson = Exclude<ReturnType<Entry[1]["get"]>, undefined>;
@@ -241,7 +241,7 @@ void test("planRepoIdentityHold defers malformed ref_identity and same resolvedR
   const row = (extra: Record<string, PyJson>) =>
     new Map<string, PyJson>(Object.entries({ repo: "demo", ref: plan, base, head, ...extra }));
   const impl = row({ event: "implementation" });
-  const round = row({ event: "review-round", result: "clean", dirty: false });
+  const round = row({ event: "review-round", result: "clean", dirty: false, run_id: "r1" });
   const entries: readonly Entry[] = [
     [0, impl],
     [1, round],

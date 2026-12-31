@@ -56,10 +56,6 @@ type G = rev.Git;
 type Apart = (row: Row) => boolean;
 export type RevEv = Extract<p6b.LandingReviewEvidenceResult, { kind: "evidence" }>["evidence"];
 export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
-const deferredFields =
-  "scope old_base old_head candidate_sha256 candidate_manifest_sha256 unexecuted adjudication_ids".split(
-    " ",
-  );
 const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
@@ -86,7 +82,7 @@ function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void
   if (SCOPE.has(r.event)) defer("scope event");
   if (r.event !== "review-round") return;
   if (r.ref !== ref || !rev.truthy(r.base) || r.dirty !== false) defer("alt-unbound-dirty");
-  for (const k of deferredFields) if (Object.hasOwn(r, k)) defer("review " + k);
+  for (const k of ld.deferredFields) if (Object.hasOwn(r, k)) defer("review " + k);
   if (
     (r.base !== b || r.head !== h || rev.truthy(r.delta_from) || r.resolves !== undefined) &&
     (!rev.reviewRowShape(r) || rev.runKey(r.run_id) === undefined)

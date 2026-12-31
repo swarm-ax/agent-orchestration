@@ -1,5 +1,5 @@
 // The exact-range plan transfer (A3 refSw), matching Python's evaluate_plan_refsw.
-import { isAscii, isPrintable, shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { isAscii, shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex as rx } from "../../parity/regex.ts";
 import type { Entry } from "../review/ledger-read.ts";
 import { isCommitSha, isTelemetry, reviewCommit, type Git } from "../review/refs.ts";
@@ -8,7 +8,7 @@ import { catalogFile } from "../review/review-identity.ts";
 import { given, landCheckCommand, optStr, type LandArgs } from "./command.ts";
 import { parseForgeItem, policyForgeRepo } from "./forge-item.ts";
 import type { Aliases } from "./identity.ts";
-import { isPlainRef } from "./plain-ref.ts";
+import { claim, local, localIdentity, requireSimpleHistory, safe } from "./plan-history.ts";
 
 type PlanPolicy = {
   readonly repo: string | null;
@@ -23,8 +23,6 @@ const INVALID =
   "hold landing; pass a local plan label with --plan-ref, --adapter and --target HOST/REPO#NUMBER";
 const DISCOVERY_OMIT =
   "operation receipt write_receipt adapter forge_state target merge_method".split(" ");
-const SHORT = rx(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
-const FLAT = rx("^https?:-", "i");
 const BRANCH = rx(String.raw`^[A-Za-z0-9_./-]+\Z`);
 const HTTPS_REMOTE = rx(String.raw`^https?://([^/@]+@)?([^/\s]+/[^\s]+?)(?:\.git)?/*\Z`, "i");
 const SSH_SCHEME_REMOTE = rx(
@@ -40,11 +38,6 @@ const ALLOWED_LIVE_KEYS = new Set(
     " ",
   ),
 );
-
-const claim = (ref: string) =>
-  ref.includes("#") || ref.includes("://") || FLAT.test(ref) || SHORT.test(ref);
-const safe = (ref: string) => ref.length > 0 && ref.trim() === ref && isPrintable(ref);
-const local = (ref: string) => isAscii(ref) && isPlainRef(ref) && !claim(ref);
 
 export type PlanTransferContext = {
   readonly git: Git;
@@ -151,28 +144,6 @@ export function requirePlanProof(a: LandArgs, raw: Entry[1], git: Git): void {
     if (typeof sha !== "string" || !isCommitSha(sha) || reviewCommit(git, sha) !== sha)
       throw new Defer("plan transfer live commit");
   }
-}
-
-// A forge boundary also needs Python. Only a fully local history can prove its absence.
-function localIdentity(row: Entry[1], aliases: Aliases): readonly [string, string] {
-  const name = row.get("ref");
-  const rawRepo = row.get("repo");
-  if (typeof name !== "string" || !local(name) || !safe(name) || typeof rawRepo !== "string")
-    throw new Defer("plan transfer ledger identity");
-  const project = aliases.get(rawRepo) ?? rawRepo;
-  if (project.trim() === "") throw new Defer("plan transfer ledger identity");
-  const id = row.get("ref_identity");
-  if (
-    id !== undefined &&
-    (!(id instanceof Map) ||
-      id.size !== 4 ||
-      id.get("version") !== 1 ||
-      id.get("kind") !== "local" ||
-      id.get("local_id") !== name ||
-      id.get("namespace") !== rawRepo)
-  )
-    throw new Defer("plan transfer ledger identity");
-  return [project, name];
 }
 
 function isAncestor(older: string, newer: string, git: Git): boolean {
@@ -330,20 +301,7 @@ export function planRepoIdentityHold(
 
 type Binding = { readonly label: string };
 type Retry = { readonly action: string; readonly recovery: string };
-const receiptFields = new Set("event repo ref ref_identity base head ts model role".split(" "));
 
-// authorRuns, scopeRows and receiptFor still read the forge ref. Do not bind
-// additional plan evidence they would miss, including on a locked reread.
-function requireSimpleHistory(entries: readonly Entry[], label: string): void {
-  for (const [, row] of entries) {
-    if (row.get("ref") !== label) continue;
-    const event = row.get("event");
-    if (event === "review-round" || event === "review-cap") continue;
-    if (event === "friction" || isTelemetry(event)) continue;
-    if (event !== "implementation" || Array.from(row.keys()).some((k) => !receiptFields.has(k)))
-      throw new Defer("plan transfer author evidence");
-  }
-}
 function resolveSinglePlan(
   plan: PlanScope,
   label: string,
