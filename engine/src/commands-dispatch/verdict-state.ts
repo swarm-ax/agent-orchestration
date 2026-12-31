@@ -48,10 +48,13 @@ export type BoundGuard = { workerRun: string; legacy: boolean; worker: string | 
 
 function checkedRun(
   prior: BoundSelect | undefined,
-  supplied: string | undefined,
-  allowMissing: boolean,
-  observed: boolean,
+  args: ReturnType<typeof readArgs>,
+  ranged: boolean,
+  orchestrator: boolean,
 ): string {
+  const supplied = flagValue(args, "--worker-run");
+  const observed = args.flags.has("--observed");
+  const allowMissing = ranged || orchestrator || (observed && args.flags.has("--resumed"));
   const run = supplied ?? (typeof prior?.row.worker_run === "string" ? prior.row.worker_run : "");
   // These paths report a missing turn after checking the receipt and settings.
   if (!isRunId(run) && !(allowMissing && supplied === undefined)) deferNow("worker run");
@@ -125,12 +128,7 @@ export function requireAttempt(
     deferNow("unverified receipt");
   const observed = args.flags.has("--observed");
   const prior = boundCandidate(accepted, ref, range !== undefined, observed);
-  const run = checkedRun(
-    prior,
-    flagValue(args, "--worker-run"),
-    range !== undefined || orchestrator,
-    observed,
-  );
+  const run = checkedRun(prior, args, range !== undefined, orchestrator);
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const ancestryTip: { value?: string } = {};
   const root = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };

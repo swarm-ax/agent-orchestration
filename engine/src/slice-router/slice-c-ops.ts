@@ -4,6 +4,7 @@ import { probeCodex } from "../commands/assets/entry-probe-live.ts";
 import { runFollowups, runProbeCommand } from "../commands/assets/entry.ts";
 import { runStatusCommand, statusLockTimeoutMs } from "../commands/assets/status.ts";
 import { landCheckCmd } from "../commands/landing/entry-p9b.ts";
+import { orchCommandWords } from "../commands/shared/orch-command.ts";
 import { ASSETS_ENV } from "../core/entry.ts";
 import { defer, type Handler } from "./slice-c-base.ts";
 
@@ -59,7 +60,7 @@ export const probe: Handler = (argv, { cwd, home, env, assetsPath }, ctx) => {
   const bridge = ctx.route.probeBridge;
   return runProbeCommand(argv, {
     ...(bridge?.snapshot === undefined ? {} : { bridgedAvailability: bridge.snapshot }),
-    ...(bridge === undefined ? {} : { rerunArgv: ["orch.py", ...bridge.original] }),
+    ...(bridge === undefined ? {} : { rerunArgv: orchCommandWords(undefined, bridge.original) }),
     cwd,
     home,
     env: vars,

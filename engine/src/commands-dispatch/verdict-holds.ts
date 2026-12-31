@@ -1,8 +1,6 @@
-import { precheckStrictGateIndex } from "../commands-routing/defer-gate-io.ts";
-// The holds of a reviewer dispatch: a pending `dispatch-check`, and the review cap of `dispatch_hold`
-// (orch_review_cap.py) with the `max_rounds` and `round_counting` of `_review_options`.
+// The review cap of `dispatch_hold` (orch_review_cap.py) with the `max_rounds` and
+// `round_counting` of `_review_options`.
 import type { PyObject } from "../commands/landing/forge/py-json.ts";
-import { gateLabel, gateRepoLabel } from "../commands/ledger/gate-rows.ts";
 import { ordinaryBudget } from "../commands/review/outcome.ts";
 import { capAction } from "../commands/review/report-lines.ts";
 import { reviewRows, type RoundsInput } from "../commands/review/review-rows.ts";
@@ -123,14 +121,4 @@ export function requireUnderCap(
   options: BudgetOptions,
 ): void {
   if (capped(rounds, subject, options)) deferNow("the pull request is at its review cap");
-}
-
-/** Matching holds need the legacy dispatch gate input fingerprint to resolve. */
-export function requireNoHold(held: PyObject, repo: string, ref: string): void {
-  const key = `dispatch-check:${gateRepoLabel(repo)}/${gateLabel(ref)}`;
-  if (held.has(key)) deferNow("a held dispatch-check awaits resolution");
-}
-
-export function precheckDispatchGate(real: string, repo: string, ref: string): boolean {
-  return precheckStrictGateIndex(`${real}.gates.json`, (index) => requireNoHold(index, repo, ref));
 }

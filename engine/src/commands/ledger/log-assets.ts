@@ -59,13 +59,13 @@ export const oddStorageText = (content: string): boolean =>
   FLOAT.test(content) || ODD_ROTATE.test(content);
 
 /** The ledger settings that must be absent or hold the value the port behaves as. */
-export function checkStorage(assets: YamlMap, scanOnly = false): void {
+export function checkStorage(assets: YamlMap, scanOnly = false, ordered = false): void {
   const ledger = preference(assets, "ledger");
   if (!(ledger instanceof Map)) return;
   for (const [key, allowed] of FIXED) {
     if (scanOnly && key !== "layout") continue;
     const value = ledger.get(key);
-    if (key === "layout" && typeof value === "string" && value !== "split") continue;
+    if (key === "layout" && typeof value === "string" && (ordered || value !== "split")) continue;
     if (value !== undefined && (!allowed.includes(value) || isWholeDecimal(ledger, key)))
       deferNow(`ledger.${key} needs Python`);
   }

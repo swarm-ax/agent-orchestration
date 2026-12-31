@@ -8,8 +8,10 @@ import { isAscii, isProviderModelEffort, serviceTiers } from "./pycompat.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 
 type Args = ReturnType<typeof readArgs>;
-type Settings = Record<"rung" | "service_tier", string> &
-  Record<"role" | "complexity" | "risk", string | undefined>;
+type Settings = { rung: string; service_tier: string; candidates?: PyJson | undefined } & Record<
+  "role" | "complexity" | "risk",
+  string | undefined
+>;
 
 const fields = ["role", "complexity", "risk"] as const;
 
@@ -53,10 +55,13 @@ export function expectedSettings(args: Args, env: DispatchEnv): Settings | { pro
     return { problem: "pass a select ledger row with --expected @FILE" };
   const parts = ["provider", "model", "effort"].map((key) => setting(row.get(key)));
   const built = parts.includes(undefined) ? undefined : `${parts[0]}:${parts[1]}@${parts[2]}`;
-  return chosen(
+  const expectedFromRow = chosen(
     args,
     row.get("requested") ?? built,
     row.has("service_tier") ? row.get("service_tier") : "default",
     Object.fromEntries(fields.map((field) => [field, row.get(field)])),
   );
+  return "problem" in expectedFromRow
+    ? expectedFromRow
+    : { ...expectedFromRow, candidates: row.get("candidates") };
 }
