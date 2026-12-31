@@ -51,7 +51,8 @@ void test("a manual bulk retire previews, applies the eligible paths once and re
 void test("a filtered preview never calls a mutating retire", async (t) => {
   const listing = [row("/w/a", { branch: "topic" }), row("/w/b")];
   for (const [request, shape] of [
-    [{ path: "/w/a" }, "inventory --path /w/a"],
+    [{ path: "/w/a" }, "retire --path /w/a"],
+    [{ path: "/w/a", platform: "darwin" as const }, "inventory --path /w/a"],
     [{ branch: "topic" }, "inventory"],
     [{ platform: "darwin" as const }, "inventory"],
   ] as const) {
@@ -79,6 +80,8 @@ void test("an assets retire: off never retires, whatever AGENTS.md says", async 
   }
   const preview = await run(t, { operation: "preview" }, [[]], assets);
   assert.deepEqual(preview.shapes, ["inventory"]);
+  const scoped = await run(t, { operation: "preview", path: "/w/a" }, [[]], assets);
+  assert.deepEqual(scoped.shapes, ["inventory --path /w/a"]);
 });
 
 void test("automatic retirement needs retire: auto and does not duplicate the refresh", async (t) => {

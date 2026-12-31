@@ -51,18 +51,80 @@ for (const visibility of [undefined, "strict", "unknown", "same-uid-visible"])
     fs.writeFileSync(host.assets, AUTO);
     assert.equal((await retire(host, { mode: "auto" })).ok, true);
 
-    const [preview = "", apply = "", inventory = "", auto = ""] = host.calls();
+    const [preview = "", apply = "", scoped = "", auto = ""] = host.calls();
     assert.ok(preview.startsWith("worktree retire ") && !mutating(preview));
     assert.ok(apply.includes(`--path ${host.tree} --apply`));
-    assert.ok(inventory.startsWith("worktree inventory "));
+    assert.ok(scoped.startsWith("worktree retire ") && !mutating(scoped));
     assert.ok(auto.includes("--mode auto"));
-    for (const args of [preview, apply])
+    for (const args of [preview, apply, scoped])
       if (visibility === "same-uid-visible")
         assert.ok(args.includes("--process-visibility same-uid-visible"));
       else assert.ok(!args.includes("--process-visibility"));
-    for (const args of [inventory, auto]) assert.ok(!args.includes("--process-visibility"));
+    assert.ok(!auto.includes("--process-visibility"));
     assert.ok(fs.existsSync(host.tree));
   });
+
+// The fake recognizes one matching rule from the private config. An overlapping mount
+// with a different identity, an unreadable runtime, or an absent checkout cannot pass.
+const TRUSTED_MOUNT = { source: "/", destination: "/host", readOnly: true, name: "monitor" };
+const MOUNT_PREVIEW = `
+operation=$2
+shift 2
+tree="\${CALLS%/*}/linked"
+config=
+target=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --apply|--mode) exit 2 ;;
+    --path) target=$2; shift ;;
+    --user-config) config=$2; shift ;;
+  esac
+  shift
+done
+if [ -n "$target" ] && [ "$target" != "$tree" ]; then
+  printf '{"data":[],"error":null}'
+  exit
+fi
+verdict=keep
+reason=container-mount
+if [ "$RUNTIME" = denied ]; then
+  reason=unknown-checkout-process
+elif [ "$RUNTIME" = monitor ] && [ "$operation" = retire ] &&
+     [ -n "$config" ] && grep -Fq '${JSON.stringify(TRUSTED_MOUNT)}' "$config"; then
+  verdict=retire
+  reason=eligible
+fi
+printf '{"data":[{"path":"%s","verdict":"%s","reason":"%s"}],"error":null}' "$tree" "$verdict" "$reason"
+`;
+
+void test("Linux path and bulk previews honor an exact trusted mount rule and keep unknowns", async (t) => {
+  const host = fakeHost(t, MOUNT_PREVIEW);
+  const config = join(host.top, "config", "swarmready");
+  fs.mkdirSync(config, { recursive: true });
+  fs.writeFileSync(
+    join(config, "worktree.json"),
+    JSON.stringify({ containerMountAllowlist: [TRUSTED_MOUNT] }),
+    { mode: 0o600 },
+  );
+  fs.writeFileSync(host.assets, AUTO);
+  for (const [runtime, verdict, reason] of [
+    ["monitor", "retire", "eligible"],
+    ["other", "keep", "container-mount"],
+    ["denied", "keep", "unknown-checkout-process"],
+  ] as const) {
+    host.env.RUNTIME = runtime;
+    for (const request of [{}, { path: host.tree }]) {
+      const report = await retire(host, { ...request, operation: "preview", mode: "auto" });
+      assert.equal(report.ok, true, report.line);
+      assert.deepEqual(report.rows, [{ path: host.tree, verdict, reason }]);
+      assert.equal(report.retired, 0);
+    }
+  }
+  const absent = await retire(host, { operation: "preview", path: join(host.top, "missing") });
+  assert.deepEqual(absent.rows, []);
+  assert.ok(fs.existsSync(host.tree));
+  assert.deepEqual(host.calls().filter(mutating), []);
+});
 
 void test("a preview passes no --apply and deletes nothing", async (t) => {
   const host = setup(t);

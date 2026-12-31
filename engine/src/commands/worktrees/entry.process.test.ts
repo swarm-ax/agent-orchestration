@@ -45,7 +45,11 @@ void test("orch worktrees --path lists and retires one checkout through swarmrea
   const [applied, refreshed, listed] = host.calls();
   assert.ok(applied?.includes(`--path ${host.tree} --apply`) === true, applied);
   assert.ok(refreshed?.startsWith("worktree retire ") === true, refreshed);
-  assert.ok(listed?.startsWith("worktree inventory ") === true, listed);
+  const command = process.platform === "darwin" ? "inventory" : "retire";
+  assert.ok(listed?.startsWith(`worktree ${command} `) === true, listed);
+  assert.ok(listed.includes(`--path ${host.tree}`));
+  assert.ok(!listed.includes("--apply"));
+  assert.ok(!listed.includes("--mode auto"));
 });
 
 void test("orch worktrees: a missing or failing swarmready exits 1 and deletes nothing", (t) => {
