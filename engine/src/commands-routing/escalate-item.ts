@@ -24,7 +24,7 @@ import { deferNow } from "./types.ts";
 type Item = HeldItem["item"];
 
 const NEEDS_PYTHON = "escalation history needs Python";
-const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?0*([0-9]+)\Z`, "i");
+const SHORT = pythonRegex(String.raw`^(?:pr[-_#]+|#)?0*([0-9]+)\Z`, "i");
 const SHORT_PR = pythonRegex("^pr", "i");
 
 /** Corrections only bind a prior row to a proven forge PR or issue. */

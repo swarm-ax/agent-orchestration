@@ -6,12 +6,13 @@ import {
   escalationInputs,
   escalationRef,
   labelledItem,
+  requireProvenClaim,
   requireTypedLabel,
 } from "./escalate-environment.ts";
 import { escalationFindings, escalationHistory } from "./escalate-history.ts";
 import { escalationRoute, ignoredRoleFlags, invalidOffers, inputs } from "./escalate-inputs.ts";
 import { cooledView, coolingNotes, escalationPolicy } from "./escalate-policy.ts";
-import { recordEscalation, writeError } from "./escalate-record.ts";
+import { recordEscalation } from "./escalate-record.ts";
 import { heldItem } from "./select-holds.ts";
 import {
   action,
@@ -53,6 +54,7 @@ export function runHostedEscalation(
   const route = checked.route;
   const call = inputs(flags, route.rung);
   const held = heldItem({ ...call, ref: call.read, repo: text(flags, "--repo-name") }, loaded, env);
+  requireProvenClaim(held);
   const { repo } = held;
   if (repo === "") deferNow("escalation repository");
   const policy = escalationPolicy(loaded.assets, call.role);
@@ -115,7 +117,8 @@ export function runHostedEscalation(
       env,
     );
     const path = text(flags, "--ledger") || host.ledger;
-    if ("failed" in recorded) return withNotes([...past.lines, ...advisory], writeError(path));
+    if ("refused" in recorded)
+      return withNotes([...past.lines, ...advisory], recorded.refused(path));
     const detail = full ? [`logged escalate (${repo}) -> ${path}`] : [];
     return handled(0, [...past.lines, ...advisory, line, ...detail, action(act + recorded.follow)]);
   });

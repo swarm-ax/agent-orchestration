@@ -102,6 +102,11 @@ const cases: [string, At, Row, Expected][] = [
   ["a ref that names nothing here", typed("41"), row("item-9"), false],
   ["an uncleaned label", label, row("fix/x", { ref: "fix-x y" }), "defer"],
   ["a number the cut label loses", typed("41"), row("x".repeat(70) + "#41"), "defer"],
+  // The whole command hands these two rows to Python before it counts them.
+  ["a number behind an underscore", typed("41"), row("pr_41"), true],
+  ["a number behind a hash", typed("41"), row("pr#41"), true],
+  // A blank ref names nothing, so its missing project is not read.
+  ["a blank ref", at("it", refIdentity("orchard", "it")), row(" ", { repo: undefined }), false],
   ["a linked row", label, row("fix-x", { amends: "a".repeat(64) }), "defer"],
   ["an unknown identity shape", label, row("fix-x", { ref_identity: { version: 2 } }), "defer"],
   [

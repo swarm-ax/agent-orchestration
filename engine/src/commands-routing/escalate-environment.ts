@@ -10,7 +10,7 @@ import { writeError } from "./escalate-record.ts";
 import { selectJournal, watchSelectCheckouts } from "./select-journal.ts";
 import { deferNow, finish, ledgerFile, type RoutingEnv } from "./types.ts";
 
-export { labelledItem, requireTypedLabel } from "./escalate-ref.ts";
+export { labelledItem, requireProvenClaim, requireTypedLabel } from "./escalate-ref.ts";
 
 /** Watches the checkout that holds the working directory, and returns its root as Python reads it. */
 function watchCheckout(

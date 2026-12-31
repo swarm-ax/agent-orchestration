@@ -1,6 +1,6 @@
 // The refs and checkouts `escalate` reads beyond a plain label at the root of its repository.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
@@ -102,6 +102,14 @@ const refs = typed.flatMap(([ref, row, printed]): Case[] => {
   ];
 });
 
+const admitted: Case[] = [
+  {
+    name: "a typed ref of 64 characters escalates under its short label",
+    flags: { "--ref": `fix/x${"-".repeat(59)}` },
+    says: "--ref fix-x --resumed",
+  },
+];
+
 const reviewed = typed
   .filter(([ref]) => !ref.includes("/issues/"))
   .flatMap(([ref, row, printed]): Case[] => [
@@ -125,6 +133,25 @@ const reviewed = typed
 const deferred = "escalation ref or checkout";
 const review = "escalation review hold";
 const findings = { "--ref": "fix/x", "--cause": "findings" };
+/** Each URL form of another repository's item, and of this one's where only the plain form is read. */
+const urls = ["pull", "issues"].flatMap((route) =>
+  ["acme/meadow", "maintainers/orchard"].flatMap((repo): [string, string][] => {
+    const url = `https://github.com/${repo}/${route}/41`;
+    const forms: [string, string][] = [
+      [`${url}/`, deferred],
+      [`${url}?a=1`, "a URL can draw an advisory"],
+      [`${url}#about`, "a URL can draw an advisory"],
+      [url.replace("github.com", "GitHub.com"), deferred],
+      [url.replace(repo, `${repo}.git`), "ref form needs the claim rules"],
+    ];
+    return repo === "acme/meadow" ? [[url, "no remote proves the ref"], ...forms] : forms;
+  }),
+);
+const elsewhere = urls.map(([ref, reason]): Case => ({
+  name: `${ref} needs Python`,
+  flags: { "--ref": ref },
+  reason,
+}));
 const kept: Case[] = [
   ...[
     "orchard#41",
@@ -144,12 +171,31 @@ const kept: Case[] = [
     flags: { "--ref": `fix/${"x".repeat(70)}` },
     reason: deferred,
   },
+  ...[
+    // Cleaning would shorten each of these to a label the ledger holds.
+    `fix/x${"-".repeat(60)}`,
+    `item-7${"-".repeat(59)}`,
+    `item 7${" ".repeat(59)}`,
+  ].map((ref): Case => ({
+    name: `a typed ref of ${ref.length} characters that cleans to a short label needs Python`,
+    flags: { "--ref": ref },
+    reason: deferred,
+  })),
+  ...elsewhere,
   {
     name: "another repository's pull request needs Python",
     flags: { "--ref": "github.com/acme/meadow#41" },
     reason: "no remote proves the ref",
   },
   { name: "pr 41 escalates", flags: { "--ref": "pr 41" }, says: "--ref pr-41 --resumed" },
+  {
+    name: "a number escalates without a remote, since it claims no repository",
+    flags: { "--ref": "#41" },
+    edit: (config) => {
+      rmSync(join(config, "../../../orchard/.git/config"));
+    },
+    says: "escalation 1 of 2",
+  },
   {
     name: "a round of the pull request without an identity prints an advisory",
     flags: { "--ref": PULL, "--cause": "findings" },
@@ -229,6 +275,13 @@ const nested: Case[] = [
     flags: { "--ref": PULL },
     says: "escalation 2 of 2",
   }),
+  below(
+    "a policy file that cannot be read needs Python",
+    (config) => {
+      symlinkSync("AGENTS.md", checkout(config, "docs/notes/AGENTS.md"));
+    },
+    { reason: "an input of the write needs Python" },
+  ),
   {
     name: "inside the Git directory the checkout has no root",
     inside: ".git",
@@ -236,7 +289,7 @@ const nested: Case[] = [
   },
 ];
 
-runCases([...refs, ...reviewed, ...kept, ...nested]);
+runCases([...refs, ...admitted, ...reviewed, ...kept, ...nested]);
 
 void test("a checkout created around the call while it runs needs Python", (t) => {
   const { box, path, engine } = sandbox(t, notes, "docs/notes");
