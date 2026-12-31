@@ -50,8 +50,8 @@ const rows = (path: string): Row[] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Row);
 
-void test("scope distinguishes fetch authorities and preserves unknown-kind evidence byte for byte", () => {
-  const dir = join(box, "identity", "widget");
+function fixture(folder: string) {
+  const dir = join(box, folder, "widget");
   mkdirSync(dir, { recursive: true });
   const g = (...args: string[]) =>
     execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
@@ -69,7 +69,7 @@ void test("scope distinguishes fetch authorities and preserves unknown-kind evid
   const source = "forge.example/team/example";
   const ref = source + "#7";
   g("remote", "add", "origin", "git@forge.example:team/example.git");
-  const compare = (label: string, history: Row[], from = start, full = false) => {
+  const compare = (label: string, history: Row[], from = start, full = false, deferred?: 0 | 3) => {
     const path = seeded(history);
     const before = readFileSync(path);
     const argv = [
@@ -89,11 +89,12 @@ void test("scope distinguishes fetch authorities and preserves unknown-kind evid
       "claude:claude-opus-5-5@high",
       ...(full ? ["--full"] : []),
     ];
+    const snapshot = deferred === undefined ? undefined : tree(box);
     const result = runScopeCommand(Object.freeze(argv), {
       cwd: box,
       env: { ...env, AO_ALLOW_PYTHON: "0" },
     });
-    assert.equal(result.status, "handled", label + JSON.stringify(result));
+    if (deferred !== undefined) assert.deepEqual(tree(box), snapshot, label);
     const actual = readFileSync(path);
     const written = rows(path).slice(history.length);
     writeFileSync(path, before);
@@ -110,11 +111,36 @@ void test("scope distinguishes fetch authorities and preserves unknown-kind evid
       },
     );
     assert.equal(py.status, 0, py.stderr);
+    if (deferred !== undefined) {
+      assert.deepEqual(result, { status: "defer", reason: "scope receipt identity" }, label);
+      assert.equal(py.stderr, "");
+      const [code, out] = JSON.parse(py.stdout) as [number, string];
+      assert.equal(code, deferred, out);
+      assert.deepEqual(actual, before);
+      if (code === 3) assert.deepEqual(readFileSync(path), before);
+      else {
+        const appended = rows(path).slice(history.length);
+        assert.equal(appended.length, 1);
+        if (label === "#7") {
+          assert.ok(out.includes("current=distinct shadow=unresolved"), out);
+          assert.deepEqual(appended[0]?.ref_shadow, [
+            { reader: "scope", current: "distinct", shadow: "unresolved" },
+          ]);
+        }
+      }
+      return written;
+    }
+    assert.equal(result.status, "handled", label + JSON.stringify(result));
     assert.deepEqual([result.exitCode, result.stdout], JSON.parse(py.stdout), label);
     assert.equal(result.stderr, py.stderr);
     assert.equal(actual.toString(), readFileSync(path, "utf8"), label);
     return written;
   };
+  return { dir, g, start, middle, ref, compare };
+}
+
+void test("scope distinguishes fetch authorities and preserves unknown-kind evidence byte for byte", () => {
+  const { dir, g, start, middle, ref, compare } = fixture("identity");
   const [first] = compare(ref, []);
   assert.ok(first);
   const old = { ...first, head: middle };
@@ -149,7 +175,25 @@ void test("scope distinguishes fetch authorities and preserves unknown-kind evid
   compare(gh, [first, review], middle);
   g("remote", "set-url", "origin", "https://gitlab.example.com/team/example.git");
   compare("gitlab.example.com/team/example#7", [first, review, github]);
+  const foreign = (authority: string, path: string, item = "7") => ({
+    ...first,
+    ref: `${authority}/${path}#${item}`,
+    ref_identity: {
+      version: 1,
+      kind: authority === "github.com" ? "pr" : "unknown",
+      authority,
+      repo_path: path,
+      item_id: item,
+      proof: { fetch: `${authority}/${path}` },
+    },
+  });
   for (const row of [
+    { ...first, event: "select" },
+    { ...first, repo: "other" },
+    foreign("github.com", "Team/Example"),
+    foreign("forge.example", "team/example", "07"),
+    foreign("intranet", "team/example"),
+    foreign("forge.example", "example"),
     { ...first, event: "identity-correction" },
     { event: "identity-correction", ref: "unrelated", ref_identity: { item_id: "9" } },
     { ...first, ref: gh },
@@ -178,4 +222,45 @@ void test("scope distinguishes fetch authorities and preserves unknown-kind evid
     });
     assert.deepEqual(tree(box), before);
   }
+
+  compare(
+    "gitlab.example.com/team/example#7",
+    [foreign("gitlab.example.com", "team/other")],
+    start,
+    false,
+    3,
+  );
+  compare("#7", [github], start, false, 0);
+  const [padded] = compare("x/y#07", []);
+  assert.ok(padded);
+  compare("x/y#07", [{ ...padded, effort: "low" }], start, true, 0);
+});
+
+void test("scope --full retries only the remotes matching the claim or literal project", () => {
+  const { g, middle, compare } = fixture("retry");
+  const retry = (label: string) => {
+    const [earlier] = compare(label, []);
+    assert.ok(earlier);
+    compare(label, [earlier], middle, true);
+  };
+  g("remote", "set-url", "origin", "git@github.com:o/example.git");
+  for (const label of ["example#7", "o-example#7", "O-EXAMPLE#7", "x/y#7"]) retry(label);
+  g("remote", "add", "second", "https://forge.example/o/example.git");
+  for (const label of ["forge.example-o-example#7", "o/example#7", "example#7"]) retry(label);
+  g("remote", "remove", "second");
+  g("remote", "set-url", "origin", "ssh://git@gitlab.com:2222/g/sub/example.git");
+  for (const label of ["example#7", "g-sub-example#7", "G-sub-example#7"]) retry(label);
+  g("remote", "set-url", "origin", "https://gitlab.com/g/sub/other.git");
+  retry("example#7");
+  retry("other#7");
+  retry("#");
+  retry("a".repeat(200) + "/b#7");
+  const [claim] = compare("x/y#7", []);
+  assert.ok(claim);
+  compare(
+    "x/y#7",
+    [{ ...claim, ref_shadow: [{ reader: "scope", current: "same", shadow: "unresolved" }] }],
+    middle,
+    true,
+  );
 });
