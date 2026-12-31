@@ -147,6 +147,23 @@ void test("a patch that changed after the final review names its paths", (t) => 
   fx.commit("later.ts");
   fx.parity(rows, 3, "the PR patch changed after the cap (later.ts)");
 });
+for (const variant of ["reviewed", "later", "path"])
+  void test("non-UTF-8 cap patch " + variant, (t) => {
+    const fx = capFixture(t, { max_rounds: 2 });
+    fx.git("config", "core.quotepath", "false");
+    const rows = landed(fx);
+    const name = variant === "path" ? "café.txt" : "menu.txt";
+    writeFileSync(Buffer.from(fx.repo + "/" + name, "latin1"), Buffer.from("café\n", "latin1"));
+    fx.git("add", "-A");
+    fx.git("commit", "-qm", "menu");
+    if (variant === "reviewed") {
+      const head = fx.git("rev-parse", "HEAD");
+      for (const row of rows) row.head = head;
+      fx.commit("later.ts");
+    }
+    const path = variant === "path" ? "caf\\xe9.txt" : variant === "reviewed" ? "later.ts" : name;
+    fx.parity(rows, 3, "the PR patch changed after the cap (" + path + ")");
+  });
 
 void test("an empty commit after the final review is ineligible", (t) => {
   const fx = capFixture(t, { max_rounds: 2 });

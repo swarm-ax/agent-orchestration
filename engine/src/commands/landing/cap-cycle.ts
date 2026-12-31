@@ -14,10 +14,11 @@ import {
   replayReservations,
   type PatchChanged,
 } from "./cap-reservations.ts";
-import { updateRange } from "./cap-update.ts";
+import { updateRange, verbatimPatchId } from "./cap-update.ts";
 import * as c from "./entry-l4b.ts";
-import type { RC } from "./node-reviews.ts";
+import { surrogateEscapeDecode } from "./remote-name.ts";
 
+type RC = Parameters<typeof updateRange>[0];
 type Row = rev.Row;
 type Range = c.CapRange;
 type Input = { rc: RC; seen: rev.CapHistory; ref: string; command: (...extra: string[]) => string };
@@ -168,18 +169,23 @@ const hunk = pythonRegex(String.raw`^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@`
 const flags =
   "--no-ext-diff --no-textconv --no-color --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
 
-function patch(git: rev.Git, range: Range) {
+function shownPath(key: string) {
+  let path = "";
+  for (const ch of surrogateEscapeDecode(Buffer.from(key, "latin1"))) {
+    const code = ch.codePointAt(0) ?? 0;
+    path += code >= 0xdc80 && code <= 0xdcff ? "\\x" + (code - 0xdc00).toString(16) : ch;
+  }
+  return path;
+}
+
+function patch(rc: RC, git: rev.Git, range: Range) {
   const files = new Map<string, string>();
-  const empty = { id: "", normalized: "", files };
   const diff = git(["diff", ...flags.split(" "), range.base, range.head, "--"]);
-  if (diff.code !== 0) return empty;
-  const result = git(["patch-id", "--verbatim"], diff.stdoutBytes);
-  const ids = result.stdout.trim().split(" ");
-  if (result.code !== 0 || ids.length !== 2 || result.stdout.trim().includes("\n")) return empty;
-  const normalized = Buffer.from(diff.stdoutBytes)
-    .toString("latin1")
-    .replace(indexLine, "")
-    .replace(hunk, "@@ -0$1 +0$2 @@");
+  if (diff.code !== 0) throw new Defer("cap patch diff");
+  const bytes = Buffer.from(diff.stdoutBytes).toString("latin1");
+  if (!bytes) return { id: "", normalized: "", files };
+  const id = verbatimPatchId(rc, bytes);
+  const normalized = bytes.replace(indexLine, "").replace(hunk, "@@ -0$1 +0$2 @@");
   for (const section of ("\n" + normalized.slice(0, -1)).split("\ndiff --git ").slice(1)) {
     const end = section.indexOf("\n");
     const header = section.slice(0, end);
@@ -187,19 +193,19 @@ function patch(git: rev.Git, range: Range) {
     const key = header === "a/" + path + " b/" + path ? path : header;
     files.set(key, section.slice(end + 1));
   }
-  return { id: ids[0], normalized, files };
+  return { id, normalized, files };
 }
 
-function patchRefusal(git: rev.Git, old: Range, next: Range, close: string) {
-  const before = patch(git, old);
-  const after = patch(git, next);
+function patchRefusal(rc: RC, git: rev.Git, old: Range, next: Range, close: string) {
+  const before = patch(rc, git, old);
+  const after = patch(rc, git, next);
   if (before.id === after.id && before.normalized === after.normalized)
     return { reason: "post-cap-range-ineligible", action: close };
   const keys = new Set([...before.files.keys(), ...after.files.keys()]);
   const paths = [...keys]
     .filter((k) => before.files.get(k) !== after.files.get(k))
     .sort()
-    .map((k) => Buffer.from(k, "latin1").toString("utf8"))
+    .map(shownPath)
     .join(", ");
   const prefix = paths ? "the PR patch changed after the cap (" + paths + "), so " : "";
   return { reason: "post-cap-patch-changed", action: prefix + close };
@@ -215,7 +221,16 @@ export function afterRebase(
   command: Input["command"],
 ): ReturnType<typeof updateRange> {
   const old = { base: String(seen.final.base), head: String(seen.final.head) };
-  const observation = new c.VersionObservation(git, rc.pre.repoDir, ref);
+  // Resolve fallible patch reads before the first writing replay. Keep missing
+  // object recovery ahead of those reads, as in VersionObservation.
+  let refusal: ReturnType<typeof patchRefusal> | undefined;
+  const readPatch = () =>
+    (refusal ??= patchRefusal(rc, git, old, { base, head }, command("--close-and-redesign")));
+  const observe: rev.Git = (args, input) => {
+    if (args[0] === "merge-tree") readPatch();
+    return git(args, input);
+  };
+  const observation = new c.VersionObservation(observe, rc.pre.repoDir, ref);
   const result = observation.transition(seen.final, base, head, { allowUnionConflict: true });
   if (result.error) {
     const { missing, endpoints, recovery } = result.error;
@@ -229,7 +244,7 @@ export function afterRebase(
     !result.headMoved ||
     (result.kind !== "base-update-preserving-patch" && result.kind !== "base-update-union-conflict")
   )
-    return patchRefusal(git, old, { base, head }, command("--close-and-redesign"));
+    return readPatch();
   if (typeof seen.final.implementer !== "string") throw new Defer("cap author name");
   return updateRange(rc, seen, base, head);
 }

@@ -1,15 +1,36 @@
 // A preserved patch still needs an independent review selected after the original verdict.
+import { spawnSync } from "node:child_process";
+
+import { gitEnv, GIT_TIMEOUT_MS } from "../../core/entry.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import { capBinding, independentReviewer } from "../review/node-cap-update.ts";
-import { Defer } from "../review/report-text.ts";
+import { Defer, PyValueError } from "../review/node-round-adapters.ts";
 import { authors, updatedRangeAction } from "./cap-eligibility.ts";
 import * as ld from "./entry.ts";
-import { PyValueError } from "./forge/errors.ts";
 import { loadCat, type RC } from "./node-reviews.ts";
 import { scopeRows } from "./review-authors.ts";
 
 type Row = rev.Row;
+
+export function verbatimPatchId(rc: RC, bytes: string): string {
+  // scriptc accepts string stdin. Latin-1 sends each code unit back as its original
+  // byte, even for unquoted paths and text that the UTF-8 Git port would reject.
+  const result = spawnSync("git", ["--no-replace-objects", "patch-id", "--verbatim"], {
+    cwd: rc.pre.repoDir,
+    env: gitEnv(rc.o.env, Object.keys(rc.o.env)),
+    input: bytes,
+    encoding: "latin1",
+    timeout: GIT_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    maxBuffer: Number.POSITIVE_INFINITY,
+  });
+  if (result.error || result.status !== 0) throw new Defer("cap patch-id failed");
+  const ids = result.stdout.trim().split(" ");
+  if (ids.length !== 2 || !ids.every(rev.isCommitSha)) throw new Defer("cap patch-id output");
+  return ids[0] as string;
+}
+
 const discovery = (a: Row) => ({ available: a.available, reviewDiscovery: a.review_discovery });
 
 export function selectedReview(rc: RC, row: Row, final: Row): boolean {
