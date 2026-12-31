@@ -1,6 +1,5 @@
 import { partitions, windowsOf } from "../../commands-routing/reviewer-pacing.ts";
-import { preference } from "../../core/assets.ts";
-import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { carriesLocks } from "../../outcomes/need-offer.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { modelGroup, pools, truthy } from "../../reviewer-selection/entry.ts";
