@@ -194,15 +194,16 @@ for (const ref of [target, "item-7"]) {
   });
 }
 
-void test("land-check without Python passes over benign own rows of a local item", async (t) => {
+void test("land-check keeps benign local claims in both modes", async (t) => {
   const { repo, env, argv, round, rows } = landing(t, "item-7");
   rows([round("one")]);
   const plain = await call(argv, repo, env, false);
   assert.equal(plain.err, "");
   const own = { repo: "demo", ref: "item-7" };
   rows([{ ...own, event: "implementation" }, { ...own, event: "select" }, round("one")]);
-  assert.equal((await call(argv, repo, env, true)).code, undefined);
+  const hybrid = await call(argv, repo, env, true);
   const skipped = await call(argv, repo, env, false);
+  assert.deepEqual(hybrid, skipped);
   assert.equal(skipped.err, "");
   assert.ok(!skipped.out.includes("action: hold landing; cannot prove"), skipped.out);
 });
