@@ -158,10 +158,7 @@ void test("ownership omits an unlocated run aged exactly 24 h", (t) => {
     },
   ]);
   const config = { ok: true, assets: new Map() } as const;
-  assert.deepEqual(ledgerClaims(fx.env.AGENT_ORCHESTRATION_ASSETS, "/x/repo", config), {
-    claims: [],
-    recentUnlocated: 0,
-  });
+  assert.deepEqual(ledgerClaims(fx.env.AGENT_ORCHESTRATION_ASSETS, "/x/repo", config), []);
 });
 
 const threaded = (thread: string) =>

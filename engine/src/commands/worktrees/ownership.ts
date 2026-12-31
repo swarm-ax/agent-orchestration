@@ -10,6 +10,7 @@ import { checkoutMentions } from "./ownership-mentions.ts";
 import {
   bytes,
   locators,
+  missingSessionsAction,
   object,
   ownershipAssets,
   repository,
@@ -231,6 +232,7 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
   const { file, config } = ownershipAssets();
   const command = env[sessionsCommandEnv];
   const hasSessions = sessions !== undefined || command !== undefined;
+  if (!hasSessions) process.stderr.write(`ownership: ${missingSessionsAction}\n`);
   let failure: unknown;
   const read = (threads: string[]) => {
     try {
@@ -299,7 +301,7 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
       throw new Error("fix missing plan threads in sessions export: " + missing.join(", "));
     return plans;
   });
-  collect("ledger", () => ledgerClaims(file, repo, config).claims);
+  collect("ledger", () => ledgerClaims(file, repo, config));
   if (hasSessions)
     collect("sessions", () => {
       if (live === undefined) throw failure;

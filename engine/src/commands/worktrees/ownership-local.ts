@@ -204,7 +204,6 @@ export type PlanHost = {
   request?: Set<string>;
   /** Every thread an unlocated active item names, listed or not. */
   named: Set<string>;
-  /** Active items that name neither a checkout nor a thread. */
 };
 type PlanContext = PlanHost & {
   repo: string;

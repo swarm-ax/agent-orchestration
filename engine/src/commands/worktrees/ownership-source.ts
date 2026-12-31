@@ -40,6 +40,8 @@ export function bytes(path: string): Buffer {
   }
 }
 export const sessionsCommandEnv = "AO_WORKTREES_SESSIONS_COMMAND";
+const sessionsExample = `${sessionsCommandEnv}='["swarmready","worktree","sessions","--harness","HARNESS","--lookup-timeout-ms","60000"]'`;
+export const missingSessionsAction = `sessions exporter missing. Replace HARNESS with your harness and run export ${sessionsExample}. With exact checkout ownership evidence, run orch worktrees --retire --path DIR`;
 export const timeoutEnv = "AO_WORKTREES_SESSIONS_TIMEOUT_MS";
 
 export function exportTimeoutMs(env: NodeJS.ProcessEnv): number {

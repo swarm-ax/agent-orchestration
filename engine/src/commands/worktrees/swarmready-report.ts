@@ -1,6 +1,7 @@
 /** What a run's rows mean: which checkouts `--path` may retire and the one line worth showing. */
 import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote } from "../../supervision/text.ts";
+import { missingSessionsAction, sessionsCommandEnv } from "./ownership-source.ts";
 import type { Answer, Run, SwarmreadyRow } from "./swarmready-call.ts";
 import type { WorktreePolicy } from "./worktree-policy.ts";
 
@@ -27,6 +28,16 @@ export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): strin
   const prefix = run.request.mode === "auto" ? "note:" : "action:";
   // Nothing below may say a checkout was kept when the outcome is unknown.
   if (answer.unanswered === true) return `${prefix} ${oneLine(String(answer.failure))}`;
+  if (run.request.path !== undefined) {
+    const missing = answer.rows.find((row) => row.reason === "registration-missing");
+    if (missing !== undefined) {
+      const next =
+        typeof missing.next === "string" && missing.next !== ""
+          ? oneLine(missing.next)
+          : `git -C ${shellQuote(run.root)} worktree list --porcelain`;
+      return `${prefix} registration-missing. Run ${next}`;
+    }
+  }
   if (run.nonUtf8 || nonUtf8(answer.rows))
     return `action: a registered worktree has a non-UTF-8 name, so every worktree is kept (non-utf8-registration); run git -C ${shellQuote(run.root)} worktree list --porcelain -z | od -An -tx1, rename or remove it, then rerun`;
   for (const row of answer.rows) {
@@ -35,6 +46,12 @@ export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): strin
       return `action: worktrees kept (${row.reason}): container ${found[1]} has a missing bind-mount source; run docker inspect ${found[1]} (or podman), restore the source or stop that container, then rerun`;
   }
   if (answer.failure !== undefined) return `${prefix} ${oneLine(answer.failure)}`;
+  if (
+    run.request.sessionsFile === undefined &&
+    run.env[sessionsCommandEnv] === undefined &&
+    answer.rows.some((row) => row.ownership === "snapshot")
+  )
+    return `${prefix} ${missingSessionsAction}`;
   if (run.request.operation !== "retire" || run.request.mode !== "auto") return undefined;
   if (policy.retire !== "auto")
     return "note: retirement is not automatic under this policy; every worktree is kept";

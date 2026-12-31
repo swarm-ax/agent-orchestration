@@ -18,20 +18,26 @@ type Seen = { report: Awaited<ReturnType<typeof retireWorktrees>> } & {
 async function withOwnership(
   t: TestContext,
   script: string,
-  { ownership = "unknown", dirMode = 0o700, others = [] as SwarmreadyRow[] } = {},
+  {
+    ownership = "unknown",
+    dirMode = 0o700,
+    others = [] as SwarmreadyRow[],
+    path = undefined as string | undefined,
+    sessionsCommand = undefined as string | undefined,
+  } = {},
 ): Promise<Seen> {
   const { repo, assetsFile, env, dir } = scratch(t);
   const fake = join(dir, "fake orch");
   fs.writeFileSync(fake, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   let ran: SpawnSyncReturns<string> | undefined;
   let stored = 0;
-  const exec: Exec = ({ args }) => {
+  const exec: Exec = ({ args, env: childEnv }) => {
     const config = args[args.indexOf("--ownership") + 1] ?? "";
     const { command } = JSON.parse(fs.readFileSync(config, "utf8")) as { command: string[] };
     const rest = command.slice(command.indexOf("worktrees"));
     const own = dirname(config);
     fs.chmodSync(own, dirMode);
-    ran = spawnSync(fake, rest, { env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    ran = spawnSync(fake, rest, { env: childEnv, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
     fs.chmodSync(own, 0o700);
     for (const name of fs.readdirSync(own)) {
       const stat = fs.statSync(join(own, name));
@@ -44,7 +50,8 @@ async function withOwnership(
   const report = await retireWorktrees({
     repoDir: repo,
     assetsFile,
-    env,
+    env: { ...env, AO_WORKTREES_SESSIONS_COMMAND: sessionsCommand },
+    ...(path === undefined ? {} : { path }),
     operation: "preview",
     mode: "manual",
     platform: "linux",
@@ -95,7 +102,39 @@ void test("an unrelated row cannot suppress an ownership failure", async (t) => 
   );
 });
 
-void test("a usable ownership answer adds no line", async (t) => {
-  const { report } = await withOwnership(t, "echo warning >&2", { ownership: "snapshot" });
+void test("a usable ownership answer with an exporter adds no line", async (t) => {
+  const { report } = await withOwnership(t, "echo warning >&2", {
+    ownership: "snapshot",
+    sessionsCommand: '["exporter"]',
+  });
   assert.equal(report.line, undefined);
+});
+
+void test("the default without an exporter keeps the checkout and explains how to configure it", async (t) => {
+  const { report } = await withOwnership(t, "exit 0", { ownership: "snapshot" });
+  assert.equal(report.rows[0]?.reason, "unknown-orchestration-owner");
+  assert.equal(report.retired, 0);
+  assert.equal(report.ok, true);
+  assert.ok(report.line?.includes("sessions exporter missing") === true);
+  assert.ok(report.line?.includes("export AO_WORKTREES_SESSIONS_COMMAND='[") === true);
+  assert.ok(report.line?.includes("exact checkout ownership evidence") === true);
+  assert.ok(report.line?.includes("orch worktrees --retire --path DIR") === true);
+});
+
+void test("an unregistered path shows its next command before a failing ownership source", async (t) => {
+  const path = "/w/missing";
+  const { report } = await withOwnership(
+    t,
+    ': > "$AO_INTERNAL_WORKTREE_OWNERSHIP_STATUS/sessions"',
+    {
+      path,
+      sessionsCommand: '["exporter"]',
+      others: [
+        row(path, { reason: "registration-missing", next: "git worktree list --porcelain" }),
+      ],
+    },
+  );
+  assert.equal(report.line, "action: registration-missing. Run git worktree list --porcelain");
+  assert.equal(report.failed, true);
+  assert.equal(report.retired, 0);
 });
