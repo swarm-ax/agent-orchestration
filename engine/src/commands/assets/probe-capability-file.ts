@@ -8,16 +8,15 @@ import { openSegment } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
 import { assetsLockPath } from "./lock.ts";
 import { checkProbeAccess } from "./probe-caller.ts";
-import { resolveAssetsTarget } from "./transaction.ts";
 
 const MAX_ASSETS_BYTES = 1024 * 1024;
 
-export function readCapabilityAssets(path: string): Buffer {
+export function readCapabilityAssets(path: string, real: string): Buffer {
   const lock = path + ".lock";
   const lockInfo = lstatSync(lock, { throwIfNoEntry: false });
   if (lockInfo !== undefined && !lockInfo.isFile()) deferNow("assets lock needs Python");
   accessSync(lockInfo === undefined ? dirname(path) : lock, constants.W_OK);
-  checkProbeAccess(resolveAssetsTarget(path));
+  checkProbeAccess(real);
 
   const segment = openSegment(path, (_kind, reason) => deferNow(reason));
   if (segment === undefined) deferNow("probe needs an existing plain assets file");
@@ -35,11 +34,13 @@ export function readCapabilityAssets(path: string): Buffer {
 
 export function requireReadOnlyCapabilityAssets(
   path: string,
+  real: string | undefined,
   snapshot: string | undefined,
   pendingWork: boolean,
 ): void {
-  if (snapshot === undefined || pendingWork) deferNow("capability assets refresh needs Python");
-  const lock = assetsLockPath(resolveAssetsTarget(path));
+  if (real === undefined || snapshot === undefined || pendingWork)
+    deferNow("capability assets refresh needs Python");
+  const lock = assetsLockPath(real);
   if (lstatSync(lock, { throwIfNoEntry: false }) === undefined)
     deferNow("capability assets lock needs Python");
   requirePlainLock(lock);
@@ -69,6 +70,6 @@ export function requireReadOnlyCapabilityAssets(
   } finally {
     db.close();
   }
-  if (!readCapabilityAssets(path).equals(Buffer.from(snapshot, "utf8")))
+  if (!readCapabilityAssets(path, real).equals(Buffer.from(snapshot, "utf8")))
     deferNow("assets changed during the probe");
 }

@@ -2,6 +2,7 @@
 // Hybrid samples write-free forms for comparison and uses the engine answer for proven forms.
 import { writeSync } from "node:fs";
 
+import { pyJoin } from "../commands/shared/paths.ts";
 import { captureDispatch, type Captured } from "../dispatcher.ts";
 import { deferHealthNote, failureNote, discoveryOutput, deferredRefusal } from "./failure-note.ts";
 import {
@@ -88,6 +89,7 @@ export interface WireOptions extends Hosting, RuntimeOptions {
   /** Release exclusions: commands whose native build has a compiler gap. Defaults to `NODE_SLICES`. */
   nodeSlices?: readonly string[];
   beforeRun?: BridgeHook;
+  probeIdentity?: RouteContext["probeIdentity"];
   selectCapture?: RouteContext["selectCapture"];
 }
 
@@ -443,7 +445,7 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const pre = root ?? usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read);
   if (pre?.status === "handled") return writeUsage(options, pre);
   if (!admitted) return refuseDeferred(options, argv, "--harness");
-  const loaded = wireAssets(path, read);
+  const loaded = wireAssets(cmd === "probe" && path !== undefined ? pyJoin(cwd, path) : path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const probe = cmd === "probe" ? { original, snapshot: undefined } : undefined;
   const route = routeContext(loaded.assets, env, options, probe);
@@ -460,7 +462,9 @@ async function withoutPython(original: readonly string[], options: WireOptions):
     held: "",
     record: () => {},
     // Existing handlers can read this path as absent because its parent is an executable file.
-    ...(path === undefined ? { assetsPath: `${process.execPath}/assets.yaml` } : {}),
+    ...(path === undefined && cmd !== "probe"
+      ? { assetsPath: `${process.execPath}/assets.yaml` }
+      : {}),
   });
   return result ?? refuse(options, "TypeScript did not answer the command");
 }
@@ -515,10 +519,10 @@ async function runRouted(
   const { cmd: command, env, globalHarness } = parsed;
   const follow = options.follow?.get(command);
   if (!ported.has(command) && follow === undefined) return undefined;
-  const loaded = optedIn(argv, base, read, options);
+  const cwd = options.cwd ?? process.cwd();
+  const loaded = optedIn(argv, base, read, options, command === "probe" ? cwd : undefined);
   if (loaded === undefined) return undefined;
   const hybrid = loaded.engine === "hybrid";
-  const cwd = options.cwd ?? process.cwd();
   const followed = follow !== undefined;
   const lockMeter = new LockMeter();
   const call = gate(parsed.argv, options, {

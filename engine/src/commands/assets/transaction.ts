@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import type { Settings } from "../../index-store/locks.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
@@ -196,8 +196,11 @@ function safeLstat(path: string, lstat: AssetsFileOps["lstat"]): AssetsStat | un
 export function resolveAssetsTarget(
   inputPath: string,
   ops: AssetsFileOps = DEFAULT_FILE_OPS,
+  requireOpenable = false,
 ): string {
-  if (inputPath === "" || inputPath.endsWith("/")) throw nonRegular(inputPath);
+  const directorySpelling = (path: string) =>
+    path.endsWith("/") || (requireOpenable && (basename(path) === "." || basename(path) === ".."));
+  if (inputPath === "" || directorySpelling(inputPath)) throw nonRegular(inputPath);
   const queue = inputPath.split("/").reverse();
   let current = inputPath.startsWith("/") ? "/" : ops.realpathCwd();
   let hops = 0;
@@ -205,6 +208,9 @@ export function resolveAssetsTarget(
     const part = queue.pop();
     if (part === undefined || part === "" || part === ".") continue;
     if (part === "..") {
+      const mode = requireOpenable ? safeLstat(current, ops.lstat)?.mode : undefined;
+      if (requireOpenable && (mode === undefined || (mode & 0o170000n) !== 0o040000n))
+        throw new AssetsTargetError(`Assets path has an unresolved parent: ${inputPath}`);
       current = stepPath(current, "..");
       continue;
     }
@@ -216,7 +222,7 @@ export function resolveAssetsTarget(
     }
     if (++hops > 40) throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
     const target = ops.readlink(next);
-    if (queue.length === 0 && target.endsWith("/")) throw nonRegular(inputPath);
+    if (queue.length === 0 && directorySpelling(target)) throw nonRegular(inputPath);
     if (target.startsWith("/")) current = "/";
     for (const seg of target.split("/").reverse()) queue.push(seg);
   }

@@ -5,8 +5,14 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { deferNow } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
 import { assetsLockPath } from "./lock.ts";
-import type { ProbeSamplers } from "./probe-live-args.ts";
-import type { AssetsFileOps } from "./transaction.ts";
+import type { Env, ProbeSamplers } from "./probe-live-args.ts";
+import {
+  probeCaller,
+  type ProbeCaller,
+  type ProbeIdentitySource,
+  type ProbePath,
+} from "./probe-paths.ts";
+import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
 export {
@@ -54,22 +60,36 @@ export function catalogPathFromCwd(cwd: string, path: string): string {
   return isAbsolute(path) ? path : `${cwd === "/" ? "" : cwd}/${path}`;
 }
 
+export function probeAssetsTarget(path: ProbePath, ops: AssetsFileOps, create: boolean) {
+  let seen;
+  try {
+    seen = statSync(path.raw, { bigint: true, throwIfNoEntry: false });
+  } catch (error) {
+    if (!create && (error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+    throw error;
+  }
+  if (seen === undefined && !create) return undefined;
+  if (seen !== undefined && !seen.isFile()) deferNow("assets target is not a regular file");
+  const real = resolveAssetsTarget(path.raw, ops, true);
+  const actual = ops.lstat(real);
+  if (seen === undefined) {
+    if (actual !== undefined) deferNow("assets target changed");
+  } else if (actual?.dev !== seen.dev || actual.ino !== seen.ino) {
+    deferNow("assets target changed");
+  }
+  return { real, exists: seen !== undefined };
+}
+
 // The router supplies only the local Codex sampler. A missing account directory
 // proves the Claude result without opening a credential or running a live sampler.
-export function localSamplers(
-  supplied: ProbeSamplers,
-  cwd: string,
-  claudeDir: (configured: unknown) => string,
-  ops: AssetsFileOps,
-): ProbeSamplers {
+export function localSamplers(supplied: ProbeSamplers, ops: AssetsFileOps): ProbeSamplers {
   if (Object.hasOwn(supplied, "claude") && supplied.claude !== undefined) return supplied;
   return {
     ...supplied,
-    claude: (cfg) => {
-      const dir = claudeDir(cfg["config_dir"]);
-      if (ops.lstat(callerPath(cwd, dir)) !== undefined)
-        deferNow("configured provider needs Python");
-      return { ok: false, error: `unverified (no OAuth credentials in ${dir})` };
+    claude: (_cfg, _now, { accountPath }) => {
+      if (accountPath === undefined) deferNow("probe home needs caller account resolution");
+      if (ops.lstat(accountPath.raw) !== undefined) deferNow("configured provider needs Python");
+      return { ok: false, error: `unverified (no OAuth credentials in ${accountPath.shown})` };
     },
   };
 }
@@ -98,11 +118,9 @@ export function checkProbeAccess(real: string): void {
   }
 }
 
-type Caller = { env: NodeJS.ProcessEnv; home: string; cwd: string };
-export function liveCaller(o?: Partial<Caller>): Caller {
-  const source = o?.env ?? process.env;
-  const home = o?.home ?? source.HOME;
-  if (home === undefined || home === "") deferNow("missing HOME");
+type Caller = { env: Env; home: string; cwd: string; identity: ProbeIdentitySource };
+export function liveCaller(o?: Partial<Caller>): ProbeCaller {
+  const source = o?.env ?? (o?.cwd === undefined ? process.env : {});
   const env = o?.home === undefined ? source : { ...source, HOME: o.home };
-  return { env, home, cwd: o?.cwd ?? process.cwd() };
+  return probeCaller(o?.cwd ?? process.cwd(), env, o?.identity ?? { kind: "unknown" });
 }

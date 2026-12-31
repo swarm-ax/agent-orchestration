@@ -4,9 +4,11 @@ import { providerQuirk, UNPROVEN } from "../../host/quirks.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { pools, providerConfig } from "../../reviewer-selection/entry.ts";
 import { opened, settingsFiles, type Source } from "../board/tick-pools.ts";
+import { pyJoin } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
 import { claudeFastMode } from "./probe-accounts.ts";
+import type { ProbeCaller } from "./probe-paths.ts";
 import { isPyPrintable, pyAsciiInner, pyShown } from "./probe-text.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 
@@ -26,7 +28,7 @@ type Setting = { readonly field: string; readonly standard: string; readonly tie
 
 /** The tier one settings file sets, undefined where Python reads none. */
 function configured(path: string, backend: Source): Setting | undefined {
-  const bytes = opened(path);
+  const bytes = opened(path, true);
   if (bytes === undefined) return undefined;
   if (backend === "claude") {
     const fast = claudeFastMode(bytes) ?? deferNow("fast-tier");
@@ -68,14 +70,21 @@ function isFastTier(
 /** `_fast_provider_defaults(catalog, assets)`. */
 export function fastTierDefaults(
   assets: YamlMap,
-  from: { readonly catalog: YamlMap; readonly cwd: string; readonly env: NodeJS.ProcessEnv },
+  { catalog, caller }: { readonly catalog: YamlMap; readonly caller: ProbeCaller },
+  admitPaths: boolean,
 ): FastTierDefault[] {
   const view = { raw: assets, canonicalProvider: (id: string) => resolvePoolId(assets, id) };
   const found: FastTierDefault[] = [];
   for (const backend of ["codex", "claude"] as const)
-    for (const [provider, path] of settingsFiles(view, backend, from.cwd, from.env)) {
+    for (const [provider, path] of settingsFiles(
+      view,
+      backend,
+      caller.cwd,
+      caller.env,
+      (home, file) => pyJoin(caller.userPath(home, admitPaths).lexical, file),
+    )) {
       const set = configured(path, backend);
-      if (set !== undefined && isFastTier(from.catalog, assets, provider, backend, set.tier))
+      if (set !== undefined && isFastTier(catalog, assets, provider, backend, set.tier))
         found.push({ provider, path, ...set });
     }
   return found;

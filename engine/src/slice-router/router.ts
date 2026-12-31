@@ -86,6 +86,7 @@ export interface RouteContext extends RuntimeOptions {
   assets: unknown;
   env: Env;
   probeBridge?: ProbeBridge | undefined;
+  probeIdentity?: ProbeIdentitySource;
   selectCapture?: SelectCapture | undefined;
   lockMeter?: LockMeter | undefined;
   landingLock?: { meter?: LockMeter | undefined; timedOut: boolean };
@@ -268,3 +269,4 @@ export function routeCommand(
   const { routes, warnings } = routeCommands([command], ctx);
   return { ...(routes[command] as CommandRoute), warnings };
 }
+import type { ProbeIdentitySource } from "../commands/assets/probe-paths.ts";

@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "n
 import { inspectProbeArgv } from "../commands/assets/probe-argv.ts";
 import { canonicalHelp } from "../commands/shared/canonical-help.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
+import { pyJoin } from "../commands/shared/paths.ts";
 import {
   ASSETS_ENV,
   assetsPath,
@@ -106,11 +107,16 @@ export function optedIn(
   env: Env,
   read: ReadBytes,
   options: RuntimeOptions,
+  probeCwd?: string,
 ): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
   if (env.AO_ENGINE === "python") return undefined;
   const path = knownAssetsPath(env);
-  if (path === undefined || encodingProblem(argv, env) !== undefined) return undefined;
-  const loaded = wireAssets(path, read);
+  if (encodingProblem(argv, env) !== undefined || (path === undefined && probeCwd === undefined))
+    return undefined;
+  const loaded = wireAssets(
+    path !== undefined && probeCwd !== undefined ? pyJoin(probeCwd, path) : path,
+    read,
+  );
   if ("error" in loaded) return undefined;
   const settings = runtimeSettings(loaded.assets, env, options);
   if (settings.error !== null || settings.engine === "python") return undefined;
@@ -132,6 +138,9 @@ export function routeContext(
     assets,
     env,
     ...(probeBridge === undefined ? {} : { probeBridge }),
+    ...(probeBridge === undefined || options.probeIdentity === undefined
+      ? {}
+      : { probeIdentity: options.probeIdentity }),
     ...(defaultEngine === undefined ? {} : { defaultEngine }),
     ...(allowPython === undefined ? {} : { allowPython }),
     ...(lastPython === undefined ? {} : { lastPython }),

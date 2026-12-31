@@ -1,5 +1,3 @@
-import { dirname, join } from "node:path";
-
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { rotateAt } from "../ledger/log-assets.ts";
@@ -31,7 +29,7 @@ export function appendQuotaSamples(
 
 type Input = {
   p: h.ParsedLiveProbe;
-  raw: string;
+  ledger: string;
   env: h.Env;
   cwd: string;
   nowIso: string;
@@ -47,9 +45,6 @@ function sampleMinutes(a: YamlMap): number {
   return typeof m === "number" && Number.isInteger(m) && m >= 0 ? m : 15;
 }
 
-export const ledgerPath = (st: Input): string =>
-  st.p.ledger ?? join(dirname(st.raw), "ledger.jsonl");
-
 export function planQuotaHistory(
   st: Input,
   known: Rows | undefined,
@@ -58,7 +53,7 @@ export function planQuotaHistory(
   if (known?.length === 0 || (!st.existed && !st.p.init)) return { kind: "none" };
   const note = fixedClockWriteNote(st.p, st.env);
   if (note !== undefined) return { kind: "skip", note };
-  const ledger = ledgerPath(st);
+  const { ledger } = st;
   const min = sampleMinutes(st.a);
   const publish = preflightQuotaHistory(
     {

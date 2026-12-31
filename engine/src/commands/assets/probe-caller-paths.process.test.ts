@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { jsonl, quarantine } from "../../../tooling/process-fixtures/probe-capabilities.fixture.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { dispatchSliceC } from "../../slice-router/entry.ts";
 import { probeCaller } from "./probe-paths.ts";
 import { runProbeCommand } from "./probe.ts";
@@ -13,6 +15,8 @@ import { runProbeCommand } from "./probe.ts";
 const ORCH = fileURLToPath(
   new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
 );
+const CLI = fileURLToPath(new URL("../../cli.ts", import.meta.url));
+const SAMPLE_KEY = pythonRegex('"idempotency_key":\\s*"[a-f0-9]{32}"', "g");
 const NOW = "2026-12-31T10:00:00+00:00";
 const MANUAL = "version: 1\nproviders:\n  - id: manual\n";
 const CODEX = "version: 1\nproviders:\n  - id: codex\n";
@@ -81,9 +85,7 @@ function tree(f: Fixture) {
         : stat.isFile()
           ? name.endsWith(".sqlite")
             ? "<lock>"
-            : fs
-                .readFileSync(path, "utf8")
-                .replace(/"idempotency_key":\s*"[a-f0-9]{32}"/gu, '"idempotency_key": "<key>"')
+            : fs.readFileSync(path, "utf8").replace(SAMPLE_KEY, '"idempotency_key": "<key>"')
           : "<dir>";
       return [name, clean(content, f)];
     });
@@ -96,17 +98,22 @@ function native(input: Fixture, argv: string[]) {
   });
 }
 
-function compare(setup: () => Fixture, argv: string[], exitCode: number) {
-  const py = setup();
-  const ts = setup();
-  const expected = spawnSync("python3", ["-B", ORCH, "probe", ...argv, "--now", NOW], {
-    cwd: py.cwd,
-    env: { ...py.env, AO_ENGINE: "python" },
+function oracle(f: Fixture, argv: string[], exitCode: number) {
+  const result = spawnSync("python3", ["-B", ORCH, "probe", ...argv, "--now", NOW], {
+    cwd: f.cwd,
+    env: { ...f.env, AO_ENGINE: "python" },
     encoding: "utf8",
   });
-  assert.ifError(expected.error);
-  assert.equal(expected.status, exitCode, expected.stderr + expected.stdout);
-  const actual = native(ts, argv);
+  assert.ifError(result.error);
+  assert.equal(result.status, exitCode, result.stderr + result.stdout);
+  return result;
+}
+
+function compare(setup: () => Fixture, argv: string[], exitCode: number, useCli = false) {
+  const py = setup();
+  const ts = setup();
+  const expected = oracle(py, argv, exitCode);
+  const actual = useCli ? cli(ts, argv) : native(ts, argv);
   assert.equal(actual.status, "handled", JSON.stringify(actual));
   assert.deepEqual(
     [actual.exitCode, clean(actual.stdout, ts), clean(actual.stderr, ts)],
@@ -116,22 +123,35 @@ function compare(setup: () => Fixture, argv: string[], exitCode: number) {
   return { ts, actual };
 }
 
+function cli(f: Fixture, argv: string[]) {
+  const got = spawnSync(process.execPath, [CLI, "probe", ...argv, "--now", NOW], {
+    cwd: f.cwd,
+    env: { ...f.env, AO_ALLOW_PYTHON: "0" },
+    encoding: "utf8",
+  });
+  assert.ifError(got.error);
+  return {
+    status: "handled" as const,
+    exitCode: got.status,
+    stdout: got.stdout,
+    stderr: got.stderr,
+  };
+}
+
 void test("untargeted probe uses the supplied absolute cwd", (t) => {
   compare(() => fixture(t, { "work/assets.yaml": MANUAL }), ["--assets", "assets.yaml"], 0);
 });
 
 void test("explicit assets and account homes can run when HOME is absent", (t) => {
-  compare(
-    () => {
-      const f = fixture(t, { "work/assets.yaml": MANUAL });
-      delete f.env.HOME;
-      f.env.CODEX_HOME = "../fake-codex";
-      f.env.CLAUDE_CONFIG_DIR = "../fake-claude";
-      return f;
-    },
-    ["--assets", "assets.yaml"],
-    0,
-  );
+  const setup = () => {
+    const f = fixture(t, { "work/assets.yaml": MANUAL });
+    delete f.env.HOME;
+    f.env.CODEX_HOME = "../fake-codex";
+    f.env.CLAUDE_CONFIG_DIR = "../fake-claude";
+    return f;
+  };
+  compare(setup, ["--assets", "assets.yaml"], 0);
+  compare(setup, ["--assets", "assets.yaml"], 0, true);
 });
 
 for (const explicitLedger of [false, true]) {
@@ -143,6 +163,7 @@ for (const explicitLedger of [false, true]) {
       () => {
         const f = fixture(t, {
           "work/cfg/assets.yaml": MANUAL,
+          "work/account/config.toml": 'service_tier = "fast"\n',
           "remote/cfg/assets.yaml": CODEX,
           "remote/account/sessions/2026/12/31/rollout-one.jsonl": SESSION + "\n",
         });
@@ -153,6 +174,7 @@ for (const explicitLedger of [false, true]) {
       3,
     );
     assert.ok(actual.stdout.includes("codex"));
+    assert.ok(actual.stdout.includes("work/account/config.toml"));
     assert.equal(fs.readFileSync(join(ts.cwd, "cfg/assets.yaml"), "utf8"), MANUAL);
     assert.ok(
       fs.existsSync(
@@ -161,6 +183,51 @@ for (const explicitLedger of [false, true]) {
     );
   });
 }
+
+void test("capabilities read the lexical default ledger beside raw assets", (t) => {
+  const assets = ["--assets", "jump/../cfg/assets.yaml"];
+  const { actual } = compare(
+    () => {
+      const f = fixture(t, {
+        "remote/cfg/assets.yaml": MANUAL,
+        "work/cfg/assets.yaml": CODEX,
+        "work/cfg/ledger.jsonl": jsonl(quarantine("lexical-pool")),
+        "remote/cfg/ledger.jsonl": jsonl(quarantine("raw-pool")),
+      });
+      oracle(f, assets, 0); // Prepare the same permanent assets lock in both copies.
+      return f;
+    },
+    [...assets, "--capabilities"],
+    0,
+  );
+  assert.ok(actual.stdout.includes("lexical-pool"));
+  assert.ok(!actual.stdout.includes("raw-pool"));
+});
+
+void test("a relative HOME and a literal tilde in an assets flag have distinct meanings", (t) => {
+  const setup = () => {
+    const f = fixture(t, {
+      "home/.config/agent-orchestration/assets.yaml": MANUAL,
+      "work/~other/assets.yaml": MANUAL,
+    });
+    f.env.HOME = "../home/";
+    return f;
+  };
+  compare(setup, [], 0);
+  compare(setup, ["--assets", "~other/assets.yaml"], 0);
+});
+
+void test("init resolves a dangling assets link that will be openable after creation", (t) => {
+  compare(
+    () => {
+      const f = fixture(t);
+      fs.symlinkSync("../remote/cfg/assets.yaml", join(f.cwd, "assets.yaml"));
+      return f;
+    },
+    ["--assets", "assets.yaml", "--init"],
+    0,
+  );
+});
 
 void test("ordinary absence keeps the original spelling and leaves the lexical twin alone", (t) => {
   for (const path of ["missing/../assets.yaml", "assets.yaml/"]) {
@@ -177,7 +244,11 @@ void test("explicit account identity and HOME keep their separate meaning for ti
   const f = fixture(t);
   const env: NodeJS.ProcessEnv = { HOME: "../home/", USER: "other" };
   const identity = { kind: "known", name: "test-account", home: join(f.root, "login") } as const;
-  const caller = probeCaller(f.cwd, env, identity);
+  let lookups = 0;
+  const caller = probeCaller(f.cwd, env, () => {
+    lookups++;
+    return identity;
+  });
   env.HOME = "/changed";
   assert.deepEqual(caller.userPath("~/jump/../settings"), {
     shown: "../home/jump/../settings",
@@ -190,6 +261,40 @@ void test("explicit account identity and HOME keep their separate meaning for ti
   });
   assert.equal(probeCaller(f.cwd, {}, identity).userPath("~").raw, identity.home);
   assert.equal(probeCaller(f.cwd, { HOME: "" }, identity).userPath("~/settings").raw, "/settings");
+  assert.equal(lookups, 1);
+});
+
+void test("retargeting a link after staging leaves both assets and quota history untouched", (t) => {
+  const f = fixture(t, { "work/assets.yaml": CODEX, "remote/assets.yaml": CODEX });
+  const link = join(f.cwd, "linked.yaml");
+  fs.symlinkSync("assets.yaml", link);
+  let calls = 0;
+  const out = runProbeCommand(["--assets", "linked.yaml", "--now", NOW, "--provider", "codex"], {
+    cwd: f.cwd,
+    env: f.env,
+    samplers: {
+      codex: () => {
+        calls++;
+        return { ok: true, result: { used_percent: 92, window: "5h" } };
+      },
+    },
+    hooks: {
+      afterCheck: () => {
+        fs.unlinkSync(link);
+        fs.symlinkSync("../remote/assets.yaml", link);
+      },
+    },
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(out, {
+    status: "handled",
+    exitCode: 1,
+    stdout: `action: assets changed during write; rerun orch.py probe --assets linked.yaml --now ${NOW} --provider codex\n`,
+    stderr: "",
+  });
+  assert.equal(fs.readFileSync(join(f.cwd, "assets.yaml"), "utf8"), CODEX);
+  assert.equal(fs.readFileSync(join(f.root, "remote/assets.yaml"), "utf8"), CODEX);
+  assert.ok(!tree(f).some(([name]) => name?.includes("ledger.jsonl") || name?.includes(".orch-")));
 });
 
 void test("unknown home, a directory and a masked init defer before a lock or sample", (t) => {

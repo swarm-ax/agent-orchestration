@@ -15,7 +15,7 @@ export function hostEnv(env: Env, cwd: string): Env {
   const xdg = env.XDG_STATE_HOME;
   return xdg !== undefined && xdg !== ""
     ? { XDG_STATE_HOME: callerPath(cwd, xdg) }
-    : { HOME: env.HOME };
+    : { HOME: env.HOME === undefined ? undefined : callerPath(cwd, env.HOME || "/") };
 }
 export function checkHost(env: Env, real: string): void {
   if ((env.AO_HOST_ID ?? "") !== "") return;

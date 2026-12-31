@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { stringifyJsonAscii } from "../../core/json-ascii.ts";
 import { replaceFile } from "../../installer/files.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { floatRepr } from "../landing/forge/py-json.ts";
+import { pyJoin } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import {
   decodeJson,
@@ -14,6 +15,7 @@ import {
   type Options,
   type Reply,
 } from "./probe-claude-transport.ts";
+import { probeAccountSetting, probeCaller } from "./probe-paths.ts";
 import * as s from "./probe-sampler-common.ts";
 
 const DECIMAL = pythonRegex(
@@ -213,15 +215,17 @@ export function probeClaude(
   options: Options = {},
 ): s.ProbeSampleOutcome {
   const env = options.env ?? process.env;
-  const fallback = s.textOr(env.CLAUDE_CONFIG_DIR, "~/.claude");
-  const setting =
-    typeof cfg.config_dir === "string" ? s.textOr(cfg.config_dir, fallback) : fallback;
-  const dir = s.expandHome(setting, env);
-  const token = tokenOf(readRecord(`${dir}/.credentials.json`));
-  if (token === undefined || token === "") return s.unverified(`no OAuth credentials in ${dir}`);
+  const dir =
+    context.accountPath ??
+    probeCaller(context.cwd ?? process.cwd(), env, { kind: "unknown" }).userPath(
+      probeAccountSetting("claude", cfg.config_dir, env),
+    );
+  const token = tokenOf(readRecord(pyJoin(dir.raw, ".credentials.json")));
+  if (token === undefined || token === "")
+    return s.unverified(`no OAuth credentials in ${dir.shown}`);
   if (NON_HEADER.test(token)) return deferNow("Claude OAuth credential needs Python");
   if (Number.isNaN(s.utcEpoch(now.ms))) return deferNow("Claude usage clock outside UTC range");
-  const key = createHash("sha256").update(resolve(dir), "utf8").digest("hex").slice(0, 16);
+  const key = createHash("sha256").update(dir.lexical, "utf8").digest("hex").slice(0, 16);
   const path = context.cacheDir ? join(context.cacheDir, `claude-${key}.json`) : undefined;
   return cachedUsage(path, now, context, token, () => requestUsage(env, token, options));
 }
