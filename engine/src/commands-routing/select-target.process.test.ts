@@ -183,6 +183,7 @@ function checkAnswer(b: Box, spec: Example, args: string[], head: string, start:
     if (spec.cli === "keyed")
       rmSync(join(b.root, "home", ".idempotency"), { recursive: true, force: true });
     const child = selectCli(b, args, spec.lead ?? []);
+    assert.ifError(child.error);
     assert.deepEqual(
       taken(b, start, { exit: child.status, stdout: child.stdout, stderr: child.stderr }),
       expected,
