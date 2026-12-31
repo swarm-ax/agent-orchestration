@@ -3,7 +3,7 @@
 // checks come first, so an unusable file gives the same `LandingLockUnusable` text.
 import { closeSync, constants, lstatSync, openSync, readFileSync } from "node:fs";
 
-import { markLock } from "../../../slice-router/wrote.ts";
+import { markLock, probing } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { tryLockDb, unsafeLock } from "../../shared/lock-db.ts";
 import { PyOSError } from "./errors.ts";
@@ -64,13 +64,31 @@ function writerActive(path: string): boolean {
   }
 }
 
+/** One attempt at a lock that is no lock database: its release, or `undefined` while it is held. */
+type Hold = (path: string) => (() => void) | undefined;
+let hold: Hold | undefined;
+/** Sets how to take those locks (`flock.ts`), which the compiled engine cannot. Without it they defer. */
+export const useFlock = (take: Hold | undefined): void => {
+  hold = take;
+};
+
 function tryLock<T>(
   path: string,
   work: () => T,
   before?: () => void,
 ): { readonly value: T } | undefined {
+  if (probing()) return { value: work() };
   markLock();
-  if (!path.endsWith(".lock.sqlite")) throw new Defer("Python takes this landing lock with flock");
+  if (!path.endsWith(".lock.sqlite")) {
+    if (hold === undefined) throw new Defer("Python takes this landing lock with flock");
+    const release = hold(path);
+    if (release === undefined) return undefined;
+    try {
+      return { value: work() };
+    } finally {
+      release();
+    }
+  }
   if (before) {
     const busy = writerActive(path);
     before();

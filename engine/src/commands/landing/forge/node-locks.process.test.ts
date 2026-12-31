@@ -8,7 +8,8 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
-import { nodeLocks } from "./entry.ts";
+import { nodeLocks, PyOSError, useFlock } from "./entry.ts";
+import { holdFlock } from "./flock.ts";
 
 const SCRIPTS = join(import.meta.dirname, "../../../../../skills/agent-orchestration/scripts");
 const ORACLE = String.raw`
@@ -112,4 +113,26 @@ void test("an unusable lock file reads as Python reads it", (t) => {
     }
     assert.equal(actual, python("try", path), name);
   }
+});
+
+void test("a lock that is not a lock database is the flock Python takes on the same file", (t) => {
+  const root = scratch(t);
+  const path = join(root, "land.x.lock");
+  useFlock(holdFlock);
+  t.after(() => useFlock(undefined));
+  const locks = nodeLocks(clock);
+  const inside = locks.lock(path, () => {
+    assert.equal(
+      locks.tryLock(path, () => 1),
+      undefined,
+    );
+    return python("try", path);
+  });
+  assert.ok(inside.startsWith("TimeoutError: "), inside);
+  assert.equal(python("try", path), "held");
+  assert.deepEqual(
+    locks.tryLock(path, () => 1),
+    { value: 1 },
+  );
+  assert.throws(() => locks.lock(join(root, "absent", "x.lock"), () => 1), PyOSError);
 });

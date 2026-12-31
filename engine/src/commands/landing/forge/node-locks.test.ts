@@ -188,7 +188,7 @@ void test("a lock file another user owns is unsafe", (t) => {
   });
 });
 
-void test("a lock that is not a lock database defers: Python takes it with flock", (t) => {
+void test("a lock that is not a lock database defers without a flock: Python takes it", (t) => {
   const root = scratch(t);
   const locks = nodeLocks(clock());
   for (const name of ["land.x.lock", "land.x.sqlite"]) {

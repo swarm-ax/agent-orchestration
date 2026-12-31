@@ -305,9 +305,11 @@ void test("land-check: a keyed plan transfer is always left to Python", () => {
   add(reviewed);
   const args = keyed([...adapted, "--write-receipt", join(state, "pr.json"), "--plan-ref=beds"]);
   assert.deepEqual(call(false, args), DEFERRED);
+  assert.deepEqual(operations(), []);
   const first = call(true, args);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   assert.deepEqual(call(false, args), DEFERRED);
+  assert.deepEqual(operations(), ["read"]);
   assert.deepEqual(call(true, args), first);
 });
 

@@ -53,9 +53,7 @@ for (const [label, { args, status, rows: count }] of Object.entries(CASES))
       const first = both(keyed(args), python, written);
       assert.equal(first.status, status, first.stdout + first.stderr);
       assert.equal(written(), count);
-      const { files, ...rest } = receipt();
-      const kept = files?.filter(({ path }) => !path.endsWith("-cache.json"));
-      return [first, JSON.stringify({ ...rest, files: kept }), rows().map(({ event }) => event)];
+      return [first, JSON.stringify(receipt()), rows().map(({ event }) => event)];
     });
     assert.deepEqual(seen[1], seen[0]);
   });

@@ -16,7 +16,7 @@ import { basename, dirname, join } from "node:path";
 
 import { stringifyJsonAscii } from "../../core/json-ascii.ts";
 import { strip } from "../../core/yaml.ts";
-import { markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
+import { markUnlink, markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
 import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -104,7 +104,7 @@ function ensureHostIdAt(path: string): string {
   if (!isAbsent(path)) return readExistingHostId(path);
   const flock = checkHostIdCreatable(path);
   const dir = dirname(path);
-  markWrite(path);
+  markUnlink(path);
   ensureDirs(dir, 0o700);
   const temp = writeTempHostId(dir, crypto.randomUUID().replaceAll("-", ""));
   let moved = false;

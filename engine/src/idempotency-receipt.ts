@@ -22,7 +22,7 @@ import {
   type RecordedOutputs,
   type TrackedFile,
 } from "./idempotency-durable.ts";
-import { withBeforeWrite } from "./slice-router/wrote.ts";
+import { ForgeAsked, withBeforeWrite } from "./slice-router/wrote.ts";
 
 type Output = { status: number; stdout: string; stderr: string };
 type Reservation = { fingerprint: string; ledger: string };
@@ -69,6 +69,8 @@ const INTERRUPTED =
   "inspect the interrupted mutation and its receipt before retrying with a fresh key";
 const CONFLICT =
   "reuse the original command and arguments for this key or pass a new --idempotency-key";
+const UNCHECKED =
+  "check the live forge range and the stored receipt before retrying with a fresh key";
 const UNREAD =
   "restore access to the idempotency receipts directory and check the mutation state before retrying";
 export const refused = (message: string): Outcome => ({ code: -32000, message });
@@ -94,7 +96,7 @@ export function encode(value: unknown): string {
 
 /** A receipt only Python reads: one behind a link, or a value the port cannot decide. */
 export class PythonReceipt extends Error {}
-/** The receipt exists but its file cannot be read. */
+/** The receipts directory or a file in it cannot be read or written: Python's `OSError`. */
 export class UnreadReceipt extends Error {}
 
 function readResult(value: PyJson): Output {
@@ -224,6 +226,8 @@ export function attempt(run: (state: { published: boolean }) => Outcome): Outcom
       if (outcome) durableErrors.add(outcome);
       return outcome;
     }
-    return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
+    if (state.published) return { code: -32603, message: INTERRUPTED };
+    if (error instanceof ForgeAsked) return { code: -32603, message: UNCHECKED };
+    return error instanceof UnreadReceipt ? refused(UNREAD) : undefined;
   }
 }

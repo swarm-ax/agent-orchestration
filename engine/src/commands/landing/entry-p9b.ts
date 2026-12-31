@@ -124,6 +124,8 @@ export function precheckLandBeforeWrite(
   if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
   nf.checkGlobalPools(assets, ld.optStr(a, "available"));
   nr.watchInputs(repoDir, [], opts.env, true)();
+  if (ld.optStr(a, "adapter") !== undefined)
+    nf.p9a.precheckForge({ cwd: repoDir, env: opts.env, out: () => undefined }, { ...a, target });
   precheckPriorLedgerRows(path, ref, record);
 }
 

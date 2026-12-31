@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { after, test } from "node:test";
 
@@ -14,11 +14,13 @@ import {
   add,
   approve,
   ASSETS,
+  bound,
   call,
   DEFERRED,
   fresh,
   fx,
   keyed,
+  ledger,
   live,
   manual,
   operations,
@@ -62,7 +64,24 @@ writeFileSync(
 );
 const inOneCall = (args: readonly string[]) => args.map((arg) => (arg === adapter ? once : arg));
 
-type Case = { args: readonly string[]; before: () => void; status: number; effects?: number };
+type Case = {
+  args: readonly string[];
+  before: () => void;
+  status: number;
+  effects?: number;
+  /** The file each engine alone leaves: as the same call without a key does on it. */
+  python?: string;
+  engine?: string;
+  /** The engine's status without a key, when it differs. */
+  unkeyed?: number;
+};
+const CACHE = "ledger.jsonl.selection-cache.json";
+const LINEAGE = "lineage.db";
+const mystery = () => {
+  approve();
+  const checks = [{ name: "build", status: "mystery" }];
+  writeFileSync(live, JSON.stringify({ ...range(), draft: true, checks }));
+};
 const CASES: Record<string, Case> = {
   "an adapter preflight": {
     args: [...adapted, "--write-receipt", pr],
@@ -73,6 +92,22 @@ const CASES: Record<string, Case> = {
     args: [...adapted, "--write-receipt", `${state}/../${basename(state)}/pr.json`],
     before: approve,
     status: 0,
+  },
+  "a preflight whose receipt is named like a lock": {
+    args: [...adapted, "--write-receipt", join(state, "abc.lock.sqlite")],
+    before: approve,
+    status: 0,
+  },
+  "a preflight whose receipt is named like a host id": {
+    args: [...adapted, "--write-receipt", join(state, "host-id")],
+    before: approve,
+    status: 0,
+  },
+  "a preflight with a new CI advisory": {
+    args: [...adapted, "--write-receipt", pr],
+    before: mystery,
+    status: 0,
+    unkeyed: DEFERRED.status,
   },
   "a preflight without a review": {
     args: [...adapted, "--write-receipt", pr],
@@ -99,12 +134,14 @@ const CASES: Record<string, Case> = {
     },
     status: 0,
     effects: 1,
+    engine: LINEAGE,
   },
   "a one-call merge": {
     args: inOneCall([...directly, "--operation", "merge"]),
     before: approveUnqueued,
     status: 0,
     effects: 1,
+    engine: LINEAGE,
   },
   "a receipt over a moved range": {
     args: [...adapted, "--receipt", pr, "--operation", "queue"],
@@ -142,19 +179,28 @@ const CASES: Record<string, Case> = {
     before: () => undefined,
     status: 0,
     effects: 1,
+    python: CACHE,
+    engine: LINEAGE,
   },
 };
-/** The receipt in its own key order, without the read caches only the engine lists. Python takes the
- * range's first fields from a set, so their order changes with each of its runs. */
+/** The receipt in its own key order. Python takes the range's first five fields from a set, so only
+ * their order changes with each of its runs. */
 const stored = () => {
-  const { files, forge_range: seen, ...rest } = receipt();
-  const kept = files?.filter(({ path }) => !path.endsWith("-cache.json"));
-  const fields = Object.entries(seen ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
-  return [Object.keys(receipt()), JSON.stringify({ ...rest, files: kept }), fields];
+  const { files = [], forge_range: seen, ...rest } = receipt();
+  const fields = Object.entries(seen ?? {});
+  const range5 = fields.slice(0, 5).sort(([a], [b]) => (a < b ? -1 : 1));
+  const kept = [Object.keys(receipt()), JSON.stringify(rest), range5, fields.slice(5)];
+  return { kept, files: files.map((file) => JSON.stringify(file)) };
 };
-for (const [label, { args, before, status, effects: count = 0 }] of Object.entries(CASES))
+const tree = () => (readdirSync(state, { recursive: true }) as string[]).sort();
+const beyond = (own: readonly string[], other: readonly string[]) =>
+  own.filter((name) => !other.includes(name));
+const alone = (name: string | undefined) => (name === undefined ? [] : [name]);
+
+for (const [label, { args, before, status, ...more }] of Object.entries(CASES))
   void test(`${label}: both engines store one receipt and replay the other's`, () => {
-    const seen = [true, false].map((python) => {
+    const count = more.effects ?? 0;
+    const run = (python: boolean) => {
       fresh();
       before();
       const prior = operations().length;
@@ -163,15 +209,85 @@ for (const [label, { args, before, status, effects: count = 0 }] of Object.entri
       assert.equal(first.status, status, first.stdout + first.stderr);
       assert.equal(effects(), count);
       const saved = stored();
+      const names = tree();
       const events = rows().map(({ event }) => event);
       const ran = operations().slice(prior);
       for (const replay of [!python, python]) assert.deepEqual(call(replay, keyed(args)), first);
       assert.equal(effects(), count, "a replay changes nothing on the forge");
       assert.deepEqual(stored(), saved);
-      return { first, saved, events, ran };
-    });
-    assert.deepEqual(seen[1], seen[0]);
+      return { same: { first, kept: saved.kept, events, ran }, files: saved.files, names };
+    };
+    const [python, engine] = [run(true), run(false)];
+    assert.deepEqual(engine.same, python.same);
+    // Every file of the state directory and every `files` entry, with the declared differences.
+    assert.deepEqual(beyond(python.names, engine.names), alone(more.python));
+    assert.deepEqual(beyond(engine.names, python.names), alone(more.engine));
+    const cache = JSON.stringify({ path: join(state, more.python ?? ""), transient: false });
+    assert.equal(python.files.includes(cache), more.python !== undefined);
+    assert.deepEqual(
+      engine.files,
+      python.files.filter((file) => file !== cache),
+    );
+    fresh();
+    before();
+    const plain = tree();
+    assert.equal(call(false, args).status, more.unkeyed ?? status);
+    const left = tree().filter((name) => name === CACHE || name === LINEAGE);
+    assert.deepEqual(beyond(left, plain), alone(more.engine), "the unkeyed call leaves the same");
   });
+
+const durably = () =>
+  writeFileSync(
+    fx.assets,
+    ASSETS.replace("preferences:", "preferences:\n  daemon: {durability: on}"),
+  );
+
+void test("a new CI advisory is kept: a durable replay needs its cache", () => {
+  const cache = `${ledger}.ci-advisories.json`;
+  const args = keyed([...adapted, "--write-receipt", pr]);
+  const seen = [true, false].map((python) => {
+    fresh();
+    mystery();
+    durably();
+    const first = call(python, args);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.ok(first.stdout.includes("CI check 'build' has unknown status 'mystery'"));
+    const text = readFileSync(cache, "utf8");
+    assert.equal((JSON.parse(text) as string[]).length, 1);
+    const entry = receipt().files?.find(({ path }) => path === cache);
+    assert.deepEqual(entry, { path: cache, transient: false });
+    for (const replay of [true, false]) assert.deepEqual(call(replay, args), first);
+    rmSync(cache);
+    const held = call(python, args);
+    assert.equal(held.status, 1);
+    assert.ok(held.stdout.startsWith(`action: restore ${cache} before`), held.stdout);
+    assert.deepEqual(call(!python, args), held);
+    return { first, text, held };
+  });
+  assert.deepEqual(seen[1], seen[0]);
+});
+
+void test("only a Python receipt asks for the selection cache Python alone writes", () => {
+  const cache = join(state, CACHE);
+  for (const args of [
+    bound,
+    [...bound, "--full"],
+    CASES["a review-round --land with an adapter"]?.args ?? [],
+  ])
+    for (const python of [true, false]) {
+      fresh();
+      durably();
+      const first = call(python, keyed(args));
+      assert.equal(first.status, 0, first.stdout + first.stderr);
+      assert.equal(existsSync(cache), python);
+      rmSync(cache, { force: true });
+      for (const replay of [true, false]) {
+        const again = call(replay, keyed(args));
+        if (python) assert.ok(again.stdout.startsWith(`action: restore ${cache} before`));
+        else assert.deepEqual(again, first);
+      }
+    }
+});
 
 void test("a forge effect finds its key reserved, so a killed run is never repeated", () => {
   const seen = join(state, "reserved.json");
@@ -211,10 +327,7 @@ void test("a keyed forge call that must defer runs no adapter and leaves no stor
 
 void test("a durable replay needs the admission the landing kept, and no transient file", () => {
   approveUnqueued();
-  writeFileSync(
-    fx.assets,
-    ASSETS.replace("preferences:", "preferences:\n  daemon: {durability: on}"),
-  );
+  durably();
   const args = keyed(inOneCall([...directly, "--operation", "merge"]));
   const first = call(false, args);
   assert.equal(first.status, 0, first.stdout + first.stderr);

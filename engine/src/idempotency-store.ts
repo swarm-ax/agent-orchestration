@@ -3,6 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { join } from "node:path";
 
+import { holdFlock } from "./commands/landing/forge/flock.ts";
+import { useFlock } from "./commands/landing/forge/node-locks.ts";
 import {
   attempt,
   parseReceipt,
@@ -20,17 +22,28 @@ import { readRegularFile } from "./regular-file.ts";
 export type { Completion, Revalidate } from "./idempotency-receipt.ts";
 export { encode, isDurableFailure } from "./idempotency-receipt.ts";
 
+// Once a keyed landing asked its forge, none of its locks may send it to Python.
+useFlock(holdFlock);
+
 const flock = "/usr/bin/flock";
 const filename = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const lock = (root: string, name: string) => join(root, "lock-" + name.slice(0, 3));
 
+const NO_ACCESS = new Set(["EACCES", "EPERM", "EROFS", "ENOSPC", "EDQUOT"]);
+/** A step of the store itself, whose lack of access is the answer in Python too. */
+function access<T>(work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    const denied = NO_ACCESS.has((error as NodeJS.ErrnoException).code ?? "");
+    throw denied ? new UnreadReceipt() : error;
+  }
+}
+
 function locked<T>(path: string, wait: boolean, work: () => T): T | undefined {
-  const fd = fs.openSync(
-    path,
-    fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW,
-    0o600,
-  );
+  const flags = fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW;
+  const fd = access(() => fs.openSync(path, flags, 0o600));
   try {
     // flock(1) locks the inherited open file description. Node retains it until close or death.
     const acquired = spawnSync(flock, ["-x", ...(wait ? ["-w", "20"] : ["-n"]), "3"], {
@@ -76,12 +89,13 @@ function read(path: string): Receipt | undefined {
   }
   return parseReceipt(decoder.decode(bytes));
 }
+const swept = (root: string, now: number): boolean => {
+  const age = now - (fs.statSync(join(root, ".sweep"), { throwIfNoEntry: false })?.mtimeMs ?? 0);
+  return age >= 0 && age < 3600000;
+};
 function sweep(root: string, now: number, expiry: number) {
   const stamp = join(root, ".sweep");
-  const recent = () => {
-    const age = now - (fs.statSync(stamp, { throwIfNoEntry: false })?.mtimeMs ?? 0);
-    return age >= 0 && age < 3600000;
-  };
+  const recent = () => swept(root, now);
   if (
     recent() ||
     locked(stamp + ".lock", true, () => {
@@ -122,10 +136,11 @@ export const fileFlock: IdempotencyBackend = (
   const { admit } = options;
   const outcome = attempt((state) => {
     fs.accessSync(flock, fs.constants.X_OK);
-    if (admit && !fs.lstatSync(path, { throwIfNoEntry: false }) && !admit()) return;
+    const stored = () => access(() => fs.lstatSync(path, { throwIfNoEntry: false }));
+    if (admit && !stored() && !admit()) return;
     if (!fs.lstatSync(root, { throwIfNoEntry: false })) {
       try {
-        fs.mkdirSync(root, { mode: 0o700 });
+        access(() => fs.mkdirSync(root, { mode: 0o700 }));
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
@@ -134,11 +149,13 @@ export const fileFlock: IdempotencyBackend = (
     if (info.isFile())
       return refused(`set ${BACKEND_ENV}=sqlite and retry: ${root} is a SQLite receipt store`);
     if (!info.isDirectory()) return undefined;
+    // Python sweeps before it looks at the key, so a due sweep needs the directory writable.
+    access(() => swept(root, now) || fs.accessSync(root, fs.constants.W_OK));
     const slot = {
       path,
       read: () => read(path),
       written: () => fs.statSync(path).mtimeMs,
-      write: (text: string) => publish(path, text),
+      write: (text: string) => access(() => publish(path, text)),
     };
     return locked(lock(root, name), true, () =>
       settle(slot, expiry, reservation, invoke, options, state),

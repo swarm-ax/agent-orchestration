@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 
 import { pyRepr } from "../../../core/policy-text.ts";
 import { readRegularFile } from "../../../regular-file.ts";
-import { markUnlink, markWrite } from "../../../slice-router/wrote.ts";
+import { markUnlink, markWrite, probing } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../../shared/paths.ts";
 import { PyOSError } from "./errors.ts";
@@ -182,6 +182,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
     return resolved;
   };
   const makedirs = (name: string): void => {
+    if (probing()) return;
     let [head, tail] = pySplit(name);
     if (tail === "") [head, tail] = pySplit(head);
     if (head !== "" && tail !== "" && !fs.existsSync(at(head))) {
@@ -201,6 +202,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
   return {
     readJson: (path) => pyJsonLoads(decode(fsCall(() => readRegularFile(at(path)), path))),
     atomicText: (path, text, kept = false) => {
+      if (probing()) return;
       const temp = pyJoin(pySplit(abspath(path))[0], `.orch-${randomBytes(6).toString("hex")}`);
       const fd = fsCall(() => fs.openSync(temp, "wx", 0o600), temp);
       try {

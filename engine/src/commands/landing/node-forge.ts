@@ -4,7 +4,7 @@ import { preference, preferenceBoolean, spawnUtf8Exec } from "../../core/entry.t
 import type { Exec, ExecOutcome, ExecRequest } from "../../core/git-exec.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { readRegularFile } from "../../regular-file.ts";
-import { markEffect, markLock } from "../../slice-router/wrote.ts";
+import { beforeEffects, markForge, orLikely } from "../../slice-router/wrote.ts";
 import { Defer } from "../review/report-text.ts";
 import type * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -57,6 +57,7 @@ export function nodeGhContext(o: NodeGhOptions): f.GhContext {
     Object.entries(o.env).filter((e): e is [string, string] => e[1] !== undefined),
   );
   const exec: Exec = (r) => {
+    markForge();
     const out = base(r);
     if (r.file === "gh") o.onGhLaunch?.(r, out);
     return out;
@@ -76,8 +77,6 @@ export function runWithGhRetry<T>(
   o: NodeGhOptions,
   work: (gh: f.GhContext, mark: () => void) => T,
 ): T {
-  // An admission probe stops here: it never asks a forge.
-  markLock();
   let [launched, mutated] = [false, false];
   const gh = nodeGhContext({
     ...o,
@@ -112,45 +111,56 @@ export const nodeForgeCall = (
   a: ld.LandArgs,
   op: string,
   cur: f.PyObject | null,
-  co: f.ForgeCallOptions = {},
-): f.PyJson =>
-  runWithGhRetry({ ...o }, (gh, mark) => {
-    const allow = preferenceBoolean(
-      o.assets ?? new Map(),
-      "landing.allow_all_skipped_required_checks",
-      false,
-    );
-    const {
-      attestation,
-      mergeQueueChecks,
-      recoverQueue,
-      pendingChecks,
-      timeout,
-      deadline,
-      verifyBase,
-      beforeMutate,
-    } = co;
-    const w: f.ForgeCallOptions = {
-      attestation,
-      mergeQueueChecks,
-      ...(recoverQueue === undefined ? {} : { recoverQueue }),
-      ...(pendingChecks === undefined ? {} : { pendingChecks }),
-      timeout,
-      deadline,
-      allowAllSkippedRequiredChecks: allow,
-      verifyBase,
-      beforeMutate: beforeMutate
-        ? () => {
-            mark();
-            beforeMutate();
-          }
-        : undefined,
-    };
-    // A queue and a one-call landing write their marker first; an adapter's merge has none.
-    if (a["adapter"] !== "github" && op === "merge") markEffect();
-    // Executable adapters expose pending and failed checks. Only GitHub has a rollup.
-    return f.landingForgeCall(nodeForgePorts({ ...o }, gh), a, op, cur, w);
-  });
+  co: f.ForgeCallOptions & { readonly likely?: () => f.PyObject | undefined } = {},
+): f.PyJson => {
+  const live = () =>
+    runWithGhRetry({ ...o }, (gh, mark) => {
+      const allow = preferenceBoolean(
+        o.assets ?? new Map(),
+        "landing.allow_all_skipped_required_checks",
+        false,
+      );
+      const {
+        attestation,
+        mergeQueueChecks,
+        recoverQueue,
+        pendingChecks,
+        timeout,
+        deadline,
+        verifyBase,
+        beforeMutate,
+      } = co;
+      const w: f.ForgeCallOptions = {
+        attestation,
+        mergeQueueChecks,
+        ...(recoverQueue === undefined ? {} : { recoverQueue }),
+        ...(pendingChecks === undefined ? {} : { pendingChecks }),
+        timeout,
+        deadline,
+        allowAllSkippedRequiredChecks: allow,
+        verifyBase,
+        beforeMutate: beforeMutate
+          ? () => {
+              mark();
+              beforeMutate();
+            }
+          : undefined,
+      };
+      // Executable adapters expose pending and failed checks. Only GitHub has a rollup.
+      return f.landingForgeCall(nodeForgePorts({ ...o }, gh), a, op, cur, w);
+    });
+  return orLikely(live, () => co.likely?.());
+};
+
+/** Defers a forge Python would start another way, without starting it. Any other failure is the
+ * landing's own to report. */
+export function precheckForge(o: NodeLandingEnv, a: ld.LandArgs): void {
+  try {
+    beforeEffects(() => nodeForgeCall(o, a, "read", null));
+  } catch (error) {
+    if (error instanceof Defer) throw error;
+  }
+}
 
 export function nodeLandingAdapter(o: NodeLandingEnv, a: ld.LandArgs): ld.LandingAdapter {
   const mk = (gh: f.GhContext) => f.landingAdapter(nodeForgePorts({ ...o }, gh), a);
@@ -158,7 +168,9 @@ export function nodeLandingAdapter(o: NodeLandingEnv, a: ld.LandArgs): ld.Landin
     read: (t, att) => runWithGhRetry({ ...o }, (gh) => mk(gh).read(t, att)),
     queue: (i, br) => {
       try {
-        return runWithGhRetry({ ...o }, (gh) => mk(gh).queue(i, br));
+        const live = () => runWithGhRetry({ ...o }, (gh) => mk(gh).queue(i, br));
+        // No answer would hold here, before what a ledger decides.
+        return orLikely(live, () => true);
       } catch (e) {
         if (e instanceof f.LandingRetry) return null;
         throw e;

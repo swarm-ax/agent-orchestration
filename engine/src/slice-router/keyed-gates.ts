@@ -14,10 +14,10 @@ import { askNewKey, type KeyedGate, type KeyedRun } from "../rpc-idempotency.ts"
 import { given, stands } from "./keyed-stands.ts";
 import {
   beforeEffects,
+  checkOnly,
   recordedForgeRange,
   recordedOutputs,
   resetWrite,
-  withBeforeWrite,
   writeTargets,
 } from "./wrote.ts";
 
@@ -45,10 +45,9 @@ function first(work: () => ReturnType<KeyedRun>, ledger: string): ReturnType<Key
     const { exitCode: status, stderr } = answer;
     // argparse refuses before Python looks at the key.
     if (status === 2 && stderr.startsWith("usage: ")) return undefined;
-    const wrote = writeTargets().filter(([path]) => !path.endsWith(".lock.sqlite"));
+    const made = recordedOutputs().map((path): [string, boolean] => [path, false]);
+    const wrote = [...writeTargets(), ...made];
     const own = (path: string) => path === ledger || path.startsWith(ledger + ".archive-");
-    // A host id is marked before the race for it is decided, and only its creator records it.
-    const lost = (path: string) => path.endsWith("/host-id") && !recordedOutputs().includes(path);
     const range = recordedForgeRange();
     return {
       ...(range === undefined
@@ -57,7 +56,7 @@ function first(work: () => ReturnType<KeyedRun>, ledger: string): ReturnType<Key
       result: { status, stdout: status === 0 ? answer.stdout : askNewKey(answer.stdout), stderr },
       streams: wrote.some(([path]) => own(path)) ? [ledger] : [],
       files: wrote
-        .filter(([path]) => !own(path) && !lost(path))
+        .filter(([path]) => !own(path))
         .sort(([a], [b]) => (a < b ? -1 : 1))
         .map(([path, transient]) => ({ path, transient })),
     };
@@ -120,6 +119,9 @@ export function gateCall(
 ): (KeyedGate & { probe: () => ReturnType<KeyedRun> | undefined }) | undefined {
   const parsed = parseGate(command, [command, ...argv], at(caller));
   if (parsed.status !== "ok" || hiddenHarness(parsed.namespace, caller)) return undefined;
+  // A plan's proof leaves what an executable adapter adds to a range to Python, which must then ask.
+  const { plan_ref: plan, adapter } = parsed.namespace;
+  if (given(plan) && given(adapter) && adapter !== "github") return undefined;
   for (const value of argv) opaqueArgument(value, caller.env);
   const ns = parsed.namespace;
   const check: Revalidate =
@@ -128,12 +130,18 @@ export function gateCall(
       : (previous) => (stands(command, ns, caller) ? previous : undefined);
   // Archive reads can publish summaries without taking a ledger lock. Keep the
   // admission probe read-only and leave the caller's cache policy for execution.
+  const lands = command === "land-check";
   const probe = () =>
-    beforeEffects(() =>
-      run(command, argv, { ...caller, env: { ...caller.env, AO_LEDGER_CACHE: "0" } }),
+    beforeEffects(
+      () => run(command, argv, { ...caller, env: { ...caller.env, AO_LEDGER_CACHE: "0" } }),
+      lands,
     );
-  const refuse = () => {
-    throw new Error("a stored result is checked without writing");
+  /** The check once a probe of it finds nothing for Python, which would ask the forge again. */
+  const stood: Revalidate = (previous, range) => {
+    const python = "python";
+    if (lands && beforeEffects(() => check(previous, range) ?? python, true) === python)
+      return undefined;
+    return checkOnly(() => check(previous, range));
   };
   return {
     ns: Object.fromEntries(
@@ -145,6 +153,6 @@ export function gateCall(
     revalidate: (previous, range) =>
       previous.status !== 0 || command === "scope" || !given(ns.ref)
         ? previous
-        : withBeforeWrite(refuse, () => check(previous, range)),
+        : stood(previous, range),
   };
 }
