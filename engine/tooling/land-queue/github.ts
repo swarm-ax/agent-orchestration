@@ -311,9 +311,6 @@ function build(options: Options) {
       remove(`${api}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`),
   };
 }
-type PublicationReads = Pick<
-  ReturnType<typeof restReads>,
-  "latestPushRunsRest" | "runJobsRest"
->;
+type PublicationReads = Pick<ReturnType<typeof restReads>, "latestPushRunsRest" | "runJobsRest">;
 export type GitHub = ReturnType<typeof build>;
 export const createGitHub: (options: Options) => GitHub = build;
