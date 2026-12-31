@@ -23,7 +23,7 @@ export function loadHeldHost(
     call.repoDir ?? "",
     (early, checkoutUnwatched) => {
       if (call.plan !== undefined) checkSelectionPlan(early, env, call.plan, call.ref);
-      else requireNoOwnerDecision(early, call.ref);
+      else requireNoOwnerDecision(early, env, call.ref);
       at = heldItem(call, early, env, checkoutUnwatched);
     },
     {

@@ -67,6 +67,15 @@ function effects(run: Run) {
 
 const cases = [
   { name: "no plan", plans: [] },
+  {
+    name: "owner answer before self-selection",
+    plans: [
+      plan(
+        "t-1",
+        '| ID | Needs owner | Ref | Decisions |\n| A | yes: Ship? | orchestrator-self-t-1 | [{"at":"2026-01-01","question":"Ship?","text":"yes"}] |',
+      ),
+    ],
+  },
   { name: "excluded provider", plans: [], extra: ["--exclude-provider", "claude"] },
   { name: "a single owned plan", plans: [plan("t-1")] },
   { name: "unowned coordinator", plans: [plan("t-2", reports)] },

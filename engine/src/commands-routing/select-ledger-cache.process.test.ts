@@ -340,7 +340,7 @@ void test("select defer leaves cache folder untouched across early, archive, act
         "ledger.jsonl": "",
         "plans/p.md": PLAN_OWNER,
       },
-      reason: "an owner decision may be open for this ref",
+      reason: "",
     },
     {
       name: "strict_invalid archive",
@@ -385,8 +385,13 @@ void test("select defer leaves cache folder untouched across early, archive, act
       const before = readFileSync(join(box.home, "ledger.jsonl"), "utf8");
       const out = runPort(box, [...REVIEW, "--ref", tc.ref ?? "cut-a"]);
       assert.equal(out.marked, false, tc.name);
-      assert.equal(out.result.kind, "defer", tc.name);
-      assert.equal(out.result.reason, tc.reason, tc.name);
+      if (tc.reason) {
+        assert.equal(out.result.kind, "defer", tc.name);
+        assert.equal(out.result.reason, tc.reason, tc.name);
+      } else {
+        assert.equal(out.result.kind, "handled");
+        assert.ok(out.result.stdout.startsWith("owner answer: yes"));
+      }
       assert.equal(existsSync(box.cache), false, `${tc.name} must not create cache folder`);
       assert.equal(readFileSync(join(box.home, "ledger.jsonl"), "utf8"), before, tc.name);
     } finally {

@@ -29,7 +29,11 @@ const repeated = (first: string) =>
   paused("item grow").replace('{"', '{"item grow":' + first + ',"');
 
 export const planAnswers: Case[] = [
-  { name: "owner decision without history", plan: plan.replace("#7 | no", "#7 | yes: Ship?"), args: review },
+  {
+    name: "owner decision without history",
+    plan: plan.replace("#7 | no", "#7 | yes: Ship?"),
+    args: review,
+  },
   { name: "plan item reviewer floor", plan, args: review },
   { name: "plan item implicit reviewer", plan, args: [...item, ...run] },
   { name: "plan item reviewer receipt", plan, args: [...review, "--run-id", "auto"] },

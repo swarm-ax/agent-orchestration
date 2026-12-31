@@ -106,7 +106,7 @@ export function selectQuery(
   if (host.journal.readFile(host.ledger + ".gates.json").kind !== "absent")
     deferNow("query needs a gate update");
   if (form === "plan") checkSelectionPlan(host, env, text(flags, "--plan"), ref, true);
-  else requireNoOwnerDecision(host, ref);
+  else requireNoOwnerDecision(host, env, ref);
   const result =
     form === "ladder" ? ladder(flags, host, env, query) : implementer(flags, host, env, query);
   if (!host.journal.verify()) deferNow("query inputs changed");

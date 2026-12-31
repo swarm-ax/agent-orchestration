@@ -109,7 +109,7 @@ export function checkSelectionPlan(
     if (host.journal.readFile(sidecar).kind !== "absent")
       deferNow("selection plan sidecar needs Python");
   }
-  requireNoOwnerDecision(host, ref, file);
+  requireNoOwnerDecision(host, env, ref, file);
 }
 
 export { requireNoOwnerDecision };

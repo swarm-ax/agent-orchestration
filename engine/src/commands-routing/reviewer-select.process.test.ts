@@ -227,8 +227,9 @@ const TS = pythonRegex('"ts":"[^"]*"', "g");
 const KEY = pythonRegex('"idempotency_key":"[0-9a-f]{32}"', "g");
 const IDS = pythonRegex("[0-9a-f]{32}", "g");
 const masked = (text: string): string =>
-  text.includes("owner answer:") ? text :
-  text.replace(TS, '"ts":""').replace(KEY, '"idempotency_key":""').replace(IDS, "ID");
+  text.includes("owner answer:")
+    ? text
+    : text.replace(TS, '"ts":""').replace(KEY, '"idempotency_key":""').replace(IDS, "ID");
 const ledger = (box: Sandbox): string =>
   masked(readFileSync(join(box.root, "home/ledger.jsonl"), "utf8"));
 
@@ -447,7 +448,7 @@ for (const spec of answered)
   await test(`select answers ${spec.name}`, () => {
     const { python, result, before, after, marked } = both(spec);
     if (spec.expected === "silent")
-      assert.doesNotMatch(python.stdout, /owner answer:|note: earlier decision/);
+      assert.doesNotMatch(python.stdout, pythonRegex("owner answer:|note: earlier decision"));
     else if (spec.expected !== undefined)
       assert.ok(python.stdout.includes(spec.expected), python.stdout);
     assert.equal(marked, after !== before);

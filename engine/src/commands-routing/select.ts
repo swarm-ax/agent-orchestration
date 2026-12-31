@@ -29,6 +29,7 @@ import {
   parseRubric,
   RUBRIC_REFUSAL,
 } from "./inputs.ts";
+import { ownerOutput } from "./owner-result.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
 import { selectImplementer } from "./select-implementer.ts";
@@ -274,18 +275,19 @@ function selectWithOffers(
   env: RoutingEnv,
   onInputRefusal?: () => void,
 ): RoutingResult {
+  const owner = ownerOutput(flags, () => resolved.context.actionHarness);
   const res = guarded(
-    () => evaluateSelection(flags, request, resolved, env),
+    () => evaluateSelection(flags, request, resolved, { ...env, owner }),
     request.argv,
     onInputRefusal,
   );
   // A retry may have replaced the context. Never print a note on defer.
   const { note } = resolved.context;
-  if (note === "" || res.kind !== "handled") return res;
+  if ((note === "" && !owner.note) || res.kind !== "handled") return res;
   return {
     kind: "handled",
     exitCode: res.exitCode,
-    stdout: res.stdout,
+    stdout: owner.note + res.stdout,
     stderr: note + res.stderr,
   };
 }

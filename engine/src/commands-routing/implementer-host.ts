@@ -68,7 +68,7 @@ function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string)
   const queue = readQueue(plan, [], { ...env, home: env.env.HOME ?? "" }, []);
   if ("status" in queue || queue.rows.filter((row) => row.id === ref).length !== 1)
     deferNow("open plan and stable item ID required");
-  requireNoOwnerDecision(host, ref, queue.file);
+  requireNoOwnerDecision(host, env, ref, queue.file);
   if (queue.heldIds.has(ref)) deferNow("plan item paused");
   // review_cap.history reads rounds and cap decisions. An implementer without a run ID
   // neither binds nor reuses receipts for other events that spell the same label.

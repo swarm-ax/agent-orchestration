@@ -21,7 +21,7 @@ export function loadSelfHost(
     env,
     "",
     (early) => {
-      requireNoOwnerDecision(early, ref);
+      requireNoOwnerDecision(early, env, ref);
       const unwatched = watchSelectCheckouts(early.journal, [env.repoRoot], env);
       if (unwatched !== undefined) deferNow(unwatched);
     },

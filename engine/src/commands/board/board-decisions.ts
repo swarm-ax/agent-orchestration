@@ -25,6 +25,7 @@ export type Peer = { plan: Plan; row: Row };
 type Index = Map<string, Map<string, Peer>>;
 export type Answer = { text: string; key: string };
 type Known = { answer?: Answer; earlier?: string };
+type DecisionRow = Pick<Row, "id" | "asked" | "decision" | "decisions" | "rejected">;
 type Decision = { at: string; text: string; question: string | undefined; raw: PyObject };
 
 /** `_decision_keys`: the forge refs of a cell, else its whole text. */
@@ -110,7 +111,7 @@ function parseDecision(entry: PyJson): Decision | undefined {
 }
 
 /** `_item_decisions`; undefined where Python raises `ValueError`. */
-export function itemDecisions(row: Row): Decision[] | undefined {
+export function itemDecisions(row: DecisionRow): Decision[] | undefined {
   if (row.decisions === "") return [];
   const read = load(row.decisions);
   if (!isList(read)) return undefined;
@@ -173,7 +174,7 @@ function decisionId(id: string, decision: Decision): string {
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
-function rejected(row: Row): Set<string> | undefined {
+function rejected(row: DecisionRow): Set<string> | undefined {
   const read = load(row.rejected === "" ? "[]" : row.rejected);
   if (!isList(read)) return undefined;
   const keys = new Set<string>();
@@ -186,13 +187,26 @@ function rejected(row: Row): Set<string> | undefined {
 
 /** `_known_answer`: the one newest answer to this row's own question, or the day of an earlier one. */
 export function knownAnswer(row: Row, matches: readonly Peer[]): Known {
+  const { answer, earlier } = resolveAnswer(
+    row,
+    matches.map((peer) => peer.row),
+  );
+  if (answer !== undefined) return { answer };
+  return earlier === undefined ? {} : { earlier };
+}
+
+/** Source positions count the target itself first, then peers in decision-key order. */
+export function resolveAnswer(
+  row: DecisionRow,
+  matches: readonly DecisionRow[],
+): Known & { source?: number } {
   const refused = rejected(row);
   if (refused === undefined) return {};
   const asked = seconds(row.asked);
   let newest = -Infinity;
-  let fresh: Answer[] = [];
+  let fresh: (Answer & { source: number })[] = [];
   let earlier: { at: number; day: string } | undefined;
-  for (const candidate of [row, ...matches.map((peer) => peer.row)])
+  for (const [source, candidate] of [row, ...matches].entries())
     for (const decision of itemDecisions(candidate) ?? []) {
       const key = decisionId(candidate.id, decision);
       const at = refused.has(key) ? undefined : seconds(decision.at);
@@ -200,10 +214,11 @@ export function knownAnswer(row: Row, matches: readonly Peer[]): Known {
       const same = row.decision !== null && decision.question === row.decision;
       if (candidate.id === row.id && same && (asked === undefined || at >= asked)) {
         if (at > newest) [newest, fresh] = [at, []];
-        if (at === newest) fresh.push({ text: decision.text, key });
+        if (at === newest) fresh.push({ text: decision.text, key, source });
       } else if (at > (earlier?.at ?? -Infinity)) earlier = { at, day: decision.at.slice(0, 10) };
     }
   const [answer] = fresh;
-  if (answer !== undefined && fresh.every((other) => other.text === answer.text)) return { answer };
+  if (answer !== undefined && fresh.every((other) => other.text === answer.text))
+    return { answer: { text: answer.text, key: answer.key }, source: answer.source };
   return earlier === undefined ? {} : { earlier: earlier.day };
 }
