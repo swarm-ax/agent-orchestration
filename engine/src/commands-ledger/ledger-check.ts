@@ -54,7 +54,7 @@ function auditedFolder(
   if (!lockAbsent) requirePlainLock(lock);
   const folder = dirname(lock);
   const guard = databaseGuard(folder);
-  const history = historyAssets(env.cwd, env.assetsPath, vars, guard, true, false, false);
+  const history = historyAssets(env.cwd, env.assetsPath, vars, guard, false);
   const { assets, rotateAt } = history;
   requireDailyDefaults(assets);
   const ttlHours = receiptTtlHours(assets, history.text);
