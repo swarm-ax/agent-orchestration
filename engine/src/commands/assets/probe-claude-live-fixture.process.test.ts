@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { NOW, probeWithoutPython } from "../../host/probe-argv.fixture.ts";
+import { NOW } from "../../host/probe-argv.fixture.ts";
+import { node } from "../../slice-router/probe-harness.fixture.ts";
 
 export { NOW };
 export const CLAUDE = "version: 1\nproviders:\n  - id: claude\n";
@@ -74,6 +75,7 @@ type Reply = {
   replacement?: string;
   ledgerDirectory?: boolean;
 };
+type ProbeReply = { exitCode: number | null; stdout: string; stderr: string };
 type Attempt = {
   kind: "claude" | "agy";
   cwd: string;
@@ -99,7 +101,7 @@ export type ClaudeFixture = {
   cacheFile(dir?: string): string;
   seedCache(fetched?: string, reset?: string, backoffUntil?: number, dir?: string): void;
   attempts(): Attempt[];
-  probe(args: readonly string[], vars?: NodeJS.ProcessEnv): ReturnType<typeof probeWithoutPython>;
+  probe(args: readonly string[], vars?: NodeJS.ProcessEnv): ProbeReply;
 };
 
 export function claudeFixture(t: TestContext, yaml = CLAUDE): ClaudeFixture {
@@ -197,7 +199,11 @@ export function claudeFixture(t: TestContext, yaml = CLAUDE): ClaudeFixture {
     seedCache,
     attempts,
     probe(args, vars = env) {
-      return probeWithoutPython(cwd, args, vars);
+      const { status, stdout, stderr } = node(["probe", ...args], cwd, {
+        ...vars,
+        AO_ALLOW_PYTHON: "0",
+      });
+      return { exitCode: status, stdout, stderr };
     },
   };
 }
