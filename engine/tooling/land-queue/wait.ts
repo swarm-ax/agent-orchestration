@@ -12,6 +12,10 @@ export type WaitDeps = {
   sleep?: (ms: number) => Promise<unknown>;
   now?: () => number;
   graceMs?: number;
+  /** Called on every check for each pull request still queued, with the head read last. */
+  queued?: (pr: number, head: string) => Promise<void>;
+  /** Called when the wait ends on one pull request, with the head it was about. */
+  exited?: (pr: number, head: string) => Promise<void>;
 };
 
 const QUEUE_LABELS = [DEFAULT_CONFIG.landLabel, DEFAULT_CONFIG.urgentLabel];
@@ -158,12 +162,13 @@ async function ejection(github: WaitDeps["github"], { pr, head }: Result, window
 }
 
 async function departure(
-  { github, sleep = setTimeout, now = Date.now, graceMs = 3000 }: WaitDeps,
+  { github, sleep = setTimeout, now = Date.now, graceMs = 3000, queued }: WaitDeps,
   pull: Status,
   expectedHead: string | undefined,
   window: WaitWindow,
 ): Promise<Result | undefined> {
   const result = pullResult(pull, expectedHead);
+  if (result === undefined) await queued?.(pull.number, pull.headSha);
   if (result?.outcome !== "withdrawn") return result;
   const comment = await ejection(github, result, window);
   if (comment !== undefined) return comment;
@@ -175,6 +180,7 @@ async function departure(
   if (delay > 0) await sleep(delay);
   const refreshed = await github.pullStatusRest(pull.number, window);
   const next = pullResult(refreshed, expectedHead);
+  if (next === undefined) await queued?.(refreshed.number, refreshed.headSha);
   if (next?.outcome !== "withdrawn") return next;
   if (refreshed.headSha !== pull.headSha) return undefined;
 
@@ -211,7 +217,9 @@ export async function waitForQueue(
     Number.isFinite(timeoutMs) && timeoutMs > 0
       ? Math.min(2_000, Math.max(1, Math.floor(timeoutMs / 4)))
       : 0;
-  const finish = (result: Result) => {
+  const finish = async (result: Result) => {
+    const about = result.expectedHead ?? result.head;
+    if (result.pr !== null && about !== null) await deps.exited?.(result.pr, about);
     out(json === true ? JSON.stringify(result) : describe(result));
     return EXIT_CODES[result.outcome];
   };
@@ -221,7 +229,7 @@ export async function waitForQueue(
   try {
     for (let tick = 0; ; tick++) {
       const result = await poll(deps, prs, head, window);
-      if (result !== undefined) return finish(result);
+      if (result !== undefined) return await finish(result);
       const available = deadline - now() - reserveMs;
       if (available <= 0) break;
       await sleep(Math.min((delays[tick] ?? interval) * 1000, available));

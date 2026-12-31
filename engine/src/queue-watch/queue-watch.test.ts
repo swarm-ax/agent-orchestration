@@ -17,7 +17,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { runQueueWatch } from "./cli.ts";
 import { serve } from "./daemon.ts";
 import type { Transport } from "./github.ts";
-import { healthProblem, serviceLock, stateDir, tryLock, type Health } from "./store.ts";
+import { healthProblem, serviceLock, tryLock, type Health } from "./store.ts";
 
 const HEAD = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -61,7 +61,7 @@ function fixture(t: TestContext, answer: Answer) {
   const home = mkdtempSync(join(tmpdir(), "ao-queue-watch-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const env = { HOME: home };
-  const dir = stateDir(env) ?? "";
+  const dir = join(home, ".local/state/agent-orchestration/queue-watch");
   const lines: string[] = [];
   t.mock.method(console, "log", (line: string) => void lines.push(line));
   t.mock.method(console, "error", (line: string) => void lines.push(line));
@@ -445,6 +445,7 @@ void test("only a service that should be running and is not working is a problem
     consecutiveErrors: 0,
     lastError: "",
     stopped: false,
+    once: false,
   };
   const problem = (over: object) => {
     writeFileSync(join(dir, "health.json"), JSON.stringify({ ...health, ...over }));

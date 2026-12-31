@@ -8,14 +8,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join } from "node:path";
 import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { sqliteCode } from "../projection/sqlite.ts";
+import { enabledPath } from "./state-dir.ts";
 
-export type Env = Readonly<Record<string, string | undefined>>;
 export type Watch = {
   /** New on every registration, so a check never acts on a watch that replaced the one it read. */
   id: string;
@@ -38,6 +38,8 @@ export type Health = {
   consecutiveErrors: number;
   lastError: string;
   stopped: boolean;
+  /** A single check, not a service. */
+  once: boolean;
 };
 
 /** Longest time between two health writes while something is watched. */
@@ -48,13 +50,6 @@ const MAX_ERRORS = 3;
 export const REPO_SLUG = pythonRegex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$");
 export const SHA = pythonRegex("^(?:[0-9a-f]{40}|[0-9a-f]{64})$");
 const ID = pythonRegex("^[0-9a-z-]+$");
-
-export function stateDir(env: Env): string | undefined {
-  const xdg = env["XDG_STATE_HOME"] ?? "";
-  const home = env["HOME"] ?? "";
-  const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
-  return state === "" ? undefined : join(state, "agent-orchestration", "queue-watch");
-}
 
 /** A kernel lock that ends with its holder, so a crash leaves nothing to recover. */
 export function tryLock(path: string, waitMs: number): (() => void) | undefined {
@@ -71,10 +66,12 @@ export function tryLock(path: string, waitMs: number): (() => void) | undefined 
   return () => db.close();
 }
 
+export class StateBusy extends Error {}
+
 /** Serializes every change of a watch between the service and the commands. */
-function exclusively<T>(dir: string, step: () => T): T {
-  const release = tryLock(join(dir, "state.lock"), 5_000);
-  if (release === undefined) throw new Error(`${dir} is busy; action: rerun`);
+function exclusively<T>(dir: string, step: () => T, waitMs = 5_000): T {
+  const release = tryLock(join(dir, "state.lock"), waitMs);
+  if (release === undefined) throw new StateBusy(`${dir} is busy; action: rerun`);
   try {
     return step();
   } finally {
@@ -83,10 +80,10 @@ function exclusively<T>(dir: string, step: () => T): T {
 }
 
 const stem = (repo: string, pr: number): string => `${repo.replace("/", "__")}__${pr}`;
-const watchPath = (dir: string, repo: string, pr: number): string =>
+export const watchPath = (dir: string, repo: string, pr: number): string =>
   join(dir, "watches", `${stem(repo, pr)}.json`);
 
-function writeRecord(path: string, value: unknown): void {
+export function writeRecord(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
@@ -133,12 +130,36 @@ export function readWatch(path: string): Watch | undefined {
   return valid ? watch : undefined;
 }
 
-export function addWatch(dir: string, watch: Watch): void {
-  exclusively(dir, () => writeRecord(watchPath(dir, watch.repo, watch.pr), watch));
+/** Returns the watch in place afterwards: the one already held when `keep` accepts it. */
+export function addWatch(
+  dir: string,
+  watch: Watch,
+  keep?: (held: Watch) => boolean,
+  waitMs?: number,
+): Watch {
+  const path = watchPath(dir, watch.repo, watch.pr);
+  const step = (): Watch => {
+    const held = readWatch(path);
+    if (held !== undefined && keep?.(held) === true) return held;
+    writeRecord(path, watch);
+    return watch;
+  };
+  return exclusively(dir, step, waitMs);
 }
 
-export function removeWatch(dir: string, repo: string, pr: number): void {
-  exclusively(dir, () => rmSync(watchPath(dir, repo, pr), { force: true }));
+/** With a `thread`, removes only a watch of that thread. */
+export function removeWatch(
+  dir: string,
+  repo: string,
+  pr: number,
+  thread?: string,
+  waitMs?: number,
+): void {
+  const path = watchPath(dir, repo, pr);
+  const step = (): void => {
+    if (thread === undefined || readWatch(path)?.thread === thread) rmSync(path, { force: true });
+  };
+  exclusively(dir, step, waitMs);
 }
 
 /** Runs `step` unless another process replaced or removed the watch since it was read. */
@@ -176,7 +197,8 @@ export function readHealth(dir: string): Health | undefined {
     typeof health.activeWatches === "number" &&
     typeof health.consecutiveErrors === "number" &&
     typeof health.lastError === "string" &&
-    typeof health.stopped === "boolean";
+    typeof health.stopped === "boolean" &&
+    typeof health.once === "boolean";
   return valid ? health : undefined;
 }
 
@@ -190,6 +212,10 @@ export function serviceRunning(dir: string): boolean {
   release?.();
   return release === undefined;
 }
+
+/** Whether watches have a reader here: a service that is enabled, or that somebody runs now. */
+export const serviceInUse = (dir: string): boolean =>
+  existsSync(enabledPath(dir)) || (serviceRunning(dir) && readHealth(dir)?.once !== true);
 
 /** Why a service that should be running is not doing its job; a stopped or absent one is silent. */
 export function healthProblem(dir: string, now: number): string | undefined {

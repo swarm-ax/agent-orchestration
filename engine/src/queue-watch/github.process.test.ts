@@ -17,7 +17,7 @@ import { test, type TestContext } from "node:test";
 import { pythonRegex } from "../parity/regex.ts";
 import { runQueueWatch } from "./cli.ts";
 import { ghTransport } from "./github.ts";
-import type { Env } from "./store.ts";
+import type { Env } from "./state-dir.ts";
 
 // Inert: it only has to be recognizable wherever it must not appear.
 const MARKER = "inert-marker-0123456789";

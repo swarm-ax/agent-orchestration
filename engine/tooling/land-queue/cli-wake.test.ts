@@ -6,6 +6,7 @@ import { createGitHub } from "./github.ts";
 import type { ProbeSlot, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
 import { restStubs } from "./wait-fixture.ts";
+import { holdState, watchHome } from "./watch-fixture.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -38,9 +39,11 @@ type Setup = Partial<{
   fail: "GET" | "POST";
   pulls: PullSnapshot[];
   wal: QueueWal | null | undefined;
+  env: NodeJS.ProcessEnv;
+  onWake: () => void;
 }>;
 
-function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
+function queue({ statuses = [], fail, pulls = [pull(5)], wal, env, onWake }: Setup = {}) {
   const requests: string[] = [];
   const lines: string[] = [];
   const bodies: unknown[] = [];
@@ -58,6 +61,7 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
         return Promise.resolve(new Response(JSON.stringify({ workflow_runs: runs })));
       bodies.push(JSON.parse(init.body as string));
       runs.push({ status: "queued" });
+      onWake?.();
       return Promise.resolve(new Response(null, { status: 204 }));
     },
   });
@@ -87,6 +91,7 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
     github,
     repo: "o/r",
     readState,
+    env,
     out: (line: string) => void lines.push(line),
   };
   return {
@@ -243,4 +248,41 @@ void test("withdraw names the retry command when the wake fails", async () => {
     const error = q.lines[1] ?? "";
     assert.ok(error.includes(RETRY) && !error.includes(TOKEN), error);
   }
+});
+
+void test("enqueue registers the watch, still suggests wait, and withdraw drops it", async (t) => {
+  const { home, names } = watchHome(t);
+  const env = { HOME: home, T3CODE_THREAD_ID: "thread-1" };
+  const q = queue({ env, pulls: [pull(5, ["land"])] });
+  assert.equal(await q.run(...enqueue), 0);
+  assert.deepEqual(names("watches"), ["o__r__5.json"]);
+  assert.match(q.lines.join("\n"), /^next: run in background: .* wait 5 /mu);
+  assert.equal(await q.run("withdraw", "5"), 0);
+  assert.deepEqual(names("watches"), []);
+});
+
+void test("a busy state does not delay the wake; the watch changes after it", async (t) => {
+  const { home, dir, names } = watchHome(t);
+  const env = { HOME: home, T3CODE_THREAD_ID: "thread-1" };
+  const warnings: string[] = [];
+  t.mock.method(console, "error", (line: string) => void warnings.push(line));
+  let release = holdState(dir);
+  const q = queue({ env, pulls: [pull(5, ["land"])], onWake: () => release() });
+  assert.equal(await q.run(...enqueue), 0);
+  assert.deepEqual([names("watches"), warnings], [["o__r__5.json"], []]);
+  release = holdState(dir);
+  // Another queued pull request, so that withdraw wakes the queue.
+  const pulls = [pull(5, ["land"]), pull(6, ["land"])];
+  const w = queue({ env, pulls, onWake: () => release() });
+  assert.equal(await w.run("withdraw", "5"), 0);
+  assert.deepEqual([names("watches"), warnings], [[], []]);
+  release = holdState(dir);
+  assert.equal(await queue({ env, pulls: [pull(5, ["land"])] }).run("withdraw", "5"), 0);
+  assert.match(warnings.pop() ?? "", /busy.*; action: run orch queue-watch remove 5 --repo o\/r$/u);
+  assert.equal(await queue({ env, pulls: [pull(5, ["land"])] }).run(...enqueue), 0);
+  release();
+  assert.match(
+    warnings.join("\n"),
+    /did not record #5 .*busy.*; action: keep cli\.ts wait running/u,
+  );
 });

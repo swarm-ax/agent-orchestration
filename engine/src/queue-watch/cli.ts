@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { pythonRegex } from "../parity/regex.ts";
 import { serve } from "./daemon.ts";
 import { dropTokens, ghTransport } from "./github.ts";
+import { stateDir, type Env } from "./state-dir.ts";
 import {
   addWatch,
   healthProblem,
@@ -17,8 +18,6 @@ import {
   REPO_SLUG,
   serviceRunning,
   SHA,
-  stateDir,
-  type Env,
 } from "./store.ts";
 
 const USAGE =
