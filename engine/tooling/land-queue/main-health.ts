@@ -5,21 +5,29 @@ import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
 const PUBLISH_WORKFLOW = "engine-publish.yml";
 // Job names of the reusable build: "build / build (linux-x64)" and its assembly job.
 const BUILD_JOB = /^build \/ /u;
+const ASSEMBLY_JOB = "build / engine-assemble";
 export type MainHealth = { red?: string; note?: string };
 type Reads = Pick<GitHub, "latestPushRunsRest" | "runJobsRest">;
 
-/** The build result of one run over all its attempts; undefined when no attempt reached an end. */
+/**
+ * The build result of one run over all its attempts. Green needs the assembly job and every seen leg
+ * to have ended well; until then an earlier failed attempt keeps the run red, so a rerun cannot
+ * release the queue halfway. Undefined says nothing about the build.
+ */
 function buildResult(jobs: WorkflowJobSnapshot[]): "success" | "failure" | undefined {
-  const legs = new Map<string, WorkflowJobSnapshot | undefined>();
+  const legs = new Map<string, string | null | undefined>();
+  let failed = false;
   for (const job of jobs.toSorted((a, b) => a.id - b.id)) {
     if (!BUILD_JOB.test(job.name)) continue;
     // A rerun that is queued, running or cancelled keeps the earlier result of its leg.
     const ended = job.conclusion === "success" || job.conclusion === "failure";
-    legs.set(job.name, ended ? job : legs.get(job.name));
+    legs.set(job.name, ended ? job.conclusion : legs.get(job.name));
+    failed ||= job.conclusion === "failure";
   }
-  const results = [...legs.values()].map((job) => job?.conclusion);
-  if (results.includes("failure")) return "failure";
-  return results.length > 0 && results.every((r) => r === "success") ? "success" : undefined;
+  const green =
+    legs.get(ASSEMBLY_JOB) === "success" && [...legs.values()].every((r) => r === "success");
+  if (green) return "success";
+  return failed ? "failure" : undefined;
 }
 
 /**
@@ -60,20 +68,19 @@ const isQueued = (pull: PullSnapshot) =>
 
 /**
  * On a red main only urgent pulls, such as the fix, stay queued for this plan. The others read as
- * unqueued, so nothing is ejected or written, and the next plan reads the publications again.
+ * unqueued, so none of them is ejected or written, and the next plan reads the publications again.
  */
 export async function holdOnRedMain(
   pulls: PullSnapshot[],
   github: Reads,
   runUrl: string,
-  probing: boolean,
-): Promise<{ candidates: PullSnapshot[]; ejects: boolean; lines: string[] }> {
-  const open = { candidates: pulls, ejects: !probing, lines: [] };
+): Promise<{ candidates: PullSnapshot[]; lines: string[] }> {
+  const open = { candidates: pulls, lines: [] };
   if (!pulls.some(isQueued)) return open;
   const { red, note } = await mainHealth(github, runUrl);
   if (red === undefined) return { ...open, lines: note === undefined ? [] : [note] };
   const candidates = pulls.map((pull) =>
     has(pull, CONFIG.urgentLabel) ? pull : { ...pull, labels: [] },
   );
-  return { candidates, ejects: false, lines: [redMainLine(red)] };
+  return { candidates, lines: [redMainLine(red)] };
 }

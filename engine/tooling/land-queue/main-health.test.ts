@@ -28,6 +28,7 @@ const forge = (runs: WorkflowRunSnapshot[], jobs: Record<number, WorkflowJobSnap
   runJobsRest: (id: number) => Promise.resolve(jobs[id] ?? []),
 });
 const BUILD = [job("verify", "success"), job("build / build (linux-x64)", "failure")];
+const ASSEMBLY = "build / engine-assemble";
 const VERIFY = [job("verify", "failure")];
 const HERE = "https://github.com/o/r/actions/runs/9";
 const RED = { red: "https://github.com/o/r/actions/runs/2" };
@@ -67,6 +68,7 @@ void test("a rerun of the failed build holds until it ends well", async () => {
   const retried = (conclusion: string | null) => [
     ...BUILD,
     job("build / build (linux-x64)", conclusion, 2),
+    job(ASSEMBLY, conclusion, 3),
   ];
   const pending = { ...run(2, "success"), status: "in_progress", conclusion: null };
   for (const conclusion of [null, "cancelled"]) {
@@ -91,4 +93,25 @@ void test("no amount of inconclusive pushes forgets a failure or invents one", a
     {},
   );
   assert.deepEqual(await mainHealth(forge(many("failure"), jobs), HERE), {});
+});
+
+void test("a rerun stays red until every leg and the assembly end well", async () => {
+  const leg = (os: string, conclusion: string | null, id: number) =>
+    job(`build / build (${os})`, conclusion, id);
+  const first = [leg("linux-x64", "failure", 1), leg("darwin-arm64", "cancelled", 2)];
+  const halfway = [...first, job(ASSEMBLY, "skipped", 3), leg("linux-x64", "success", 4)];
+  const passed = [...halfway, leg("darwin-arm64", "success", 5)];
+  const older = run(1, "success");
+  for (const jobs of [halfway, passed, [...passed, job(ASSEMBLY, "cancelled", 6)]]) {
+    const github = forge([run(2, "cancelled"), older], { 2: jobs });
+    assert.deepEqual(await mainHealth(github, HERE), RED);
+  }
+  const assembled = [...passed, job(ASSEMBLY, "success", 6)];
+  assert.deepEqual(await mainHealth(forge([run(2, "failure"), older], { 2: assembled }), HERE), {});
+});
+
+void test("legs that pass before the assembly exists decide nothing", async () => {
+  const running = { ...run(3, "success"), status: "in_progress", conclusion: null };
+  const jobs = { 3: [job("build / build (linux-x64)", "success")], 2: BUILD };
+  assert.deepEqual(await mainHealth(forge([running, run(2, "failure")], jobs), HERE), RED);
 });

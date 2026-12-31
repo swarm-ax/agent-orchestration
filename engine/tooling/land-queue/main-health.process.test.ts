@@ -24,12 +24,15 @@ void test("a red main batches only urgent pulls, ejects nothing and resumes", as
   assert.deepEqual(f.labelled(), [1, 2]);
   assert.deepEqual(f.comments, []);
   f.open(3, { labels: ["land-urgent"] });
+  f.open(4, { labels: ["land-urgent"], unresolvedThreadCount: 1 });
   await f.plan(11);
   assert.deepEqual(
     f.active().pulls.map(({ number }) => number),
     [3],
   );
-  assert.deepEqual(f.comments, []);
+  // A broken urgent pull is still ejected with its reason; the held one is left alone.
+  assert.equal(f.comments.length, 1);
+  assert.deepEqual(f.labelled(), [1, 2, 3]);
   await f.finalize(11);
   f.publications.unshift(publication(2, "success"));
   await f.plan(12);
