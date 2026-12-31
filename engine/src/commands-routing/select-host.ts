@@ -12,6 +12,7 @@ import {
   projectScopedAliases,
   rankAliases,
   requireClosedAssets,
+  withoutItemPreferences,
   requireRankScalars,
 } from "./assets-shape.ts";
 export { unreadableOffer } from "./assets-shape.ts";
@@ -58,7 +59,8 @@ type UntrackedView = {
   harness: string;
   selectParity?: boolean;
   ownOrchestratorPrefs?: boolean;
-  firstRun?: boolean;
+  /** No item: the call locks nothing, so it may answer what an item call leaves to Python. */
+  lockFree?: boolean;
 };
 
 function withoutOrchestrator(assets: YamlMap): YamlMap {
@@ -90,7 +92,6 @@ function orSelectReader<T>(
   inputs: SelectInputs,
   project: (assets: YamlMap) => YamlMap,
   full: () => T,
-  keepReason = false,
 ) {
   try {
     return full();
@@ -106,14 +107,8 @@ function orSelectReader<T>(
       throw error;
     const source = inputs.read(path, 1 << 20);
     if (source === undefined) throw error;
-    let assets: YamlMap;
-    try {
-      assets = assetsDocument(source);
-      requireClosedAssets(project(assets));
-    } catch (retried) {
-      // An item call keeps the full check's reason, which says more than the smaller reader's.
-      throw keepReason ? error : retried;
-    }
+    const assets = assetsDocument(source);
+    requireClosedAssets(project(assets));
     const catalog = models.loadCatalog(skillFile("catalog.yaml"), path, (file) =>
       inputs.read(file, 1 << 20),
     );
@@ -124,14 +119,18 @@ function orSelectReader<T>(
 function untrackedAssets(
   path: string,
   inputs: SelectInputs,
-  { harness, selectParity, ownOrchestratorPrefs }: UntrackedView,
+  { harness, selectParity, ownOrchestratorPrefs, lockFree }: UntrackedView,
   env: RoutingEnv["env"],
 ) {
   const view = (assets: YamlMap) => {
     const checked = projectFollowups(requireRankScalars(assets, harness, env, selectParity));
     return ownOrchestratorPrefs === true ? withoutOrchestrator(checked) : checked;
   };
-  const host = orSelectReader(path, inputs, projectFollowups, () =>
+  const closed =
+    lockFree === true
+      ? (assets: YamlMap) => withoutItemPreferences(projectFollowups(assets))
+      : projectFollowups;
+  const host = orSelectReader(path, inputs, closed, () =>
     checkedAssets(path, 0, false, view, inputs.read),
   );
   return { ...host, assets: rankAliases(host.assets, harness) };
@@ -140,7 +139,7 @@ function untrackedAssets(
 /** Only the untracked ranking answers without an assets.yaml. */
 function isFirstRun(env: RoutingEnv, untracked: UntrackedView | undefined): boolean {
   if (assetsPresent(env)) return false;
-  if (untracked?.firstRun !== true) deferNow("no assets file");
+  if (untracked?.lockFree !== true) deferNow("no assets file");
   return true;
 }
 
@@ -155,13 +154,12 @@ function loadCheckedAssets(
   if (untracked !== undefined) return untrackedAssets(path, inputs, untracked, env);
   if (project === undefined && tracked !== undefined) {
     const { harness } = tracked;
-    const scoped = (assets: YamlMap) => projectFollowups(projectScopedAliases(assets, harness));
-    const checked = orSelectReader(
+    const checked = checkedAssets(
       path,
-      inputs,
-      scoped,
-      () => checkedAssets(path, 0, false, scoped, inputs.read),
-      true,
+      0,
+      false,
+      (assets) => projectFollowups(projectScopedAliases(assets, harness)),
+      inputs.read,
     );
     return { ...checked, assets: rankAliases(checked.assets, harness) };
   }

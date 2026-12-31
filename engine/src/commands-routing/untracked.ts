@@ -40,7 +40,7 @@ function untracked(
   if (env.repoRoot === "") deferNow("checkout root");
   try {
     const host = loadSelectHost(env, "", undefined, {
-      untracked: { harness, selectParity: true, firstRun: true },
+      untracked: { harness, selectParity: true, lockFree: true },
     });
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
     if (failOnLow) requireFailOnLowInert(host);

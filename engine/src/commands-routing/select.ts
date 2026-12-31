@@ -384,6 +384,14 @@ function evaluateSelection(
   return evaluateUntracked(flags, resolved, env);
 }
 
+function deferUnreadablePolicy(env: RoutingEnv): void {
+  try {
+    requireReadablePolicy(env.repoRoot || env.cwd);
+  } catch {
+    deferNow("repository policy cannot be read");
+  }
+}
+
 function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {
   const { pairs } = resolved;
   // Python loads a plan and reads a review target before it reads the rubric.
@@ -392,6 +400,8 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
     ["--plan", "--base", "--head", "--final-review"].some((name) => flags.has(name))
   )
     deferNow("a rubric needs Python");
+  // How far Python gets decides what it says about an unreadable policy.
+  if (flags.has("--rubric") || flags.has("--ui")) deferUnreadablePolicy(env);
   // With an assets.yaml Python validates it and the host around it before any of these.
   const present = assetsPresent(env);
   const full = flags.has("--full");

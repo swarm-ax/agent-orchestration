@@ -1,6 +1,6 @@
 // `orch.py select` on a first run (no assets.yaml) and its output flags, against Python.
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
@@ -9,7 +9,6 @@ import {
   jsonLine,
   provenRound,
   pythonSelect,
-  taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { resetWrite } from "../slice-router/wrote.ts";
@@ -52,8 +51,13 @@ function same(assets: string | undefined, args: string[]): void {
 }
 
 /** Python's answer, or a defer. */
-function answeredOrDeferred(assets: string | undefined, args: string[]): void {
+function answeredOrDeferred(
+  assets: string | undefined,
+  args: string[],
+  setup?: (b: Box) => void,
+): void {
   box(assets, (b) => {
+    setup?.(b);
     resetWrite();
     const native = runSelect(args, b.env);
     assert.equal(existsSync(b.ledger), false, args.join(" "));
@@ -103,34 +107,40 @@ await test("implementer --ui stays with Python", () => {
   });
 });
 
-// An item call over assets the shared full check does not accept but `select` reads.
+// Only an item's cap reads `review.max_rounds` and only `dispatch-check` reads `dispatch.verify`.
 const both =
   "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n";
 const capped = `${both}preferences:\n  review:\n    max_rounds: 2\n`;
+const verifying = (mode: string): string => `${both}preferences:\n  dispatch: {verify: ${mode}}\n`;
 const item = ["--ref", "github.com/acme/orchard#7", "--run-id", "turn-1"];
+const self = ["--ref", "orchestrator-self-a", "--run-id", "turn-1"];
 
-for (const [role, args] of Object.entries({ implementer: impl, reviewer: review }))
-  for (const rounds of [0, 2])
-    await test(`review.max_rounds caps a ${role} item after ${rounds} rounds`, () => {
-      box(capped, (b) => {
-        const history = Array.from({ length: rounds }, (_, i) => jsonLine(provenRound(i))).join("");
-        writeFileSync(b.ledger, history);
-        resetWrite();
-        const native = runSelect([...args, ...item], b.env);
-        if (native.kind !== "handled") assert.fail(JSON.stringify(native));
-        const answered = taken(b, history, {
-          exit: native.exitCode,
-          stdout: native.stdout,
-          stderr: native.stderr,
+for (const [name, assets] of Object.entries({
+  "review.max_rounds": capped,
+  "dispatch.verify": verifying("check"),
+}))
+  await test(`an item call with ${name} defers before any lock`, () => {
+    for (const args of [
+      [...impl, ...item],
+      [...review, ...item],
+      [...review, ...item.slice(0, 2)],
+      [...review, ...item.slice(2)],
+      [...orchestrator, ...self],
+    ])
+      for (const rounds of [0, 2])
+        box(assets, (b) => {
+          const history = Array.from({ length: rounds }, (_, i) => jsonLine(provenRound(i))).join(
+            "",
+          );
+          writeFileSync(b.ledger, history);
+          b.env.selectHooks = { beforeLock: () => assert.fail("reached a lock") };
+          const before = readdirSync(dirname(b.ledger)).sort();
+          resetWrite();
+          assert.equal(runSelect(args, b.env).kind, "defer", args.join(" "));
+          assert.equal(readFileSync(b.ledger, "utf8"), history);
+          assert.deepEqual(readdirSync(dirname(b.ledger)).sort(), before);
         });
-        const python = pythonSelect(b, [...args, ...item]);
-        assert.deepEqual(
-          answered,
-          taken(b, history, { exit: python.status, stdout: python.stdout, stderr: python.stderr }),
-        );
-        assert.equal(answered.exit, rounds === 0 ? 0 : 3);
-      });
-    });
+  });
 
 await test("a max_rounds Python does not read as a count stays with it", () => {
   for (const value of ["0", "1.5", "true", "'2'"])
@@ -139,12 +149,14 @@ await test("a max_rounds Python does not read as a count stays with it", () => {
     });
 });
 
-// Only `dispatch-check` reads `dispatch.verify`; `select` answers the same with either mode.
-const verifying = (mode: string): string => `${both}preferences:\n  dispatch: {verify: ${mode}}\n`;
 for (const [role, args] of Object.entries(roles))
-  for (const mode of ["check", "off"])
-    await test(`dispatch.verify ${mode} leaves ${role} native`, () => {
-      same(verifying(mode), args);
+  for (const [name, assets] of Object.entries({
+    "review.max_rounds": capped,
+    "dispatch.verify check": verifying("check"),
+    "dispatch.verify off": verifying("off"),
+  }))
+    await test(`${name} leaves a ${role} ranking with no item native`, () => {
+      same(assets, args);
     });
 
 await test("another dispatch.verify or dispatch key stays with Python", () => {
@@ -169,3 +181,23 @@ for (const [role, args] of Object.entries(roles))
         answeredOrDeferred(assets, [...empty, ...item, "--rubric", "size=1"]);
       });
     }
+
+// How far Python gets before it reads the policy decides what it says about an unreadable one.
+for (const file of ["AGENTS.md", ".agents/orchestration.md"])
+  for (const assets of [undefined, plain])
+    await test(`an unreadable ${file} with the new forms, ${assets === undefined ? "first run" : "assets"}`, () => {
+      for (const offered of ["", offers])
+        for (const [role, args] of Object.entries(roles))
+          for (const extra of [
+            ["--rubric", rubric],
+            ["--rubric", "size=1"],
+            ...(role === "implementer" ? [] : [["--ui"]]),
+          ]) {
+            const call = [...args.map((value) => (value === offers ? offered : value)), ...extra];
+            answeredOrDeferred(assets, call, (b) => {
+              const path = join(b.work, file);
+              rmSync(path, { force: true });
+              mkdirSync(path, { recursive: true });
+            });
+          }
+    });

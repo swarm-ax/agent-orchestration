@@ -103,10 +103,6 @@ const ASSETS = shaped(
           ["pay_per_use", oneOf("never", "ask")],
           ["models", shaped(new Map([["avoid", avoidList]]))],
           ["selection", shaped(new Map([["calibration", oneOf("off", "advisory", "auto", "on")]]))],
-          // Only `dispatch-check` reads it.
-          ["dispatch", shaped(new Map([["verify", oneOf("check", "off")]]))],
-          // Only an item's cap reads it; `correctionBudget` and the numbered holds do.
-          ["review", shaped(new Map([["max_rounds", rounds]]))],
         ]),
       ),
     ],
@@ -133,6 +129,23 @@ export function assetsDocument(source: string): YamlMap {
   });
   if (!(assets instanceof Map)) deferNow("assets shape");
   return assets;
+}
+
+// An item's cap reads `review` and `dispatch-check` reads `dispatch`.
+const ITEM_ONLY: ReadonlyMap<string, Check> = new Map([
+  ["dispatch", shaped(new Map([["verify", oneOf("check", "off")]]))],
+  ["review", shaped(new Map([["max_rounds", rounds]]))],
+]);
+
+/** The assets as a ranking with no item reads them: without the preferences it never looks at. */
+export function withoutItemPreferences(assets: YamlMap): YamlMap {
+  const preferences = assets.get("preferences");
+  if (!(preferences instanceof Map)) return assets;
+  const read = new Map<string, YamlValue>();
+  preferences.forEach((value, key) => {
+    if (ITEM_ONLY.get(key)?.(value) !== true) read.set(key, value);
+  });
+  return new Map(assets).set("preferences", read);
 }
 
 export function requireClosedAssets(assets: YamlMap): void {
