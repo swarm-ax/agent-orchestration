@@ -3,6 +3,8 @@ import { homedir } from "node:os";
 import { assetsPath, loadAssets, preference } from "../core/assets.ts";
 import { readRegularFile } from "../regular-file.ts";
 import type { Env } from "./state-dir.ts";
+import { readT3Safety } from "./t3-safety.ts";
+import { createT3SendAdapter } from "./t3-send.ts";
 
 export function deliveryEnabled(env: Env): boolean {
   try {
@@ -12,4 +14,12 @@ export function deliveryEnabled(env: Env): boolean {
   } catch {
     return false;
   }
+}
+
+export function callerDeliveryEnabled(env: Env): boolean {
+  const thread = env["T3CODE_THREAD_ID"] ?? "";
+  if (thread.trim() === "" || !deliveryEnabled(env)) return false;
+  const adapter = createT3SendAdapter(env, () => {});
+  const target = readT3Safety(adapter?.database ?? null, thread)?.target;
+  return target === "clear" || target === "question";
 }

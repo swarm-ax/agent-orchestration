@@ -269,3 +269,24 @@ void test("idle delivery health requires a real compatible T3 snapshot", (t) => 
     assert.equal(readFileSync(join(f.dir, "watches", "health"), "utf8"), expected);
   }
 });
+
+void test(
+  "a new process clears the last service's delivery health before its first forge read",
+  { timeout: 8000 },
+  async (t) => {
+    const f = fixture(
+      t,
+      'touch "$HOME/checking"\nwhile [ ! -e "$HOME/finish" ]; do sleep 0.05; done',
+    );
+    addWatch(f.dir, WATCH, Date.now());
+    const health = join(f.dir, "watches", "health");
+    writeFileSync(health, "t3");
+    const child = f.start(CLI);
+    const exited = once(child, "exit");
+    await until(() => existsSync(join(f.home, "checking")));
+    assert.equal(readFileSync(health, "utf8"), "ok");
+    writeFileSync(join(f.home, "finish"), "");
+    child.kill("SIGTERM");
+    assert.deepEqual(await exited, [0, null]);
+  },
+);

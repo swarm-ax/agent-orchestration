@@ -6,7 +6,7 @@ import { parseSkillVersion } from "../daemon-identity.ts";
 import { skillFile } from "../skill-dir.ts";
 import { createCheck, requestState } from "./check.ts";
 import type { Transport } from "./github.ts";
-import { healthWriter, HEARTBEAT, serviceLock } from "./health.ts";
+import { healthWriter, HEARTBEAT, invalidateDeliveryHealth, serviceLock } from "./health.ts";
 import { deliveryCycle } from "./service-delivery.ts";
 import { tryLock, type Env } from "./store.ts";
 
@@ -113,6 +113,7 @@ export async function serve(
   try {
     const folder = join(dir, "watches");
     mkdirSync(folder, { recursive: true, mode: 0o700 });
+    invalidateDeliveryHealth(dir, Date.now());
     const stop = new AbortController();
     const events = wakeups(folder, stop, github);
     const skill = skillFile("SKILL.md", env);

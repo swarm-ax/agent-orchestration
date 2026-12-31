@@ -8,11 +8,9 @@ import { createCheck, requestState } from "./check.ts";
 import { createDelivery } from "./deliver.ts";
 import type { Reply } from "./github.ts";
 import { applyQueueHook } from "./hook-record.ts";
-import type { decideNotice } from "./notice-decision.ts";
 import { addWatch, endWatch, readRecord, recordPath, removeWatch } from "./store.ts";
 
-type DecisionInput = Parameters<typeof decideNotice>[0];
-type Safety = Pick<DecisionInput, "target" | "listener" | "proof">;
+type Safety = NonNullable<ReturnType<Parameters<typeof createDelivery>[3]>>;
 
 const HEAD = "a".repeat(40);
 const START = Date.parse("2026-01-01T00:00:00Z");
@@ -119,13 +117,13 @@ void test("a question opened during the fresh forge observation holds a dequeued
       return reply({ ...pull, head: { sha: "b".repeat(40) } });
     };
     await run();
-    assert.deepEqual(events, ["forge", "safety"]);
+    assert.deepEqual(events, ["safety", "forge", "safety"]);
     assert.equal(record()?.pending[0]?.held?.reason, "question");
     f.forge = () => reply({ ...pull, head: { sha: "b".repeat(40) } });
     f.safety = { target: "clear", listener: "none", proof: null };
     events.length = 0;
     await run();
-    assert.deepEqual(events, ["forge", "safety", "send"]);
+    assert.deepEqual(events, ["safety", "forge", "safety", "send"]);
     assert.equal(record()?.delivered[0]?.notice.id, watch.id);
     assert.equal(record()?.delivered[0]?.notice.held, undefined);
   }
@@ -161,8 +159,12 @@ void test("merged and gone notices drop without an acknowledgement", async (t) =
     f.safety = { target: "question", listener: "none", proof: null };
     await run();
     assert.equal(record()?.pending[0]?.held?.reason, "question");
-    if (reason === "merged") f.forge = () => reply({ ...pull, merged: true, state: "closed" });
-    else f.safety = { target: "gone", listener: "none", proof: null };
+    if (reason === "merged") {
+      f.forge = () => reply({ ...pull, merged: true, state: "closed" });
+      await run();
+      assert.equal(record()?.pending[0]?.held?.reason, "question");
+    }
+    f.safety = { target: reason === "gone" ? "gone" : "clear", listener: "none", proof: null };
     await run();
     assert.equal(record(), undefined);
     assert.equal(messages.length, 0);
@@ -318,7 +320,7 @@ void test("a drop racing with replacement only removes the observed notice ID", 
   const pass = run();
   assert.equal(run(), pass);
   assert.equal((await pass).error, "");
-  assert.deepEqual(events, ["forge", "safety"]);
+  assert.deepEqual(events, ["safety"]);
   assert.equal(record()?.pending[0]?.outcome, "closed");
   assert.equal(record()?.delivered.length, 0);
   assert.equal(messages.length, 0);
@@ -387,7 +389,7 @@ void test("local holds leave the shared forge budget available to watch PRs", as
     github,
     () => now,
     () => ({ target: "question", listener: "none" }),
-    async () => assert.fail("question is pending"),
+    () => Promise.resolve(assert.fail("question is pending")),
     reader,
   );
   const signal = new AbortController().signal;
@@ -398,4 +400,24 @@ void test("local holds leave the shared forge budget available to watch PRs", as
   }
   assert.equal(checks, 120);
   assert.equal(noticeReads, 0);
+});
+
+void test("unknown forge backs off without suppressing the local question check", async (t) => {
+  const { f, end, run, events, record, time } = fixture(t);
+  end();
+  f.forge = () => reply({}, 500);
+  await run();
+  assert.equal(record()?.pending[0]?.held?.reason, "forge");
+  events.length = 0;
+  f.safety = { target: "question", listener: "none", proof: null };
+  await run();
+  assert.deepEqual(events, ["safety"]);
+  assert.equal(record()?.pending[0]?.held?.reason, "question");
+  f.safety = { target: "clear", listener: "none", proof: null };
+  f.forge = () => reply();
+  await run();
+  assert.deepEqual(events, ["safety", "safety"]);
+  time(START + 90_000);
+  await run();
+  assert.equal(record()?.delivered.length, 1);
 });

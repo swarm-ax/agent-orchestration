@@ -27,6 +27,11 @@ export function healthWriter(
   };
 }
 
+/** A new lease must earn delivery health on its own first pass. */
+export function invalidateDeliveryHealth(dir: string, now: number): void {
+  if (checked(dir, now) === "t3") replaceFile(join(dir, "watches"), "health", "ok");
+}
+
 function checked(dir: string, now: number): string {
   try {
     const flags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;

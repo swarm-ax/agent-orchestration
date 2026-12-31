@@ -118,8 +118,8 @@ async function healthyDelivery(env: Env): Promise<boolean> {
   try {
     const { inspectService } = await import("../../src/queue-watch/health.ts");
     if (inspectService(dir, Date.now()).delivery !== true) return false;
-    const { deliveryEnabled } = await import("../../src/queue-watch/delivery-preference.ts");
-    return deliveryEnabled(env);
+    const { callerDeliveryEnabled } = await import("../../src/queue-watch/delivery-preference.ts");
+    return callerDeliveryEnabled(env);
   } catch {
     return false;
   }

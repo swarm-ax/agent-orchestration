@@ -87,7 +87,7 @@ export function createDelivery(
 ) {
   let active: Promise<Result> | undefined;
   const accepted = new Map<string, Notice>();
-  const failures = new Map<string, { delay: number; until: number }>();
+  const failures = new Map<string, { delay: number; until: number; error: string }>();
 
   const recordAcceptance = (notice: Notice, time: number): void => {
     markDelivered(dir, notice, time);
@@ -101,6 +101,11 @@ export function createDelivery(
     } catch {
       return "unknown";
     }
+  };
+
+  const backOff = (notice: Notice, error: string): void => {
+    const delay = Math.min((failures.get(notice.id)?.delay ?? 15_000) * 2, 300_000);
+    failures.set(notice.id, { delay, until: now() + delay, error });
   };
 
   const evaluate = async (path: string, notice: Notice): Promise<string> => {
@@ -122,6 +127,19 @@ export function createDelivery(
       return "";
     }
 
+    const precheck = observeSafety(readSafety, notice.thread);
+    const local = decideNotice({ ...start, ...precheck, forge: "current", proof: null });
+    if (local.action === "hold") {
+      setNoticeHold(dir, notice, local, start.now);
+      return "";
+    }
+    if (local.action === "drop") {
+      dropNotice(dir, notice, start.now);
+      return "";
+    }
+    const retry = failures.get(notice.id);
+    if (retry !== undefined && retry.until > now()) return retry.error;
+
     const forge = await readForge(notice);
     const pending = readRecord(path)?.pending.find(({ id }) => id === notice.id);
     if (pending === undefined || signal?.aborted === true) return "";
@@ -138,6 +156,8 @@ export function createDelivery(
     });
     switch (decision.action) {
       case "hold":
+        if (decision.reason === "forge") backOff(pending, "");
+        else failures.delete(pending.id);
         setNoticeHold(dir, pending, decision, time);
         break;
       case "drop":
@@ -152,8 +172,7 @@ export function createDelivery(
           accepted.set(pending.id, pending);
           recordAcceptance(pending, time);
         } else {
-          const delay = Math.min((failures.get(pending.id)?.delay ?? 15_000) * 2, 300_000);
-          failures.set(pending.id, { delay, until: now() + delay });
+          backOff(pending, SEND_ERROR);
           setNoticeHold(dir, pending, decision, time);
           return SEND_ERROR;
         }
@@ -186,10 +205,6 @@ export function createDelivery(
         for (const notice of record.pending) {
           if (signal?.aborted === true) return { error, pauseMs: reader.pause() };
           if (accepted.has(notice.id)) continue;
-          if ((failures.get(notice.id)?.until ?? 0) > now()) {
-            error = SEND_ERROR;
-            continue;
-          }
           const problem = await evaluate(path, notice).catch(() => STATE_ERROR);
           if (problem !== "") error = problem;
         }
