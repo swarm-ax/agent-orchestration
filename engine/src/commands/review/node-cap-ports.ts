@@ -195,7 +195,15 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
   const prev = idx < 0 ? undefined : seen.rounds[idx];
   if (prev === undefined) {
-    if (seen.final.cap_decision === "land" && r.base !== seen.final.base)
+    // Versioned cycles expose their verdict only during replay. Their reservation
+    // already pins its range, so admission must run against that range first.
+    const cycle = rev.truthy(seen.decision.cap_v1) || rev.correctionEnabled(inp.options);
+    const pinned = cycle ? seen.decision : seen.final;
+    if (
+      (cycle || seen.final.cap_decision === "land") &&
+      rev.truthy(pinned) &&
+      r.base !== pinned.base
+    )
       precheckUpdate(inp, hc.a.ref, r.ref, hc.repo, sameFn(o.admission));
     if (h.isStr(r.ref) && !o.admission?.identity && portedLocalRef(hc.a.ref, r.ref) === undefined)
       h.defer("non-local ref_identity needs Python");

@@ -359,7 +359,7 @@ function movedRepo(name = "moved") {
   git("checkout", "--detach", base);
   writeFileSync(
     join(cwd, "AGENTS.md"),
-    '## Orchestration\n- Repo-name: demo\n- Review-options: {"on_cap":"final-review","max_rounds":1,"cross_family_high_risk":true}\n',
+    `## Orchestration\n- Repo-name: demo\n- Review-options: {"on_cap":"final-review","max_rounds":1,"cross_family_high_risk":true${name === "once" ? ',"post_cap_fix_review":"once"' : ""}}\n`,
   );
   git("commit", "-am", "new base");
   const next = git("rev-parse", "HEAD");
@@ -404,7 +404,9 @@ function movedRepo(name = "moved") {
 // --merge-from --land are separate routes. Unsupported paths must defer before replay/lock/write.
 let moved: ReturnType<typeof movedRepo> | undefined;
 function movedFixture(mode: string, forged: boolean) {
-  return forged ? movedRepo(mode) : (moved ??= movedRepo());
+  const fixture = forged || mode === "once" ? movedRepo(mode) : (moved ??= movedRepo());
+  if (forged) fixture.git("remote", "set-url", "origin", "https://github.com/acme/demo.git");
+  return fixture;
 }
 function prepareMoved(mode: string) {
   const forged = ["forged", "cleanedForge"].includes(mode);
@@ -412,9 +414,6 @@ function prepareMoved(mode: string) {
   const { cwd, git, base, h1, next } = repo;
   const sb = makeTwin(mode);
   const ref = forged ? "github.com/acme/demo#401" : mode === "slash" ? "fix/x" : "feature";
-  if (forged) {
-    git("remote", "set-url", "origin", "https://github.com/acme/demo.git");
-  }
   const head = repo.heads[mode] ?? repo.preserved;
   git("checkout", "--detach", mode === "missing" ? repo.preserved : head);
   const shared = {
@@ -470,12 +469,18 @@ function prepareMoved(mode: string) {
       cap_decision: "land",
       implementer: "gpt-6-2-sol",
     });
+  if (mode === "once") {
+    Object.assign(rows[1] as Row, { cap_v1: 1, spend_run: "r1", candidate: "ORIGINAL" });
+    Object.assign(rows[2] as Row, { cap_cycle: "cy" });
+  }
   if (mode === "scope")
     rows.push({
       ...shared,
       event: "implementation",
       ref: "other",
-      model: implementer,
+      model: "gpt-6-2-sol",
+      base: next,
+      head,
       role: "implementer",
       run_id: "writer",
     });
@@ -497,7 +502,7 @@ function prepareMoved(mode: string) {
       { ...selection, event: "select-receipt" },
       {
         ...selection,
-        ...(mode === "families" ? { review_families: [1] } : {}),
+        ...(["once", "families"].includes(mode) ? { review_families: [1] } : {}),
         event: "select",
         requested: rung,
         risk: mode === "intermediate" ? "high" : "low",
@@ -517,30 +522,34 @@ function prepareMoved(mode: string) {
   return { cwd, sb, args, rows, forged };
 }
 const cases =
-  "forged cleanedForge slash scope alias crlf keptCR families repeat extra changed merge missing unbound wrong intermediate fresh clean blocking";
+  "forged cleanedForge slash scope once alias crlf keptCR families repeat extra changed merge missing unbound wrong intermediate fresh clean blocking";
 for (const mode of cases.split(" ")) {
   void test(`post-cap moved base: ${mode}`, () => {
     const { cwd, sb, args, rows, forged } = prepareMoved(mode);
-    if (forged || ["alias", "slash", "crlf", "keptCR", "families"].includes(mode)) {
+    if (
+      forged ||
+      ["scope", "once", "alias", "slash", "crlf", "keptCR", "families"].includes(mode)
+    ) {
       const common = [...args, "--repo-dir", cwd, "--assets", sb.assets, "--now", NOW];
       const py = spawnSync(
         "python3",
         [ORCH_PY, "review-round", ...common, "--ledger", sb.pyLedger],
         { cwd, env: { ...sb.env, AO_ENGINE: "python" }, encoding: "utf8" },
       );
-      assert.equal(py.status, ["slash", "keptCR", "families"].includes(mode) ? 0 : 1, py.stdout);
-      assert.ok(
-        py.stdout.includes(
-          forged || mode === "alias"
-            ? "--final-review"
-            : mode === "slash"
-              ? "selected-review"
-              : mode === "crlf"
-                ? "(app.ts)"
-                : "review complete",
-        ),
+      assert.equal(
+        py.status,
+        ["scope", "once", "slash", "keptCR", "families"].includes(mode) ? 0 : 1,
         py.stdout,
       );
+      const expected =
+        forged || mode === "alias"
+          ? "--final-review"
+          : mode === "slash"
+            ? "selected-review"
+            : mode === "crlf"
+              ? "(app.ts)"
+              : "review complete";
+      assert.ok(py.stdout.includes(expected), py.stdout);
       const seed = readFileSync(sb.tsLedger, "utf8");
       const trace = join(sb.home, "commands");
       writeFileSync(
@@ -568,24 +577,18 @@ for (const mode of cases.split(" ")) {
       assert.equal(again.ts.stderr, again.py.stderr);
     }
     const written = readNorm(sb.tsLedger).slice(rows.length);
-    if (["scope", "clean", "fresh", "blocking", "repeat", "merge"].includes(mode)) {
+    if (["clean", "fresh", "blocking", "repeat", "merge"].includes(mode)) {
       assert.equal(written.length, 1, py.stdout);
       assert.equal(written[0]?.full_rebase, true);
       assert.equal(written[0].cap_decision, mode === "blocking" ? "close-and-redesign" : "land");
     } else {
       assert.equal(written.length, 0);
-      assert.ok(
-        py.stdout.includes(
-          mode === "extra"
-            ? "(z.ts)"
-            : mode === "changed"
-              ? "(app.ts)"
-              : mode === "missing"
-                ? "commit unavailable"
-                : "--final-review",
-        ),
-        py.stdout,
-      );
+      const messages: Record<string, string> = {
+        extra: "(z.ts)",
+        changed: "(app.ts)",
+        missing: "commit unavailable",
+      };
+      assert.ok(py.stdout.includes(messages[mode] ?? "--final-review"), py.stdout);
     }
   });
 }

@@ -193,7 +193,7 @@ export function precheckUpdate(
   rawRef: unknown,
   ref: unknown,
   repo: string,
-  same: authors.CorrectionContext["shadowMatch"],
+  same: ((row: rev.Row, admitted: boolean) => boolean) | undefined,
 ): void {
   if (
     !h.isStr(ref) ||
@@ -208,13 +208,12 @@ export function precheckUpdate(
     events: [...authors.AUTH_EVENTS, "select-receipt"],
   })) {
     const row = rev.reviewRow(raw, { allowFloat: true });
-    // A ranking projection can reject a different label even when command admission
-    // recognizes its local identity. Do not substitute the snapshot decision in that case.
-    if (row.event === "select" || row.event === "select-receipt" || row.event === "review-round") {
-      const hit = aliasRepo(row.repo, input.aliases) === repo && rev.capRefKey(row.ref) === ref;
-      if (!same || same(row, hit, "selected-review") !== hit || (hit && row.ref !== ref))
-        return h.defer("post-cap ranking identity needs Python");
-    }
+    // A projected row may be excluded despite a matching command identity.
+    // Require literal agreement for every source of author or selection evidence.
+    const literal = row.repo === repo && row.ref === ref;
+    const keyed = aliasRepo(row.repo, input.aliases) === repo && rev.capRefKey(row.ref) === ref;
+    if (!same || keyed !== literal || same(row, literal) !== literal)
+      return h.defer("post-cap authority identity needs Python");
     if (row.event === "select") {
       familySet(row.review_families);
       if (Array.isArray(row.usable_review_families)) familySet(row.usable_review_families);
