@@ -6,11 +6,13 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
@@ -27,6 +29,7 @@ import {
   tryLock,
   type Notice,
   type Registration,
+  type Watch,
 } from "./store.ts";
 
 const HEAD = "a".repeat(40);
@@ -79,6 +82,188 @@ function fixture(t: TestContext) {
   };
 }
 
+/** A record as `<watch> | <pending> | <delivered>`, each `<thread><first letter of the head>`. */
+const summary = (record: ReturnType<typeof readRecords>[number]["record"]): string => {
+  if (record === undefined) return "no file";
+  const short = ({ thread, head }: { thread: string; head: string | null }) =>
+    thread + (head ?? "").slice(0, 1);
+  const watch = record.watch === null ? "-" : short(record.watch);
+  const delivered = record.delivered.map(({ notice }) => short(notice));
+  return [watch, record.pending.map(short).join(" "), delivered.join(" ")].join(" | ");
+};
+
+type Seed = { dir: string; watch: Watch; notice: Notice };
+type Expected = [result: boolean | undefined, state: string];
+/** Each route from `SEED`: what it answers, and what when the file changes as it takes the lock. */
+type Route = {
+  run: (seed: Seed) => unknown;
+  answered: Expected;
+  /** Somebody removed the file. */
+  removed: Expected;
+  /** Another thread's watch and notice took its place. */
+  replaced: Expected;
+};
+const SEED = "t1 | t1a t2a | t1a";
+const REPLACED = "t3a | t3a | ";
+const ROUTES: Record<string, Route> = {
+  "register a new head": {
+    run: ({ dir }) => void addWatch(dir, wanted({ head: OTHER }), NOW),
+    answered: [undefined, "t1b | t2a | t1a"],
+    removed: [undefined, "t1b |  | "],
+    replaced: [undefined, "t1b | t3a | "],
+  },
+  "register another thread": {
+    run: ({ dir }) => void addWatch(dir, wanted({ thread: "t2" }), NOW),
+    answered: [undefined, "t2a | t1a t2a | t1a"],
+    removed: [undefined, "t2a |  | "],
+    replaced: [undefined, "t2a | t3a | "],
+  },
+  "adopt a head": {
+    run: ({ dir, watch }) => adoptHead(dir, watch, OTHER, NOW),
+    answered: [true, "t1b | t2a | t1a"],
+    removed: [false, "no file"],
+    replaced: [false, REPLACED],
+  },
+  "end with a notice": {
+    run: ({ dir, watch }) => endWatch(dir, watch, CLOSED, NOW),
+    answered: [true, "- | t1a t2a t1 | t1a"],
+    removed: [false, "no file"],
+    replaced: [false, REPLACED],
+  },
+  "end without one": {
+    run: ({ dir, watch }) => endWatch(dir, watch, undefined, NOW),
+    answered: [true, "- | t1a t2a | t1a"],
+    removed: [false, "no file"],
+    replaced: [false, REPLACED],
+  },
+  // By pull request, not by watch: the only route that may drop the notice of another thread.
+  cancel: {
+    run: ({ dir }) => removeWatch(dir, "o/r", 1, NOW),
+    answered: [true, "- |  | t1a"],
+    removed: [false, "no file"],
+    replaced: [true, "no file"],
+  },
+  deliver: {
+    run: ({ dir, notice }) => markDelivered(dir, notice, NOW),
+    answered: [true, "t1 | t2a | t1a t1a"],
+    removed: [false, "no file"],
+    replaced: [false, REPLACED],
+  },
+  expire: {
+    run: ({ dir }) => tidy(dir, NOW + 8 * DAY),
+    answered: [undefined, "t1 | t1a t2a | "],
+    removed: [undefined, "no file"],
+    replaced: [undefined, REPLACED],
+  },
+};
+
+function seeded(t: TestContext) {
+  const f = fixture(t);
+  assert.equal(markDelivered(f.dir, f.notice(), NOW), true);
+  const notice = f.notice();
+  f.notice({ thread: "t2" });
+  const watch = addWatch(f.dir, wanted({ head: null }), NOW);
+  addWatch(f.dir, wanted({ pr: 2 }), NOW);
+  assert.equal(summary(f.record()), SEED);
+  const other = readFileSync(join(f.folder, "o~r~2.json"), "utf8");
+  return Object.assign(f, {
+    seed: { dir: f.dir, watch, notice },
+    /** What no route may do: touch another pull request, or leave a staged file. */
+    unharmed(name: string) {
+      assert.equal(readFileSync(join(f.folder, "o~r~2.json"), "utf8"), other, name);
+      assert.deepEqual(
+        f.names().filter((file) => file !== "o~r~1.json"),
+        ["o~r~2.json"],
+        name,
+      );
+    },
+  });
+}
+
+/** Runs `event` once, right before the next lock is taken. */
+function atTheLock(t: TestContext, event: () => void) {
+  const exec: (sql: string) => void = Reflect.get(DatabaseSync.prototype, "exec");
+  const mock = t.mock.method(
+    DatabaseSync.prototype,
+    "exec",
+    function (this: DatabaseSync, sql: string) {
+      if (sql === "BEGIN IMMEDIATE") {
+        mock.mock.restore();
+        event();
+      }
+      exec.call(this, sql);
+    },
+  );
+}
+
+for (const [name, route] of Object.entries(ROUTES))
+  void test(`${name}: what it answers, and what when the file changes at the lock`, (t) => {
+    const plain = seeded(t);
+    assert.deepEqual([route.run(plain.seed), summary(plain.record())], route.answered);
+    plain.unharmed(name);
+    const replacement = fixture(t);
+    replacement.notice({ thread: "t3" });
+    addWatch(replacement.dir, wanted({ thread: "t3" }), NOW);
+    const text = readFileSync(replacement.path, "utf8");
+    for (const [event, expected] of [
+      ["removed", route.removed],
+      ["replaced", route.replaced],
+    ] as const) {
+      const f = seeded(t);
+      let inode = 0;
+      atTheLock(t, () => {
+        rmSync(f.path);
+        if (event === "replaced") writeFileSync(f.path, text);
+        inode = event === "replaced" ? statSync(f.path).ino : 0;
+      });
+      assert.deepEqual([route.run(f.seed), summary(f.record())], expected, event);
+      // Refused is not written again either.
+      if (expected[1] === REPLACED) assert.equal(statSync(f.path).ino, inode, event);
+      f.unharmed(event);
+    }
+    const damaged = seeded(t);
+    atTheLock(t, () => writeFileSync(damaged.path, "{"));
+    if (name === "expire") route.run(damaged.seed);
+    else
+      assert.throws(() => route.run(damaged.seed), pythonRegex("^Error: cannot read .*; action: "));
+    assert.equal(readFileSync(damaged.path, "utf8"), "{");
+    damaged.unharmed("damaged");
+  });
+
+void test("without its lock a change is an error with an action, and changes nothing", (t) => {
+  const breaks: [string, (dir: string) => void][] = [
+    ["not a database", (dir) => writeFileSync(join(dir, "state.lock"), "x".repeat(5_000))],
+    [
+      "a folder",
+      (dir) => {
+        rmSync(join(dir, "state.lock"));
+        mkdirSync(join(dir, "state.lock"));
+      },
+    ],
+  ];
+  for (const [name, route] of Object.entries(ROUTES)) {
+    for (const [why, damage] of breaks) {
+      const f = seeded(t);
+      damage(f.dir);
+      assert.throws(
+        () => route.run(f.seed),
+        (error: Error) =>
+          error.message.startsWith(`cannot lock ${join(f.dir, "state.lock")} (`) &&
+          error.message.includes("; action: "),
+        `${name}: ${why}`,
+      );
+      assert.equal(summary(f.record()), SEED, `${name}: ${why}`);
+    }
+    const f = seeded(t);
+    const mock = t.mock.method(DatabaseSync.prototype, "exec", () => {
+      throw Object.assign(new Error("database is locked"), { errcode: 5 });
+    });
+    assert.throws(() => route.run(f.seed), pythonRegex("^Error: .* is busy; action: rerun$"), name);
+    mock.mock.restore();
+    assert.equal(summary(f.record()), SEED, name);
+  }
+});
+
 void test("the end of a watch is one write: no watch, and its notice", (t) => {
   const f = fixture(t);
   const watch = addWatch(f.dir, wanted({ repo: "O/R" }), NOW);
@@ -111,10 +296,10 @@ void test("the end of a watch is one write: no watch, and its notice", (t) => {
 
 void test("an end without a notice leaves no file, unless something else is in it", (t) => {
   const f = fixture(t);
-  assert.equal(endWatch(f.dir, addWatch(f.dir, wanted()), undefined), true);
+  assert.equal(endWatch(f.dir, addWatch(f.dir, wanted(), NOW), undefined, NOW), true);
   assert.deepEqual(f.names(), []);
   f.notice();
-  assert.equal(endWatch(f.dir, addWatch(f.dir, wanted()), undefined), true);
+  assert.equal(endWatch(f.dir, addWatch(f.dir, wanted(), NOW), undefined, NOW), true);
   assert.deepEqual([f.record()?.watch, f.pending()], [null, ["t1 a"]]);
 });
 
@@ -147,18 +332,18 @@ void test("a new head makes only older notices of the same thread obsolete", (t)
   f.notice();
   f.notice({ thread: "t2" });
   // An unknown head proves nothing about them, and neither does the same one.
-  const blank = addWatch(f.dir, wanted({ head: "" }));
-  addWatch(f.dir, wanted());
+  const blank = addWatch(f.dir, wanted({ head: null }), NOW);
+  addWatch(f.dir, wanted(), NOW);
   assert.deepEqual(f.pending(), ["t1 a", "t2 a"]);
-  assert.equal(adoptHead(f.dir, blank, OTHER), false, "another watch replaced it");
-  assert.equal(endWatch(f.dir, blank, CLOSED), false, "another watch replaced it");
+  assert.equal(adoptHead(f.dir, blank, OTHER, NOW), false, "another watch replaced it");
+  assert.equal(endWatch(f.dir, blank, CLOSED, NOW), false, "another watch replaced it");
   assert.deepEqual([f.record()?.watch?.head, f.pending()], [HEAD, ["t1 a", "t2 a"]]);
-  const current = addWatch(f.dir, wanted({ head: "" }));
-  assert.equal(adoptHead(f.dir, current, OTHER), true);
+  const current = addWatch(f.dir, wanted({ head: null }), NOW);
+  assert.equal(adoptHead(f.dir, current, OTHER, NOW), true);
   assert.deepEqual([f.record()?.watch?.head, f.pending()], [OTHER, ["t2 a"]]);
-  addWatch(f.dir, wanted({ thread: "t3", head: OTHER }));
+  addWatch(f.dir, wanted({ thread: "t3", head: OTHER }), NOW);
   assert.deepEqual(f.pending(), ["t2 a"]);
-  addWatch(f.dir, wanted({ thread: "t2", head: OTHER }));
+  addWatch(f.dir, wanted({ thread: "t2", head: OTHER }), NOW);
   assert.deepEqual(f.pending(), []);
 });
 
@@ -182,17 +367,19 @@ void test(
   { skip: process.getuid?.() === 0 },
   (t) => {
     const f = fixture(t);
+    markDelivered(f.dir, f.notice(), NOW);
     const notice = f.notice();
-    const watch = addWatch(f.dir, wanted({ thread: "t2", head: "" }));
-    addWatch(f.dir, wanted({ pr: 2 }));
+    const watch = addWatch(f.dir, wanted({ thread: "t2", head: null }), NOW);
+    addWatch(f.dir, wanted({ pr: 2 }), NOW);
     const before = [f.record(), f.record(2), f.names()];
     const steps: [string, () => unknown][] = [
-      ["register", () => addWatch(f.dir, wanted({ head: OTHER }))],
-      ["head", () => adoptHead(f.dir, watch, OTHER)],
-      ["cancel", () => removeWatch(f.dir, "o/r", 1)],
-      ["cancel the whole file", () => removeWatch(f.dir, "o/r", 2)],
-      ["end", () => endWatch(f.dir, watch, CLOSED)],
-      ["deliver", () => markDelivered(f.dir, notice)],
+      ["register", () => addWatch(f.dir, wanted({ head: OTHER }), NOW)],
+      ["head", () => adoptHead(f.dir, watch, OTHER, NOW)],
+      ["cancel", () => removeWatch(f.dir, "o/r", 1, NOW)],
+      ["cancel the whole file", () => removeWatch(f.dir, "o/r", 2, NOW)],
+      ["end", () => endWatch(f.dir, watch, CLOSED, NOW)],
+      ["deliver", () => markDelivered(f.dir, notice, NOW)],
+      ["expire", () => tidy(f.dir, NOW + 8 * DAY)],
     ];
     chmodSync(f.folder, 0o500);
     try {
@@ -203,24 +390,26 @@ void test(
     } finally {
       chmodSync(f.folder, 0o700);
     }
-    assert.equal(endWatch(f.dir, watch, CLOSED), true, "and the retry works");
+    assert.equal(endWatch(f.dir, watch, CLOSED, NOW), true, "and the retry works");
     assert.deepEqual(f.pending(), ["t1 a", "t2 "]);
+    mkdirSync(join(f.folder, "orch.tmp.folder"));
+    assert.throws(() => tidy(f.dir, NOW), pythonRegex("^Error: cannot write .*; action: "));
   },
 );
 
 void test("a record it cannot use is an error everywhere, and stays as it is", (t) => {
   const f = fixture(t);
   const notice = f.notice();
-  const watch = addWatch(f.dir, wanted());
+  const watch = addWatch(f.dir, wanted(), NOW);
   const text = readFileSync(f.path, "utf8");
-  addWatch(f.dir, wanted({ pr: 2 }));
+  addWatch(f.dir, wanted({ pr: 2 }), NOW);
   const refuses = (name: string, reason: string) => {
     const message = `cannot read ${f.path} (${reason}); action: `;
     for (const step of [
-      () => addWatch(f.dir, wanted()),
-      () => removeWatch(f.dir, "o/r", 1),
-      () => endWatch(f.dir, watch, CLOSED),
-      () => markDelivered(f.dir, notice),
+      () => addWatch(f.dir, wanted(), NOW),
+      () => removeWatch(f.dir, "o/r", 1, NOW),
+      () => endWatch(f.dir, watch, CLOSED, NOW),
+      () => markDelivered(f.dir, notice, NOW),
     ])
       assert.throws(step, (error: Error) => error.message.startsWith(message), name);
     tidy(f.dir, NOW + 800 * DAY);
@@ -266,7 +455,7 @@ void test("a folder it cannot read is not an empty one", (t) => {
   assert.deepEqual(readRecords(f.dir), []);
   mkdirSync(f.dir, { recursive: true });
   writeFileSync(f.folder, "");
-  for (const step of [() => readRecords(f.dir), () => tidy(f.dir)])
+  for (const step of [() => readRecords(f.dir), () => tidy(f.dir, NOW)])
     assert.throws(step, pythonRegex("^Error: cannot read .*watches \\(ENOTDIR\\); action: "));
   assert.equal(f.run("status"), 2);
 });
@@ -281,8 +470,10 @@ void test("the store itself refuses what it could not read back", (t) => {
     { repo: `${"o".repeat(40)}/r` },
     { thread: "\t" },
     { head: `${HEAD}\n` },
+    // Not read yet is `null`, never an empty text.
+    { head: "" },
   ])
-    assert.throws(() => addWatch(f.dir, wanted(over)), pythonRegex("^Error: not a valid "));
+    assert.throws(() => addWatch(f.dir, wanted(over), NOW), pythonRegex("^Error: not a valid "));
   assert.deepEqual(readRecords(f.dir), []);
 });
 
@@ -296,4 +487,9 @@ void test("one holder at a time, whatever a crashed one left behind", (t) => {
   const again = tryLock(path, 0);
   assert.ok(again !== undefined);
   again();
+  // No lock is an error, never "busy": waiting would not help.
+  assert.throws(
+    () => tryLock(join(path, "in-a-file.lock"), 0),
+    pythonRegex("^Error: cannot lock .*; action: "),
+  );
 });

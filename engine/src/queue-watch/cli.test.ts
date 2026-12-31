@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -18,11 +18,13 @@ function fixture(t: TestContext) {
   t.mock.method(console, "log", (line: string) => void lines.push(line));
   t.mock.method(console, "error", (line: string) => void lines.push(line));
   /** Exit code and output of one command. */
-  return (...args: string[]): [number, ...string[]] => {
+  const run = (...args: string[]): [number, ...string[]] => {
     lines.length = 0;
     const code = runQueueWatch(args, { HOME: home });
     return [code, ...lines];
   };
+  /** Whether anything, the lock included, was ever created. */
+  return Object.assign(run, { touched: () => existsSync(join(home, ".local")) });
 }
 
 void test("add registers, status lists and remove cancels; each says that nothing checks yet", (t) => {
@@ -75,7 +77,10 @@ void test("what a command cannot use is refused and registers nothing", (t) => {
     assert.equal(code, 2, JSON.stringify(args));
     assert.match(lines.at(-1) ?? "", pythonRegex(message));
   }
+  // Neither a refusal nor a query creates the state or takes its lock.
   assert.equal(run("status")[2], "watches: 0");
+  assert.equal(run("--help")[0], 0);
+  assert.equal(run.touched(), false);
 });
 
 void test("remove refuses a thread instead of cancelling the watch of another one", (t) => {
