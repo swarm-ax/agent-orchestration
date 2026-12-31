@@ -1,11 +1,11 @@
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
+import { commandRef } from "../commands/landing/command.ts";
 import { pyTruthy } from "../commands/landing/forge/py-value.ts";
 import { parsePme } from "../commands/review/ledger-fields.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { pyRepr } from "../core/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import type { HandbackRow } from "./handback-attribution.ts";
-import type { HandbackLookup } from "./handback-lookup.ts";
 import type { ReportRequest } from "./handback-report.ts";
 import { deferNow } from "./types.ts";
 
@@ -81,7 +81,7 @@ export function logCommand(
   effective: string,
 ): string {
   const { flags, ref: raw, designBlock } = request;
-  const shownRef = raw.includes("://") ? raw : ref;
+  const shownRef = commandRef({ ref: raw }, ref);
   return command(
     "log",
     flags,
@@ -107,7 +107,7 @@ export const completionRetry = (path: string, log: string): string =>
 export function completionActions(
   request: ReportRequest,
   done: { effective: string; receipt: HandbackRow },
-  { repo, ref, limit }: HandbackLookup,
+  { repo, ref, limit }: { repo: string; ref: string; limit: number },
   count: number,
   blocker: number | undefined,
 ): string[] {

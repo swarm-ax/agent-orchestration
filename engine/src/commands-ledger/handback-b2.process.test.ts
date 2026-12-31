@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import {
@@ -15,13 +16,20 @@ import {
 } from "../../tooling/test-fixtures/handback-b2.fixture.ts";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { logCommand } from "./handback-actions.ts";
 
 const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
-function compare(t: TestContext, example: Case): void {
+function compare(
+  t: TestContext,
+  example: Case,
+  setup?: (box: ReturnType<typeof sandbox>) => void,
+): void {
   const base = fixtureRoot(t);
   const py = sandbox(base, "py", example);
   const tsBox = sandbox(base, "ts", example);
+  setup?.(py);
+  setup?.(tsBox);
   const expected = spawnSync("python3", ["-IB", orch, "handback", ...py.args], {
     cwd: py.work,
     env: py.env,
@@ -45,6 +53,66 @@ function compare(t: TestContext, example: Case): void {
     example.lock ?? example.writes ?? false,
   );
 }
+
+function gitFixture(box: ReturnType<typeof sandbox>, cwd: string, ...args: string[]): void {
+  const stamp = "2026-12-30T12:00:00Z";
+  const result = spawnSync(
+    "git",
+    ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args],
+    {
+      cwd,
+      env: { ...box.env, GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+}
+
+void test("completion records the head of --repo-dir instead of the caller's checkout", (t) =>
+  compare(
+    t,
+    {
+      rows: [selection, binding],
+      writes: true,
+      flags: ["--repo-dir", "worker"],
+      output: pythonRegex("logged complete"),
+    },
+    (box) => {
+      gitFixture(box, box.work, "init", "-q");
+      gitFixture(box, box.work, "commit", "--allow-empty", "-qm", "caller");
+      gitFixture(box, box.work, "init", "-q", "worker");
+      gitFixture(box, join(box.work, "worker"), "commit", "--allow-empty", "-qm", "worker");
+    },
+  ));
+
+const pullUrl = "https://github.com/acme/project/pull/7";
+void test("a blocked report without an attributable run preserves the verified checkout's PR URL in its retry", (t) =>
+  compare(
+    t,
+    {
+      rows: [],
+      status: "BLOCKED",
+      flags: ["--ref", pullUrl, "--repo-dir", "."],
+      output: pythonRegex(
+        String.raw`--ref https://github\.com/acme/project/pull/7 --run-id '<run-id>'`,
+      ),
+    },
+    (box) => {
+      gitFixture(box, box.work, "init", "-q");
+      gitFixture(box, box.work, "remote", "add", "origin", "git@github.com:acme/project.git");
+    },
+  ));
+
+void test("a retry preserves a URL only for its own ledger key", () => {
+  const command = logCommand(
+    { ref: pullUrl, flags: new Map(), designBlock: false },
+    "project",
+    "github.com/acme/project#7",
+    "",
+    "",
+  );
+  assert.match(command, pythonRegex(String.raw`--ref 'github\.com/acme/project#7' --run-id`));
+});
 
 // Route | Decision and effects | No write lock on manual or unmodelled input.
 // Completion | One append for a new turn, no second append for the same outcome and run.

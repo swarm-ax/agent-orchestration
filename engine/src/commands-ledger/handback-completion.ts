@@ -3,8 +3,8 @@ import { safeRef } from "../commands/ledger/attempt.ts";
 import { logStamp, unlocatedNow, type LedgerMutationEnv } from "../commands/ledger/common.ts";
 import { logAttempt } from "../commands/ledger/log-attempt.ts";
 import { text } from "./argv.ts";
-import { checkoutRoot } from "./checkout.ts";
 import { receiptRun, type HandbackSnapshot, type HandbackRow } from "./handback-attribution.ts";
+import { handbackCheckout } from "./handback-checkout.ts";
 import type { HandbackLookup } from "./handback-lookup.ts";
 import type { ReportRequest } from "./handback-report.ts";
 import { deferNow, guarded, type LedgerEnv, type LedgerCommandResult } from "./types.ts";
@@ -31,7 +31,7 @@ export function prepareCompletion(
   for (const name of ["complexity", "risk"])
     if (typeof receipt[name] === "string") flags.set(`--${name}`, receipt[name]);
   const input: LedgerMutationEnv = { ...env, env: vars, skillVersion };
-  const where = { cwd: checkoutRoot(env) ?? env.cwd, env: vars };
+  const where = handbackCheckout(env, request.repoDir);
   const projected: HandbackRow = {
     ts: logStamp(flags, input),
     event: "complete",
