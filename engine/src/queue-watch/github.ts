@@ -2,6 +2,7 @@
 // or forwards a token, and nothing that GitHub or gh writes reaches an error text.
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
+import { performance } from "node:perf_hooks";
 import process from "node:process";
 
 import { codeOf } from "../installer/files.ts";
@@ -37,6 +38,8 @@ export type Transport = {
 const REQUEST_MS = 15_000;
 /** Far above a page of 100 pull requests with the longest descriptions. */
 const MAX_BYTES = 32 * 1024 * 1024;
+/** What is read of an answer that was abandoned: far more than its headers. */
+const MAX_ABANDONED_BYTES = 64 * 1024;
 const MIN_LIMIT_MS = 60_000;
 /** Longer waits are asked for again: a timer cannot hold every number a header can. */
 const MAX_PAUSE_MS = 24 * 3_600_000;
@@ -45,6 +48,7 @@ const HTTP_DATE = pythonRegex(
   String.raw`^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT\Z`,
 );
 const STATUS_LINE = pythonRegex(String.raw`^HTTP/[0-9.]+ ([0-9]{3})(?: .*)?\Z`);
+const ETAG = pythonRegex(String.raw`^(?:W/)?"[^"\x00-\x20\x7f]*"\Z`);
 // gh prefers these over its own login; GH_DEBUG prints requests.
 const DROPPED = new Set([
   "GH_TOKEN",
@@ -94,12 +98,12 @@ export function pauseOf(
   return status === 401 ? 0 : undefined;
 }
 
-/** `undefined` when the bytes are not UTF-8. */
-function decode(bytes: Buffer): string | undefined {
+function isUtf8(bytes: Buffer): boolean {
   try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return true;
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -128,37 +132,54 @@ function readHeaders(lines: string[]): Headers {
   return headers;
 }
 
-/**
- * Judges what `gh api --include` wrote until every writer closed the pipe, and how it ended. `sent`
- * is the ETag of the request.
- */
+type Answer = {
+  /** 0 without a status line. */
+  status: number;
+  headers: Headers;
+  body: string;
+  /** Without it, only the pause means anything. */
+  isWhole: boolean;
+  pauseMs: number | undefined;
+};
+
+/** What `gh api --include` wrote; of headers that were cut, the lines that are whole. */
+function readAnswer(bytes: Buffer): Answer {
+  const end = bytes.indexOf("\r\n\r\n");
+  const stop = end < 0 ? bytes.lastIndexOf("\n") : end;
+  const [first = "", ...lines] = bytes.toString("utf8", 0, Math.max(stop, 0)).split("\n");
+  const status = Number(STATUS_LINE.exec(first)?.[1] ?? "0");
+  const headers = readHeaders(lines);
+  const body = end < 0 ? "" : bytes.toString("utf8", end + 4);
+  const pauseMs = status === 0 ? undefined : pauseOf(status, headers, body, Date.now());
+  return { status, headers, body, isWhole: end >= 0 && isUtf8(bytes), pauseMs };
+}
+
+/** Judges an answer once every writer closed the pipe. `sent` is the ETag of the request. */
 function replyOf(bytes: Buffer, code: number | null, path: string, sent: string): Reply {
   if (code === 4)
     return failed(
       "gh has no login of its own (GH_TOKEN is not used); action: run gh auth login",
       0,
     );
-  const end = bytes.indexOf("\r\n\r\n");
-  const [first = "", ...lines] = bytes.toString("utf8", 0, Math.max(end, 0)).split("\n");
-  const status = Number(STATUS_LINE.exec(first)?.[1] ?? "0");
+  const { status, headers, body, isWhole, pauseMs } = readAnswer(bytes);
   if (status === 0) return failed("gh api got no answer from GitHub");
-  const headers = readHeaders(lines);
-  const body = decode(bytes.subarray(end + 4));
-  const pauseMs = pauseOf(status, headers, body ?? "", Date.now());
   const refused = status >= 400 && status < 500;
   if (status !== 200 && status !== 304 && !refused)
     return failed(`HTTP ${status} for GET ${path}`, pauseMs);
-  if (body === undefined || !isUsable(status, code, body, sent))
+  if (!isWhole || !isUsable(status, code, body, sent))
     return failed(`incomplete or unexpected answer (HTTP ${status}) for GET ${path}`, pauseMs);
+  const etag = headers.get("etag") ?? "";
+  const kept = status === 304 ? sent : "";
   return {
     status,
-    etag: refused ? "" : (headers.get("etag") ?? (status === 304 ? sent : "")),
+    etag: refused ? "" : ETAG.test(etag) ? etag : kept,
     body: status === 200 ? body : "",
     error: refused && status !== 404 ? `HTTP ${status} for GET ${path}` : "",
     pauseMs,
   };
 }
 
+const TIMED_OUT = "gh api timed out";
 const cannotRun = (error: unknown): string =>
   `cannot run gh (${codeOf(error)}); action: check that gh runs with the service's PATH and environment`;
 
@@ -168,6 +189,7 @@ export function ghTransport(env: Env): Transport {
     if (value !== undefined && !DROPPED.has(name)) clean[name] = value;
   const inFlight = new Set<() => void>();
   const start = (path: string, etag: string, resolve: (reply: Reply) => void): void => {
+    const deadline = performance.now() + REQUEST_MS;
     const args = ["api", "--include", "--method", "GET", "--hostname", "github.com"];
     if (etag !== "") args.push("-H", `If-None-Match: ${etag}`);
     const child = spawn("gh", [...args, path], {
@@ -188,10 +210,11 @@ export function ghTransport(env: Env): Transport {
       // Once gh has exited, another process group can have its number.
       const runs = child.exitCode === null && child.signalCode === null;
       if (runs && child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
-      settle(failed(error));
+      const read = Buffer.concat(chunks, Math.min(size, MAX_ABANDONED_BYTES));
+      settle(failed(error, readAnswer(read).pauseMs));
     };
     const stop = (): void => abandon("stopping");
-    const timer = setTimeout(() => abandon("gh api timed out"), REQUEST_MS);
+    const timer = setTimeout(() => abandon(TIMED_OUT), REQUEST_MS);
     inFlight.add(stop);
     child.stdout.on("data", (chunk: Buffer) => {
       if (!inFlight.has(stop)) return;
@@ -202,7 +225,11 @@ export function ghTransport(env: Env): Transport {
     child.on("error", (error) => settle(failed(cannotRun(error), 0)));
     // Not "exit": a process that gh started can still be writing then.
     child.on("close", (code) => {
-      if (inFlight.has(stop)) settle(replyOf(Buffer.concat(chunks), code, path, etag));
+      if (!inFlight.has(stop)) return;
+      const reply = replyOf(Buffer.concat(chunks), code, path, etag);
+      // The timer is late when something else kept the event loop busy.
+      const isLate = reply.status !== 0 && performance.now() >= deadline;
+      settle(isLate ? failed(TIMED_OUT, reply.pauseMs) : reply);
     });
   };
   return {
