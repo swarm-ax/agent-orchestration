@@ -155,12 +155,21 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   const caps = instanceCaps(host, { role, ref, repo }, env);
   const rank = (available: readonly string[], empty?: () => void) => {
     const discovery = call.discovery ?? call.available;
-    const within = { ...call, available, discovery, capsCounted: true as const };
+    const { implementer, complexity, risk } = call;
+    // One literal: natively a spread of a spread loses its type.
+    const within: RankCall = {
+      available,
+      discovery,
+      implementer,
+      complexity,
+      risk,
+      capsCounted: true,
+    };
     // Python queues an override on a full instance, whatever else is free.
     if (override !== undefined)
       return caps.full.size > 0
         ? deferNow("instance caps")
-        : rankOverride({ ...within, override }, host, context.harness);
+        : rankOverride(within, override, host, context.harness);
     const ranked = { ...within, onEmpty: empty ?? onEmpty };
     return call.trackedImplementer
       ? rankTracked(ranked, host, context.harness)

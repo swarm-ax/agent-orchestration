@@ -36,7 +36,7 @@ export function rankUntracked(
     ...call,
     available,
     capsCounted: true,
-    ...(empty === undefined ? {} : { onEmpty: empty }),
+    onEmpty: empty ?? call.onEmpty,
   });
   if (role === "reviewer") {
     const { pick, queue } = withinCaps(
@@ -71,7 +71,7 @@ export function rankUntrackedLadder(
   return { queued: false, notes: pick.lines, action: pick.act };
 }
 
-/** `rankTracked` for a query, which cannot record the queue of a full instance. */
+/** `rankTracked` for a query, which cannot record the queue of a full instance; `call` counts caps. */
 export function rankQuery(
   call: RankCall,
   ref: string,
@@ -79,6 +79,6 @@ export function rankQuery(
   harness: string,
   env: RoutingEnv,
 ): ReturnType<typeof rankTracked> {
-  const capsCounted = requireFreeInstances(host, { role: "implementer", ref }, env);
-  return rankTracked({ ...call, capsCounted }, host, harness);
+  requireFreeInstances(host, { role: "implementer", ref }, env);
+  return rankTracked(call, host, harness);
 }

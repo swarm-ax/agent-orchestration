@@ -77,6 +77,7 @@ function implementer(flags: Flags, host: SelectHost, env: RoutingEnv, query: Que
       implementer: "",
       complexity: text(flags, "--complexity"),
       risk: text(flags, "--risk"),
+      capsCounted: true,
     },
     ref,
     host,

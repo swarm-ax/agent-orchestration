@@ -23,7 +23,7 @@ export type Ladder = {
   ignored: readonly string[];
   pairs: readonly string[];
   current?: Current | undefined;
-  capsCounted?: true;
+  capsCounted?: boolean;
   onEmpty?: (() => void) | undefined;
 };
 
