@@ -172,7 +172,7 @@ const MAX_REVIEWS = 64;
 const MAX_PAIRS = 1_000;
 /** Count even repeated graph queries against the pre-lock budget. */
 const MAX_CALLS = 400;
-export function checkSize(rows: readonly Row[], legacy?: { ref: string } | null): void {
+export function checkSize(rows: readonly Row[], legacy?: RC["pol"]["lp"]["legacyItem"]): void {
   if (!rows.some((r) => (!legacy || r.ref !== legacy.ref) && hasEvidence(r))) return;
   const marks = rows.reduce((sum, row) => sum + (found(row) ? 1 : 0) + listed(row).length, 0);
   if (rows.length > MAX_REVIEWS || rows.length * marks > MAX_PAIRS) defer("long delta history");
