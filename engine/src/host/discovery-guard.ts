@@ -16,7 +16,7 @@ import {
 } from "./discovery-live.ts";
 import * as disc from "./discovery.ts";
 export { readAvailableSnapshot } from "./available-snapshot.ts";
-export { setupNote, staleAdvice } from "./discovery-live.ts";
+export { exportPath, profileFor, setupNote, staleAdvice } from "./discovery-live.ts";
 
 export type AdmissionState = "pending" | "admitted" | "held";
 type HeldEvent = "hold_missing_cache" | "hold_conflicting_cache" | "hold_cross_family_omission";
@@ -416,6 +416,7 @@ function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): Discovery
     return explicitAdvisory(cmd, ctx, "admit_inline", offeredPairs, [], true);
   }
   if (skipOmitted(cmd, argv, ctx)) return PASS;
+  if (ctx.foreignProbeCache) return { kind: "passthrough", refresh: false };
   if (ctx.conflict !== undefined && ctx.path !== undefined && ctx.h !== undefined)
     return holdWith("hold_conflicting_cache", conflictMessage(cmd, ctx.path, ctx.h, ctx.conflict));
   return (
@@ -571,6 +572,19 @@ function readContextCapture(opts: AdmissionOptions, path: string | undefined) {
     : disc.readDiscoveryCache(path, opts.readCache);
 }
 
+function foreignProbeCache(
+  { command, globalHarness }: AdmissionOptions,
+  found: disc.DiscoveryCache | undefined,
+  harness: string | undefined,
+): boolean {
+  return (
+    command === "probe" &&
+    disc.trimOpt(globalHarness) !== undefined &&
+    found !== undefined &&
+    found.harness !== harness
+  );
+}
+
 function makeCtx(opts: AdmissionOptions) {
   const { command: cmd, argv, env, cwd } = opts;
   const dispatch = disc.discoveryHarnessContext(env, opts.globalHarness);
@@ -591,6 +605,7 @@ function makeCtx(opts: AdmissionOptions) {
       ? safePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
       : undefined;
   const found = readContextCapture(opts, path);
+  const foreign = foreignProbeCache(opts, found, h);
   const now = opts.now ?? new Date();
   const { ex, conflict } = hosted
     ? resolveHostedCapture(
@@ -599,14 +614,15 @@ function makeCtx(opts: AdmissionOptions) {
         { env, cwd, environmentId: envId, assets, now, read: opts.readCache },
         !hasFlag(argv, "--available"),
       )
-    : { ex: found, conflict: undefined };
+    : { ex: foreign ? undefined : found, conflict: undefined };
   const canon = canonicalProviderResolver(assets, h);
   const excl = scanFlag(argv, "--exclude-provider").values;
   return {
     argv,
     h,
     envId,
-    path,
+    path: foreign ? undefined : path,
+    foreignProbeCache: foreign,
     ex,
     assets,
     assetsFile,

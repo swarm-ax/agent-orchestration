@@ -276,7 +276,8 @@ const canCompare = (call: Call): boolean =>
   call.shadow && call.route.landingLock?.timedOut !== true;
 
 function retryArgs(call: Call, argv: readonly string[]): readonly string[] {
-  return call.route.probeBridge?.original ?? argv;
+  const original = call.route.probeBridge?.original;
+  return original === undefined ? argv : invocation(original, call.env).argv;
 }
 
 /** Runs a ported command and prints the engine's answer, or Python's when it is compared. */
@@ -389,13 +390,23 @@ function bridgeCall(
   options: WireOptions,
   ctx: { env: Env; cwd: string; read: ReadBytes },
 ): ReturnType<BridgeHook> {
-  // The admitted selection queries need no discovery. Replay the original prefix for shadow.
   const offset = original.length - argv.length;
-  if (offset > 0)
+  // The prefixed selection queries need no discovery. Replay the original prefix for shadow.
+  if (offset > 0 && (command !== "probe" || options.beforeRun === undefined))
     return { status: "run", argv: [...argv], pythonPrefix: original.slice(0, offset) };
   if (options.beforeRun === undefined || command === "check" || (command === "select" && !shadow))
     return { status: "run", argv: [...original], pythonPrefix: undefined };
-  return options.beforeRun(original, { ...ctx, stdout: options.stdout, stderr: options.stderr });
+  const bridged = options.beforeRun(original, {
+    ...ctx,
+    stdout: options.stdout,
+    stderr: options.stderr,
+  });
+  if (offset === 0 || bridged.status !== "run") return bridged;
+  return {
+    ...bridged,
+    argv: bridged.argv.slice(offset),
+    pythonPrefix: [...(bridged.pythonPrefix ?? []), ...original.slice(0, offset)],
+  };
 }
 
 /** Routing drops the router's warnings; the one a removed command leaves is worth showing. */
@@ -413,19 +424,6 @@ function writeUsage(
   return exitCode;
 }
 
-const PROBE_HARNESS_DEFER = "probe bridge harness needs Python";
-
-function probeBridge(
-  original: readonly string[],
-  bridged: Extract<BridgeArgvResult, { status: "run" }>,
-): RouteContext["probeBridge"] {
-  return original[0] === "probe" ? { original, snapshot: bridged.probeSnapshot } : undefined;
-}
-
-const probeNeedsPrefix = (
-  bridge: RouteContext["probeBridge"],
-  prefix: readonly string[] | undefined,
-) => bridge !== undefined && prefix !== undefined;
 async function withoutPython(original: readonly string[], options: WireOptions): Promise<number> {
   const parsed = invocation(original, options.env ?? process.env);
   const { argv, env, cmd, subArgv, globalHarness } = parsed;
@@ -447,7 +445,8 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   if (!admitted) return refuseDeferred(options, argv, "--harness");
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
-  const route = routeContext(loaded.assets, env, options);
+  const probe = cmd === "probe" ? { original, snapshot: undefined } : undefined;
+  const route = routeContext(loaded.assets, env, options, probe);
   const chosen = routeCommand(cmd ?? "", route);
   warnStaleOverride(chosen.warnings, options);
   if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);
@@ -467,14 +466,19 @@ async function withoutPython(original: readonly string[], options: WireOptions):
 }
 
 function earlyProbe(
-  argv: readonly string[],
-  env: Env,
+  original: readonly string[],
+  { cmd, subArgv, argv, env }: ReturnType<typeof invocation>,
   options: WireOptions,
 ): { code: number | undefined } | undefined {
-  if (argv[0] !== "probe") return undefined;
-  const probe = probeArgvBeforeConfig("probe", argv.slice(1), env);
+  if (cmd !== "probe" || (original[0] !== cmd && encodingProblem(original, env) !== undefined))
+    return undefined;
+  const probe = probeArgvBeforeConfig(cmd, subArgv, env);
   if (probe === undefined || probe.status === "parsed") return undefined;
-  if (probe.status === "handled" && !probeDiagnosticsNeedPython(env))
+  if (
+    probe.status === "handled" &&
+    (probe.exitCode === 0 || original[0] === "probe") &&
+    !probeDiagnosticsNeedPython(env)
+  )
     return { code: writeUsage(options, probe) };
   const reason =
     probe.status === "defer" ? probe.reason : "probe diagnostics may use argparse colours";
@@ -492,13 +496,22 @@ export async function runPorted(
   options: WireOptions,
 ): Promise<number | undefined> {
   const base = options.env ?? process.env;
-  const early = earlyProbe(argv, base, options);
+  const parsed = invocation(argv, base);
+  const early = earlyProbe(argv, parsed, options);
   if (early !== undefined) return early.code;
   if (options.allowPython === false) return withoutPython(argv, options);
-  const started = Date.now();
-  const parsed = invocation(argv, base);
-  const read = options.read ?? readFile;
   if (!hasRoutableCommand(parsed)) return undefined;
+  return runRouted(argv, parsed, options, base);
+}
+
+async function runRouted(
+  argv: readonly string[],
+  parsed: ReturnType<typeof invocation> & { cmd: string },
+  options: WireOptions,
+  base: Env,
+): Promise<number | undefined> {
+  const started = Date.now();
+  const read = options.read ?? readFile;
   const { cmd: command, env, globalHarness } = parsed;
   const follow = options.follow?.get(command);
   if (!ported.has(command) && follow === undefined) return undefined;
@@ -519,22 +532,24 @@ export async function runPorted(
   });
   const { answers, shadow, held, record } = call;
   if (!answers && !shadow) {
-    record({ defer: held });
+    if (command !== "probe" || globalHarness === undefined) record({ defer: held });
     return undefined;
   }
   const bridged = bridgeCall(argv, parsed.argv, command, shadow, options, { env: base, cwd, read });
   if (bridged.status === "exit") return bridged.code;
+  if (bridged.status === "defer") return undefined;
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
-    const bridge = probeBridge(argv, bridged);
-    const route = routeContext(loaded.assets, env, options, bridge);
+    const probe =
+      command === "probe" ? { original: argv, snapshot: bridged.probeSnapshot } : undefined;
+    const scopedEnv =
+      bridged.probeHarness === undefined
+        ? env
+        : { ...env, AGENT_ORCHESTRATION_HARNESS: bridged.probeHarness };
+    const route = routeContext(loaded.assets, scopedEnv, options, probe);
     warnStaleOverride(routeCommand(command, route).warnings, options);
     // Only `hybrid` records.
     if (hybrid) route.lockMeter = lockMeter;
-    if (probeNeedsPrefix(bridge, py)) {
-      record({ defer: PROBE_HARNESS_DEFER });
-      return undefined;
-    }
     const handled = await answer(runArgv, options, {
       route,
       env,

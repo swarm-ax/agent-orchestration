@@ -5,6 +5,7 @@ import { isCommitSha, type Git } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
 import { landCheckCommand, optStr, type LandArgs } from "./command.ts";
 import { aliasRepo, validRepoName, type Aliases } from "./identity.ts";
+import { boundHistory, evidenceEvent, type PlanEvidence } from "./plan-evidence.ts";
 import { identity, outsidePlan, unboundCap } from "./plan-identity.ts";
 import { requireExactPlan } from "./plan-ref.ts";
 import { normalizeCanonicalTarget } from "./preflight-args.ts";
@@ -29,6 +30,7 @@ function sha(value: unknown) {
 }
 
 function index(entries: readonly Entry[], target: string, aliases: Aliases) {
+  let extended = false;
   const implementations: Local[] = [];
   const reviews: Local[] = [];
   const boundaries: Range[] = [];
@@ -38,6 +40,10 @@ function index(entries: readonly Entry[], target: string, aliases: Aliases) {
     if (outsidePlan(row, target)) continue;
     const id = identity(row, target);
     if (unboundCap(row) && id.kind === "local") continue;
+    if (evidenceEvent(event) && id.kind !== "unknown") {
+      extended = true;
+      continue;
+    }
     if (event !== "implementation" && event !== "review-round")
       throw new Defer("plan transfer ledger history");
     const raw = row.get("repo");
@@ -60,7 +66,7 @@ function index(entries: readonly Entry[], target: string, aliases: Aliases) {
         break;
     }
   }
-  return { implementations, reviews, boundaries };
+  return { implementations, reviews, boundaries, extended };
 }
 
 function ancestor(git: Git, older: string, newer: string) {
@@ -104,12 +110,58 @@ function match(rows: ReturnType<typeof index>, request: Request, git: Git): Scop
   return found;
 }
 
+function projection(
+  entries: readonly Entry[],
+  plan: Scope,
+  target: string,
+  ctx: Context,
+): PlanEvidence {
+  const evidence = boundHistory(entries, plan, target, ctx.aliases);
+  const { project, base, tip: head, label } = plan;
+  return {
+    ...evidence,
+    replay: (next) => {
+      const found = match(index(next, target, ctx.aliases), { project, base, head }, ctx.git);
+      if (!found || found.label !== label || found.project !== project || found.tip !== head)
+        throw new Defer("plan transfer changed scope");
+      const fresh = projection(next, found, target, ctx);
+      if (fresh.binding.digest !== evidence.binding.digest)
+        throw new Defer("plan transfer replaced scope");
+      return fresh;
+    },
+  };
+}
+
+function existingTransfer(
+  entries: readonly Entry[],
+  plan: Scope,
+  target: string,
+  ctx: Context,
+  extended: boolean,
+): boolean {
+  const url = ctx.git(["remote", "get-url", "--", "origin"]).text.trim();
+  if (extended || url !== `https://${target.split("#")[0]}.git`) return false;
+  try {
+    requireExactPlan(
+      entries,
+      { repo: plan.project, ref: target, aliases: ctx.aliases },
+      plan.base,
+      plan.tip,
+      plan.label,
+    );
+    return true;
+  } catch (err) {
+    if (!(err instanceof Defer)) throw err;
+    return false;
+  }
+}
+
 export function planRefusal(
   a: LandArgs,
   repo: string | null,
   entries: readonly Entry[],
   ctx: Context,
-): string | null {
+): string | null | PlanEvidence {
   const target = optStr(a, "target") ?? "";
   const label = optStr(a, "plan_ref") ?? "";
   const project = aliasRepo(repo, ctx.aliases);
@@ -122,7 +174,13 @@ export function planRefusal(
     ctx.links.some((link) => normalizeCanonicalTarget(link) === null)
   )
     throw new Defer("plan transfer live proof");
-  const plan = match(index(entries, target, ctx.aliases), { project, base, head }, ctx.git);
+  const rows = index(entries, target, ctx.aliases);
+  const plan = match(rows, { project, base, head }, ctx.git);
+  if (
+    rows.extended &&
+    (!plan || plan.project !== project || plan.tip !== head || plan.label !== label)
+  )
+    throw new Defer("plan transfer ledger history");
   if (!plan)
     return (
       "hold landing; --plan-ref " +
@@ -138,16 +196,8 @@ export function planRefusal(
   const retry = landCheckCommand(a, ["--plan-ref", plan.label], ["plan_ref"]);
   if (plan.project === project && plan.tip === head) {
     if (plan.label === label) {
-      const url = ctx.git(["remote", "get-url", "--", "origin"]).text.trim();
-      if (ctx.links.length !== 0 || url !== `https://${target.split("#")[0]}.git`)
-        throw new Defer("plan transfer requires bound reviews");
-      requireExactPlan(
-        entries,
-        { repo: project, ref: target, aliases: ctx.aliases },
-        base,
-        head,
-        label,
-      );
+      if (!existingTransfer(entries, plan, target, ctx, rows.extended || ctx.links.length !== 0))
+        return projection(entries, plan, target, ctx);
       return null;
     }
     return prefix + retry;

@@ -396,7 +396,7 @@ void test("observed without selection", () =>
       {
         args: direct,
         before: direct.map((v) => (v.endsWith("@high") ? v.replace("@high", "@low") : v)),
-        defers: true,
+        oracleExitCode: 0,
       },
     ),
     observed(
