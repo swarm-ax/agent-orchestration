@@ -3,24 +3,46 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { NOW, probeWithoutPython } from "../../host/probe-argv.fixture.ts";
 
 export { NOW };
 export const CLAUDE = "version: 1\nproviders:\n  - id: claude\n";
 export const RESET = "2026-12-25T17:00:00+00:00";
-export const at = (seconds: number) =>
+export const at = (seconds: number): string =>
   new Date(Date.parse(NOW) + seconds * 1000).toISOString().replace(".000Z", "+00:00");
-export const epoch = (iso: string) => Date.parse(iso) / 1000;
-export const usage = (used_percent: number, observed_at = NOW, resets_at = RESET) => {
+export const epoch = (iso: string): number => Date.parse(iso) / 1000;
+
+type Window = { used_percent: number; window: string; resets_at: string; observed_at: string };
+
+export function usage(
+  used_percent: number,
+  observed_at = NOW,
+  resets_at = RESET,
+): Window & { windows: Window[]; spend_observed: boolean } {
   const window = { used_percent, window: "5h", resets_at, observed_at };
   return { ...window, windows: [window], spend_observed: false };
-};
+}
+
+export function verified(provider: string, percent: number): string {
+  const status = percent >= 85 ? "low" : "ok";
+  return `${provider}: ${status} (${percent}% of 5h, resets ${RESET})\naction: probed 1 provider(s) (1 ${status}); run select to apply them\n`;
+}
 
 export function account(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(join(dir, ".credentials.json"), '{"accessToken":"fixture"}', { mode: 0o600 });
+}
+
+type CacheEntry = {
+  result?: unknown;
+  fetched_at?: number;
+  backoff_until?: number;
+};
+
+export function readCache(path: string): CacheEntry {
+  return JSON.parse(fs.readFileSync(path, "utf8")) as CacheEntry;
 }
 
 // This executable only reads a local reply. Its trace records the attempt before validating argv.
@@ -40,11 +62,18 @@ fs.appendFileSync(path.join(__dirname, "attempts"), JSON.stringify({
 }) + "\n");
 if (!valid) process.exit(98);
 if (reply.replacement !== undefined) fs.writeFileSync(reply.assets, reply.replacement);
+if (reply.ledgerDirectory) fs.mkdirSync(reply.ledger);
 const [before, after] = args[6].split("%{http_code} %{header_json}");
 process.stdout.write(reply.body + before + reply.status + " " + JSON.stringify(reply.headers) + after);
 `;
 
-type Reply = { status?: number; percent?: number; retryAfter?: string; replacement?: string };
+type Reply = {
+  status?: number;
+  percent?: number;
+  retryAfter?: string;
+  replacement?: string;
+  ledgerDirectory?: boolean;
+};
 type Attempt = {
   kind: "claude" | "agy";
   cwd: string;
@@ -54,7 +83,26 @@ type Attempt = {
   ledgerLock?: boolean;
 };
 
-export function claudeFixture(t: TestContext, yaml = CLAUDE) {
+export type ClaudeFixture = {
+  home: string;
+  cwd: string;
+  bin: string;
+  env: NodeJS.ProcessEnv & { HOME: string; AO_HOST_ID: string };
+  assets: string;
+  ledger: string;
+  accountDir: string;
+  cacheDir: string;
+  curl: string;
+  trace: string;
+  argv: string[];
+  reply(options?: Reply): void;
+  cacheFile(dir?: string): string;
+  seedCache(fetched?: string, reset?: string, backoffUntil?: number, dir?: string): void;
+  attempts(): Attempt[];
+  probe(args: readonly string[], vars?: NodeJS.ProcessEnv): ReturnType<typeof probeWithoutPython>;
+};
+
+export function claudeFixture(t: TestContext, yaml = CLAUDE): ClaudeFixture {
   const root = fs.mkdtempSync(join(tmpdir(), "ao-p16-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -88,12 +136,18 @@ export function claudeFixture(t: TestContext, yaml = CLAUDE) {
   fs.writeFileSync(curl, CURL, { mode: 0o700 });
   fs.writeFileSync(assets, yaml, { mode: 0o600 });
 
-  function reply({ status = 200, percent = 90, retryAfter, replacement }: Reply = {}) {
+  function reply({
+    status = 200,
+    percent = 90,
+    retryAfter,
+    replacement,
+    ledgerDirectory,
+  }: Reply = {}) {
     const body = JSON.stringify({ five_hour: { utilization: percent, resets_at: RESET } });
     const headers = retryAfter === undefined ? {} : { "retry-after": [retryAfter] };
     fs.writeFileSync(
       join(bin, "reply.json"),
-      JSON.stringify({ assets, ledger, status, body, headers, replacement }),
+      JSON.stringify({ assets, ledger, status, body, headers, replacement, ledgerDirectory }),
     );
   }
 
@@ -121,13 +175,12 @@ export function claudeFixture(t: TestContext, yaml = CLAUDE) {
       .readFileSync(trace, "utf8")
       .trimEnd()
       .split("\n")
-      .map((line) => JSON.parse(line));
+      .map((line) => JSON.parse(line) as Attempt);
   }
 
   const argv = ["--assets", assets, "--now", NOW, "--full"];
   reply();
   return {
-    root,
     home,
     cwd,
     bin,
@@ -143,12 +196,11 @@ export function claudeFixture(t: TestContext, yaml = CLAUDE) {
     cacheFile,
     seedCache,
     attempts,
-    probe: (args: readonly string[], vars: NodeJS.ProcessEnv = env) =>
-      probeWithoutPython(cwd, args, vars),
+    probe(args, vars = env) {
+      return probeWithoutPython(cwd, args, vars);
+    },
   };
 }
-
-export type ClaudeFixture = ReturnType<typeof claudeFixture>;
 
 export function assertHistory(
   f: ClaudeFixture,
@@ -163,3 +215,20 @@ export function assertHistory(
     readings,
   );
 }
+
+if (import.meta.main)
+  void test("the fake curl emits a complete usage response and records one request", async (t) => {
+    const { probeClaude } = await import("./probe-sampler-claude.ts");
+    const f = claudeFixture(t);
+    account(f.accountDir);
+    const result = probeClaude(
+      {},
+      { ms: Date.parse(NOW), offsetMinutes: 0 },
+      { cacheDir: f.cacheDir, cacheTtl: 300, fresh: false },
+      { env: f.env },
+    );
+    assert.deepEqual(result, { ok: true, result: usage(90) });
+    assert.equal(f.attempts().length, 1);
+    assert.partialDeepStrictEqual(f.attempts()[0], { kind: "claude", valid: true });
+    assert.deepEqual(readCache(f.cacheFile()).result, usage(90));
+  });

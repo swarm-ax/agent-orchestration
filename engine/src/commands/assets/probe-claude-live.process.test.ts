@@ -11,9 +11,11 @@ import {
   claudeFixture,
   epoch,
   NOW,
+  readCache,
   RESET,
   usage,
-} from "./probe-claude-live.fixture.ts";
+  verified,
+} from "./probe-claude-live-fixture.process.test.ts";
 import { oracle } from "./probe-sampler-claude-fixture.process.test.ts";
 
 // Public live route | Answer | Allowed effects
@@ -27,11 +29,6 @@ import { oracle } from "./probe-sampler-claude-fixture.process.test.ts";
 
 const TARGET = ["--provider", "claude"];
 const TTL = "preferences:\n  usage_cache_ttl_seconds: 60\n";
-const verified = (provider: string, percent: number) => {
-  const status = percent >= 85 ? "low" : "ok";
-  return `${provider}: ${status} (${percent}% of 5h, resets ${RESET})\naction: probed 1 provider(s) (1 ${status}); run select to apply them\n`;
-};
-
 for (const row of [
   { name: "cold cache", age: undefined },
   { name: "cache just inside the configured TTL", age: 59, hit: true },
@@ -56,6 +53,7 @@ for (const row of [
     const hit = "hit" in row;
     const status = "status" in row ? row.status : 200;
     f.reply({ status });
+    if (hit) fs.unlinkSync(f.curl);
 
     const out = f.probe([...f.argv, ...TARGET, ...("fresh" in row ? ["--fresh"] : [])]);
     assert.equal(out.exitCode, status === 503 || hit ? 0 : 3, out.stderr + out.stdout);
@@ -98,7 +96,7 @@ for (const row of [
       });
     assert.equal(fs.statSync(cache).mode & 0o777, 0o600);
     assert.equal(out.stdout, verified("claude", percent));
-    assert.match(fs.readFileSync(f.assets, "utf8"), new RegExp(`used_percent: ${percent}`, "u"));
+    assert.ok(fs.readFileSync(f.assets, "utf8").includes(`used_percent: ${percent}`));
     assertHistory(f, [["claude", percent]]);
   });
 }
@@ -128,9 +126,11 @@ void test("public Claude 429 persists backoff, fresh respects it, and expiry per
   });
   assert.equal(f.attempts().length, 1);
   assert.deepEqual(fs.readFileSync(f.cacheFile()), fs.readFileSync(py.cacheFile()));
-  assert.equal(JSON.parse(fs.readFileSync(f.cacheFile(), "utf8")).backoff_until, epoch(at(120)));
+  assert.equal(readCache(f.cacheFile()).backoff_until, epoch(at(120)));
 
   f.reply();
+  const unavailable = f.curl + ".unavailable";
+  fs.renameSync(f.curl, unavailable);
   for (const fresh of [[], ["--fresh"]]) {
     const early = f.probe([...f.argv, ...TARGET, "--now", at(119), ...fresh]);
     assert.deepEqual(early, limited);
@@ -141,10 +141,11 @@ void test("public Claude 429 persists backoff, fresh respects it, and expiry per
     assert.equal(fs.existsSync(f.ledger + ".write.lock.sqlite"), false);
   }
 
+  fs.renameSync(unavailable, f.curl);
   const next = f.probe([...f.argv, ...TARGET, "--now", at(120), "--fresh"]);
   assert.deepEqual(next, { exitCode: 3, stdout: verified("claude", 90), stderr: "" });
   assert.equal(f.attempts().length, 2);
-  assert.deepEqual(JSON.parse(fs.readFileSync(f.cacheFile(), "utf8")), {
+  assert.deepEqual(readCache(f.cacheFile()), {
     result: usage(90, at(120)),
     fetched_at: epoch(at(120)),
     backoff_until: 0,
@@ -180,12 +181,12 @@ for (const init of [false, true]) {
     assert.equal(out.exitCode, 3, out.stderr + out.stdout);
     assert.equal(out.stderr, "");
     assert.equal(f.attempts().length, 1);
-    assert.deepEqual(JSON.parse(fs.readFileSync(f.cacheFile(), "utf8")).result, usage(90));
+    assert.deepEqual(readCache(f.cacheFile()).result, usage(90));
     assert.equal(fs.existsSync(f.assets), init);
     assert.equal(fs.existsSync(f.assets + ".lock.sqlite"), init);
     assert.equal(fs.existsSync(f.ledger), init);
     if (init) assertHistory(f, [["claude", 90]]);
-    else assert.match(out.stdout, /probing with defaults without saving/u);
+    else assert.ok(out.stdout.includes("probing with defaults without saving"), out.stdout);
   });
 }
 
@@ -216,7 +217,7 @@ void test("the explicit Claude pool account is relative to the caller and wins o
   });
   assert.deepEqual(out, { exitCode: 3, stdout: verified("work", 90), stderr: "" });
   assert.equal(f.attempts().length, 1);
-  assert.deepEqual(JSON.parse(fs.readFileSync(f.cacheFile(chosen), "utf8")).result, usage(90));
+  assert.deepEqual(readCache(f.cacheFile(chosen)).result, usage(90));
   assert.deepEqual(fs.readFileSync(f.cacheFile(other)), oldCache);
   assertHistory(f, [["work", 90]]);
 });
