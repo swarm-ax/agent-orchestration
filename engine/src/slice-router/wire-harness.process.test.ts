@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -171,10 +171,8 @@ await test("prefixed snapshot answers natively", (t) => {
   const listing = '{"threads": [{"threadId": "worker", "status": "idle"}]}';
   writeFileSync(join(home, "threads.json"), listing);
   const args = "--harness demo snapshot --from t3 threads.json --out out.json".split(" ");
-  // Git alone on PATH: a call handed to Python fails instead of passing as native.
-  symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(home, "git"));
   const exercise = (python: boolean) => {
-    const result = run(home, python, args, python ? {} : { PATH: home });
+    const result = run(home, python, args, { AO_ALLOW_PYTHON: "0" });
     return [...result, readFileSync(join(home, "out.json"), "utf8")];
   };
   const oracle = exercise(true);
