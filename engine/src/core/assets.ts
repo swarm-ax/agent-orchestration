@@ -106,7 +106,9 @@ export function preferenceInt(
   const section = preference(assets, key.slice(0, at));
   if (!(section instanceof Map)) return fallback;
   const value = section.get(key.slice(at + 1));
-  if (typeof value !== "number" || !Number.isInteger(value) || value < least) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value)) return fallback;
+  // Python bounds these integers for timedelta conversions.
+  if (value < least || value > 2 ** 31 - 1) return fallback;
   return isWholeDecimal(section, key.slice(at + 1)) ? fallback : value;
 }
 

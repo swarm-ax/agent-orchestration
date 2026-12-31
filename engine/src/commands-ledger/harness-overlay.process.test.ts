@@ -144,6 +144,32 @@ const intake: Partial<Case> = {
     git(box, "remote", "add", "origin", "git@github.com:o/proj.git");
   },
 };
+// Python bounds these integers at 2**31 - 1; past it the default 24 hour window drops the select.
+const TWO_DAYS_OLD = row({
+  ref: "task-1",
+  repo: "proj",
+  role: "implementer",
+  provider: "codex",
+  model: "m",
+  effort: "low",
+});
+await runCases(
+  ["2147483647", "2147483648"].map((hours) =>
+    c(
+      `an early-handback window of ${hours} hours`,
+      [["handback", "--ref", "task-1", "--report", "r.md", "--now", "2026-01-03T00:00:00+00:00"]],
+      {
+        ...intake,
+        work: { "r.md": "STATUS: INCOMPLETE\n" },
+        ...host(
+          scoped(`{select: {early_handback_window_hours: ${hours}, early_handback_limit: 0}}`),
+          TWO_DAYS_OLD,
+        ),
+      },
+    ),
+  ),
+);
+
 const REPORT = ["handback", "--ref", "task-1", "--report", "r.md"];
 const FIELDS = [
   "handback: {auto_classify: V}",
