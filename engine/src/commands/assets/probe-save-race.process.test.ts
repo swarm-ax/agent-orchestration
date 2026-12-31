@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { runLiveProbeCommand } from "./entry-probe-live.ts";
+import { probeAntigravity } from "./probe-sampler-antigravity.ts";
+
+const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+const NOW = "2026-12-25T12:00:00+00:00";
+const OTHER = "  - id: spare\n    status: ok  # spare status\n";
+const ROW = `  - id: work
+    aliases: {t3: [selected]}
+    status: ok
+    probe: {kind: antigravity}
+`;
+const SCOPE = "harnesses:\n  t3: {providers: {work: {service_tier: default}, spare: {}}}\n";
+const BASE = `version: 1\nupdated: first  # first date\nproviders:\n${ROW}${OTHER}${SCOPE}`;
+const READOUT = {
+  groups: [
+    {
+      name: "default",
+      models: ["fixture"],
+      buckets: [
+        { remaining_fraction: 0.625, window: "weekly", reset_time: "2027-01-01T00:00:00Z" },
+      ],
+    },
+  ],
+};
+const REPORT =
+  "work: ok (1/1 groups usable)\n" +
+  "  group default: ok (37.5% of 7d, resets 2027-01-01T00:00:00+00:00) [fixture]\n" +
+  "  note: unmatched model names kept as-is: fixture\n" +
+  "action: probed 1 provider(s) (1 ok); run select to apply them\n";
+const AGY = `#!/bin/sh
+set -eu
+printf '%s\\n' "$*" >> "$HOME/sampler.calls"
+cp "$HOME/competing.yaml" "$HOME/writer.yaml"
+mv "$HOME/writer.yaml" "$HOME/assets.yaml"
+cat "$HOME/readout.json"
+`;
+
+// During sampling             Native answer       Exit   Kept bytes
+// Unrelated row or other view  Python probe result  0     Writer + sample
+// Only updated or encoding    Python probe result  0     Latest comment/BOM + sample
+// Sampled row status           Native retry         1     Writer, no history
+// Sampled row removed/renamed  Native retry         1     Writer, no history
+// Alias or active view change  Native retry         1     Writer, no history
+// Unsupported document         Native retry         1     Writer, no history
+// Existing snapshot            Python probe result  0     Sample
+// Never run a second sampler or overwrite the writer on a native retry.
+const cases = [
+  ["unchanged snapshot", BASE, "merge"],
+  ["unrelated status", BASE.replace(OTHER, OTHER.replace("ok", "low")), "merge"],
+  [
+    "unrelated exhausted row",
+    BASE.replace(OTHER, OTHER.replace("ok", "exhausted") + "    exhausted_until: 2026-12-24\n"),
+    "merge",
+  ],
+  ["updated only", BASE.replace("first  # first date", "second  # writer date"), "merge"],
+  ["writer's BOM and CRLF", "\ufeff" + BASE.replaceAll("\n", "\r\n"), "merge"],
+  ["another harness", BASE + "  other: {providers: {spare: {service_tier: fast}}}\n", "merge"],
+  [
+    "threshold and history interval",
+    BASE + "preferences: {low_threshold: 20, ledger: {quota_sample_min_minutes: 20}}\n",
+    "merge",
+  ],
+  ["sampled status", BASE.replace(ROW, ROW.replace("status: ok", "status: low")), "retry"],
+  ["sampled row removed", BASE.replace(ROW, ""), "retry"],
+  ["sampled row renamed", BASE.replace(ROW, ROW.replace("id: work", "id: renamed")), "retry"],
+  [
+    "alias transferred",
+    BASE.replace("t3: [selected]", "t3: [previous]").replace(
+      OTHER,
+      OTHER + "    aliases: {t3: [selected]}\n",
+    ),
+    "retry",
+  ],
+  ["active harness overlay", BASE.replace("service_tier: default", "service_tier: fast"), "retry"],
+  ["unsupported document", BASE.replace(OTHER, OTHER + "    reserve: 1.0\n"), "retry"],
+] as const;
+
+function fixture(t: TestContext, competing: string, initial = BASE, selected = "selected") {
+  const cwd = mkdtempSync(join(tmpdir(), "ao-probe-save-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "agy"), AGY, { mode: 0o700 });
+  writeFileSync(join(cwd, "competing.yaml"), competing);
+  writeFileSync(join(cwd, "readout.json"), JSON.stringify(READOUT));
+  const file = join(cwd, "assets.yaml");
+  writeFileSync(file, initial, { mode: 0o600 });
+  const ledger = join(cwd, "ledger.jsonl");
+  const args = [
+    "--assets",
+    file,
+    "--ledger",
+    ledger,
+    "--now",
+    NOW,
+    "--provider",
+    selected,
+    "--full",
+  ];
+  const env = {
+    HOME: cwd,
+    TMPDIR: cwd,
+    PATH: `${cwd}:/usr/bin:/bin`,
+    AGENT_ORCHESTRATION_HARNESS: "t3",
+    AO_NATIVE: "0",
+    AO_ENGINE: "python",
+    AO_HOST_ID: "fixture",
+    AO_LEDGER_CACHE: "0",
+    TZ: "UTC",
+  };
+  return { cwd, file, ledger, args, env };
+}
+
+type Fixture = ReturnType<typeof fixture>;
+
+function python(f: Fixture) {
+  const out = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...f.args], {
+    cwd: f.cwd,
+    env: f.env,
+    encoding: "utf8",
+  });
+  assert.ifError(out.error);
+  return { status: "handled", exitCode: out.status, stdout: out.stdout, stderr: out.stderr };
+}
+
+function native(f: Fixture) {
+  return runLiveProbeCommand(f.args, {
+    env: f.env,
+    samplers: { antigravity: (cfg, now, ctx) => probeAntigravity(cfg, now, ctx, { env: f.env }) },
+  });
+}
+
+function assertSampledOnce(f: Fixture) {
+  assert.equal(
+    readFileSync(join(f.cwd, "sampler.calls"), "utf8"),
+    "-p /usage --output-format json\n",
+  );
+}
+
+function assertRetry(f: Fixture, got: ReturnType<typeof native>, competing: string) {
+  assert.deepEqual(got, {
+    status: "handled",
+    exitCode: 1,
+    stdout: `action: assets changed during write; rerun orch.py probe ${f.args.join(" ")}\n`,
+    stderr: "",
+  });
+  assert.deepEqual(readFileSync(f.file), Buffer.from(competing));
+  assert.ok(
+    !readdirSync(f.cwd).some((name) => name.startsWith("ledger") || name.startsWith(".orch-")),
+  );
+}
+
+function history(f: Fixture) {
+  const bytes = readFileSync(f.ledger, "utf8");
+  const key = /"idempotency_key":"[0-9a-f]{32}"/;
+  assert.match(bytes, key);
+  return bytes.replace(key, '"idempotency_key":"normalized"');
+}
+
+for (const [label, competing, action] of cases) {
+  void test(`live probe save: ${label}`, (t) => {
+    const py = fixture(t, competing);
+    const ts = fixture(t, competing);
+    const expected = python(py);
+    const got = native(ts);
+    assertSampledOnce(py);
+    assertSampledOnce(ts);
+    assert.deepEqual(expected, { status: "handled", exitCode: 0, stdout: REPORT, stderr: "" });
+    if (action === "merge") {
+      assert.deepEqual(got, expected);
+      assert.deepEqual(readFileSync(ts.file), readFileSync(py.file));
+      assert.equal(history(ts), history(py));
+    } else {
+      assertRetry(ts, got, competing);
+      assert.notDeepEqual(readFileSync(py.file), Buffer.from(competing));
+    }
+  });
+}
+
+void test("live probe save: an alias claims a sampled fallback ID", (t) => {
+  const initial = `providers:\n${OTHER}`;
+  const competing = initial + "    aliases: {t3: [antigravity]}\n";
+  const py = fixture(t, competing, initial, "antigravity");
+  const ts = fixture(t, competing, initial, "antigravity");
+  const expected = python(py);
+  assertSampledOnce(py);
+  assert.deepEqual(expected, {
+    status: "handled",
+    exitCode: 0,
+    stdout: REPORT.replace("work:", "antigravity:"),
+    stderr: "",
+  });
+  assert.ok(readFileSync(py.file, "utf8").includes("id: spare\n    status: ok\n"));
+  assertRetry(ts, native(ts), competing);
+  assertSampledOnce(ts);
+});
