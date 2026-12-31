@@ -11,7 +11,7 @@ import { type RecordedCall, rubricOf } from "./record-rows.ts";
 import type { SelectHost } from "./select-host.ts";
 export type { SelectHost };
 import { ID_IN_USE, RESTORE_LEDGER } from "./select-lock-preflight.ts";
-import { action, deferNow, finish, handled, type LockedInputs, type RoutingEnv } from "./types.ts";
+import { action, deferNow, finish, handled, type RoutingEnv } from "./types.ts";
 
 const SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];
 
@@ -31,7 +31,7 @@ export function requireLockedInputs(
   env: RoutingEnv,
   lines: readonly string[],
 ): void {
-  if (env.lockedInputs?.held !== true) return;
+  if (env.queryFiles?.locked?.held !== true) return;
   const stop = (text: string) => finish(handled(1, [...lines, action(text)]));
   if (runId !== undefined && used(rows, runId)) stop(ID_IN_USE);
   if (catalogLost === true) stop(RESTORE_LEDGER);
@@ -60,10 +60,10 @@ export function requireNoPendingGate(
   ref: string,
   repo: () => string,
   index = realpathSync.native(ledger) + ".gates.json",
-  locked?: LockedInputs,
+  files?: RoutingEnv["queryFiles"],
 ): string | undefined {
   // Under the reviews lock a gate left pending resolves after the receipt instead.
-  if (locked?.held === true) return undefined;
+  if (files?.locked?.held === true) return undefined;
   const repoName = repo();
   const loaded = watchGatesSemantic(journal, index, { gate: "select", repo: repoName, ref });
   if (!loaded) return undefined;

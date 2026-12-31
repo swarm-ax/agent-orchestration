@@ -10,7 +10,7 @@ import { text, type Flags } from "./argv.ts";
 import { COSTS } from "./rank.ts";
 import { selectJournal, type SelectInputs } from "./select-journal.ts";
 export { requirePlainPath } from "./quiet-state.ts";
-import { deferNow } from "./types.ts";
+import { deferNow, type LockedInputs } from "./types.ts";
 
 const plainInteger = pythonRegex(String.raw`^-?(0|[1-9][0-9]*)\Z`);
 
@@ -54,6 +54,7 @@ export type QueryFiles = {
   inputs: SelectInputs;
   /** The `--catalog` of a call that records: read with the other inputs the lock covers. */
   recorded?: string;
+  locked?: LockedInputs;
 };
 
 /** The overlay beside the assets, which every catalog read merges. */

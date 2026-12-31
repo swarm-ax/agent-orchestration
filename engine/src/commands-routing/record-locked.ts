@@ -42,11 +42,14 @@ const ATTEMPTS = 3;
 const inHand = (error: unknown): boolean => mustSurface(error) && !isConflict(error);
 
 /** The inputs of a call whose lock found them changed: `select` runs again with the lock held. */
-export function lockedInputs(select: (locked: LockedInputs) => RoutingResult): LockedInputs {
-  const again = (): never => {
+export function lockedInputs(select: () => RoutingResult): LockedInputs {
+  const locked: LockedInputs = { held: false, again };
+  return locked;
+  function again(): never {
+    locked.held = true;
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       try {
-        const result = select({ held: true, again });
+        const result = select();
         if (result.kind === "handled") finish(result);
         break;
       } catch (error) {
@@ -55,8 +58,7 @@ export function lockedInputs(select: (locked: LockedInputs) => RoutingResult): L
       }
     }
     return finish(handled(1, [action(CHANGED)]));
-  };
-  return { held: false, again };
+  }
 }
 
 function stampOf(real: string): string {
@@ -64,7 +66,7 @@ function stampOf(real: string): string {
   return info === undefined ? "" : `${info.dev}:${info.ino}:${info.size}`;
 }
 
-/** `failed`: the ledger write broke off; the action is all Python prints, with exit 1. */
+/** `failed`: the ledger write broke off; Python prints only the action, with exit 1. */
 export type Recorded = { action: string; failed?: true; gateNotes?: readonly string[] };
 
 type Receipt = {

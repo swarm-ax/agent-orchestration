@@ -21,7 +21,7 @@ import {
 } from "../../tooling/parity/select-catalog-fixture.ts";
 import { jsonLine, type Box } from "../../tooling/parity/select-journal-fixture.ts";
 import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
-import { holdLockDb } from "../commands/shared/lock-db.ts";
+import { holdLockDb, tryLockDb } from "../commands/shared/lock-db.ts";
 import { skillFile } from "../skill-dir.ts";
 
 /** Runs one engine as its own process, so that a second writer can hold the locks it needs. */
@@ -94,19 +94,32 @@ for (const [name, change] of Object.entries(afterReceipt))
   });
 
 // Each engine waits for a lock another call holds while that call changes the state.
-const whileWaiting: Record<string, [(b: Box) => string, (b: Box) => void, string]> = {
+const later = () => new Promise<void>((resolve) => setTimeout(resolve, 2500));
+/** The call holds the reviews lock, which it takes before it waits for the ledger's. */
+const reviewing = (b: Box) =>
+  until(() => {
+    const free = tryLockDb(reviewsLockPath(b.ledger));
+    free?.release();
+    return free === undefined;
+  });
+const whileWaiting: Record<
+  string,
+  [(b: Box) => string, (b: Box) => Promise<void>, (b: Box) => void, string]
+> = {
   "changes the catalog before the reviews lock": [
     (b) => reviewsLockPath(b.ledger),
+    later,
     (b) => writeFileSync(join(b.work, "alt.yaml"), catalogOf(1, 66)),
     "action: dispatch codex/engine-b @ high",
   ],
   "uses the run ID before the ledger lock": [
     (b) => b.ledger + ".write.lock.sqlite",
+    reviewing,
     (b) => appendFileSync(b.ledger, jsonLine({ event: "select-receipt", run_id: "turn-1" })),
     "this ID already exists in the ledger",
   ],
 };
-for (const [name, [lock, change, shows]] of Object.entries(whileWaiting))
+for (const [name, [lock, waiting, change, shows]] of Object.entries(whileWaiting))
   await test(`a second writer that ${name}`, async (t) => {
     const first = boxed(t);
     const second = twin(t, first);
@@ -118,7 +131,7 @@ for (const [name, [lock, change, shows]] of Object.entries(whileWaiting))
       const held = holdLockDb(lock(b));
       const call = launch(b, engine, plain);
       try {
-        await new Promise((resolve) => setTimeout(resolve, 2500));
+        await waiting(b);
         change(b);
       } finally {
         held.release();

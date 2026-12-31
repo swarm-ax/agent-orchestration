@@ -30,7 +30,7 @@ export const queriesAlone = ({ queryFiles: files }: RoutingEnv): boolean =>
 
 /** Under the lock Python reports a catalog it cannot open as lost ledger access. */
 export function requireLocalCatalog(env: RoutingEnv, assets: string): void {
-  if (env.lockedInputs?.held === true && unreadable(localCatalog(assets), true))
+  if (env.queryFiles?.locked?.held === true && unreadable(localCatalog(assets), true))
     finishLedgerFailure();
 }
 
@@ -42,7 +42,7 @@ export function recordedCatalog(
 ): { catalog?: models.Catalog; lost: boolean } {
   const path = env.queryFiles?.recorded;
   if (path === undefined) return { lost: false };
-  if (env.lockedInputs?.held === true && unreadable(path, false)) return { lost: true };
+  if (env.queryFiles?.locked?.held === true && unreadable(path, false)) return { lost: true };
   requirePlainLocal(assets, inputs);
   return { catalog: readCatalog(path, assets, inputs), lost: false };
 }

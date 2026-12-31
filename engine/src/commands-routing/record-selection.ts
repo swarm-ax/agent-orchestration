@@ -74,7 +74,7 @@ function write(
   }
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
   const stamp = {
-    now: stampText(host, env),
+    now: stampText(host.now.ms, env),
     repo,
     identity,
     shadowed: pick.shadowed === true,
@@ -83,14 +83,14 @@ function write(
     scopeShadowed: call.range?.scopeShadowed === true,
   };
   const real = writableLedger(ledger);
-  const { lockedInputs: locked, cwd } = env;
+  const { cwd, queryFiles } = env;
   const gatesIndex = requireNoPendingGate(
     host.journal,
     ledger,
     call.ref,
     () => named(""),
     real + ".gates.json",
-    locked,
+    queryFiles,
   );
   const row =
     runId === undefined
@@ -115,15 +115,16 @@ function write(
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
   const gate = { label: call.ref, repo: () => named(""), stamp: stamp.now };
   const receipt = { row, action, gate, digest: c?.digest, marks: shadowMarks(stamp), cwd };
-  return writeRow(target, receipt, runId, locked);
+  return writeRow(target, receipt, runId, queryFiles);
 }
 
 function writeRow(
   target: Parameters<typeof recordLocked>[0],
   receipt: Omit<Parameters<typeof recordLocked>[1], "run" | "locked">,
   run: string | undefined,
-  locked: RoutingEnv["lockedInputs"],
+  files: RoutingEnv["queryFiles"],
 ): Recorded {
+  const locked = files?.locked;
   if (locked !== undefined && run !== undefined)
     return recordLocked(target, { ...receipt, run, locked });
   const { ok, gateWarning } = append(target, receipt.row, run);
@@ -139,7 +140,7 @@ function observed(context: SelectTailContext | undefined, run: string | undefine
 
 /** Python acquires `.reviews.lock.sqlite` before `_selection_hold` whenever `--ref` and `--run-id` are set. */
 export function lockCapHold(host: SelectHost, env: RoutingEnv): void {
-  const locked = env.lockedInputs;
+  const locked = env.queryFiles?.locked;
   if (locked?.held === true) return;
   try {
     verifyUnderReviewsLock(ledgerOf(host), host.journal, lockBudget(env), locked?.again);

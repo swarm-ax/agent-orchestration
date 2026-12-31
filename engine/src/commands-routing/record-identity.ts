@@ -13,8 +13,8 @@ import { selectRef } from "./select-claim.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 /** The `ts` of the rows, in the offset of an explicit `--now`. */
-export const stampText = (host: { now: { ms: number } }, env: RoutingEnv): string =>
-  env.clock?.stamp ?? localStamp(new Date(host.now.ms));
+export const stampText = (nowMs: number, env: RoutingEnv): string =>
+  env.clock?.stamp ?? localStamp(new Date(nowMs));
 
 /** Python reads the policy of the `--repo-dir` itself, this port the one at the checkout's root. */
 export function requireRoot(where: { cwd: string; env: RoutingEnv["env"] }): string {

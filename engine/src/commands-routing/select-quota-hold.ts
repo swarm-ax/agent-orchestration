@@ -26,7 +26,7 @@ export function gateDigest(
   env: RoutingEnv,
 ): string | undefined {
   try {
-    return env.lockedInputs && holdInputs(call, host, env).inputDigest;
+    return env.queryFiles?.locked && holdInputs(call, host, env).inputDigest;
   } catch {
     return undefined;
   }
@@ -34,7 +34,7 @@ export function gateDigest(
 
 /** A hold of a recording needs the gate index read as Python reads it (#3447). */
 export function requireAnswerableHold(env: RoutingEnv): void {
-  if (env.lockedInputs !== undefined) deferNow("a hold with --catalog needs Python");
+  if (env.queryFiles?.locked !== undefined) deferNow("a hold with --catalog needs Python");
 }
 
 export function trackedQuotaHold(

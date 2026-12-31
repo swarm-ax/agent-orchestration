@@ -33,7 +33,6 @@ import {
   finish,
   handled,
   isConflict,
-  type LockedInputs,
   type SelectContext,
   type RoutingEnv,
   type RoutingResult,
@@ -213,18 +212,16 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
 
 export function selectReviewer(
   call: ReviewerCall,
-  host: RoutingEnv,
+  env: RoutingEnv,
   refresh: () => { call: ReviewerCall } | { done: RoutingResult },
 ): RoutingResult {
   return withArchiveMemo(() => {
     let current = call;
-    const recorded = host.queryFiles?.recorded !== undefined;
-    const env = recorded ? { ...host, lockedInputs: lockedInputs(select) } : host;
-    function select(locked: LockedInputs): RoutingResult {
-      const next = refresh();
-      if ("done" in next) return next.done;
-      return attemptSelect(next.call, { ...host, lockedInputs: locked }, ATTEMPTS);
-    }
+    if (env.queryFiles?.recorded !== undefined)
+      env.queryFiles.locked = lockedInputs(() => {
+        const next = refresh();
+        return "done" in next ? next.done : attemptSelect(next.call, env, ATTEMPTS);
+      });
     for (let attempt = 0; ; attempt++) {
       try {
         return attemptSelect(current, env, attempt);
