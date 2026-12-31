@@ -318,7 +318,7 @@ export function precheckPolicy(
   if (badRef(a, pol.ref)) defer("store-or-ref");
   if (ld.optStr(a, "clear_followup") !== undefined) defer("--clear-followup");
   if (pol.signal !== "none") defer("signal-or-advisory");
-  checkChainAdvice(a, pol);
+  checkChainAdvice(a, pol.ref, pol.approvalAssets);
   const bArg = ld.optStr(a, "base")?.toLowerCase();
   if (bArg === undefined || !rev.isCommitSha(bArg)) return defer("non-full --base");
   if (git !== undefined && rev.reviewCommit(git, bArg) === undefined) defer("unresolvable --base");

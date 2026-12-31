@@ -3,17 +3,19 @@ import { defer } from "../review/node-round-helpers.ts";
 import * as ld from "./entry.ts";
 import type { RC } from "./node-review-context.ts";
 
-type Policy = Pick<ld.LandingPolicy, "ref" | "approvalAssets">;
-
-export function checkChainAdvice(a: ld.LandArgs, p: Policy, assets = p.approvalAssets): boolean {
+export function checkChainAdvice(
+  a: ld.LandArgs,
+  ref: string,
+  assets: ld.LandingPolicy["approvalAssets"],
+): boolean {
   if (preference(assets, "review.chain_plan") !== "advisory") return false;
   // Short and forge labels can require Python's identity cache even for --plan.
   if (
     ld.usesLandingForge(a) ||
     ld.optStr(a, "plan_ref") !== undefined ||
-    a["ref"] !== p.ref ||
-    !ld.isPlainRef(p.ref) ||
-    ld.prNum(p.ref) !== null
+    a["ref"] !== ref ||
+    !ld.isPlainRef(ref) ||
+    ld.prNum(ref) !== null
   )
     defer("chain_plan advisory");
   return true;
@@ -26,8 +28,8 @@ export function chainAdvice({ a, pre, pol }: RC): {
   callbacks: { reviewAdvisory?: (action: string, steps: readonly string[]) => void };
   flush: () => void;
 } {
-  const enabled = checkChainAdvice(a, pol.lp, pre.assets);
-  checkChainAdvice(a, pol.lp);
+  const enabled = checkChainAdvice(a, pol.lp.ref, pre.assets);
+  checkChainAdvice(a, pol.lp.ref, pol.lp.approvalAssets);
   let pending: readonly string[] | undefined;
   const collect = (_action: string, steps: readonly string[]) => {
     pending = steps;
