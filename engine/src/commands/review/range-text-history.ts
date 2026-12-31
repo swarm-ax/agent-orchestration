@@ -1,11 +1,16 @@
 // The positive text-only branch of _ordered_coverage and _text_only_delta.
+import { pythonRegex } from "../../parity/regex.ts";
 import { linearDelta, reviewCommit, type Git, type Range, type Row } from "./range-delta-git.ts";
 import { Defer } from "./report-text.ts";
 
-const FRONT_LINES =
-  /[^\n\v\f\x1c-\x1e\x85\u2028\u2029]*[\n\v\f\x1c-\x1e\x85\u2028\u2029]|[^\n\v\f\x1c-\x1e\x85\u2028\u2029]+/gu;
-const REGULAR_CHANGE = /^:(000000|100644) 100644 ([0-9a-f]+) ([0-9a-f]+) [AM]$/u;
-const TEXT_STATS = /^\d+\t\d+\t/u;
+const FRONT_LINES = pythonRegex(
+  String.raw`[^\n\v\f\x1c-\x1e\x85\u2028\u2029]*[\n\v\f\x1c-\x1e\x85\u2028\u2029]|[^\n\v\f\x1c-\x1e\x85\u2028\u2029]+`,
+  "g",
+);
+const REGULAR_CHANGE = pythonRegex(
+  String.raw`\A:(000000|100644) 100644 ([0-9a-f]+) ([0-9a-f]+) [AM]\Z`,
+);
+const TEXT_STATS = pythonRegex(String.raw`\A[0-9]+\t[0-9]+\t`);
 
 export const deferTextHistory = (): never => {
   throw new Defer("text_only_paths rebase history needs Python");
@@ -14,7 +19,8 @@ export const deferTextHistory = (): never => {
 function frontMatter(git: Git, oid: string): string {
   const blob = git(["cat-file", "blob", oid]);
   if (blob.code !== 0) return deferTextHistory();
-  const text = blob.stdout.replace(/^\uFEFF/u, "").replace(/\r\n?/gu, "\n");
+  const content = blob.stdout.startsWith("\uFEFF") ? blob.stdout.slice(1) : blob.stdout;
+  const text = content.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   const lines = text.match(FRONT_LINES) ?? [];
   if (lines[0] !== "---\n" && lines[0] !== "---") return "";
   const end = lines.findIndex((line, index) => index > 0 && (line === "---\n" || line === "---"));
