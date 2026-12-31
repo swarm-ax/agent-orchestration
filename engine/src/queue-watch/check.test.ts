@@ -111,6 +111,16 @@ void test("a 200 pause applies before the next request, even with another reposi
   assert.equal(f.calls.length, 3);
 });
 
+void test("a transport pause of zero still ends the pass after an authentication failure", async (t) => {
+  const f = fixture(t);
+  f.register();
+  f.register({ repo: "z/r" });
+  const failure = await f.run(() => reply(0, undefined, "", 0));
+  assert.notEqual(failure.error, "");
+  assert.ok(failure.pauseMs > 0);
+  assert.equal(f.calls.length, 1);
+});
+
 for (const head of [null, HEAD]) {
   void test(`replacement during ${head === null ? "adopt" : "end"} defers the stale answer`, async (t) => {
     const f = fixture(t);
@@ -154,6 +164,40 @@ void test("tidy runs at start and periodically, with pending notices as the nega
   const record = readRecords(f.dir)[0]?.record;
   assert.equal(existsSync(staged), false);
   assert.equal(record?.delivered.length, 0);
-  assert.equal(record?.pending.length, 1);
+  assert.equal(record.pending.length, 1);
   assert.equal(f.calls.length, 0);
+});
+
+void test("a terminal candidate is confirmed, and merged ends quietly", async (t) => {
+  const f = fixture(t);
+  const watching = f.register();
+  await f.run(
+    () => reply(200, [{ ...pull, labels: [] }]),
+    () => reply(200, pull),
+  );
+  assert.deepEqual(readRecords(f.dir)[0]?.record?.watch, watching);
+  await f.run(
+    () => reply(304),
+    () => reply(200, { ...pull, merged_at: "2026-01-01T01:00:00Z" }),
+  );
+  assert.deepEqual(readRecords(f.dir), []);
+});
+
+void test("only a sustained direct 404 produces an unavailable notice", async (t) => {
+  const f = fixture(t);
+  const watching = f.register();
+  const absent = () => reply(404);
+  await f.run(() => reply(200, []), absent);
+  await f.run(() => reply(304));
+  assert.equal(f.calls.length, 3);
+  assert.deepEqual(readRecords(f.dir)[0]?.record?.watch, watching);
+  f.advance(DAY);
+  await f.run(() => reply(304), absent);
+  const record = readRecords(f.dir)[0]?.record;
+  assert.ok(record !== undefined);
+  assert.equal(record.watch, null);
+  assert.deepEqual(
+    record.pending.map(({ outcome }) => outcome),
+    ["unavailable"],
+  );
 });
