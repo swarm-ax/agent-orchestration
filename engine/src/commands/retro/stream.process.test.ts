@@ -2,42 +2,25 @@
 // `orch.py`: the same answer and the same rows in every segment; a deferral writes nothing.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readdirSync, rmSync } from "node:fs";
 import test from "node:test";
 
-import { pythonRegex } from "../../parity/regex.ts";
-import { runRetroUpstream } from "./entry.ts";
+import {
+  ARCHIVE,
+  BOUND,
+  HELD,
+  lines,
+  LIVE,
+  NOW,
+  ORACLE,
+  port,
+  RELEASE,
+  sandbox,
+  segmentsOf,
+  UPSTREAM,
+  type Segments,
+} from "./stream-helpers.test.ts";
 
-const SKILL = join(import.meta.dirname, "../../../../skills/agent-orchestration");
-const ORACLE = join(SKILL, "scripts/orch.py");
-const VERSION = pythonRegex(String.raw`version: *"([0-9.]+)"`).exec(
-  readFileSync(join(SKILL, "SKILL.md"), "utf8"),
-)?.[1];
-const KEY = pythonRegex(String.raw`("idempotency_key": ?")[0-9a-f]{32}`, "g");
-const NOW = "2026-12-20T12:00:00-05:00";
-const LIVE = "2026-12-20T11:00:00-05:00";
-const TRACKER = "https://github.com/team/demo/issues/12";
-const RELEASE = ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"];
-const UPSTREAM =
-  `--repo demo --claim c-1 --upstream ${TRACKER} --target-repo maintainers/sample`.split(" ");
-const ARCHIVE = "ledger.jsonl.archive-0000000000000001";
-
-const lines = (...rows: object[]): string => rows.map((row) => JSON.stringify(row) + "\n").join("");
-const HELD = lines({
-  ts: LIVE,
-  event: "dispatch",
-  repo: "demo",
-  ref: "12",
-  claim: "c-1",
-  reservation_state: "reserved",
-  expires_at: "2026-12-20T13:00:00-05:00",
-});
-const BOUND = lines(
-  { ts: LIVE, event: "retro", phase: "start", repo: "demo", claim: "c-1" },
-  { ts: LIVE, event: "filing", repo: "demo", claim: "c-1", ref: "g", issue: "#12" },
-);
 /** Rows of other events, `size` bytes of them or a little more. */
 const filler = (size: number): string => {
   const row = lines({ ts: LIVE, event: "note", repo: "demo", text: "x".repeat(1000) });
@@ -45,8 +28,8 @@ const filler = (size: number): string => {
 };
 const OVER = filler(1.2 * 1024 * 1024);
 
-type Segments = Record<string, string | Buffer>;
-type Case = { name: string; argv: string[]; segments: Segments };
+/** `bare`: no assets.yaml beside the ledger. */
+type Case = { name: string; argv: string[]; segments: Segments; bare?: boolean };
 
 const answered: Case[] = [
   { name: "release over 1 MiB", argv: RELEASE, segments: { "ledger.jsonl": HELD + OVER } },
@@ -109,6 +92,20 @@ const deferred: Case[] = [
       segments: { [ARCHIVE]: ledger as string | Buffer, "ledger.jsonl": "" },
     })),
   ),
+  ...[
+    ["an integer a JS number rounds", `"tracker_sequence":9007199254740993`],
+    ["a float", `"weight":1.0`],
+  ].map(([name, field]) => ({
+    name: `a reservation holding ${String(name)}`,
+    argv: RELEASE,
+    segments: { [ARCHIVE]: HELD.replace("{", `{${String(field)},`), "ledger.jsonl": "" },
+  })),
+  {
+    name: "a split archive without assets (--upstream)",
+    argv: UPSTREAM,
+    segments: { [ARCHIVE]: BOUND, "ledger.jsonl": "" },
+    bare: true,
+  },
   ...["ledger.jsonl.rollup-0000000000000001", "ledger.jsonl.usage.jsonl", "ledger.jsonl.order"].map(
     (name) => ({
       name,
@@ -117,47 +114,6 @@ const deferred: Case[] = [
     }),
   ),
 ];
-
-/** One sandbox with assets, so both engines take the configured-host route. */
-function sandbox(segments: Segments) {
-  const root = mkdtempSync(join(tmpdir(), "retro-stream-"));
-  const cfg = join(root, "cfg");
-  const work = join(root, "work");
-  const state = join(root, "state/agent-orchestration");
-  for (const dir of [cfg, work, state]) mkdirSync(dir, { recursive: true });
-  writeFileSync(join(state, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
-  const assetsPath = join(cfg, "assets.yaml");
-  writeFileSync(assetsPath, "providers: []\n");
-  for (const [name, content] of Object.entries(segments)) writeFileSync(join(cfg, name), content);
-  const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-    HOME: root,
-    XDG_STATE_HOME: join(root, "state"),
-    XDG_CACHE_HOME: join(root, "cache"),
-    XDG_CONFIG_HOME: join(root, ".config"),
-    AGENT_ORCHESTRATION_ASSETS: assetsPath,
-    LANG: "C.UTF-8",
-    PYTHONDONTWRITEBYTECODE: "1",
-    _AO_HANDED_OFF: "1",
-    ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
-  };
-  return { root, cfg, work, assetsPath, env };
-}
-
-/** Every ledger segment, with the writer's random key masked. */
-const segmentsOf = (cfg: string): string[] =>
-  readdirSync(cfg)
-    .filter((name) => name === "ledger.jsonl" || name.startsWith("ledger.jsonl.archive-"))
-    .sort()
-    .map((name) => readFileSync(join(cfg, name), "latin1").replaceAll(KEY, "$1<key>"));
-
-const port = (box: ReturnType<typeof sandbox>, argv: string[]) =>
-  runRetroUpstream("retro-check", [...argv, "--now", NOW], {
-    cwd: box.work,
-    assetsPath: box.assetsPath,
-    env: box.env,
-    skillVersion: VERSION,
-  });
 
 for (const each of answered) {
   void test(`matches: ${each.name}`, () => {
@@ -186,6 +142,7 @@ for (const each of deferred) {
   void test(`defers without a write: ${each.name}`, () => {
     const box = sandbox(each.segments);
     try {
+      if (each.bare === true) rmSync(box.assetsPath);
       const before = [readdirSync(box.cfg).sort(), segmentsOf(box.cfg)];
       assert.equal(port(box, each.argv).status, "defer");
       assert.deepEqual([readdirSync(box.cfg).sort(), segmentsOf(box.cfg)], before);

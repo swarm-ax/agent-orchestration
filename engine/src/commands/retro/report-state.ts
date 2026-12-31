@@ -22,11 +22,17 @@ export type RetroState = {
   events: Row[];
 };
 
+/** A line number as Python compares it: `True` equals line 1. A list or a dict raises there. */
+function lineNumber(value: unknown): unknown {
+  if (value !== null && typeof value === "object") deferNow("friction line numbers need Python");
+  return typeof value === "boolean" ? Number(value) : value;
+}
+
 /** `set(row["deferred"] or [])`: the friction lines a closing row keeps. */
 function retained(row: Row): ReadonlySet<unknown> {
   checkDeferred(row);
   const value = get(row, "deferred");
-  return new Set(Array.isArray(value) ? value : []);
+  return new Set(Array.isArray(value) ? value.map(lineNumber) : []);
 }
 
 /** `_retro_linked_rows`: the friction lines the latest filing of each reference holds. */
@@ -41,7 +47,7 @@ function occupied(events: readonly Row[], now: number): ReadonlySet<unknown> {
       truthy(row.issue) || (when !== undefined && now - DAY_MS < when.ms && when.ms <= now);
     if (!holds || !truthy(row.rows)) continue;
     if (!Array.isArray(row.rows)) deferNow("friction line numbers need Python");
-    for (const line of row.rows as unknown[]) lines.add(line);
+    for (const line of row.rows as unknown[]) lines.add(lineNumber(line));
   }
   return lines;
 }

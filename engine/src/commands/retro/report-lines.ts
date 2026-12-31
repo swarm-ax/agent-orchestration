@@ -1,6 +1,7 @@
 // The text of the plain retro report: the friction block and the closing decision.
 import { deferNow } from "../../commands-retro/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { pyShown } from "../assets/probe-text.ts";
 import { capped } from "../ledger/audit.ts";
 import { truthy } from "./ledger.ts";
 import { reportTime } from "./report-inputs.ts";
@@ -22,6 +23,9 @@ export function startOf(stamp: unknown, rawNow: string | undefined): Started | u
   const { display, now, elapsedMicros } = reportTime(stamp, rawNow);
   return { ms: now - elapsedMicros / 1000, display, elapsedMicros };
 }
+
+/** `_shown`: a name of up to 80 code points whole, a longer one cut. */
+export const shownName = (repo: string): string => pyShown(repo, 80);
 
 /** `_retro_print_friction`; returns the number of rows whose category is unknown. */
 export function frictionLines(

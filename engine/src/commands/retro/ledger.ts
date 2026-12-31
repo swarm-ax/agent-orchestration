@@ -1,3 +1,4 @@
+import { rowLine } from "../../core/json-ascii.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { ledgerLines } from "../ledger/reader.ts";
@@ -52,9 +53,10 @@ function parseRows(text: string): Row[] {
 }
 
 // A retro may span rotations. Stream the numbered archives, then the active file, in ledger
-// order, so releases supersede archived confirmations and no ledger is too large to read.
+// order, so releases supersede archived confirmations and no ledger is too large to read. A
+// rotation meanwhile is read again: these callers hold the retro lock, or are about to.
 function* rowsOf(ledger: string, events?: readonly string[]): Generator<Row> {
-  const request = events === undefined ? { stable: true } : { stable: true, events };
+  const request = events === undefined ? { follow: true } : { follow: true, events };
   for (const { text } of ledgerLines(ledger, request)) {
     for (const row of parseRows(text)) {
       if (events === undefined || (typeof row.event === "string" && events.includes(row.event)))
@@ -74,6 +76,26 @@ export function reportRows(ledger: string, events: readonly string[]): Row[] {
   const rows: Row[] = [];
   for (const row of rowsOf(ledger, events)) rows.push(row);
   return rows;
+}
+
+const RESERVING = ["dispatch", "dispatch-exempt", "dispatch-hold"];
+
+/**
+ * The reservation rows of `repo`, the only ones a release reads. `inexact` marks those whose bytes
+ * this writer would not repeat (a rounded integer, a float), which only Python may rewrite.
+ */
+export function releaseRows(ledger: string, repo: string): { rows: Row[]; inexact: Set<Row> } {
+  const rows: Row[] = [];
+  const inexact = new Set<Row>();
+  for (const { text } of ledgerLines(ledger, { follow: true, events: RESERVING })) {
+    for (const row of parseRows(text)) {
+      if (typeof row.event !== "string" || !RESERVING.includes(row.event)) continue;
+      if (get(row, "repo") !== repo || typeof get(row, "ref") !== "string") continue;
+      rows.push(row);
+      if (rowLine(row).trimEnd() !== text.trimEnd()) inexact.add(row);
+    }
+  }
+  return { rows, inexact };
 }
 
 /** Every row, one at a time. */

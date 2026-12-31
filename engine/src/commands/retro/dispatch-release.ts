@@ -9,12 +9,12 @@ import { stampOf } from "../ledger/common.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
 import { prepareRetroWrite, withRetroLock } from "./dispatch.ts";
-import { dispatchIdentity, dispatchRef, get, reportRows, type Row } from "./ledger.ts";
+import { dispatchIdentity, dispatchRef, releaseRows, type Row } from "./ledger.ts";
 import { locate } from "./locate.ts";
 import { isIllegalTransition, updated } from "./reservations.ts";
 
-const DISPATCH_EVENTS = ["dispatch", "dispatch-exempt", "dispatch-hold"];
 const RESTORE = "action: restore access to the retro ledger and rerun retro-check";
+const CHANGED = "action: the ledger changed during the check; rerun retro-check";
 const RELEASE_MISSING =
   "action: pass the reservation's --dispatch ref and its --claim if it has one";
 
@@ -52,20 +52,12 @@ function nowFromFlags(
 
 function findReleaseMatch(
   rows: readonly Row[],
-  repo: string,
   ref: string,
   claim: string | undefined,
   signature: string | undefined,
   now: number,
 ): Row | undefined {
-  const events = rows.filter(
-    (row) =>
-      get(row, "repo") === repo &&
-      typeof get(row, "event") === "string" &&
-      DISPATCH_EVENTS.includes(String(get(row, "event"))) &&
-      typeof get(row, "ref") === "string",
-  );
-  const latest = snapshot(events, now);
+  const latest = snapshot(rows, now);
   const wantClaim = claim ?? null;
   let best: Row | undefined;
   let bestActive = false;
@@ -92,31 +84,31 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const claim = flagText(flags, "--claim");
   const signature = flagText(flags, "--signature");
   if (isAbsent(ledger)) deferNow("ledger absent");
-  const clock0 = nowFromFlags(flags, at.env);
-  const prior = findReleaseMatch(
-    reportRows(ledger, DISPATCH_EVENTS),
-    repo,
-    ref,
-    claim,
-    signature,
-    clock0.now,
-  );
+  const match = (): {
+    row: Row | undefined;
+    exact: boolean;
+    clock: { ts: string; now: number };
+  } => {
+    const { rows, inexact } = releaseRows(ledger, repo);
+    const clock = nowFromFlags(flags, at.env);
+    const row = findReleaseMatch(rows, ref, claim, signature, clock.now);
+    return { row, exact: row === undefined || !inexact.has(row), clock };
+  };
+  const prior = match();
+  const writes = ["reserved", "confirmed"].includes(String(prior.row?.reservation_state));
+  if (writes && !prior.exact) deferNow("reservation row needs Python json");
   // Validate the writer before creating the lock. Only a newly arrived reservation
   // can require a writer we did not already prepare.
-  const prepared =
-    prior?.reservation_state === "reserved" || prior?.reservation_state === "confirmed"
-      ? prepareRetroWrite(at.env, ledger)
-      : undefined;
-  return withRetroLock(at.env, ledger, () => {
-    const after = reportRows(ledger, DISPATCH_EVENTS);
-    const clock = nowFromFlags(flags, at.env);
-    const match = findReleaseMatch(after, repo, ref, claim, signature, clock.now);
-    if (match === undefined) return handled(1, [RELEASE_MISSING]);
-    const result = updated(match, "release", clock.ts);
+  const prepared = writes ? prepareRetroWrite(at.env, ledger) : undefined;
+  const release = (): RetroCommandResult => {
+    const { row, exact, clock } = match();
+    if (row === undefined) return handled(1, [RELEASE_MISSING]);
+    const result = updated(row, "release", clock.ts);
     if (isIllegalTransition(result))
       return handled(0, [`ok: dispatch reservation for ${ref} already expired`]);
-    if (match.reservation_state === "released")
+    if (row.reservation_state === "released")
       return handled(0, [`ok: released dispatch reservation for ${ref}`]);
+    if (!exact) return handled(1, [CHANGED]);
     const write = prepared ?? prepareRetroWrite(at.env, ledger);
     try {
       write(
@@ -128,5 +120,13 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
       return handled(1, [RESTORE]);
     }
     return handled(0, [`ok: released dispatch reservation for ${ref}`]);
+  };
+  return withRetroLock(at.env, ledger, () => {
+    // The lock exists now, so nothing falls back to Python: a failure is this command's refusal.
+    try {
+      return release();
+    } catch (error) {
+      return handled(1, [(error as NodeJS.ErrnoException).code === undefined ? CHANGED : RESTORE]);
+    }
   });
 }

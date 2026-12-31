@@ -14,7 +14,7 @@ import { gateStats, reportGateFriction } from "../ledger/gate-stats.ts";
 import { clusterSignatures, formatAdvisories } from "./clusters.ts";
 import { auditReport } from "./report-audit.ts";
 import { formatBacklogNote } from "./report-backlog.ts";
-import { decision, frictionLines, startOf } from "./report-lines.ts";
+import { decision, frictionLines, shownName, startOf } from "./report-lines.ts";
 import { readReport } from "./report-read.ts";
 import { exemptCount, retroState } from "./report-state.ts";
 
@@ -58,12 +58,12 @@ function report(argv: readonly string[], env: RetroEnv): RetroCommandResult {
     state.rows.length > 0 || state.events.length > 0
       ? formatBacklogNote(env, { repo, assetsPath, ledger, now: rawNow }, entries, state.rows)
       : "";
-  // `_shown` keeps a plain repository name of up to 80 characters whole.
-  if (frictionLines(state, repo, backlog, print) > 0)
+  const name = shownName(repo);
+  if (frictionLines(state, name, backlog, print) > 0)
     tail += "; classify unknown friction when grouping evidence for filing";
   formatAdvisories(clusterSignatures(signed)).forEach(print);
   if (gates) tail += "; review gate clears in the next retro (history --gates)";
-  print(decision(state, rawNow, claim, repo, { audit: audit.action, gates, tail }));
+  print(decision(state, rawNow, claim, name, { audit: audit.action, gates, tail }));
   if (!lines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
   return handled(0, lines);
 }

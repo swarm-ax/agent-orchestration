@@ -40,7 +40,11 @@ type Case = {
   archive?: string;
   flags?: string[];
   files?: Record<string, string>;
+  repo?: string;
 };
+
+/** Past the 80 characters Python shows whole. */
+const LONG = "r".repeat(90);
 
 const answered: Case[] = [
   { name: "no row for this repository", active: lines(friction({ repo: "other" })) },
@@ -166,6 +170,27 @@ const answered: Case[] = [
       }),
     },
   },
+  // Its own rows would defer in the audit (a name past 50), so the report has none to show.
+  {
+    name: "a repository name past 80 characters",
+    repo: LONG,
+    active: lines(friction({ repo: "other" })),
+  },
+  {
+    name: "a repository name of 80 characters",
+    repo: LONG.slice(0, 80),
+    active: lines(friction({ repo: "other" })),
+  },
+  {
+    name: "a filing that names line true",
+    active:
+      three + lines({ ts: at("11"), event: "filing", repo: "demo", ref: "g", rows: [true, 2] }),
+  },
+  {
+    name: "a closing row that keeps line true",
+    archive: three + lines(start(at("10", "18"))),
+    active: lines(retro(at("11", "18"), { deferred: [true] }), friction()),
+  },
   {
     name: "an open backlog issue with a matching occurrence",
     active: three + lines(friction({ issue: "o/demo#5" }), friction({ ref: "#5" })),
@@ -181,6 +206,10 @@ const deferred: Case[] = [
   { name: "--full", active: three, flags: ["--full"] },
   { name: "a category that is not text", active: lines(friction({ category: 4 })) },
   { name: "a row only Python decodes", active: three + '{"event":"friction","n":NaN}\n' },
+  {
+    name: "a filing whose line numbers are lists",
+    active: three + lines({ ts: at("11"), event: "filing", repo: "demo", ref: "g", rows: [[1]] }),
+  },
   { name: "retro settings", active: three, files: { "assets.yaml": "retro: {}\n" } },
   { name: "a split ledger", active: three, files: { "ledger.jsonl.order": "" } },
 ];
@@ -218,7 +247,13 @@ const tree = (cfg: string): string[] =>
     .sort()
     .map((name) => (name === "plans" ? name : `${name}:${readFileSync(join(cfg, name), "utf8")}`));
 
-const argvOf = (spec: Case): string[] => ["--repo", "demo", ...(spec.flags ?? []), "--now", NOW];
+const argvOf = (spec: Case): string[] => [
+  "--repo",
+  spec.repo ?? "demo",
+  ...(spec.flags ?? []),
+  "--now",
+  NOW,
+];
 
 const port = (box: ReturnType<typeof sandbox>, argv: string[]) =>
   runRetroUpstream("retro-check", argv, {

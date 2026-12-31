@@ -41,6 +41,8 @@ export type ReadRequest = {
   refs?: readonly string[];
   /** Also fail when the active file or the archive list changed before the last line. */
   stable?: boolean;
+  /** Read again, as `_ledger_snapshot` does, when a rotation beats the archive listing. */
+  follow?: boolean;
   readArchives?: (listed: readonly string[]) => number | undefined;
   /** Throws the caller's error for a failed read; by default every failure defers. */
   fail?: (kind: ReadFailure, reason: string) => never;
@@ -352,8 +354,9 @@ function* diskLines(path: string, request: ReadRequest, retry = true): Generator
     const kept = (names: readonly string[]): boolean =>
       current() && names.join("\n") === listed.join("\n");
     const firstWrite = (): boolean => retry && active === undefined && listed.length === 0;
+    const readAgain = (): boolean => request.follow === true || firstWrite();
     if (!current()) {
-      if (!firstWrite()) fail("defer", "ledger rotated while reading");
+      if (!readAgain()) fail("defer", "ledger rotated while reading");
       yield* diskLines(path, request, false);
       return;
     }
