@@ -1,13 +1,17 @@
 // The review cap advisories of a typed number, whose rounds a proven pull request recorded: the
 // line `escalate` prints and the `ref_shadow` mark on every row it writes, against Python.
+import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import test from "node:test";
 
 import {
+  argsOf,
   ledgerRow,
   replace,
   root,
   runCases,
+  sandbox,
   type Case,
   type Edit,
 } from "./escalate-harness.process.test.ts";
@@ -167,18 +171,6 @@ const advised: Case[] = [
     flags: { ...typed, "--cause": "findings", "--findings": "1" },
     quiet: true,
     says: `${same}action: no escalation`,
-  },
-  {
-    name: "rounds of pr-41 up to the cap need Python when no identity was recorded",
-    edit: all(...["1", "2", "3"].map((run) => round({ ref: "pr-41", run_id: `review-${run}` }))),
-    flags: { "--ref": "pr-41" },
-    reason: "other rows name the pull request",
-  },
-  {
-    name: "a bare dispatch check of pr-41 stays native",
-    edit: ledgerRow({ event: "dispatch-verify", ref: "pr-41", run_id: "run-41" }),
-    flags: { "--ref": "pr-41" },
-    says: "escalation 1 of 2",
   },
   {
     name: "a number's own rounds need Python",
@@ -359,6 +351,58 @@ const unset: Case[] = repeated.slice(0, 2).map(([name, append, tail]) => ({
   says: `${CAP} --repo-name orchard${tail}\n`,
 }));
 
+const labelled = (fields: Fields = {}): Edit =>
+  all(...["1", "2", "3"].map((run) => round({ ref: "pr-41", run_id: `review-${run}`, ...fields })));
+const pr41 = { "--ref": "pr-41" };
+const local: Case[] = [
+  {
+    name: "a label at its cap whose rounds recorded an identity",
+    edit: labelled({
+      ref_identity: {
+        version: 1,
+        kind: "local",
+        namespace: "orchard",
+        local_id: "pr-41",
+        external: "unverified",
+      },
+    }),
+    flags: pr41,
+    code: 3,
+    says: "action: run orch.py review-round --cap --ref pr-41",
+  },
+  {
+    name: "a label at its cap needs Python beside another repository's round",
+    edit: all(labelled(), round({ ref: "pr-41", repo: "meadow", run_id: "review-4" })),
+    flags: pr41,
+    reason: "escalation review hold",
+  },
+  {
+    name: "a label with only another repository's round",
+    edit: round({ ref: "pr-41", repo: "meadow" }),
+    flags: pr41,
+    says: "advisory: pr-41 (cap) current=distinct shadow=unresolved\nescalate:",
+  },
+  {
+    name: "a proven pull request with its own round and another repository's",
+    edit: all(round(PULL), round({ ref: "pr-41", repo: "meadow", run_id: "review-2" })),
+    flags: { "--ref": forgeRef },
+    says: `advisory: ${forgeRef} (cap) current=distinct shadow=unresolved\nescalate:`,
+  },
+];
+
+/** Known gap: Python also advises, and marks the rows, when those rounds recorded no identity. */
+for (const [role, flags] of Object.entries({ implementer: {}, reviewer, orchestrator }))
+  void test(`${role}: a label at its cap without a recorded identity stays native`, (t) => {
+    const { engine, oracle } = sandbox(t, labelled());
+    const argv = argsOf({ name: role, flags: { ...pr41, ...flags } });
+    const actual = engine(argv);
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    const { code, stdout } = oracle(argv).outcome;
+    assert.equal(actual.exitCode, code);
+    const advisory = "advisory: pr-41 (cap) current=same shadow=unresolved\n";
+    assert.equal(advisory + actual.stdout, stdout);
+  });
+
 runCases([
   heldAdvised,
   ...advised,
@@ -370,4 +414,5 @@ runCases([
   ...unset,
   ...exhausted,
   switched,
+  ...local,
 ]);

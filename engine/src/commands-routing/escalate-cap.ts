@@ -30,21 +30,20 @@ export function escalationReviewHold(
   const legacy = (row: (typeof host.rows)[number]) => {
     if (unscopedNumberedRow(row, at))
       return { ...row, repo: at.repo, ref: call.ref, ref_identity: at.item.identity };
-    // Python advises on a round that a label such as `pr-41` cannot prove, so that round stays bare.
-    const unproven = at.item.identity["external"] !== undefined && row.event === "review-round";
-    return !unproven &&
-      row.repo === at.repo &&
-      row.ref === call.read &&
-      row.ref_identity === undefined
+    return row.repo === at.repo && row.ref === call.read && row.ref_identity === undefined
       ? { ...row, ref_identity: at.item.identity }
       : row;
   };
-  return selectHold(
+  const review = selectHold(
     { ...call, ref: call.printed, adjudicated: true, escalationLedger: ledger, givenPaths: paths },
     { ...host, rows: host.rows.map(legacy), unranked: host.unranked.map(legacy) },
     env,
     at,
   );
+  // Which of two advisories Python prints depends on whose round came first.
+  const own = at.item.identity["external"] !== undefined && review.recorded !== undefined;
+  if (own && review.shadowed === true) deferNow("escalation review hold");
+  return review;
 }
 
 export function capAnswer(
