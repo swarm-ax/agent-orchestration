@@ -1,5 +1,12 @@
 import { pythonRegex } from "../parity/regex.ts";
-import { assets, flags, runCases, type Case } from "./verdict-harness.process.test.ts";
+import {
+  assets,
+  flags,
+  lines,
+  receipt,
+  runCases,
+  type Case,
+} from "./verdict-harness.process.test.ts";
 
 const snapshot = {
   providerInstanceId: "claude",
@@ -139,4 +146,75 @@ await runCases([
       },
     ),
   ),
+]);
+
+const legacyBinding = lines(
+  receipt(),
+  receipt({ event: "select", worker_run: "run-1", worker: "worker-1" }),
+);
+const matching = { ...snapshot, model: "claude-opus-5-5" };
+const replayedHold = observed(
+  "resumed replay of a Python hold with a legacy binding",
+  "t3",
+  {
+    ...snapshot,
+    childRunId: "run-1",
+    childThreadId: "worker-1",
+  },
+  { ledger: legacyBinding, oracleExitCode: 3 },
+);
+if (replayedHold.args === undefined) throw new Error("missing replay arguments");
+
+await runCases([
+  { ...replayedHold, before: replayedHold.args },
+  observed(
+    "legacy hold takes run and worker from the binding",
+    "t3",
+    {
+      ...matching,
+      effort: "xhigh",
+    },
+    { ledger: legacyBinding, oracleExitCode: 3 },
+  ),
+  observed(
+    "legacy hold keeps the observed turn spelling and executed model",
+    "t3",
+    {
+      ...matching,
+      executedModel: "claude-sonnet-5-5",
+      childRunId: "turn%253A01",
+      childThreadId: "worker-1",
+    },
+    {
+      ledger: lines(
+        receipt(),
+        receipt({ event: "select", worker_run: "turn:01", exact_run: false }),
+      ),
+      oracleExitCode: 3,
+    },
+  ),
+  observed(
+    "legacy hold with a provider discrepancy",
+    "t3",
+    {
+      ...matching,
+      providerInstanceId: "codex",
+      childRunId: "run-1",
+    },
+    { ledger: legacyBinding, oracleExitCode: 3 },
+  ),
+  observed(
+    "legacy hold with a tier discrepancy",
+    "t3",
+    {
+      ...matching,
+      serviceTier: "fast",
+      childThreadId: "worker-1",
+    },
+    { ledger: legacyBinding, oracleExitCode: 3 },
+  ),
+  observed("exact binding omits the legacy marker from the hold", "t3", snapshot, {
+    ledger: lines(receipt(), receipt({ event: "select", worker_run: "run-1", exact_run: true })),
+    oracleExitCode: 3,
+  }),
 ]);

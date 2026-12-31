@@ -6,7 +6,7 @@ import { deferNow } from "./result.ts";
 import type { VerifiedSettings } from "./settings-normalize.ts";
 import type { Selection, SettingsScope as Scope } from "./settings-recovery.ts";
 
-export type Binding = { run: string; worker: string | undefined };
+export type Binding = { run: string; worker: string | undefined; legacyReplay: boolean };
 
 export function grants(raw: unknown): string[] {
   if (raw === undefined || raw === null) return [];
@@ -58,15 +58,15 @@ export function holdDigest(
     ["spend", [approved("approved_fast"), approved("approved_emergency"), meteredPolicy]],
     ["metered_approved", metered],
   ]);
-  if (binding !== undefined)
-    inputs.set(
-      "binding",
-      new Map<string, PyJson>([
-        ["run", binding.run || null],
-        ["worker", binding.worker ?? null],
-        ["executed", executed],
-      ]),
-    );
+  if (binding !== undefined) {
+    const evidence = new Map<string, PyJson>([
+      ["run", binding.run || null],
+      ["worker", binding.worker ?? null],
+      ["executed", executed],
+    ]);
+    if (binding.legacyReplay) evidence.set("legacy_replay", true);
+    inputs.set("binding", evidence);
+  }
   if (edit !== undefined) inputs.set("model_avoid_edit", edit);
   if (effortChange !== undefined) inputs.set("effort_edit", effortChange);
   return gateDigest(inputs);

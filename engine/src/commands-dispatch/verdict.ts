@@ -37,6 +37,7 @@ import {
 } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
+  type BoundGuard,
   buildDispatchInvalidates,
   checkRetroEntries,
   contextMismatch,
@@ -205,7 +206,7 @@ function settingsOf(
   { row, assets, assetsPath, journal }: Accepted,
   env: DispatchEnv,
   aliasHarness: string | undefined,
-  binding: { run: string; worker: string | undefined },
+  binding: { run: string; prior: BoundGuard | undefined },
   file?: FileObservation,
 ): CheckedSettings {
   if (!verificationOff(assets)) {
@@ -214,7 +215,11 @@ function settingsOf(
       args,
       row,
       { assets, assetsPath, catalog, aliasHarness },
-      { run: file?.run ?? binding.run, worker: file?.rawWorker ?? binding.worker },
+      {
+        run: file?.run ?? binding.run,
+        worker: file?.rawWorker ?? binding.prior?.worker,
+        legacyReplay: binding.prior?.legacy === true,
+      },
       file?.rawWorker,
     );
   }
@@ -245,7 +250,7 @@ function decide(
     accepted,
     env,
     aliasHarness,
-    { run: checked.run, worker: checked.bound?.worker },
+    { run: checked.run, prior: checked.bound },
     file,
   );
   const final = finalSlot(args, checked.run, accepted, env, checked.ancestryTip);
