@@ -3,37 +3,34 @@
  */
 import { dirname, join, resolve } from "node:path";
 
+import { pyTruthy } from "../commands/landing/forge/py-value.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
 import { ledgerBeside, sealParts, type Target } from "../commands/ledger/common.ts";
 import { logAssets, type LogAssets } from "../commands/ledger/log-assets.ts";
-import { explicitRepo, logCheckoutRepo, toplevel } from "../commands/ledger/log-repo.ts";
-import { preference, preferenceInt, pyRepr } from "../core/entry.ts";
-import { cleanRef } from "../projection/clean-ref.ts";
+import { explicitRepo, logCheckoutRepo } from "../commands/ledger/log-repo.ts";
+import { preference, preferenceInt, pyRepr, type YamlMap } from "../core/entry.ts";
+import { handbackCheckout } from "./handback-checkout.ts";
 import { climbs } from "./sandbox.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
+export { requirePlainRef } from "./handback-checkout.ts";
 export { localStamp, preference, preferenceInt, pyRepr };
 
-/**
- * Python records and looks up the cleaned or forge-verified ref; only a ref that is both as typed
- * is modelled here.
- */
-export function requirePlainRef(ref: string): void {
-  if (ref.includes("#") || ref.includes("://") || cleanRef(ref) !== ref)
-    deferNow("receipt intake ref needs Python");
+export function autoClassify(assets: YamlMap): boolean {
+  const value = preference(assets, "handback.auto_classify");
+  return typeof value !== "boolean" || pyTruthy(value);
 }
 
 export function prepareIntakeContext(
   env: LedgerEnv,
   vars: Readonly<Record<string, string | undefined>>,
   explicit: string,
+  repoDir: string,
 ): { assets: LogAssets; root: string; repo: string; ledger: string } {
   if (env.assetsPath.startsWith("~") || climbs(env.assetsPath) || env.assetsPath.endsWith("/"))
     deferNow("assets path needs Python");
   const assets = logAssets(env.cwd, env.assetsPath, vars, true, true);
-  if (preference(assets.assets, "handback.auto_classify") === false)
-    deferNow("handback.auto_classify is disabled");
-  const root = toplevel({ cwd: env.cwd, env: vars }) ?? env.cwd;
+  const { cwd: root } = handbackCheckout(env, repoDir);
   const repo =
     explicit === ""
       ? logCheckoutRepo({ cwd: root, env: vars }, assets.aliases)
