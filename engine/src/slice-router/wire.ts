@@ -35,7 +35,7 @@ import {
   wireAssets,
   type ReadBytes,
 } from "./wire-assets.ts";
-import { invocation, PREFIXED_COMMANDS, rootAnswer } from "./wire-root.ts";
+import { allowsPrefix, hasRoutableCommand, invocation, rootAnswer } from "./wire-root.ts";
 import { resetWrite, writeGuard } from "./wrote.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -403,6 +403,15 @@ function warnStaleOverride(warnings: readonly string[], options: WireOptions): v
     write(options.stderr, process.stderr, `warning: ${WORKTREES_OVERRIDE}\n`);
 }
 
+function writeUsage(
+  options: WireOptions,
+  { stdout, stderr, exitCode }: Extract<Dispatched, { status: "handled" }>,
+): number {
+  write(options.stdout, process.stdout, stdout);
+  write(options.stderr, process.stderr, stderr);
+  return exitCode;
+}
+
 async function withoutPython(original: readonly string[], options: WireOptions): Promise<number> {
   const parsed = invocation(original, options.env ?? process.env);
   const { argv, env, cmd, subArgv, globalHarness } = parsed;
@@ -411,7 +420,7 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
   const root = rootAnswer(parsed);
-  if (root === undefined && globalHarness !== undefined && !PREFIXED_COMMANDS.has(cmd ?? ""))
+  if (root === undefined && !allowsPrefix(parsed))
     return refuseDeferred(options, argv, "--harness");
   const help = helpWithoutPython(argv);
   if (help !== undefined) {
@@ -423,11 +432,7 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const pre =
     root ??
     usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read, globalHarness !== undefined);
-  if (pre?.status === "handled") {
-    write(options.stdout, process.stdout, pre.stdout);
-    write(options.stderr, process.stderr, pre.stderr);
-    return pre.exitCode;
-  }
+  if (pre?.status === "handled") return writeUsage(options, pre);
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const route = routeContext(loaded.assets, env, options, parsed);
@@ -461,17 +466,11 @@ export async function runPorted(
   const started = Date.now();
   const base = options.env ?? process.env;
   const parsed = invocation(argv, base);
-  const { cmd: command, env, globalHarness } = parsed;
   const root = rootAnswer(parsed);
   const read = options.read ?? readFile;
-  if (root) {
-    if (optedIn(argv, base, read, options) === undefined) return undefined;
-    write(options.stdout, process.stdout, root.stdout);
-    write(options.stderr, process.stderr, root.stderr);
-    return root.exitCode;
-  }
-  if (command === undefined) return undefined;
-  if (globalHarness !== undefined && !PREFIXED_COMMANDS.has(command)) return undefined;
+  if (root) return optedIn(argv, base, read, options) && writeUsage(options, root);
+  if (!hasRoutableCommand(parsed)) return undefined;
+  const { cmd: command, env, globalHarness } = parsed;
   const follow = options.follow?.get(command);
   if (!ported.has(command) && follow === undefined) return undefined;
   const loaded = optedIn(argv, base, read, options);

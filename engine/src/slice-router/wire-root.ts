@@ -106,6 +106,14 @@ export function invocation(original: readonly string[], base: Env): Invocation {
   return { cmd, subArgv, argv, env, globalHarness, harnessArgv };
 }
 
+export function allowsPrefix({ cmd, globalHarness }: Invocation): boolean {
+  return globalHarness === undefined || PREFIXED_COMMANDS.has(cmd ?? "");
+}
+
+export function hasRoutableCommand(call: Invocation): call is Invocation & { cmd: string } {
+  return call.cmd !== undefined && allowsPrefix(call);
+}
+
 export function rootAnswer({
   cmd,
   globalHarness,
