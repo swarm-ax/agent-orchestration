@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 
-import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
+import { flagText, literalRepo, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import {
   deferNow,
   handled,
@@ -76,7 +76,7 @@ function findReleaseMatch(
 }
 
 export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): RetroCommandResult {
-  const flags = parseFlags(RELEASE_SPEC, argv);
+  const flags = parseFlags(RELEASE_SPEC, argv, literalRepo);
   const dispatch = flagText(flags, "--dispatch");
   if (dispatch === undefined || !flags.has("--release")) deferNow("not a dispatch release");
   const at = locate(flags, env);

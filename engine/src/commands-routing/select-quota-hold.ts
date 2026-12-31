@@ -26,6 +26,7 @@ export function trackedQuotaHold(
   env: RoutingEnv,
   held: SelectHold,
 ): RoutingResult | undefined {
+  if (host.queryOnly === true) deferNow("query cannot record a quota hold");
   if (call.plan !== undefined || call.range !== undefined) return undefined;
   if (held.shadowed === true || held.aliased === true) return undefined;
   const hold = quotaHold(offers, call, host);

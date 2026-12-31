@@ -73,13 +73,14 @@ function makeWriter(
   { assets, assetsPath }: ReadyAttempt["accepted"],
   real: string,
   env: DispatchEnv,
+  writes = true,
 ): ReviewWrite {
   const write = reviewWriter(
     real,
     { map: assets, text: readRegularFile(assetsPath, "utf8") },
     { env: env.env ?? {}, skillVersion: skillVersion() },
   );
-  write.check();
+  if (writes) write.check();
   return write;
 }
 
@@ -155,6 +156,7 @@ function directCheck(
 ): Committed | undefined {
   let checkFailed = false;
   const append = () => {
+    if (cur.plan.settings.off === true) return verifyJournal(cur);
     try {
       return (
         write(checkRow(cur.plan), () => (verifyJournal(cur) ? undefined : RETRY_HOLD)) !==
@@ -186,7 +188,9 @@ function commitLocked(
     if ("status" in cur) return cur;
     if (cur.plan.run === "" && cur.plan.receipt !== null) return missingTurn(cur.plan);
     const real = cur.accepted.view.real;
-    const write = makeWriter(cur.accepted, real, env);
+    // An `off` check without a receipt writes no ledger row, so an unwritable ledger passes.
+    const writes = cur.plan.settings.off !== true || cur.plan.receipt !== null;
+    const write = makeWriter(cur.accepted, real, env, writes);
     hooks?.beforeLock?.(attempt);
     if (!verifyJournal(cur)) continue;
     const box: { out?: LoopOutcome | undefined } = {};
@@ -230,13 +234,15 @@ export function record(
   const { plan, accepted } = outcome.current;
   const advice = adviceOf(plan);
   const { missing } = plan.settings;
-  const status =
+  const off = plan.settings.off === true;
+  const verdict =
     missing.length === 0
       ? "dispatch-check: ok"
       : `dispatch-check: unverified (${missing.join(", ")})`;
+  const status = off ? "dispatch-check: off" : verdict;
   let checkFailed = outcome.checkFailed === true;
   try {
-    if (plan.replayed !== true && (plan.receipt !== null || plan.slot !== undefined))
+    if (!off && plan.replayed !== true && (plan.receipt !== null || plan.slot !== undefined))
       outcome.write(checkRow(plan), () => undefined);
   } catch {
     checkFailed = true;
@@ -270,6 +276,6 @@ export function record(
     status,
     ...outcome.notes,
     ...recorded,
-    action("none; dispatch verified"),
+    action(off ? "none; dispatch verification is off" : "none; dispatch verified"),
   ]);
 }

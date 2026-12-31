@@ -11,6 +11,7 @@ import {
   type DispatchResult,
   handled,
   type readArgs,
+  verificationOff,
 } from "./result.ts";
 import { finalSlot, requireKeptBase, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
@@ -18,6 +19,7 @@ import {
   catalogOf,
   observationAdvisory,
   observedFlags,
+  offSettings,
   requirePlainChecks,
   verified,
 } from "./verdict-settings.ts";
@@ -41,9 +43,15 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
   const loaded = directInput(input, env, hooks);
   const { args, expected, role, vars, assets, assetsPath, ref, repo, subject, view } = loaded;
   const { journal, tip, ancestry } = loaded;
+  const off = verificationOff(assets);
+  if (off && args.flags.has("--final-review"))
+    deferNow("dispatch verification is off for a final review");
   const use = args.flags.has("--final-review") ? "first" : "direct";
+  // With verification off and no receipt, Python reads neither `--expected` nor the observation.
   const observed =
-    "problem" in expected ? undefined : normalizeObserved(args, env, assets, assetsPath, use);
+    off || "problem" in expected
+      ? undefined
+      : normalizeObserved(args, env, assets, assetsPath, use);
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   const { run, advisoryRun } = directRun(args, observed);
   const final = finalSlot(args, run, { assets, assetsPath }, env, tip);
@@ -65,17 +73,22 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
       deferNow("Git ancestry changed during dispatch-check");
     if (hold !== undefined) return hold;
   }
-  requirePlainChecks(assets);
-  if ("problem" in expected) return handled(1, [action(expected.problem)]);
-  if (observed?.problem !== undefined) return handled(1, [action(observed.problem)]);
-  const settings = verified(
-    expected,
-    observedFlags(args),
-    assets,
-    assetsPath,
-    catalogOf(observed, args, env.cwd, assetsPath),
-    aliasHarness,
-  );
+  const compared = (): ReturnType<typeof verified> | DispatchResult => {
+    requirePlainChecks(assets);
+    if ("problem" in expected) return handled(1, [action(expected.problem)]);
+    if (observed?.problem !== undefined) return handled(1, [action(observed.problem)]);
+    return verified(
+      expected,
+      observedFlags(args),
+      assets,
+      assetsPath,
+      catalogOf(observed, args, env.cwd, assetsPath),
+      aliasHarness,
+    );
+  };
+  // No receipt is bound and no check row written, so only the gate reads these.
+  const settings = off ? offSettings("none:none@none", undefined) : compared();
+  if ("status" in settings) return settings;
   journal.addCheck(ancestry.unchanged);
   watchGatesIndex(journal, view.real, { gate: "dispatch-check", repo, ref });
   precheckDispatchGate(view.real, repo, ref);

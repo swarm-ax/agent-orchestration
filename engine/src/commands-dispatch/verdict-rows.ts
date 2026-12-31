@@ -66,7 +66,7 @@ export function boundRow(plan: Plan): Row {
   const { receipt, subject, now, settings, run, worker, shadow } = plan;
   if (receipt === null) throw new Error("no receipt to bind");
   const { provider, model, effort, executed, requested, missing } = settings;
-  const isOk = missing.length === 0;
+  const isOk = settings.off !== true && missing.length === 0;
   const writtenProvider = isOk ? provider : requested.provider;
   const writtenModel = isOk ? model : requested.model;
   const writtenEffort = isOk ? effort : requested.effort;

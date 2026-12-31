@@ -37,7 +37,7 @@ const ROWS =
 /** A caller whose Git reports another repository, on another host and in another time zone. */
 const CALLER = {
   AO_HOST_ID: "caller-host",
-  TZ: "XST5:30",
+  TZ: "Asia/Kathmandu",
   GIT_CONFIG_COUNT: "1",
   GIT_CONFIG_KEY_0: "remote.origin.url",
   GIT_CONFIG_VALUE_0: "git@github.com:o/caller.git",
@@ -227,19 +227,23 @@ await test("the caller's Git decides the repository", () => {
     assert.ok((bytes(box) ?? "").includes('"repo":"caller"'));
     answers(box, "e1", "update", CALLER);
   });
-  // Recorded under the process's repository only: a new event for the caller (defer on TZ mismatch).
+  // Recorded under the process's repository only: a new event for the caller.
   inSandbox((box) => {
     python(box, "e1", "update");
-    defers(box, "e1", "update", CALLER);
+    assert.equal(port(box, "e1", "update", CALLER).status, "handled");
   });
 });
 
 await test("no row is stamped with a host or clock of the engine's", () => {
-  inSandbox((box) => defers(box, "e2", "update", CALLER));
+  inSandbox((box) => {
+    assert.equal(port(box, "e2", "update", CALLER).status, "handled");
+    assert.equal(lastRow(box).host_id, CALLER.AO_HOST_ID);
+    assert.ok(String(lastRow(box).ts).endsWith("+05:45"));
+  });
   inSandbox((box) => {
     python(box, "e1", "ack", { TZ: "XST5:30" });
     assert.ok((bytes(box) ?? "").includes('-05:30","repo"'), bytes(box) ?? "");
-    answers(box, "e1", "ack", { TZ: "XST5:30" });
+    defers(box, "e1", "ack", { TZ: "XST5:30" });
     defers(box, "e2", "ack", { TZ: "XST5:30" });
   });
 });

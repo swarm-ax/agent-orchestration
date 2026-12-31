@@ -1,6 +1,6 @@
 // The append of a `log` attempt: a managed phase ref writes each (event, repo, ref, role) once.
 import { pythonRegex } from "../../parity/regex.ts";
-import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { deferNow, finish, handled, type CommandResult } from "../shared/result.ts";
 import { alreadyLogged } from "./attempt.ts";
 import {
   SKIP_NOTE,
@@ -25,17 +25,23 @@ export function writeAttempt(
   notes: readonly string[],
   flags: Flags,
   handback?: () => boolean,
+  retry?: string,
 ): CommandResult {
   const { event, repo, ref, role } = keys;
   if (unlocatedNow(flags, env.env)) {
-    if (handback !== undefined) deferNow("handback without a ledger location");
+    if (handback !== undefined && retry === undefined)
+      deferNow("handback without a ledger location");
     return handled(0, [SKIP_NOTE, `ok: skipped ${event} write`]);
   }
   const managed = role === "orchestrator" && MANAGED.test(ref);
   if (handback !== undefined) {
-    if (!writeOnce(target, row, env, handback))
+    const failure = retry === undefined ? undefined : () => finish(handled(1, [retry]));
+    const appended = writeOnce(target, row, env, handback, failure);
+    if (!appended)
       return handled(0, [
-        "action: this handback is already logged; use a new --run-id for a different turn before rerunning escalate",
+        retry === undefined
+          ? "action: this handback is already logged; use a new --run-id for a different turn before rerunning escalate"
+          : `advisory: handback ${text(flags, "--run-id")} is already logged for ${ref}`,
       ]);
   } else if (!managed) writeWithHost(target, row, env);
   else if (!writeOnce(target, row, env, () => alreadyLogged(target.real, keys)))
