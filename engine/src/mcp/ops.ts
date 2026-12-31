@@ -94,10 +94,15 @@ function extraArgs(value: unknown): string[] {
 
 export function allowed(op: Op, mutating: boolean): string[] {
   const own = [...op.positional, ...Object.keys(op.flags)];
+  if (op.command === "probe") own.push("harness");
   return ["op", "extra", ...(mutating ? ["idempotency_key"] : []), ...own];
 }
 
-export function buildArgv(name: string, op: Op, args: Record<string, unknown>): string[] {
+export function buildParams(
+  name: string,
+  op: Op,
+  args: Record<string, unknown>,
+): { command: string; argv: string[]; harness?: string } {
   for (const key of Object.keys(args)) {
     if (!allowed(op, op.tool !== "orch_query").includes(key))
       throw new ToolInputError(
@@ -124,7 +129,12 @@ export function buildArgv(name: string, op: Op, args: Record<string, unknown>): 
   }
   if (args.idempotency_key !== undefined)
     argv.push(`--idempotency-key=${text("idempotency_key", args.idempotency_key)}`);
-  return [...argv, ...extraArgs(args.extra)];
+  const harness = args.harness === undefined ? undefined : text("harness", args.harness);
+  return {
+    command: op.command,
+    argv: [...argv, ...extraArgs(args.extra)],
+    ...(harness === undefined ? {} : { harness }),
+  };
 }
 
 export function findOp(
