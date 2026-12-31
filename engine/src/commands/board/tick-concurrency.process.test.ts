@@ -542,7 +542,7 @@ await test("5. claim lock releases before ledger append, and RLIMIT_FSIZE / unwr
 });
 
 const tierRow = (tier: string, time: string): string =>
-  `{"event":"usage","ts":"2026-03-04T${time}:00Z","source":"codex","tier_thread":"t-a","service_tier":"${tier}"}\n`;
+  `{"event":"usage","ts":"2026-03-04T${time}Z","observed_at":"2026-03-04T${time}Z","source":"codex","tier_thread":"t-a","service_tier":"${tier}"}\n`;
 const RANDOM_KEY = pythonRegex(String.raw`"idempotency_key": ?"[0-9a-f]{32}"`, "g");
 const CLAIM = pythonRegex(String.raw`"claim": ?"[0-9a-f]{64}"`, "g");
 const ARGV = ["--snapshot", "s.json", "--now", NOW];
@@ -558,9 +558,9 @@ async function appendDuringWait(
   before: string,
 ): Promise<string[]> {
   const threads = [wait === "claim" ? healthy("t-a") : stalled("t-a")];
-  const box = makeBox({ plans: singlePlan(), threads, ledgerText: tierRow(before, "04:00") });
+  const box = makeBox({ plans: singlePlan(), threads, ledgerText: tierRow(before, "04:00:00") });
   const during = before === "fast" ? "default" : "fast";
-  const append = () => appendFileSync(box.ledger, tierRow(during, "04:30"));
+  const append = () => appendFileSync(box.ledger, tierRow(during, "04:30:00.123456789"));
   const lock = wait === "quality" ? holdLockDb(box.ledger + LEDGER_LOCK) : undefined;
   try {
     if (wait === "claim") {
@@ -579,7 +579,7 @@ async function appendDuringWait(
 }
 
 await test("6. a usage row appended while the tick waits decides its fast-tier actions, as in Python", async () => {
-  for (const wait of ["claim", "quality"] as const)
+  for (const wait of ["quality", "claim"] as const)
     for (const before of ["fast", "default"]) {
       const native = await appendDuringWait(startNative, wait, before);
       assert.deepEqual(native, await appendDuringWait(startPyTick, wait, before));
@@ -589,7 +589,7 @@ await test("6. a usage row appended while the tick waits decides its fast-tier a
 
 await test("7. a usage row needing Python that arrives during the claim wait defers before any write", async () => {
   await runMidCallMutation(
-    (box) => writeFileSync(box.ledger, tierRow("fast", "04:30").replace(":00Z", ":00")),
+    (box) => writeFileSync(box.ledger, tierRow("fast", "24:00:00")),
     (res, box) => {
       assert.equal(res.status, "defer", JSON.stringify(res));
       assert.equal(res.guard, undefined, "must not write before deferring");

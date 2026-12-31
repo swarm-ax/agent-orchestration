@@ -1,19 +1,16 @@
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { flagStamp } from "../ledger/clock.ts";
 import { ledgerLines } from "../ledger/reader.ts";
+import { timestamp, utcTimestamp } from "../prod-check/time.ts";
 import { isAscii } from "../review/report-text.ts";
 import { deferNow } from "../selection/types.ts";
 
 export const UNMODELLED = "tier runs need Python";
-const STAMP = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})\Z`,
-);
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
 export const FRACTION = pythonRegex(String.raw`\.([0-9]{1,6})(?=Z|[+-])`);
 
 export type Row = Record<string, unknown>;
-type Run = { at: number; row: Row; thread: string; tier: string };
+type Run = { at: bigint; row: Row; thread: string; tier: string };
 
 export function* rows(ledger: string, word: string): Generator<Row> {
   for (const { text } of ledgerLines(ledger, { stable: true })) {
@@ -28,13 +25,12 @@ export function* rows(ledger: string, word: string): Generator<Row> {
   }
 }
 
-function instant(value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || !STAMP.test(value)) return deferNow(UNMODELLED);
-  const fraction = FRACTION.exec(value)?.[1] ?? "";
-  const whole = Date.parse(flagStamp(value.replace(FRACTION, "")));
-  const at = whole * 1000 + Number(fraction.padEnd(6, "0"));
-  return Number.isSafeInteger(at) ? at : deferNow(UNMODELLED);
+const observed = (value: unknown): bigint | undefined =>
+  typeof value === "string" ? timestamp(value)?.micros : undefined;
+
+function recorded(ts: unknown): bigint | undefined {
+  if (typeof ts === "number" && ts >= 1e7) deferNow(UNMODELLED);
+  return typeof ts === "string" ? utcTimestamp(ts)?.micros : undefined;
 }
 
 export function latestRuns(
@@ -49,11 +45,11 @@ export function latestRuns(
     if (typeof tier !== "string" || strip(tier) === "") continue;
     if (!RUN_ID.test(thread) || !isAscii(tier)) deferNow(UNMODELLED);
     const at =
-      instant(row.observed_at) ??
-      instant(row.tier_observed_at) ??
-      instant(row.ts) ??
-      instant(now) ??
-      0;
+      observed(row.observed_at) ??
+      observed(row.tier_observed_at) ??
+      recorded(row.ts) ??
+      observed(now) ??
+      0n;
     const seen = latest.get(thread);
     if (seen === undefined || at >= seen.at) latest.set(thread, { at, row, thread, tier });
   }

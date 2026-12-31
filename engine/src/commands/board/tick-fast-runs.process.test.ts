@@ -52,6 +52,36 @@ const damagedLock = (text: string, mode: number): Partial<Case> => ({
   homeChmods: { "ledger.jsonl.write.lock.sqlite": mode },
 });
 
+const STAMPS = [
+  "2026-03-04T04:30:00.123456789Z",
+  "2026-03-04T04:30:00,5Z",
+  "2026-03-04 04:30:00.1234567+00:00",
+  "20260304T043000Z",
+  "2026-W10-3T04:30Z",
+  "2026W103T0430+0000",
+  "2026-03-04T04Z",
+  "2026-03-04T05:30:00+01:00:30.25",
+  "2026-03-04T03:30:00.999999999Z",
+  "2026-03-04T03:59:59.9999999Z",
+  "2026-03-04T04:30:00",
+  "2026-02-30T04:30:00Z",
+  "2026-03-04T04:30:00.Z",
+  "2026-03-04T04:30:00z",
+  "",
+  null,
+  5,
+];
+const LEDGER_STAMPS = [
+  "2026-03-04T04:30:00",
+  "2026-03-04T04:30:00.123456789",
+  "2026-03-05",
+  "20260305",
+  "2026-W10-4",
+  "yesterday",
+  null,
+  5,
+];
+
 const cases: Case[] = [
   run("a fast run beside a damaged ledger lock", damagedLock(row({}), 0o600)),
   run("a fast run beside a damaged shared ledger lock", damagedLock(row({}), 0o644)),
@@ -109,14 +139,30 @@ const cases: Case[] = [
     ledger(row({}), approved("{target: codex, when: {role: [implementer]}}")),
     RUNS,
   ),
-  defers("a fast run at a naive time", ledger(row({ observed_at: "2026-03-04T04:00:00" })), RUNS),
-  defers(
+  run("a fast run at a naive time", ledger(row({ observed_at: "2026-03-04T04:00:00" }))),
+  run(
     "a fast run beyond exact microseconds",
     ledger(
       row({ observed_at: "2400-01-01T00:00:00.000001Z" }) +
         row({ service_tier: "default", observed_at: "2400-01-01T00:00:00Z" }),
     ),
-    RUNS,
+  ),
+  defers(
+    "a fast run at hour 24",
+    ledger(row({ observed_at: "2026-03-04T24:00:00Z" })),
+    "an hour 24 timestamp needs Python",
+  ),
+  ...STAMPS.map((observed_at) =>
+    run(
+      `a later standard run observed at ${JSON.stringify(observed_at)}`,
+      ledger(row({}) + row({ service_tier: "default", ts: "2026-03-04T03:00:00Z", observed_at })),
+    ),
+  ),
+  ...LEDGER_STAMPS.map((ts) =>
+    run(
+      `a later standard run recorded at ${JSON.stringify(ts)}`,
+      ledger(row({}) + row({ service_tier: "default", ts })),
+    ),
   ),
   defers(
     "a fast T3 run of a model",
