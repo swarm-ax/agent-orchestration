@@ -1,10 +1,10 @@
-// The adapter supplies canonical host/repo, full head and a stable visit per
+// The adapter supplies canonical host/repo, head when known and a stable visit per
 // enqueue. Neither a later turn nor a wait exit establishes delivery.
 type Fact = {
   host: string;
   repo: string;
   pr: number;
-  head: string;
+  head: string | null;
   thread: string;
   visit: string;
   outcome: "dequeued" | "closed" | "head-changed" | "unavailable";
@@ -62,11 +62,15 @@ export function decideNotice(input: Input): Decision {
   if (forge === "unknown") return { action: "hold", reason: "forge" };
   if (forge === "merged" || forge === "requeued") return { action: "drop", reason: "obsolete" };
   if (target === "gone") return { action: "drop", reason: "gone" };
-  if (fact === null) return { action: "hold", reason: "identity" };
   if (
-    (forge === "head-changed" && fact.outcome === "dequeued") ||
-    (forge === "reopened" && fact.outcome === "closed")
+    fact === null ||
+    !fact.host.trim() ||
+    !fact.repo.trim() ||
+    !fact.thread.trim() ||
+    !fact.visit.trim()
   )
+    return { action: "hold", reason: "identity" };
+  if (forge === "reopened" && fact.outcome === "closed")
     return { action: "drop", reason: "obsolete" };
   if (target !== "clear") return { action: "hold", reason: target };
   if (proof !== null && sameFact(fact, proof.fact))

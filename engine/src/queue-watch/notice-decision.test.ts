@@ -40,13 +40,37 @@ void test("disabled, invalid clock, batching and fresh forge evidence", () => {
 });
 
 void test("only fresh obsolescence overrides a held question", () => {
-  for (const forge of ["merged", "requeued", "head-changed"] as const)
+  for (const forge of ["merged", "requeued"] as const)
     assert.equal(decide({ forge, target: "question" }).action, "drop");
   const closed = { ...fact, outcome: "closed" } as const;
   assert.equal(decide({ fact: closed, forge: "reopened" }).action, "drop");
   assert.equal(decide({ forge: "reopened" }).action, "send");
   const changed = { ...fact, outcome: "head-changed" } as const;
   assert.equal(decide({ fact: changed, forge: "head-changed" }).action, "send");
+});
+
+void test("B1 a push without requeue preserves an outstanding departure", () => {
+  const forge = "head-changed";
+  assert.deepEqual(decide({ forge, target: "question" }), { action: "hold", reason: "question" });
+  assert.equal(decide({ forge, target: "clear" }).action, "send");
+});
+
+void test("B2 a sustained 404 without a known head is deliverable and null is no wildcard", () => {
+  const missing = { ...fact, outcome: "unavailable", head: null } as const;
+  const proof = { kind: "recorded", fact: missing } as const;
+  assert.equal(decide({ fact: missing }).action, "send");
+  assert.equal(decide({ fact: missing, proof }).action, "suppress");
+  assert.equal(decide({ fact: { ...missing, head: fact.head }, proof }).action, "send");
+});
+
+void test("F2 incomplete identity cannot send or match a receipt", () => {
+  for (const key of ["host", "repo", "thread", "visit"] as const) {
+    for (const value of ["", "  "]) {
+      const incomplete = { ...fact, [key]: value };
+      const proof = { kind: "recorded", fact: incomplete } as const;
+      assert.deepEqual(decide({ fact: incomplete, proof }), { action: "hold", reason: "identity" });
+    }
+  }
 });
 
 void test("missing target differs from gone, unsafe questions hold beyond the margin", () => {
