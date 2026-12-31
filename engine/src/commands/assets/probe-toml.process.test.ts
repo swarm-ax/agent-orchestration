@@ -189,6 +189,16 @@ void test("F6b: 20 malformed/ambiguous TOML shapes never recommend restoring in 
   }
 });
 
+void test("F3: a date tomllib rejects, such as year 0000, fails the whole file", (t) => {
+  for (const date of ["0000-01-01", "2020-13-01", "2023-02-29"]) {
+    const toml = `service_tier = "priority"\nday = ${date}\n`;
+    assert.deepEqual(inspectCodexToml(toml), { kind: "none" }, date);
+    assert.equal(isTsDefer(checkCliCase(t, date, toml, expiredApproval).ts), false, date);
+  }
+  const first = inspectCodexToml('service_tier = "priority"\nday = 0001-01-01\n');
+  assert.deepEqual(first, { kind: "value", profile: undefined, tier: "priority" });
+});
+
 void test("F14: all 3 [profiles] inline-table shapes defer cleanly to Python", (t) => {
   const cases: readonly [string, string, string][] = [
     [
@@ -387,6 +397,7 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
     "2020-02-29",
     "2021-02-29",
     "2020-13-01",
+    "0000-01-01",
     "2020-04-31",
     "true",
     "True",

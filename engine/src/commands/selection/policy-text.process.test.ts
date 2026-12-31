@@ -16,7 +16,6 @@ const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const TEXT = "text needs Python";
 const CATALOG = "local catalog needs Python";
 const STRUCTURE = "assets structure needs Python";
-const COMMAND = "retro land command";
 const ANSWERS = "answers as Python";
 
 type Setup = {
@@ -50,6 +49,11 @@ const LANES = '- Retro lanes: {"src/**": "direct"}\n';
 const p =
   (text: Text, rest: Setup = {}): Slot =>
   (c) => ({ policy: text(c), ...rest });
+/** A CR just before the line's end is half of a CRLF. */
+const crlf = (c: string): Setup => (c === "\r" ? { odd: ANSWERS } : {});
+const end =
+  (text: Text): Slot =>
+  (c) => ({ policy: text(c), ...crlf(c) });
 const section =
   (text: Text, rest: Setup = {}): Slot =>
   (c) => ({ agents: text(c), ...rest });
@@ -87,16 +91,16 @@ const FILE_SLOTS: Record<string, Slot> = {
   "key markup": p((c) => `- **Implement${c}**: a\n`),
   "an unknown key": p((c) => `- Zz${c}y: a\n`),
   "a value's start": p((c) => `- Implement: ${c}a\n`),
-  "a value's end": p((c) => `- Implement: a${c}\n`),
-  "a value alone": p((c) => `- Implement: ${c}\n`),
+  "a value's end": end((c) => `- Implement: a${c}\n`),
+  "a value alone": end((c) => `- Implement: ${c}\n`),
   "the cut of a long value": p((c) => `- Implement: ${"a".repeat(199)}${c}${"b".repeat(40)}\n`),
   "a value of many": p((c) => `- Implement: a${c.repeat(219)}b\n`),
   "a continuation indent": p((c) => `${OK}${c}more\n`),
-  "a continuation end": p((c) => `${OK}  more${c}\n`),
-  "a blank line": p((c) => `${OK}${c}\n- Land: b\n`),
+  "a continuation end": end((c) => `${OK}  more${c}\n`),
+  "a blank line": end((c) => `${OK}${c}\n- Land: b\n`),
   "a heading gap": p((c) => `${OK}##${c}T\n- Land: b\n`),
   prose: p((c) => `${OK}note${c}x\n`),
-  "a fence end": p((c) => `${OK}\`\`\`\nx\n\`\`\`${c}\n- Land: b\n`),
+  "a fence end": end((c) => `${OK}\`\`\`\nx\n\`\`\`${c}\n- Land: b\n`),
   "a gate name": p((c) => `${OK}review${c}options: x\n`),
   "the text after a gate name": p((c) => `${OK}review-options${c}: x\n`),
   "Retro outside a bullet": (c) => ({
@@ -106,9 +110,9 @@ const FILE_SLOTS: Record<string, Slot> = {
   "Retro as a numbered item": p((c) => `${c}. Retro = cap_exempt_severity\n${OK}`),
   "a Retro option in a rejected line": p((c) => `- Zz: ${c}cap_exempt_severity\n${OK}`),
   "a section heading": section((c) => `# T\n##${c}Orchestration\n${OK}`),
-  "a section heading end": section((c) => `## Orchestration${c}\n${OK}`),
+  "a section heading end": (c) => ({ agents: `## Orchestration${c}\n${OK}`, ...crlf(c) }),
   "a section beside the policy": section((c) => `## Orchestration\n-${c}Land: b\n`, { policy: OK }),
-  "a fixed choice": p((c) => `- Merge-queue: on${c}\n`),
+  "a fixed choice": end((c) => `- Merge-queue: on${c}\n`),
   "a publish mode": p((c) => `- Publish-mode: a'${c}b\n`),
   "an owner language": p((c) => `- Owner-language: e${c}n\n`),
   "a repository name": p((c) => `- Repo-name: a${c}b\n`),
@@ -122,9 +126,7 @@ const FILE_SLOTS: Record<string, Slot> = {
   "a failure pattern": p((c) => `- Known failures: /E${c}+T/ => rerun\n`),
   "a failure command": p((c) => `- Known failures: /ET/ => \`${c}ab${c}\`\n`),
   "a JSON gap": p((c) => `- Surface: {"delegate_high_risk":${c}true}\n`),
-  "a JSON key": p((c) => `- Surface: {"delegate_high_risk${c}": true}\n`, {
-    letter: "unknown policy option",
-  }),
+  "a JSON key": p((c) => `- Surface: {"delegate_high_risk${c}": true}\n`),
   "a follow-up target": p((c) => `- Review-options: {"followup_target": "${c}"}\n`),
   "a fragment directory": p((c) => `- Review-options: {"changelog_fragment_dir": "a${c}b"}\n`),
   "an escape in a fragment directory": p(
@@ -345,24 +347,28 @@ const MODELLED = [
   from(0x2794, 0x27bf),
 ].join("");
 
-void test("policy --check answers for every modelled character, and only for those", () => {
-  const spec: Setup = {
-    policy: `- Implement: a${MODELLED}b\n- Zz${MODELLED.replace(":", "")}: a\n`,
-    args: ["--repo", ".", "--full"],
-  };
-  assert.equal(outcome(spec), ANSWERS);
-  boxed({ policy: OK }, (argv, cwd, vars) => {
-    const wrong: string[] = [];
-    // No range of the set is past U+3000, so a sample is enough there.
-    for (let point = 0; point < 0x11_0000; point += point < 0x3000 ? 1 : 0x101) {
+void test("policy answers as Python for every character it does not defer", () => {
+  const handled: string[] = [];
+  boxed({ policy: OK, args: ["--repo", ".", "--full"] }, (argv, cwd, vars) => {
+    // Only emoji blocks are past U+3000 in full, so a sample is enough elsewhere.
+    const step = (at: number) => (at < 0x3000 || (at >= 0x1_f300 && at < 0x1_f700) ? 1 : 0x101);
+    for (let point = 0; point < 0x11_0000; point += step(point)) {
       if (point === 0x0a || (point >= 0xd800 && point < 0xe000)) continue;
       const char = String.fromCodePoint(point);
       writeFileSync(join(cwd, ".agents/orchestration.md"), `- Implement: a${char}b\n`);
-      const handled = engine(argv, cwd, vars).kind === "handled";
-      if (handled !== MODELLED.includes(char)) wrong.push(point.toString(16));
+      if (engine(argv, cwd, vars).kind === "handled") handled.push(char);
     }
-    assert.deepEqual(wrong, []);
   });
+  const missing = Array.from(MODELLED).filter((char) => !handled.includes(char));
+  assert.deepEqual(missing, []);
+  const text = handled.join("");
+  assert.equal(
+    outcome({
+      policy: `- Implement: a${text}b\n- Zz${text.replace(":", "")}: a\n`,
+      args: ["--repo", ".", "--full"],
+    }),
+    ANSWERS,
+  );
 });
 
 // Python drops a line that is only a comment, but some characters end that line.
@@ -394,18 +400,18 @@ for (const [label, char, expected] of [
 
 // Python wants a command that is not blank, bare or in one pair of backticks.
 for (const [command, expected] of [
-  ["make x", ANSWERS],
-  ["`make x`", ANSWERS],
-  ["` make x `", ANSWERS],
-  ["`make x", COMMAND],
-  ["make x`", COMMAND],
-  ["` `", COMMAND],
-  ["``", COMMAND],
+  ["make x", 0],
+  ["`make x`", 0],
+  ["` make x `", 0],
+  ["`make x", 1],
+  ["make x`", 1],
+  ["` `", 1],
+  ["``", 1],
 ] as const)
   void test(`policy --check reads the Retro land command ${command}`, () => {
     const spec: Setup = { policy: `${LANES}- Retro land: ${command}\n` };
-    assert.equal(outcome(spec), expected);
+    assert.equal(outcome(spec), ANSWERS);
     const oracle = boxed(spec, python);
     assert.ok(oracle.kind === "handled");
-    assert.equal(oracle.exitCode, expected === ANSWERS ? 0 : 1, oracle.stdout);
+    assert.equal(oracle.exitCode, expected, oracle.stdout);
   });

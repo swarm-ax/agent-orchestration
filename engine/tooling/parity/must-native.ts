@@ -17,7 +17,10 @@
 // Both modes run the retired probe, both installed entry points for every released command,
 // and the uncached ledger cases. The binary cannot see the build checkout by default.
 //
-//   node tooling/parity/must-native.ts <binary> [--no-hide-source] [--musl-smoke | --row '<args as JSON>']
+// `--keyed-shared` is for the Node bundle only: it answers keyed calls itself, so instead of
+// requiring them to fall to Python, the step proves it shares Python's receipt lock and store.
+//
+//   node tooling/parity/must-native.ts <binary> [--no-hide-source] [--keyed-shared] [--musl-smoke | --row '<args as JSON>']
 import { accessSync, constants, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -46,7 +49,7 @@ import {
   type Host,
   type Wrap,
 } from "./must-native-host.ts";
-import { keyedStaysPython } from "./must-native-keyed.ts";
+import { keyedSharesPython, keyedStaysPython } from "./must-native-keyed.ts";
 import { uncachedLedger } from "./must-native-ledger.ts";
 import { isWriteGuardOutput } from "./write-guard.ts";
 
@@ -395,19 +398,19 @@ function repeat(binary: string, row: Row, wrap: Wrap): number {
   }
 }
 
-function main(argv: string[]): number {
+async function main(argv: string[]): Promise<number> {
   const wrap = argv.includes("--no-hide-source") ? unwrapped : hideSource;
   const muslSmoke = argv.includes("--musl-smoke");
-  const [path = "", flag, only, extra] = argv.filter(
-    (arg) => arg !== "--no-hide-source" && arg !== "--musl-smoke",
-  );
+  const keyed = argv.includes("--keyed-shared") ? keyedSharesPython : keyedStaysPython;
+  const switches = new Set(["--no-hide-source", "--musl-smoke", "--keyed-shared"]);
+  const [path = "", flag, only, extra] = argv.filter((arg) => !switches.has(arg));
   if (
     extra !== undefined ||
     path === "" ||
     (flag !== undefined && (flag !== "--row" || only === undefined || muslSmoke))
   ) {
     process.stderr.write(
-      "usage: must-native.ts <binary> [--no-hide-source] [--musl-smoke | --row '<args as JSON>']\n",
+      "usage: must-native.ts <binary> [--no-hide-source] [--keyed-shared] [--musl-smoke | --row '<args as JSON>']\n",
     );
     return 2;
   }
@@ -424,7 +427,7 @@ function main(argv: string[]): number {
   const problems = [
     ...check(binary, rows, readGaps(), NODE, { wrap, released: true, muslSmoke }),
     ...uncachedLedger(binary, NODE, wrap),
-    ...keyedStaysPython(binary, wrap),
+    ...(await keyed(binary, wrap)),
   ];
   const exercised = coveredRows(rows, muslSmoke).length;
   const took = `${((Date.now() - start) / 1000).toFixed(1)} s`;
@@ -433,4 +436,4 @@ function main(argv: string[]): number {
   return problems.length === 0 ? 0 : 1;
 }
 
-if (import.meta.main) process.exitCode = main(process.argv.slice(2));
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

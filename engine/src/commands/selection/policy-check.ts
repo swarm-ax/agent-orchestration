@@ -2,14 +2,14 @@
 // assets.yaml (`report_retro_cap_preferences`), and the links in policy-links.ts. Every repair of
 // the assets structure keeps Python's wording: the port only proves that Python has none.
 
-import { pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
+import { preference, pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { HARNESS_ID, modelledText } from "../../host/text.ts";
 import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readRegularFile } from "../../regular-file.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { assetDiagnostics, decimalTickInterval, type Diagnostic } from "./policy-asset-layout.ts";
-import { asMap, commentLine, regularFile } from "./severity.ts";
+import { asMap, commentLine, harnessView, regularFile } from "./severity.ts";
 import { action, deferNow, type SelectionEnv } from "./types.ts";
 
 export { contextPreferences } from "./policy-asset-layout.ts";
@@ -320,4 +320,32 @@ export function retroPreferences(
     written,
   );
   return [...lines, action(`${repair} in ${written} and run ${rerun}`)];
+}
+
+/** `warn_inactive`: `review` holds the policy's valid Review-options. */
+export function activationNotice(
+  assets: YamlMap,
+  review: Record<string, unknown>,
+  env: SelectionEnv,
+): string[] {
+  const { overlay, view } = harnessView(assets, env);
+  const { harness } = openThread({ ...env, env: env.env ?? process.env });
+  const key = "cross_family_high_risk";
+  const known = (value: unknown) => typeof value === "boolean" || value === "strict";
+  const own = asMap(overlay.get("review")).get(key);
+  const scopes = new Map(Object.entries(review.by_harness ?? {}));
+  const project = review[key];
+  // A project requirement wins over a harness preference that turns it off.
+  const scoped = own === false && (project === true || project === "strict") ? undefined : own;
+  const requirement =
+    (harness === undefined
+      ? undefined
+      : (scopes.get(harness) as typeof review | undefined)?.[key]) ??
+    (known(scoped) ? scoped : undefined);
+  const shared = preference(view, `review.${key}`);
+  if ((requirement ?? project ?? (known(shared) ? shared : false)) !== false) return [];
+  const scope = harness !== undefined && requirement === false ? `.by_harness.${harness}` : "";
+  return [
+    `warning: class:auto-activating needs review.${key}; set "${key}": true in Review-options${scope}`,
+  ];
 }

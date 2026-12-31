@@ -210,12 +210,12 @@ void test("MappedUsageSpool cleans up spillDir when openSync throws after mkdtem
   );
 });
 
-void test("spill followed by malformed ledger defer leaves writeGuard clear and removes temp dir", () => {
+void test("spill followed by partial ledger defer leaves writeGuard clear and removes temp dir", () => {
   const dir = sandbox({
-    name: "spill-malformed-defer",
+    name: "spill-partial-defer",
     files: {
       [`${PROJECTS}p/s.jsonl`]: claudeRow("first") + claudeRow("second"),
-      [LEDGER]: "{bad}\n",
+      [LEDGER]: "{bad}",
     },
   });
   const before = new Set(spoolDirs());
@@ -238,7 +238,7 @@ void test("spill followed by malformed ledger defer leaves writeGuard clear and 
       () => {
         appendBulk(
           join(dir, LEDGER),
-          envFor(dir, { name: "spill-malformed-defer" }),
+          envFor(dir, { name: "spill-partial-defer" }),
           rows.map(({ key, body, usedMapping, isUnknown }) => ({
             key,
             usedMapping,
@@ -249,7 +249,7 @@ void test("spill followed by malformed ledger defer leaves writeGuard clear and 
         );
       },
       (error: unknown) =>
-        error instanceof Error && error.message.includes("ledger row needs Python"),
+        error instanceof Error && error.message.includes("ledger ends in a partial row"),
     );
     assert.equal(writeGuard(["usage", "--from", "claude"]), undefined);
     assert.deepEqual(

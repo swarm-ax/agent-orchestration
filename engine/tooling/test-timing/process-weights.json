@@ -844,7 +844,7 @@
   "tooling/parity/must-native.process.test.ts": 12,
   "tooling/parity/node-pin-check.process.test.ts": 3.9,
   "tooling/parity/python-handoffs/check.process.test.ts": 1.5,
-  "tooling/parity/scriptc-map-iter-guard.process.test.ts": 70.3,
+  "tooling/parity/scriptc-map-iter-guard.process.test.ts": 155,
   "tooling/parity/stdin-flow.process.test.ts": 11.9,
   "tooling/parity/twin/box.process.test.ts": 1.3,
   "tooling/parity/twin/calls.process.test.ts": 0.4,

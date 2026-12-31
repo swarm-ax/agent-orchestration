@@ -27,20 +27,22 @@ export async function attributedStep(
     if (!evidence || jobs.some((job) => job.annotationsUnavailable))
       throw new Error("evidence unavailable");
     const annotations = jobs.flatMap((job) => job.annotations ?? []);
-    let paths = extractFailurePaths(annotations, evidence.tree);
-    if (!paths.ambiguous && paths.primary.length + paths.secondary.length === 0) {
+    const attribute = (logTail?: string) =>
+      planAttributedBisect(
+        extractFailurePaths(annotations, evidence.tree, logTail),
+        evidence.files,
+        depth,
+        CONFIG.maxBisectDepth,
+      );
+    let partition = attribute();
+    if (partition.reason === "no-match") {
       const job = jobs.find(
         (item) =>
           item.conclusion === "failure" && item.id !== undefined && !AGGREGATES.includes(item.name),
       );
       if (job?.id !== undefined && cycle.actions.jobLogTail)
-        paths = extractFailurePaths(
-          annotations,
-          evidence.tree,
-          await cycle.actions.jobLogTail(job.id),
-        );
+        partition = attribute(await cycle.actions.jobLogTail(job.id));
     }
-    const partition = planAttributedBisect(paths, evidence.files, depth, CONFIG.maxBisectDepth);
     if (partition.reason === null) {
       const left = new Set(partition.left.map(({ number }) => number));
       const prefix = entries.filter(({ number }) => left.has(number));

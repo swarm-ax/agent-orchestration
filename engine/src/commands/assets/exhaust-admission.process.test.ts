@@ -99,7 +99,7 @@ await test("F1 returns handled(1) without writing if file turns deferred under l
   try {
     const baseOps = nodeAssetsFileOps();
     let injected = false;
-    const mutated = `${BASIC}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 1\n`;
+    const mutated = `${BASIC}preferences:\n  ledger:\n    repo_aliases:\n      demo: canonical-demo\n`;
     const ops = {
       ...baseOps,
       readFile: (path: string) => {
@@ -161,27 +161,12 @@ await test("generated run-id line and markWrite", () => {
   }
 });
 
-await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
+await test("defer-before-lock (F6, F8, layout, host-id)", () => {
   const cases: { name: string; yaml: string; argv: string[]; hostId?: string }[] = [
     {
       name: "--idempotency-key",
       yaml: BASIC,
       argv: ["claude", "resets in 1h", "--idempotency-key", "abc", "--repo", "demo"],
-    },
-    {
-      name: "selection with an explicit repo outside the plain-name grammar",
-      yaml: BASIC,
-      argv: [
-        "claude",
-        "resets in 1h",
-        "--self",
-        "--coordination",
-        "1",
-        "--available",
-        "codex:gpt-5",
-        "--repo",
-        ".hidden",
-      ],
     },
     {
       name: "--model empty (F8)",

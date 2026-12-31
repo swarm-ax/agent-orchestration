@@ -230,7 +230,7 @@ const cases: Case[] = [
   {
     name: "HEAD garbage",
     change: put(head, "garbage\n"),
-    expect: { reason: "repository name needs the derivation rules", exit: 0 },
+    expect: { reason: "no remote proves the ref", exit: 0 },
   },
   { name: "HEAD unborn branch", change: put(head, "ref: refs/heads/older\n"), expect: "answer" },
   {

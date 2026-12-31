@@ -119,7 +119,9 @@ export function missingLedgerIssues(
 ): string[] {
   const missing: string[] = [];
   for (const repo of [...wanted.keys()].sort()) {
-    for (const number of [...(wanted.get(repo) ?? [])].sort((a, b) => a - b)) {
+    const numbers = wanted.get(repo);
+    if (numbers === undefined) continue;
+    for (const number of [...numbers].sort((a, b) => a - b)) {
       const ref = `${repo}#${number}`;
       if (!states.has(ref)) missing.push(ref);
     }

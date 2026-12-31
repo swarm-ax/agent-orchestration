@@ -10,16 +10,20 @@ import { resolve } from "node:path";
 import { readBounded } from "../commands/ops/files.ts";
 import { Deferral } from "../commands/shared/result.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
-import { pyRepr, type YamlMap } from "../core/entry.ts";
 import { intakeReceipt, parseReport, type IntakeResult } from "../receipt.ts";
 import {
+  autoClassify,
   localStamp,
   preference,
+  preferenceInt,
   prepareIntakeContext,
   prepareSeal,
+  pyRepr,
+  requirePlainRef,
 } from "./handback-intake-ctx.ts";
 import { commitReceipt, scanLedger } from "./handback-intake-io.ts";
-import { climbs } from "./sandbox.ts";
+import { userPath } from "./handback-text.ts";
+import { logCommand } from "./handback-unfinished.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 export { pyRepr };
@@ -31,6 +35,9 @@ export type IntakeRequest = {
   designBlock: boolean;
   runId: string;
   receipt: string;
+  repo?: string;
+  repoDir: string;
+  flags: Parameters<typeof logCommand>[0]["flags"];
 };
 
 const REPORT_BYTES = 256 * 1024;
@@ -45,7 +52,6 @@ function decodeStrict(bytes: Buffer): string {
 }
 
 function readSmallFile(path: string, label: string): { raw: Buffer; text: string } {
-  if (path.startsWith("~") || climbs(path)) deferNow(`${label} path needs Python`);
   const bytes = readBounded(path, REPORT_BYTES);
   if (!Buffer.isBuffer(bytes) || bytes.length > REPORT_BYTES)
     deferNow(`${label} present but not a small UTF-8 file`);
@@ -79,13 +85,9 @@ function loadSidecar(
   sidecarPath: string,
 ): { raw: Buffer; text: string } | "missing" | undefined {
   if (sidecarPath === "") return undefined;
-  if (!sidecarPath.startsWith("~") && isAbsent(resolve(env.cwd, sidecarPath))) return "missing";
-  return readSmallFile(resolve(env.cwd, sidecarPath), "sidecar");
-}
-
-function windowHours(assets: YamlMap): number {
-  const raw = preference(assets, "select.early_handback_window_hours");
-  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 24;
+  const path = userPath(env, sidecarPath);
+  if (isAbsent(resolve(env.cwd, path))) return "missing";
+  return readSmallFile(resolve(env.cwd, path), "sidecar");
 }
 
 function formatIntake(
@@ -94,20 +96,22 @@ function formatIntake(
   request: IntakeRequest,
   repo: string,
   firstLine: number,
+  auto: boolean,
 ): LedgerCommandResult {
   if (result.check === "invalid")
     return handled(1, [
       summary,
       "action: ask the child to correct its orch-receipt fields and rerun handback",
     ]);
-  const command =
-    `orch.py log --event complete --role implementer --outcome incomplete ` +
-    `--ref ${request.ref} --run-id '<run-id>' --effective '<provider:model@effort>' --repo ${repo}`;
   return handled(0, [
     summary,
-    `advisory: ${request.ref}: complete the missing or ambiguous receipt fields`,
+    `advisory: ${request.ref}: ${
+      auto
+        ? "complete the missing or ambiguous receipt fields"
+        : "preferences.handback.auto_classify is false; record this handback manually"
+    }`,
     `advisory: blocker at ${pyRepr(request.report)}:${firstLine}`,
-    `action: ${command}`,
+    `action: ${logCommand(request, repo, request.ref, "", "")}`,
   ]);
 }
 
@@ -130,17 +134,26 @@ function validateIntakeEnv(
 export function handbackIntake(
   env: LedgerEnv,
   request: IntakeRequest,
+  raw: Buffer,
   declared: string,
   firstLine: number,
   expectedRepo: string,
 ): LedgerCommandResult {
   const { vars, skillVersion } = validateIntakeEnv(env, request);
-  const { assets, root, repo, ledger } = prepareIntakeContext(env, vars);
-  const report = readSmallFile(resolve(env.cwd, request.report), "report");
+  requirePlainRef(request.ref);
+  const { assets, root, repo, ledger } = prepareIntakeContext(
+    env,
+    vars,
+    request.repo ?? "",
+    request.repoDir,
+  );
+  const auto = autoClassify(assets.assets);
+  if (raw.length > REPORT_BYTES) deferNow("report present but not a small UTF-8 file");
+  const body = decodeStrict(raw);
   const sidecar = loadSidecar(env, request.receipt);
   if (sidecar === "missing")
     return handled(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
-  const preview = previewCheck(report.text, sidecar?.text, declared, request);
+  const preview = previewCheck(body, sidecar?.text, declared, request);
   if (preview === "no-head" && declared !== "blocked")
     deferNow("non-blocked receipt intake needs Python");
   const now = new Date();
@@ -150,7 +163,7 @@ export function handbackIntake(
     repo,
     assets.assets,
     now.getTime(),
-    windowHours(assets.assets) * 3600 * 1000,
+    preferenceInt(assets.assets, "select.early_handback_window_hours", 1, 24) * 3600 * 1000,
   );
   if (hasPr || (preview === "no-head" && hasActive))
     deferNow("receipt intake needs ledger resolution");
@@ -161,7 +174,7 @@ export function handbackIntake(
     () => {
       const archived = intakeReceipt({
         mode: "intake",
-        raw: report.raw.toString("base64"),
+        raw: raw.toString("base64"),
         ...(sidecar === undefined ? {} : { sidecar: sidecar.raw.toString("base64") }),
         directory: `${target.ledger}.receipts`,
         checkout: root,
@@ -181,5 +194,5 @@ export function handbackIntake(
     request.ref,
     seal,
   );
-  return formatIntake(result, summary, request, repo, firstLine);
+  return formatIntake(result, summary, request, repo, firstLine, auto);
 }

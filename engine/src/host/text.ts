@@ -70,6 +70,14 @@ export function pyPrintable(text: string): boolean {
   return !CONTROLS.test(text);
 }
 
+// Deseret letters have been assigned since Unicode 3.1. Long s is printable and a
+// word character too. Substitute only for admission; plan parsers see the original text.
+const PLAN_LETTERS = pythonRegex("[\u017f\u{10400}-\u{1044f}]", "g");
+
+export function pyPlanPrintable(text: string): boolean {
+  return pyPrintable(text.replace(PLAN_LETTERS, "A"));
+}
+
 /** An argument inside the opaque set; non-ASCII only where Python decodes argv as UTF-8 too. */
 export function opaqueArgument(token: string, env: Env): void {
   if (token.includes("\0") || UNREAD.test(token))

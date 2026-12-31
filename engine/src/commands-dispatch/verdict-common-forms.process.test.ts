@@ -351,10 +351,9 @@ const cases: Case[] = [
     args: [...t3(noSettings), "--resumed"],
   },
   {
-    name: "unverified with observed flag defers",
+    name: "unverified with an unreadable observed file",
     args: [...t3(noSettings), "--observed", "seen.json"],
     files: { "seen.json": "{}" },
-    defers: true,
     refused: true,
   },
   // F1: non-canonical rungs keep literal provider/model on `select` when unverified;

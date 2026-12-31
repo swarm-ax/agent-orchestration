@@ -10,16 +10,21 @@ const link = pythonRegex(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*"
 const codeSpan = pythonRegex("`[^`\n]*`", "g");
 const elsewhere = pythonRegex(String.raw`^(?:[A-Za-z][A-Za-z0-9+.-]*:|//)`);
 
-/** The link's file part, percent-decoded as `urllib.parse.unquote` does. */
+const escapes = pythonRegex("(?:%[0-9A-Fa-f]{2})+", "g");
+const replacing = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/** The link's file part as `urllib.parse.unquote` decodes it: a bad byte becomes U+FFFD. */
 function linkedPath(target: string): string {
-  const path = target.split("#", 1).join("");
-  try {
-    const decoded = path.includes("%") ? decodeURIComponent(path) : path;
-    if (!decoded.includes("\0")) return decoded;
-  } catch {
-    // Python keeps or replaces what is not a valid UTF-8 escape.
-  }
-  return deferNow("link target needs Python");
+  const path = target
+    .split("#", 1)
+    .join("")
+    .replaceAll(escapes, (run) =>
+      replacing.decode(
+        Uint8Array.from(run.slice(1).split("%"), (byte) => Number.parseInt(byte, 16)),
+      ),
+    );
+  // Python stops at a NUL in a path.
+  return path.includes("\0") ? deferNow("link target needs Python") : path;
 }
 
 /**

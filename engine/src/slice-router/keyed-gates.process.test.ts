@@ -157,8 +157,8 @@ const LATER: Record<string, { row?: Record<string, unknown>; text?: string; node
   "a versioned cap": {
     row: round("c-1", { event: "review-cap", decision: "final-review", cap_v1: { x: 1 } }),
   },
-  "a disputed author": { row: round("r-1", { disputed_authorship: true }) },
-  "an amendment": { row: round("r-1", { amends: "0" }) },
+  "a disputed author": { row: round("r-1", { disputed_authorship: true }), node: true },
+  "an amendment": { row: round("r-1", { amends: "0" }), node: true },
   "a spent budget under a label of another case": {
     text: ["r-1", "r-2", "r-3", "r-4"]
       .map(

@@ -33,6 +33,15 @@ const shut = "<!-- orch:closed 2026-01-02T03:04:05+00:00 -->";
 const crlf = (text: string): string => text.replaceAll("\n", "\r\n");
 
 const cases: Case[] = [
+  close("accepts explicit plan directory, assets and full output", [
+    "--plans-dir",
+    "d",
+    "--assets",
+    "x",
+    "--full",
+  ]),
+  close("uses the second of a fractional timestamp", ["--now", "2026-02-03T04:05:06.5Z"]),
+
   close("open rows"),
   close("configured plan by slug", [], {
     args: ["close", "harvest", "--note", "término", ...NOW],
@@ -352,7 +361,6 @@ for (const stamp of [
   "2026-02-03",
   "2026-02-03T04:05:06",
   "2026-02-03 04:05:06+00:00",
-  "2026-02-03T04:05:06.5Z",
   "2026-13-03T04:05:06Z",
   "2026-02-30T04:05:06Z",
   "2026-02-03T24:00:00Z",
@@ -383,9 +391,6 @@ cases.push(
 // Flags and spellings the port leaves to argparse.
 for (const extra of [
   ["--repo", "."],
-  ["--plans-dir", "d"],
-  ["--assets", "x"],
-  ["--full"],
   ["extra"],
   ["--outcome", "bogus"],
   ["--no"],

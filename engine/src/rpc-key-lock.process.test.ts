@@ -246,17 +246,11 @@ function hostDecline(kind: string) {
   return { command: "item", argv };
 }
 
-for (const pythonFirst of [false, true])
+for (const pythonFirst of [false, true]) {
   void test(
     "caller timezone allows same-key item replay, Python first=" + String(pythonFirst),
     () => {
-      const params = hostDecline("timezone");
-      const input = frame(request(params.command, params.argv), cwd, { TZ: "Pacific/Auckland" });
-      const first = run(pythonFirst, input);
-      result(first);
-      const saved = tree(home);
-      assert.deepEqual(result(run(!pythonFirst, input)), result(first));
-      assert.deepEqual(tree(home), saved);
+      replaysAcrossSides("timezone", pythonFirst);
       assert.ok(
         read(plan)
           .split("\n")
@@ -265,8 +259,24 @@ for (const pythonFirst of [false, true])
       );
     },
   );
+  void test("linked assets log once across sides, Python first=" + String(pythonFirst), () => {
+    replaysAcrossSides("link", pythonFirst);
+    assert.equal(read(join(cwd, "ledger.jsonl")).trim().split("\n").length, 1);
+  });
+}
 
-for (const kind of ["board", "alias", "link", "url"]) {
+function replaysAcrossSides(kind: "link" | "timezone", pythonFirst: boolean): void {
+  const params = hostDecline(kind);
+  const caller = kind === "timezone" ? { TZ: "Pacific/Auckland" } : {};
+  const input = frame(request(params.command, params.argv), cwd, caller);
+  const first = run(pythonFirst, input);
+  result(first);
+  const saved = tree(home);
+  assert.deepEqual(result(run(!pythonFirst, input)), result(first));
+  assert.deepEqual(tree(home), saved);
+}
+
+for (const kind of ["board", "alias", "url"]) {
   for (const pythonFirst of [false, true]) {
     void test(
       "host decline " + kind + " preserves same-key fallback, Python first=" + String(pythonFirst),
@@ -297,8 +307,6 @@ for (const kind of ["board", "alias", "link", "url"]) {
         result(fallback);
         if (original !== undefined) assert.equal(fallback, original);
         assert.deepEqual(parse(read(receipt())).result, result(fallback));
-        if (kind === "link")
-          assert.equal(read(join(cwd, "ledger.jsonl")).trim().split("\n").length, 1);
         assert.equal(effects(), kind === "url" ? 1 : 0);
         if (params.command === "item")
           assert.ok(

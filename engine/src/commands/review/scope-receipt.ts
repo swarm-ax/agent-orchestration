@@ -41,7 +41,8 @@ export function scopeReceipt(
   try {
     const ap = assets(a, ctx);
     const parsed = parsePme(a.author);
-    const catalog = loadCatalog(resolve(ctx.cwd, catalogFile(a.catalog, ctx.env)), ap);
+    const catalogPath = catalogFile(a.catalog, ctx.env);
+    const catalog = loadCatalog(resolve(ctx.cwd, catalogPath), ap);
     const model = parsed && resolveImplementer(catalog, parsed[1]);
     const config = h.readAssetsFile(ap);
     const aliases = repoAliases(config.map);
@@ -81,8 +82,7 @@ export function scopeReceipt(
       return defer("scope repo transfers");
     const ledgerArg = h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl");
     const path = resolve(ctx.cwd, ledgerArg);
-    const catalogArg =
-      h.named(a.catalog) ?? `${dirname(catalogFile(null))}/scripts/../catalog.yaml`;
+    const catalogArg = h.named(a.catalog) ?? `${dirname(catalogPath)}/scripts/../catalog.yaml`;
     return recordScope(path, config, { cwd: root, env: ctx.env }, row, a.now, lines, undefined, {
       git,
       full: a.full === true,

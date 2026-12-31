@@ -15,6 +15,7 @@ import {
 } from "../plans/records.ts";
 import { isClosed, itemsLayout, stateKind } from "../plans/table.ts";
 import { deferNow } from "../selection/types.ts";
+import { absent } from "./sandbox.ts";
 import type { TickHost, Time } from "./state.ts";
 import type { Snapshot, Thread } from "./tick-single-inputs.ts";
 
@@ -26,6 +27,7 @@ export type OpenPlan = {
   holds: string[];
   paused: boolean;
   closed: boolean;
+  hasSpan: boolean;
   mtimeMs: number;
   threads: Thread[];
 };
@@ -43,6 +45,18 @@ export type StaleHint = {
 
 /** The open plan's Items, holds, closure state and unheld snapshot threads. */
 export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan {
+  if (absent(path)) {
+    return {
+      rows: [],
+      heldIds: new Set(),
+      holds: [],
+      paused: false,
+      closed: false,
+      hasSpan: false,
+      mtimeMs: 0,
+      threads: snap.threads,
+    };
+  }
   const file = viewPlan(path);
   if (file.span === undefined) return deferNow("plan needs Python");
   const closed = isClosed(file);
@@ -56,6 +70,7 @@ export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan
       holds: [holdOf(path, "plan")],
       paused: true,
       closed,
+      hasSpan: true,
       mtimeMs: statSync(path).mtimeMs,
       threads: [],
     };
@@ -78,6 +93,7 @@ export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan
     holds,
     paused: false,
     closed,
+    hasSpan: true,
     mtimeMs: statSync(path).mtimeMs,
     threads: openThreads,
   };
@@ -124,13 +140,14 @@ export function managedTick(
   return { finished: false, pending: pendingDispatch, key };
 }
 
-/** `_plan_refresh_reason` for plan staleness (default 24h, UTC day). */
+/** `_plan_refresh_reason` for plan staleness (default 24h). */
 export function stalePlan(
   open: OpenPlan,
   threads: readonly Thread[],
   when: Time,
   host: TickHost,
 ): StaleHint | undefined {
+  if (!open.hasSpan) return undefined;
   const ageSec = Math.max(0, (Date.parse(when.stamp) - open.mtimeMs) / 1000);
   if (ageSec < STALE_SECONDS) return undefined;
   const folded = host.assets?.board.folded;
@@ -143,6 +160,6 @@ export function stalePlan(
             !open.heldIds.has(row.id) && (row.asks || stateKind(row.state, folded) !== "done"),
         )));
   if (!active) return undefined;
-  const day = new Date(Date.parse(when.stamp)).toISOString().slice(0, 10);
+  const { day } = when;
   return { key: `plan-stale:${day}`, day };
 }

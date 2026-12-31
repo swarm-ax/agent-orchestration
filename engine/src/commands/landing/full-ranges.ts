@@ -179,7 +179,7 @@ export function fullRanges(
   const options = rc.pol.lp.options as unknown as Options;
   const paths = options.text_only_paths ?? [];
   const match = matcher(
-    rc.git,
+    probe ? deltas.matcherGit(rc.git, rows) : rc.git,
     paths,
     rc.pol.lp.options["chain_automatic_merges"] === false,
     probe,
@@ -359,14 +359,12 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   if (base === undefined || head === undefined) return defer("unresolvable range");
   checkRangeObjects({ ...rc }, rows, base, head);
   try {
-    const { reviews, inheritedFindings } = fullRanges(
-      { ...rc },
-      classify(rc, rows),
+    const checked = classify(rc, rows);
+    const { reviews, inheritedFindings } = fullRanges({ ...rc }, checked, base, head, true);
+    checkRecovery({ ...rc, git: deltas.matcherGit(rc.git, checked) }, reviews, inheritedFindings, {
       base,
       head,
-      true,
-    );
-    checkRecovery({ ...rc }, reviews, inheritedFindings, { base, head });
+    });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }

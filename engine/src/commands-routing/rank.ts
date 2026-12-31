@@ -75,6 +75,7 @@ export type Row = {
   serviceTier?: ServiceTier | undefined;
   /** Rated efforts the pool offers up to the cap, lowest effort first. */
   rated: [string, number][];
+  blocked?: ReadonlySet<string | null>;
   key: number[];
   pace?: PaceOffer;
 };
@@ -387,6 +388,9 @@ export function dispatchRef(row: Row): string {
   const multiplier = factor === undefined ? "" : `, quota_multiplier=${factor}`;
   return `${candRef(row)} (service_tier=${row.serviceTier?.name ?? "default"}${multiplier}${catalogId})`;
 }
+
+export const NO_USABLE_MODEL =
+  "no usable model: report to the user (pay-per-use under `never` and `policy: avoid` stay excluded)";
 
 /** `rank_candidates`' first offer; a reserve pick can add pace advice, which stays Python's. */
 export function pickable(scan: Scan): Row {

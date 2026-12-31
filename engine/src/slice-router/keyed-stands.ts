@@ -34,13 +34,13 @@ export function stands(command: string, ns: Ns, caller: Parameters<KeyedRun>[2])
   const { root, label } = admission;
   const { map } = admission.assets;
   const aliases = repoAliases(map);
-  const named = (name: string) =>
-    ad.repoOf(name, { cwd: root, env }, (repo) => aliases.get(repo) ?? repo);
+  const named = (name: string) => ad.repoOf(name, { cwd: root, env }, aliases);
   const assets = given(ns.assets) ? ns.assets : assetsPath(env, env.HOME ?? "");
   const at = { cwd, env, repoRoot: root, assetsPath: assets };
   const selection = command === "dispatch-check" ? text(ns.selection) : undefined;
   const repo = selection === undefined ? named(text(ns.repo) ?? "") : selected(ns, selection, at);
-  if (repo === undefined || admission.admissionHold(repo) !== undefined) return false;
+  if (repo === undefined || admission.admissionHold(repo) !== undefined || admission.hasMixed(repo))
+    return false;
   const options = budgetOptions(map, at, given(ns.repo_dir) || repo === named(""));
   const ledger = resolve(cwd, text(ns.ledger) ?? join(dirname(assets), "ledger.jsonl"));
   const read = { events: ["review-round", "review-cap"], strict: true, validate: true };

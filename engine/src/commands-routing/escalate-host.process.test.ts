@@ -147,11 +147,10 @@ const cases: Case[] = [
     reason: "service tier",
   },
   {
-    name: "an empty active ledger needs Python",
+    name: "an empty active ledger gets the receipt and escalation together",
     edit(config) {
       writeFileSync(join(config, "ledger.jsonl"), "");
     },
-    reason: "escalation ledger or assets",
   },
   {
     name: "fractional score is preserved in the receipt",

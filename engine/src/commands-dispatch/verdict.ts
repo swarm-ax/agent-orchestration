@@ -25,6 +25,7 @@ import {
 } from "./verdict-final.ts";
 import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
 import {
+  catalogOf,
   type FileObservation,
   observedFlags,
   observationAdvisory,
@@ -37,6 +38,7 @@ import {
   contextMismatch,
   observedIdentity,
   requireAttempt,
+  requireSettledOldRows,
 } from "./verdict-state.ts";
 import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
 
@@ -94,6 +96,7 @@ function checkDispatchHistory(
     checked.bound,
   );
   journal.addCheck(checked.ancestry.unchanged);
+  requireSettledOldRows(checked.workerScope, view.entries, assets);
   requireUnshadowed(args, checked.bound, history.shadowed);
   if (slot.slot === undefined) {
     const { repo, ref } = checked.subject;
@@ -130,15 +133,16 @@ function invalidation(
       );
 }
 
-/** Python holds a recorded final review, then reports identity differences, then the context flags. */
+/** Python holds a recorded final review, then reports identity differences, then the context flags and what it cannot read of the observation. */
 function historyRefusal(
   args: Args,
   row: Accepted["row"],
   stop: FinalHistory["stop"],
   advice: string[],
+  problem: string | undefined,
 ): DispatchResult | undefined {
   if (stop?.locked === false) return handled(stop.exitCode, [...advice, action(stop.text)]);
-  const mismatch = contextMismatch(args, row);
+  const mismatch = contextMismatch(args, row) ?? problem;
   return mismatch === undefined ? undefined : handled(1, [...advice, action(mismatch)]);
 }
 
@@ -187,7 +191,7 @@ function decide(
     observedFlags(args),
     assets,
     assetsPath,
-    file?.catalog,
+    catalogOf(file, args, env.cwd, assetsPath),
     aliasHarness,
   );
   const final = finalSlot(args, checked.run, accepted, env, checked.ancestryTip);
@@ -205,7 +209,7 @@ function decide(
   const shorthand = row.exact_shorthand === true;
   const shadow = shorthand ? "dispatch" : shadowed ? "cap" : undefined;
   const refusalAdvice = adviceOf({ shadow, subject: checked.subject });
-  const refused = historyRefusal(args, row, stop, refusalAdvice);
+  const refused = historyRefusal(args, row, stop, refusalAdvice, file?.problem);
   if (refused !== undefined) return refused;
   const workerMismatch = boundWorkerMismatch(checked.bound, file, refusalAdvice);
   if (workerMismatch !== undefined) return workerMismatch;

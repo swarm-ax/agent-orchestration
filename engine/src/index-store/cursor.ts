@@ -86,7 +86,7 @@ function fold(sql: ReturnType<typeof inserts>, source: Source, offset: number, b
     let end = start;
     while (end < bytes.length && bytes[end] !== 10 && bytes[end] !== 13) end++;
     usage += indexLine(sql, source, { line: base + lines++, start, end, offset }, digest);
-    start = end + (bytes[end] === 13 && bytes[end + 1] === 10 ? 2 : 1);
+    start = end + (end + 1 < bytes.length && bytes[end] === 13 && bytes[end + 1] === 10 ? 2 : 1);
   }
   return { lines, usage };
 }

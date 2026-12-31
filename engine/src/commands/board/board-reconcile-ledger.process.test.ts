@@ -8,7 +8,7 @@ import {
   plan,
   PREFERENCE,
   row,
-} from "./board-reconcile-harness.process.test.ts";
+} from "../../../tooling/parity/board-reconcile-fixture.ts";
 
 const OLD = "2026-03-01T00:00:00Z";
 const SIGNAL = "example:worker:retry";

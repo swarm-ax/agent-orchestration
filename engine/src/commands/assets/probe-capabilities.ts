@@ -9,6 +9,9 @@ import { parseInstant } from "../../supervision/text.ts";
 import { ledgerLines, type ReadFailure } from "../ledger/reader.ts";
 import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
+  callerOffset,
+  catalogPathFromCwd,
+  collapseParents,
   commitCapabilityAssets,
   hasFastTierDefault,
   planCapabilityAssets,
@@ -112,17 +115,15 @@ function cutoff(
   if (instant === undefined || !Number.isSafeInteger(instant.micros))
     deferNow("--now needs Python");
   if (instant.offset || env.TZ === "UTC" || env.TZ === "Etc/UTC") return instant.micros;
-  if (env.TZ !== process.env.TZ) deferNow("caller TZ differs from process TZ");
-  return instant.micros + new Date(now).getTimezoneOffset() * 60_000_000;
+  return instant.micros - callerOffset(env, new Date(now)) * 60_000_000;
 }
 
 function fileArg(cwd: string, given: string): string {
   // Node's folder and basename helpers normalize some spellings that the OS resolves component by component.
   if (!isAbsolute(cwd) || given.startsWith("//") || given.endsWith("/") || given.includes("\ufffd"))
     deferNow("probe path needs Python");
-  if (given.split("/").includes("..") || given === "." || given.endsWith("/."))
-    deferNow("probe path needs Python path resolution");
-  return isAbsolute(given) ? given : `${cwd}/${given}`;
+  if (given === "." || given.endsWith("/.")) deferNow("probe path needs Python path resolution");
+  return collapseParents(catalogPathFromCwd(cwd, given));
 }
 
 function checkFastTierConfig(
@@ -138,9 +139,8 @@ function checkFastTierConfig(
     const configured = nonempty(override);
     if (configured === undefined && home === undefined) deferNow("fast-tier config needs HOME");
     const dir = configured ?? `${home ?? ""}/${defaultDir}`;
-    if (dir.startsWith("~") || dir.split("/").includes(".."))
-      deferNow("fast-tier config path needs Python resolution");
-    const path = `${isAbsolute(dir) ? dir : `${cwd}/${dir}`}/${file}`;
+    if (dir.startsWith("~")) deferNow("fast-tier config path needs Python resolution");
+    const path = collapseParents(`${catalogPathFromCwd(cwd, dir)}/${file}`);
     let present: boolean;
     try {
       present = exists(path);

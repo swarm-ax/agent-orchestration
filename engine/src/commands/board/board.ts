@@ -296,15 +296,16 @@ function showBoard(
   const hasForgeRepo = flagValue(parsed, "--forge-repo") !== undefined;
   const names = plansEntries(pdir);
   const rank = rankHook(env, parsed, pdir, assets, extras);
-  const reconcile = reconcileHook(env, parsed, assets, extras, rank);
+  const preference = extras?.reconcilePreference === true;
+  const reconciling = preference || parsed.flags.has("--reconcile");
   const empty = (exists: boolean) =>
     emptyBoard(env, parsed, pdir, language, advisory, exists, rank);
   if (names === undefined)
-    return missingPlans(reconcile !== undefined, hasForgeRepo, publishTarget, () => empty(false));
+    return missingPlans(reconciling, hasForgeRepo, publishTarget, () => empty(false));
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   const owner = ownerOpts(parsed, extras);
   if (
-    reconcile === undefined &&
+    !reconciling &&
     !hasBoardPlans(names) &&
     owner === undefined &&
     !hasForgeRepo &&
@@ -335,12 +336,16 @@ function showBoard(
     output.page,
     boardFlow(env, assets, parsed.flags.get("--forge-repo")),
     rank,
-    reconcile,
     nudgeHook(extras),
     output.publish,
     { read: readAlerts, format: formatAlertLines },
     assets?.board.prefixes.done?.at(0) ?? "done",
-    extras?.reconcilePreference,
+    reconciling
+      ? {
+          run: reconcileHook(env, parsed, assets, rank),
+          preference,
+        }
+      : undefined,
   );
 }
 
@@ -372,12 +377,9 @@ const reconcileHook = (
   env: BoardEnv,
   parsed: ReturnType<typeof parseArgs>,
   assets: ReturnType<typeof requireRealHost> | undefined,
-  extras: Extras,
   rank: ReturnType<typeof boardBacklog>,
-) => {
-  const preference = extras?.reconcilePreference === true;
-  if (!preference && !parsed.flags.has("--reconcile")) return undefined;
-  return makeBoardReconcile(
+) =>
+  makeBoardReconcile(
     env,
     parsed.flags,
     assets?.raw,
@@ -385,7 +387,6 @@ const reconcileHook = (
     assets?.board.prefixes.pending?.[0] ?? "pending",
     rank,
   );
-};
 
 function emptyBoard(
   env: BoardEnv,

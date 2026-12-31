@@ -15,7 +15,7 @@ import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/e
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
 import { reportOriginPath, reportRepoKey } from "./report-origin.ts";
-import { deferNow, refuse, type LedgerEnv } from "./types.ts";
+import { refuse, type LedgerEnv } from "./types.ts";
 
 const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 const DECLARED_REPO = pythonRegex(String.raw`^[\w.-]+\Z`);
@@ -132,8 +132,8 @@ export function configuredReportContext(
   env: LedgerEnv & { env: NonNullable<LedgerEnv["env"]> },
 ): ReportContext {
   const caller = env.env;
-  const { assets, repoKey: alias, rotateAt } = logAssets(env.cwd, env.assetsPath, caller, true);
-  if (assets.has("harnesses")) deferNow("harness overlays");
+  const names = logAssets(env.cwd, env.assetsPath, caller, true, true);
+  const { assets, repoKey: alias, rotateAt } = names;
   const cwd = checkoutRoot(env) ?? env.cwd;
   const policy = readCheckoutPolicy(cwd);
   return {
