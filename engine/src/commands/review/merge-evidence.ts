@@ -173,7 +173,10 @@ function checkPriorSource(
     catalog,
     oldAuth.author,
     oldAuth.fam,
-    { sameFamilyRange: sameFamily ? old : undefined, verifiedTransitions: true },
+    {
+      sameFamilyRange: sameFamily ? ([old[0], old[1]] as readonly [unknown, unknown]) : undefined,
+      verifiedTransitions: true,
+    },
   );
   if (okOld !== undefined) return undefined;
   const rawRef = (oldReviews[0] ?? earlier[0])?.[1]?.ref;
@@ -213,7 +216,9 @@ function checkCurrentMergeRow(
   if (authorRuns.has(runKey(row.run_id) ?? ""))
     return `review run ${String(row.run_id)} is an implementer run; use a distinct reviewer run: ${retryCmd}`;
   const okCur = qualifyingReview([row], [row], catalog, curAuth.author, curAuth.fam, {
-    sameFamilyRange: sameFamily ? current : undefined,
+    sameFamilyRange: sameFamily
+      ? ([current[0], current[1]] as readonly [unknown, unknown])
+      : undefined,
     verifiedTransitions: true,
   });
   const accepted = sameFamily
