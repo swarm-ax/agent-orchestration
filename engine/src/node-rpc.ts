@@ -96,14 +96,20 @@ export async function nodeRpc(): Promise<number | undefined> {
   }
   const input = await buffer(process.stdin);
   const noPython = process.env.AO_ALLOW_PYTHON === "0";
-  const state: { invalidEngine?: string } = {};
+  const state: { invalidEngine?: string; refused: boolean } = { refused: false };
   const { executeRpc } = await import("./rpc-executor.ts");
   const { permits } = await import("./rpc-backend.ts");
-  const reply = executeRpc(input, null, (command, argv) => {
-    if (process.env.AO_ENGINE !== "hybrid" && permits(command, argv, process.env)) return true;
-    return nodePermits(command, argv, process.env, (message) => {
-      state.invalidEngine ??= message;
-    });
+  const reply = executeRpc(input, null, {
+    permit: (command, argv) => {
+      if (process.env.AO_ENGINE !== "hybrid" && permits(command, argv, process.env)) return true;
+      return nodePermits(command, argv, process.env, (message) => {
+        state.invalidEngine ??= message;
+      });
+    },
+    noPython,
+    onRefuse: () => {
+      state.refused = true;
+    },
   });
   if (state.invalidEngine !== undefined) return refuseBytes(input, state.invalidEngine);
   if (reply === undefined) {
@@ -115,5 +121,5 @@ export async function nodeRpc(): Promise<number | undefined> {
     return dispatch(["--rpc"], input);
   }
   if (reply !== "") emitReply(reply + "\n");
-  return process.exitCode === 1 ? 1 : 0;
+  return process.exitCode === 1 || state.refused ? 1 : 0;
 }
