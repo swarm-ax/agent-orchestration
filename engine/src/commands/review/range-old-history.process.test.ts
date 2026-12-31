@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  lstatSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -19,6 +20,7 @@ import { refIdentity } from "../ledger/attempt.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { nodeRoundCapPorts, runReviewRound, type Row } from "./entry.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
+import { LockMeter } from "./reviews-lock.ts";
 
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
@@ -26,6 +28,7 @@ const TEMP = realpathSync(mkdtempSync(join(tmpdir(), "ao-r3-old-hist-")));
 after(() => rmSync(TEMP, { recursive: true, force: true }));
 
 const BASE_ENV: Record<string, string> = {
+  HOME: TEMP,
   PATH: process.env.PATH ?? "/usr/bin:/bin",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
@@ -57,7 +60,11 @@ const readRows = (path: string): Row[] =>
           return rest;
         });
 
-function makeRepo(name: string, reviewOptions?: string) {
+function makeRepo(
+  name: string,
+  reviewOptions?: string,
+  notes: readonly string[] = ["# docs only\n"],
+) {
   const cwd = join(TEMP, name);
   mkdirSync(cwd, { recursive: true });
   const git = (...args: string[]) => {
@@ -80,12 +87,14 @@ function makeRepo(name: string, reviewOptions?: string) {
   git("commit", "-m", "base");
   const base = git("rev-parse", "HEAD");
   const head1 = commit("app.ts", "export const v = 2;\n", "c1");
-  const head2 = commit("notes.md", "# docs only\n", "notes");
+  const oldNotes = notes.map((content, index) => commit("notes.md", content, `notes-${index}`));
+  const head2 = git("rev-parse", "HEAD");
   git("checkout", "-b", "main-move", base);
   const newBase = commit("other.ts", "export const o = 2;\n", "main-advance");
   const rebased1 = commit("app.ts", "export const v = 2;\n", "c1-rebased");
-  const rebased2 = commit("notes.md", "# docs only\n", "notes-rebased");
-  return { cwd, base, head1, head2, newBase, rebased1, rebased2, git };
+  notes.forEach((content, index) => commit("notes.md", content, `notes-r-${index}`));
+  const rebased2 = git("rev-parse", "HEAD");
+  return { cwd, base, head1, head2, newBase, rebased1, rebased2, oldNotes, git };
 }
 
 function makeSandbox(name: string, seedText: string) {
@@ -181,7 +190,8 @@ function verifyDeferredParity(opts: {
     home: sbNoPy.home,
   });
   assert.equal(parsed.status, "ok");
-  const beforeFiles = readdirSync(sbNoPy.home, { recursive: true, encoding: "utf8" }).sort();
+  const beforeFiles = snapshot(sbNoPy.home);
+  const output: string[] = [];
   assert.throws(
     () =>
       runReviewRound(
@@ -189,19 +199,17 @@ function verifyDeferredParity(opts: {
         nodeRoundCapPorts(parsed.namespace, {
           env: { ...sbNoPy.env, AO_ALLOW_PYTHON: "0" },
           cwd: opts.cwd,
-          print: () => {},
+          print: (line) => output.push(line),
+          warn: (line) => output.push(line),
         }),
       ),
     (err: unknown) => err instanceof Error && err.message.includes(opts.deferSubstr),
     `${opts.label}: expected pre-lock Defer containing "${opts.deferSubstr}"`,
   );
   assert.equal(readRows(sbNoPy.ledger).length, opts.seedCount, `${opts.label}: 0 rows written`);
-  assert.deepEqual(
-    readdirSync(sbNoPy.home, { recursive: true, encoding: "utf8" }).sort(),
-    beforeFiles,
-    `${opts.label}: 0 lock/extra files`,
-  );
+  assert.deepEqual(snapshot(sbNoPy.home), beforeFiles, `${opts.label}: 0 lock/extra files`);
 
+  assert.deepEqual(output, []);
   assert.equal(readFileSync(sbNoPy.ledger, "utf8"), opts.seedText);
   const cli = spawnSync(
     process.execPath,
@@ -264,7 +272,7 @@ void test("F9: latest exact review with dirty=true blocks --rebase-from (pre-loc
   });
 });
 
-void test("F10: text_only_paths historical --rebase-from defers pre-lock and matches Python (reject + accept)", () => {
+void test("F10: text-only carry with earlier findings defers before writing and Python holds", () => {
   const r = makeRepo("f10-text-only", '{"text_only_paths":["notes.md"]}');
   const ref = "feat-f10";
   const finding = { result: "findings", finding_classes: { security: 1 } };
@@ -286,25 +294,117 @@ void test("F10: text_only_paths historical --rebase-from defers pre-lock and mat
     expectRc: 1,
     expectOutSubstr: "resolve all findings",
   });
-
-  // Case 2: clean review on b..h1, notes.md-only commit b..h2 -> Python accepts --rebase-from b..h2
-  const okRows = [
-    implRow(ref, r.base, r.head1),
-    implRow(ref, r.base, r.head2),
-    revRow(ref, "r1", r.base, r.head1),
-    implRow(ref, r.newBase, r.rebased2),
-  ];
-  verifyDeferredParity({
-    label: "f10-clean-text-only-ok",
-    cwd: r.cwd,
-    seedText: seed(okRows),
-    seedCount: okRows.length,
-    argv: rebaseArgs(ref, r.newBase, r.rebased2, `${r.base}..${r.head2}`),
-    deferSubstr: "text_only_paths",
-    expectRc: 0,
-    expectOutSubstr: "action: review complete",
-  });
 });
+
+function snapshot(root: string) {
+  return readdirSync(root, { recursive: true, encoding: "utf8" })
+    .sort()
+    .map((entry) => {
+      const path = join(root, entry);
+      const stat = lstatSync(path);
+      return [entry, stat.mode, stat.isFile() ? readFileSync(path).toString("base64") : null];
+    });
+}
+
+const textPolicy = '{"text_only_paths":["notes.md"]}';
+
+function compareTextHistory(
+  r: ReturnType<typeof makeRepo>,
+  label: string,
+  history: readonly Row[],
+  expected: number,
+  route: "native" | "defer" = "native",
+) {
+  const ref = "text-carry";
+  const text = seed([
+    implRow(ref, r.base, r.head2),
+    ...history,
+    implRow(ref, r.newBase, r.rebased2),
+  ]);
+  const ts = makeSandbox(`${label}-native`, text);
+  const py = makeSandbox(`${label}-oracle`, text);
+  const args = (sb: typeof ts) => [
+    ...rebaseArgs(ref, r.newBase, r.rebased2, `${r.base}..${r.head2}`),
+    "--repo-dir",
+    r.cwd,
+    "--ledger",
+    sb.ledger,
+    "--catalog",
+    sb.catalog,
+    "--now",
+    "2026-12-25T10:00:00Z",
+  ];
+  const norm = (output: string, sb: typeof ts) => output.replaceAll(sb.home, "<HOME>");
+  const oracle = spawnSync("python3", ["-B", ORCH, "review-round", ...args(py)], {
+    cwd: r.cwd,
+    env: py.env,
+    encoding: "utf8",
+  });
+  assert.equal(oracle.status, expected, oracle.stdout + oracle.stderr);
+  const home = snapshot(ts.home);
+  const checkout = snapshot(r.cwd);
+  const lockMeter = new LockMeter();
+  const result = runReviewRoundCommand(args(ts), {
+    cwd: r.cwd,
+    home: ts.home,
+    env: { ...ts.env, AO_ALLOW_PYTHON: "0" },
+    lockMeter,
+  });
+  assert.deepEqual(snapshot(r.cwd), checkout, "checkout and Git inventory");
+  if (route === "defer") {
+    assert.deepEqual(result, {
+      status: "defer",
+      reason: "text_only_paths rebase history needs Python",
+    });
+    assert.deepEqual(snapshot(ts.home), home, "complete home, including locks and ledger");
+    assert.equal(lockMeter.attempts, 0);
+    return;
+  }
+  assert.deepEqual(
+    result,
+    {
+      status: "handled",
+      exitCode: oracle.status,
+      stdout: oracle.stdout.replaceAll(py.home, ts.home),
+      stderr: oracle.stderr.replaceAll(py.home, ts.home),
+    },
+    `${label}: ${norm(oracle.stdout, py)}`,
+  );
+  assert.deepEqual(readRows(ts.ledger), readRows(py.ledger));
+}
+
+for (const [label, policy, notes, selected, expected, route] of [
+  ["existing-exact", undefined, ["docs\n"], [1], 0, "native"],
+  ["configured-exact", textPolicy, ["docs\n"], [1], 0, "native"],
+  ["added-text", textPolicy, ["docs\n"], [0], 0, "native"],
+  [
+    "ordered-text",
+    textPolicy,
+    ["---\nkey: fixed\n---\na\n", "---\nkey: fixed\n---\nb\n"],
+    [0, 1],
+    0,
+    "native",
+  ],
+  [
+    "metadata-change",
+    textPolicy,
+    ["---\nkey: before\n---\na\n", "---\nkey: after\n---\nb\n"],
+    [1],
+    1,
+    "defer",
+  ],
+  ["binary", textPolicy, ["binary\0file\n", "docs\n"], [1], 1, "defer"],
+  ["outside-policy", '{"text_only_paths":["other.ts"]}', ["docs\n"], [0], 1, "defer"],
+] as const) {
+  void test(`text-only source history: ${label}`, () => {
+    const r = makeRepo(label, policy, notes);
+    const heads = [r.head1, ...r.oldNotes];
+    const history = selected.map((index) =>
+      revRow("text-carry", `r${index}`, r.base, heads[index] ?? ""),
+    );
+    compareTextHistory(r, label, history, expected, route);
+  });
+}
 
 void test("O18-3 interaction: --rebase-from --land and --delta-from --land defer pre-write with 0 rows written", () => {
   const r = makeRepo("land-defer");
