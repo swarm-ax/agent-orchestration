@@ -276,6 +276,8 @@ void test("Claude keeps the numeric spelling of a cache in its note and its rewr
   const result = (used: string, window: string) =>
     `{"result":{"used_percent":${used},"window":${window}},"fetched_at":1}`;
   for (const before of [
+    '{"backoff_until":NaN,"x":1.0}',
+    '{"backoff_until":-Infinity}',
     result("5.0", '"5h"'),
     result("5", '"monthly"'),
     result("5.0", '"weekly"'),
@@ -310,6 +312,23 @@ void test("Claude keeps the numeric spelling of a cache in its note and its rewr
         readFileSync(join(py, name), "utf8"),
       );
     }
+  }
+});
+
+// Python raises on such a wait before it asks the provider.
+void test("Claude hands over a cache whose backoff never ends before any request", (t) => {
+  const { env, cacheDir } = setup(t);
+  oracle(env, "claude", [{ _cache_dir: cacheDir }, 200, { five_hour: { utilization: 9 } }, null]);
+  const file = join(cacheDir, readdirSync(cacheDir)[0] ?? "");
+  for (const until of ["Infinity", "1e999", `1${"0".repeat(400)}`]) {
+    const before = `{"backoff_until":${until}}`;
+    writeFileSync(file, before);
+    const request = () => assert.fail("unexpected request");
+    assert.throws(
+      () => probeClaude({}, NOW, { cacheDir, fresh: true, cacheTtl: 300 }, { env, request }),
+      (error) => deferralReason(error) !== undefined,
+    );
+    assert.equal(readFileSync(file, "utf8"), before);
   }
 });
 

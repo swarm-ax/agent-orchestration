@@ -436,7 +436,7 @@ void test("the lenient reader reads past the shared depth like the recursive one
   assert.throws(() => pyJsonLoads(wrap("[]"), false, true), Defer);
   const deep = (depth: number) => "[".repeat(depth) + "]".repeat(depth);
   assert.equal(isList(pyJsonLoadsLenient(deep(50_200))), true);
-  assert.throws(() => pyJsonLoadsLenient(deep(50_202)), Defer);
+  assert.throws(() => pyJsonLoadsLenient(deep(50_201)), Defer);
   assert.throws(() => pyJsonLoads("1".repeat(641), false, true), Defer);
   assert.deepEqual(pyJsonLoadsLenient("1".repeat(4300)), new PyInt(BigInt("1".repeat(4300))));
   assert.throws(() => pyJsonLoadsLenient("-" + "1".repeat(4301)), Defer);

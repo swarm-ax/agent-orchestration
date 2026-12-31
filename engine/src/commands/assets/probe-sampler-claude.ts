@@ -21,6 +21,7 @@ import {
   plainDict,
   readRecord,
   reflected,
+  rewriteCache,
   saveCache,
   toFloat,
   type Value,
@@ -50,7 +51,7 @@ function percent(value: Value): number | undefined {
 
 /** `core.parse_time(value, now)`, which reads the text of a number. */
 const resetTime = (value: Value, now: s.ProbeNow): number | undefined =>
-  s.sampleTime(value instanceof PyFloat || value instanceof PyInt ? String(value) : value, now);
+  s.sampleTime(value instanceof PyFloat ? String(value) : value, now);
 
 function tokenOf(data: PyObject): string | undefined {
   const nested = data.get("claudeAiOauth");
@@ -259,8 +260,7 @@ function cachedUsage(
     activeCache(result.get("windows"), now)
   )
     return { ok: true, result: plainDict(result) };
-  const until = toFloat(entry.get("backoff_until"));
-  const backoff = finite(until) ? until : 0;
+  const backoff = toFloat(entry.get("backoff_until")) ?? 0;
   if (ts < backoff && Number.isNaN(s.utcEpoch(backoff * 1000)))
     deferNow("Claude usage cache timestamp outside UTC range");
   const last = lastKnown(result, fetched);
@@ -287,7 +287,7 @@ function settle(
       const until = ts + retrySeconds(reply.retryAfter, ts);
       const out = noted(`HTTP 429, backing off until ${clock(until * 1000)}`, cache.last);
       const entry = new Map(cache.entry).set("backoff_until", new PyFloat(until));
-      saveCache(path, entry);
+      rewriteCache(path, entry);
       return out;
     }
     if (Number.isInteger(reply.status) && reply.status >= 300 && reply.status <= 599)

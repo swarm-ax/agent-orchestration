@@ -75,16 +75,25 @@ function cacheJson(value: unknown): string {
   return "{" + fields.join(", ") + "}";
 }
 
-/** A decoded entry keeps the types it was read with. A plain one is new. */
-export function saveCache(path: string | undefined, entry: PyObject | s.ProbeConfig): void {
+function write(path: string | undefined, text: () => string): void {
   if (path === undefined) return;
   const dir = dirname(path);
   try {
     fs.mkdirSync(dir, { recursive: true });
-    replaceFile(dir, basename(path), entry instanceof Map ? pyDumps(entry) : cacheJson(entry));
+    replaceFile(dir, basename(path), text());
   } catch {
     // An unwritable cache does not invalidate a quota reading.
   }
+}
+
+/** Save a new entry. */
+export function saveCache(path: string | undefined, entry: s.ProbeConfig): void {
+  write(path, () => cacheJson(entry));
+}
+
+/** Save an entry read before. It keeps the types it was read with. */
+export function rewriteCache(path: string | undefined, entry: PyObject): void {
+  write(path, () => pyDumps(entry));
 }
 
 export function reflected(value: PyJson, token: string): boolean {

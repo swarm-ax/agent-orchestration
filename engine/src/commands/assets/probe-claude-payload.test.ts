@@ -183,6 +183,26 @@ void test("Claude preserves precision types and rejects invalid JSON on the wire
     [credits("1", "2", '2,"currency":["🌿",1.0]').replace("1.0", '"x"'), true],
     [spent("NaN", "1", "7"), true],
     ['{"five_hour":{"utilization":7,"resets_at":20270102.0}}', true],
+    // Python reads the text of a number as a date.
+    ['{"five_hour":{"utilization":7,"resets_at":202701020123456.5}}', true],
+    [spent("1", "2", "-1"), true],
+    [credits("1", "2", "-1"), true],
+    [
+      spent('"5"', "null", "2").replace(
+        "}}}",
+        '}},"extra_usage":{"used_credits":3,"decimal_places":1}}',
+      ),
+      true,
+    ],
+    [
+      credits("1", "2", '2,"currency":""').replace(
+        "}}",
+        '},"spend":{"currency":"USD","percent":9}}',
+      ),
+      true,
+    ],
+    [credits("1", "2", '2,"currency":null').replace("}}", '},"spend":{"currency":""}}'), true],
+    [credits("1", "2", "2").replace("{", '{"five_hour":null,"seven_day":[],'), true],
     ['{"extra_usage":{"is_enabled":true,"utilization":NaN},"spend":{"percent":6}}', true],
     ['{"five_hour":{"utilization":Infinity}}', false],
     [`{"extra_usage":{"is_enabled":true,"utilization":1${"0".repeat(400)}}}`, false],
