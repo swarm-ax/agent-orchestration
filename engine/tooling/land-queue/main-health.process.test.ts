@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { GREEN, job, RED } from "./coordinator-harness.process.test.ts";
+import { GitHubError } from "./github.ts";
 import { liveFixture } from "./live-harness.process.test.ts";
 
 void test("a red main batches only urgent pulls, ejects nothing and resumes", async (t) => {
@@ -69,3 +70,29 @@ for (const failure of ["verify", "certification"] as const)
     );
     assert.deepEqual(f.labelled(), [2]);
   });
+
+void test("a refused retarget does not take a held child outside the batch", async (t) => {
+  const f = liveFixture(t);
+  f.publications.push({
+    id: 1,
+    displayTitle: "t",
+    status: "completed",
+    conclusion: "failure",
+    event: "push",
+    createdAt: "2026-12-31T00:00:00Z",
+    runStartedAt: null,
+    updatedAt: "2026-12-31T00:00:00Z",
+  });
+  f.open(1, { labels: ["land-urgent"] });
+  f.open(2, { baseRef: "b1", labels: ["land-urgent"] });
+  f.open(3, { baseRef: "b2" });
+  await f.plan(10);
+  const refusal = new GitHubError(422, "GitHub PATCH failed (422): Validation Failed");
+  f.failures.set("retarget 2", refusal);
+  await f.finalize(10);
+  assert.deepEqual(
+    f.comments.map(({ pr }) => pr),
+    [2],
+  );
+  assert.deepEqual(f.labelled(), [1, 3]);
+});

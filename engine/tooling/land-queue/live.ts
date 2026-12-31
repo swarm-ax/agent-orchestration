@@ -100,7 +100,7 @@ async function ejectBatch(cycle: Cycle, wal: ActiveWal, refSha: Sha, rejection: 
   for (const { number, ancestor } of cascadeDescendants([...reasons.keys()], open))
     reasons.set(number, [`ancestor-ejected:#${ancestor}`]);
   await abandon(cycle, wal, refSha);
-  const ejectable = await spareHeld(open, wal.pulls, cycle.github, cycle.runUrl);
+  const ejectable = await spareHeld(open, membersOf(wal), cycle.github, cycle.runUrl);
   await eject(cycle, ejectable, reasons, jobUrl);
   await continueQueue(cycle, new Set(reasons.keys()), wal);
 }
