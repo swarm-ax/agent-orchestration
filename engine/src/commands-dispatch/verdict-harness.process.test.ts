@@ -197,6 +197,8 @@ export type Case = {
   after?: (repo: Checkout) => void;
   /** A further line of the repository policy. */
   policy?: string;
+  /** Replaces the gate index at the first gate-lock attempt, or removes it with null. */
+  atGateLock?: string | null;
   /** Runs Python first, so that the sandbox holds what it wrote. */
   before?: string[];
   /** A reviewer round with findings that orch.py itself records first. */
@@ -233,10 +235,31 @@ export interface Sandbox {
   repo: Checkout;
   work: string;
   env: NodeJS.ProcessEnv & { AGENT_ORCHESTRATION_ASSETS: string };
-  python: (args: string[]) => SpawnSyncReturns<string>;
+  python: (args: string[], atGateLock?: string | null) => SpawnSyncReturns<string>;
   review: () => void;
   state: () => Record<string, string>;
 }
+
+const gateLockOracle = `
+import json, pathlib, sys
+at_lock = json.loads(sys.argv.pop(1))
+sys.argv.pop(0)
+sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))
+import orch
+lock = orch._sqlite_lock
+def at_gate_lock(path, *args, **kwargs):
+    suffix = ".gates.json.lock.sqlite"
+    if str(path).endswith(suffix):
+        orch._sqlite_lock = lock
+        index = pathlib.Path(str(path).removesuffix(".lock.sqlite"))
+        if at_lock is None:
+            index.unlink()
+        else:
+            index.write_text(at_lock, encoding="utf-8")
+    return lock(path, *args, **kwargs)
+orch._sqlite_lock = at_gate_lock
+sys.exit(orch.main())
+`;
 
 export function sandbox(spec: Case, base: string): Sandbox {
   const home = join(base, "home");
@@ -277,14 +300,23 @@ export function sandbox(spec: Case, base: string): Sandbox {
   spec.prepare?.(repo);
   const cwd = join(work, spec.cwd ?? "");
   mkdirSync(cwd, { recursive: true });
-  const python = (args: string[]) =>
-    spawnSync("python3", [orch, "dispatch-check", ...args], {
-      cwd,
-      encoding: "utf8",
-      input: "",
-      timeout: 60_000,
-      env,
-    });
+  const python = (args: string[], atGateLock?: string | null) =>
+    spawnSync(
+      "python3",
+      [
+        ...(atGateLock === undefined ? [] : ["-c", gateLockOracle, JSON.stringify(atGateLock)]),
+        orch,
+        "dispatch-check",
+        ...args,
+      ],
+      {
+        cwd,
+        encoding: "utf8",
+        input: "",
+        timeout: 60_000,
+        env,
+      },
+    );
   const review = () => {
     const found = ["--result", "findings", "--finding-class", "other", "--now", NOW];
     const call = [orch, "review-round", "--ref", ref, "--run-id", "run-0", ...found];
@@ -315,6 +347,34 @@ export function sandbox(spec: Case, base: string): Sandbox {
   return { home, cwd, repo, work, env, python, review, state };
 }
 
+function runNative(engine: Sandbox, args: string[], atGateLock: Case["atGateLock"]) {
+  let gateLockReached = false;
+  const beforeGateLock =
+    atGateLock === undefined
+      ? undefined
+      : () => {
+          if (gateLockReached) return;
+          gateLockReached = true;
+          const path = join(engine.home, "ledger.jsonl.gates.json");
+          if (atGateLock === null) rmSync(path);
+          else writeFileSync(path, atGateLock);
+        };
+  const actual = guardDefer(["dispatch-check", ...args], () =>
+    runDispatchCheck(
+      args,
+      {
+        cwd: engine.cwd,
+        assetsPath: engine.env.AGENT_ORCHESTRATION_ASSETS,
+        repoRoot: engine.work,
+        env: engine.env,
+      },
+      beforeGateLock === undefined ? undefined : { beforeGateLock },
+    ),
+  );
+  if (atGateLock !== undefined) assert.equal(gateLockReached, true);
+  return actual;
+}
+
 export async function runCases(cases: readonly Case[]): Promise<void> {
   for (const spec of cases) {
     await test(`dispatch-check verdict: ${spec.name}`, () => {
@@ -333,14 +393,7 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         }
         const before = engine.state();
         const args = spec.args ?? flags();
-        const actual = guardDefer(["dispatch-check", ...args], () =>
-          runDispatchCheck(args, {
-            cwd: engine.cwd,
-            assetsPath: engine.env.AGENT_ORCHESTRATION_ASSETS,
-            repoRoot: engine.work,
-            env: engine.env,
-          }),
-        );
+        const actual = runNative(engine, args, spec.atGateLock);
         spec.after?.(engine.repo);
         if (spec.defers === true) {
           assert.equal(actual.status, "defer", JSON.stringify(actual));
@@ -357,7 +410,7 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
           }
           return;
         }
-        const expected = oracle.python(args);
+        const expected = oracle.python(args, spec.atGateLock);
         if (spec.oracleOutput !== undefined) assert.match(expected.stdout, spec.oracleOutput);
         if (spec.oracleExitCode !== undefined) assert.equal(expected.status, spec.oracleExitCode);
         assert.equal(

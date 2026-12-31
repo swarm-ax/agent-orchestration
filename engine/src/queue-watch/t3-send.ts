@@ -1,10 +1,20 @@
+import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
-import { constants } from "node:fs";
-import { access, open, realpath, stat } from "node:fs/promises";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { giveStdin } from "../stdin-handover.ts";
 
 const versionName = pythonRegex("^[A-Za-z0-9][A-Za-z0-9.+-]*\\Z");
 
@@ -14,38 +24,39 @@ type T3SendAdapter = Readonly<{
   /** Null means the caller cannot establish T3 question safety. */
   database: string | null;
   send(thread: string, text: string): Promise<boolean>;
+  sendPrepared(thread: string, text: string): Promise<boolean>;
 }>;
 
-async function activeBinary(home: string): Promise<string | null> {
+function activeBinary(home: string): string | null {
   try {
     const runtime = join(home, "runtime");
-    const state = await open(
+    const state = openSync(
       join(runtime, "service-state.json"),
       constants.O_RDONLY | constants.O_NONBLOCK,
     );
     let version: unknown;
     try {
-      if (!(await state.stat()).isFile()) return null;
-      const data = JSON.parse(await state.readFile("utf8")) as { activeVersion?: unknown } | null;
+      if (!fstatSync(state).isFile()) return null;
+      const data = JSON.parse(readFileSync(state, "utf8")) as { activeVersion?: unknown } | null;
       version = data?.activeVersion;
     } finally {
-      await state.close();
+      closeSync(state);
     }
     if (typeof version !== "string" || !versionName.test(version)) return null;
 
     const binary = join(runtime, "versions", version, "t3");
-    if (!(await stat(binary)).isFile()) return null;
-    await access(binary, constants.X_OK);
+    if (!statSync(binary).isFile()) return null;
+    accessSync(binary, constants.X_OK);
     return binary;
   } catch {
     return null;
   }
 }
 
-async function databasePath(home: string): Promise<string | null> {
+function databasePath(home: string): string | null {
   try {
-    const path = await realpath(join(home, "userdata", "statev2.sqlite"));
-    return (await stat(path)).isFile() ? path : null;
+    const path = realpathSync(join(home, "userdata", "statev2.sqlite"));
+    return statSync(path).isFile() ? path : null;
   } catch {
     return null;
   }
@@ -90,7 +101,7 @@ function sendNotice(
     child.stdin.on("error", () => {
       stdinFailed = true;
     });
-    child.stdin.end(text);
+    giveStdin(child, Buffer.from(text));
   });
 }
 
@@ -98,26 +109,28 @@ function sendNotice(
  * The CLI can answer a pending user_input question. The caller must check
  * question safety immediately before calling send.
  */
-export async function createT3SendAdapter(
+export function createT3SendAdapter(
   env: NodeJS.ProcessEnv,
   onFailure: (reason: string) => void,
   deadline: Deadline = {},
-): Promise<T3SendAdapter | null> {
-  const configuredHome = env["T3CODE_HOME"]?.trim();
-  const home = resolve(
-    configuredHome === undefined || configuredHome === ""
-      ? join(env["HOME"] ?? homedir(), ".t3")
-      : configuredHome,
-  );
-  if ((await activeBinary(home)) === null) return null;
+): T3SendAdapter | null {
+  const configured = env["T3CODE_HOME"]?.trim() ?? "";
+  const userHome = env["HOME"] ?? homedir();
+  let path = configured;
+  if (configured === "") path = join(userHome, ".t3");
+  else if (configured === "~") path = userHome;
+  else if (configured.startsWith("~/") || configured.startsWith("~\\"))
+    path = join(userHome, configured.slice(2));
+  const home = resolve(path);
+  const prepared = activeBinary(home);
+  if (prepared === null) return null;
   const childEnv = { ...env, T3CODE_HOME: home };
 
-  async function send(thread: string, text: string): Promise<boolean> {
+  async function sendTo(binary: string | null, thread: string, text: string): Promise<boolean> {
     if (!thread.trim() || thread.startsWith("-") || thread.includes("\0")) {
       onFailure("Invalid T3 thread argument");
       return false;
     }
-    const binary = await activeBinary(home);
     const reason =
       binary !== null
         ? await sendNotice(binary, childEnv, thread, text, deadline).catch(
@@ -129,5 +142,10 @@ export async function createT3SendAdapter(
     return false;
   }
 
-  return { database: await databasePath(home), send };
+  return {
+    database: databasePath(home),
+    send: (thread, text) => sendTo(activeBinary(home), thread, text),
+    // Resolve the executable before the service checks question safety.
+    sendPrepared: (thread, text) => sendTo(prepared, thread, text),
+  };
 }

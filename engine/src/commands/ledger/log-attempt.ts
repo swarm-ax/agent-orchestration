@@ -29,14 +29,16 @@ function attemptInputs(
   report: ReportCompletion | undefined,
 ) {
   const { target, item, attempt } = place;
-  if (needsSafeTarget(flags)) safeAttemptTarget(target, checked);
-  if (report !== undefined) appendPreflight(target.real, target.rotateAt);
-  const selected = report?.selected;
-  if (selected !== undefined) {
-    checkSelect(selected, item.own);
-    attempt.select = selected;
+  if (report !== undefined) {
+    appendPreflight(target.real, target.rotateAt);
+    if (report.selected !== undefined) {
+      checkSelect(report.selected, item.own);
+      attempt.select = report.selected;
+    }
   }
   const handback = report === undefined ? handbackCheck(flags, event, checked, place) : undefined;
+  const fastTarget = handback === undefined ? { target, checked } : ("handback" as const);
+  if (fastTarget !== "handback" && needsSafeTarget(flags)) safeAttemptTarget(target, checked);
   const prior = handback?.prior ?? attempt.select?.row;
   const role = report === undefined ? roleOf(flags, event, prior) : "implementer";
   const copies = event === "complete" && role === "orchestrator" && !flags.has("--effective");
@@ -44,7 +46,7 @@ function attemptInputs(
     handback === undefined ? flags : new Map(flags).set("--effective", handback.effective);
   const rungs =
     report?.rungs ?? rungsOf(rungFlags, env, role, copies ? carried(prior, "effective") : "");
-  return { prior, role, rungs, check: report?.check ?? handback?.check };
+  return { prior, role, rungs, fastTarget, check: report?.check ?? handback?.check };
 }
 
 const roleOf = (flags: Flags, event: string, prior: Seen["row"] | undefined): string =>
@@ -63,12 +65,19 @@ export function logAttempt(
   const receipt = receiptOf(flags, event);
   const place = placeOf(flags, env, checked, event, ref, forge);
   const { assets, repo, ts, target, item, attempt } = place;
-  const { prior, role, rungs, check } = attemptInputs(flags, env, checked, event, place, report);
+  const { prior, role, rungs, fastTarget, check } = attemptInputs(
+    flags,
+    env,
+    checked,
+    event,
+    place,
+    report,
+  );
   if (rungs.refusal !== undefined) return rungs.refusal;
   if (receipt.badRun !== undefined) return refuseRun(receipt.badRun);
   const failure = failureOf(flags, item.ref, role);
   const signal = failureSignal(flags, env, ts, repo, item.ref);
-  const tier = tierOf(prior, receipt, flags, assets, target, checked, rungs.effective, env.cwd);
+  const tier = tierOf(prior, receipt, flags, assets, fastTarget, rungs.effective, env.cwd);
   const tail = {
     ...identityOf(flags, checked.root, assets, event, role, prior, receipt, rungs),
     ...tier,
