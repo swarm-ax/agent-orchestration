@@ -57,6 +57,13 @@ const answered: Case[] = [
     segments: { "ledger.jsonl": HELD + filler(2.1 * 1024 * 1024) },
   },
   {
+    name: "release of a reservation holding integers",
+    argv: RELEASE,
+    segments: {
+      "ledger.jsonl": HELD.replace("{", `{"n":42,"deep":{"a":[-3,9007199254740991]},`),
+    },
+  },
+  {
     name: "release with CRLF rows",
     argv: RELEASE,
     segments: { "ledger.jsonl": HELD.replaceAll("\n", "\r\n") },
@@ -92,13 +99,22 @@ const deferred: Case[] = [
       segments: { [ARCHIVE]: ledger as string | Buffer, "ledger.jsonl": "" },
     })),
   ),
+  // Numbers this writer may spell unlike Python's `repr`, at any depth.
   ...[
-    ["an integer a JS number rounds", `"tracker_sequence":9007199254740993`],
-    ["a float", `"weight":1.0`],
-  ].map(([name, field]) => ({
-    name: `a reservation holding ${String(name)}`,
+    "9007199254740993",
+    "1.0",
+    "-0.0",
+    "-0",
+    "0.000001",
+    "1e-06",
+    "1e+21",
+    "1E400",
+    "0.5",
+    `{"a":[0.000001]}`,
+  ].map((literal) => ({
+    name: `a reservation holding the number ${literal}`,
     argv: RELEASE,
-    segments: { [ARCHIVE]: HELD.replace("{", `{${String(field)},`), "ledger.jsonl": "" },
+    segments: { [ARCHIVE]: HELD.replace("{", `{"weight":${literal},`), "ledger.jsonl": "" },
   })),
   {
     name: "a split archive without assets (--upstream)",

@@ -80,9 +80,16 @@ export function reportRows(ledger: string, events: readonly string[]): Row[] {
 
 const RESERVING = ["dispatch", "dispatch-exempt", "dispatch-hold"];
 
+/** Whether every number, at any depth, is one both languages spell the same way. */
+function integersOnly(value: unknown): boolean {
+  if (typeof value === "number") return Number.isSafeInteger(value);
+  if (value === null || typeof value !== "object") return true;
+  return Object.values(value).every(integersOnly);
+}
+
 /**
- * The reservation rows of `repo`, the only ones a release reads. `inexact` marks those whose bytes
- * this writer would not repeat (a rounded integer, a float), which only Python may rewrite.
+ * The reservation rows of `repo`, the only ones a release reads. `inexact` marks those only Python
+ * may rewrite: bytes this writer would not repeat, or a number that is no safe integer.
  */
 export function releaseRows(ledger: string, repo: string): { rows: Row[]; inexact: Set<Row> } {
   const rows: Row[] = [];
@@ -92,7 +99,7 @@ export function releaseRows(ledger: string, repo: string): { rows: Row[]; inexac
       if (typeof row.event !== "string" || !RESERVING.includes(row.event)) continue;
       if (get(row, "repo") !== repo || typeof get(row, "ref") !== "string") continue;
       rows.push(row);
-      if (rowLine(row).trimEnd() !== text.trimEnd()) inexact.add(row);
+      if (!integersOnly(row) || rowLine(row).trimEnd() !== text.trimEnd()) inexact.add(row);
     }
   }
   return { rows, inexact };

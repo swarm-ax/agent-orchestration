@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import {
   deferNow,
+  deferralReason,
   handled,
   type RetroCommandResult,
   type RetroEnv,
@@ -42,6 +43,8 @@ export function runDeferredUpstream(argv: readonly string[], env: RetroEnv): Ret
     try {
       outcome = decide(reportRows(ledger, ROUTE_EVENTS), request, vars);
     } catch (error) {
+      // A row that needs Python's decoder: nothing but the lock is written, so hand over.
+      if (deferralReason(error) !== undefined) throw error;
       return handled(1, [(error as NodeJS.ErrnoException).code === undefined ? CHANGED : RESTORE]);
     }
     return handled(outcome.code, outcome.lines);

@@ -1,6 +1,6 @@
 import { finish, handled, type CommandResult } from "../commands/shared/result.ts";
 
-export { deferNow, guarded, handled } from "../commands/shared/result.ts";
+export { deferNow, deferralReason, guarded, handled } from "../commands/shared/result.ts";
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export type RetroEnv = {

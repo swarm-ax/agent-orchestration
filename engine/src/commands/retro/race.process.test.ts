@@ -1,6 +1,6 @@
 // Another writer acting while `--release` or `--upstream` reads: a rotation between opening the
 // ledger and listing its archives, or a row appended once the retro lock exists. Python reads again;
-// past its first write the port never defers.
+// a row that needs Python's decoder is left to Python.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs, { appendFileSync, existsSync, renameSync, writeFileSync } from "node:fs";
@@ -101,19 +101,47 @@ for (const [argv, seed] of SEEDS) {
   });
 }
 
-const LATE: [string, string[], string, string][] = [
-  ["a NaN row", RELEASE, HELD, UNMODELED],
-  ["a NaN row", UPSTREAM, BOUND, '{"event":"retro","repo":"demo","n":NaN}\n'],
-  ["a rounded integer", RELEASE, HELD, HELD.replace("{", '{"n":9007199254740993,')],
+/** A reservation row as `orch.py retro-check --dispatch` itself writes it. */
+function dispatched(claim: string): string {
+  const box = sandbox({ "ledger.jsonl": "" });
+  try {
+    const argv = ["--repo", "demo", "--dispatch", "9", "--claim", claim, "--now", LIVE];
+    const run = spawnSync("python3", [ORACLE, "retro-check", ...argv], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    return fs.readFileSync(`${box.cfg}/ledger.jsonl`, "utf8");
+  } finally {
+    fs.rmSync(box.root, { recursive: true, force: true });
+  }
+}
+
+// Valid JSON that the port leaves to Python: 200 opening brackets, here inside the claim.
+const DEEP = dispatched("[".repeat(200));
+const LATE: [string, string[], string, () => string][] = [
+  ["a NaN row", RELEASE, HELD, () => UNMODELED],
+  ["a row orch.py dispatched", RELEASE, HELD, () => DEEP],
+  ["a row orch.py dispatched", UPSTREAM, BOUND, () => DEEP],
+  ["a NaN row", UPSTREAM, BOUND, () => '{"event":"retro","repo":"demo","n":NaN}\n'],
+  ["a rounded integer", RELEASE, HELD, () => HELD.replace("{", '{"n":9007199254740993,')],
 ];
 for (const [name, argv, seed, late] of LATE)
-  void test(`${name} under the lock refuses without a row (${String(argv.at(-1))})`, (t) => {
+  void test(`${name} under the lock is left to Python (${String(argv.at(-1))})`, (t) => {
     const box = sandbox({ "ledger.jsonl": seed });
-    const ran = during(t, box, locked(box), () => appendFileSync(`${box.cfg}/ledger.jsonl`, late));
+    const ran = during(t, box, locked(box), () =>
+      appendFileSync(`${box.cfg}/ledger.jsonl`, late()),
+    );
     const result = port(box, argv);
     assert.ok(ran(), "nothing appended");
-    assert.ok(result.status === "handled", result.status === "defer" ? result.reason : "");
-    assert.equal(result.exitCode, 1);
-    assert.equal(result.stdout, "action: the ledger changed during the check; rerun retro-check\n");
-    assert.equal(fs.readFileSync(`${box.cfg}/ledger.jsonl`, "utf8"), seed + late);
+    assert.equal(result.status, "defer");
+    assert.equal(fs.readFileSync(`${box.cfg}/ledger.jsonl`, "utf8"), seed + late());
+    // What the router runs next, over the tree the port left.
+    const real = sandbox({ "ledger.jsonl": seed + late() });
+    const after = oracle(t, box, [...argv, "--now", NOW]);
+    assert.deepEqual(after, oracle(t, real, [...argv, "--now", NOW]));
+    assert.equal(after.exitCode, 0);
+    assert.deepEqual(segmentsOf(box.cfg), segmentsOf(real.cfg));
   });

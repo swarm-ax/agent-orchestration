@@ -14,7 +14,6 @@ import { locate } from "./locate.ts";
 import { isIllegalTransition, updated } from "./reservations.ts";
 
 const RESTORE = "action: restore access to the retro ledger and rerun retro-check";
-const CHANGED = "action: the ledger changed during the check; rerun retro-check";
 const RELEASE_MISSING =
   "action: pass the reservation's --dispatch ref and its --claim if it has one";
 
@@ -94,21 +93,27 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
     const row = findReleaseMatch(rows, ref, claim, signature, clock.now);
     return { row, exact: row === undefined || !inexact.has(row), clock };
   };
+  const exactly = (found: { exact: boolean }): void => {
+    if (!found.exact) deferNow("reservation row needs Python json");
+  };
   const prior = match();
   const writes = ["reserved", "confirmed"].includes(String(prior.row?.reservation_state));
-  if (writes && !prior.exact) deferNow("reservation row needs Python json");
+  if (writes) exactly(prior);
   // Validate the writer before creating the lock. Only a newly arrived reservation
   // can require a writer we did not already prepare.
   const prepared = writes ? prepareRetroWrite(at.env, ledger) : undefined;
-  const release = (): RetroCommandResult => {
-    const { row, exact, clock } = match();
+  // A row that arrived meanwhile may need Python: deferring from under the lock hands over, and
+  // Python takes the same lock. No ledger row is written before that.
+  return withRetroLock(at.env, ledger, () => {
+    const found = match();
+    const { row, clock } = found;
     if (row === undefined) return handled(1, [RELEASE_MISSING]);
     const result = updated(row, "release", clock.ts);
     if (isIllegalTransition(result))
       return handled(0, [`ok: dispatch reservation for ${ref} already expired`]);
     if (row.reservation_state === "released")
       return handled(0, [`ok: released dispatch reservation for ${ref}`]);
-    if (!exact) return handled(1, [CHANGED]);
+    exactly(found);
     const write = prepared ?? prepareRetroWrite(at.env, ledger);
     try {
       write(
@@ -120,13 +125,5 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
       return handled(1, [RESTORE]);
     }
     return handled(0, [`ok: released dispatch reservation for ${ref}`]);
-  };
-  return withRetroLock(at.env, ledger, () => {
-    // The lock exists now, so nothing falls back to Python: a failure is this command's refusal.
-    try {
-      return release();
-    } catch (error) {
-      return handled(1, [(error as NodeJS.ErrnoException).code === undefined ? CHANGED : RESTORE]);
-    }
   });
 }
