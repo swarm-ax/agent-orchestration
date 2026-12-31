@@ -1,5 +1,6 @@
 // Durable state of the queue watch: one JSON file per pull request, outside any session or checkout.
 // Every change is one atomic write of that file, so no notice can be lost between two steps.
+import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -14,7 +15,7 @@ import {
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { codeOf, replaceFile, STAGE_PREFIX, syncDir } from "../installer/files.ts";
+import { codeOf, replaceFile, syncDir } from "../installer/files.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { sqliteCode } from "../projection/sqlite.ts";
 
@@ -57,6 +58,8 @@ type Listed = { path: string; record: PullRecord | undefined; problem: string };
 /** How long a delivered notice stays as history. */
 const KEEP_MS = 7 * 86_400_000;
 export const REPO_SLUG = pythonRegex(String.raw`^[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}\Z`);
+/** What `replaceFile` stages. No record has such a name: every one has a "~". */
+const STAGED = pythonRegex(String.raw`^orch\.tmp\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z`);
 export const SHA = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
 export function stateDir(env: Env): string | undefined {
@@ -132,15 +135,27 @@ const isWatch = (name: string, watch: Watch): boolean =>
 const isNotice = (name: string, notice: Notice): boolean =>
   isAbout(name, notice) && isText(notice.outcome, notice.url) && isTime(notice.detectedAt);
 
-/** The record in `text`, or `undefined` when any part of it is not what the store writes. */
-function parseRecord(name: string, text: string): PullRecord | undefined {
+const textOf = (record: PullRecord): string => `${JSON.stringify(record)}\n`;
+
+/** Whether each id names one thing: what confirms a notice or ends a watch acts on that one only. */
+function hasOwnIds({ watch, pending, delivered }: PullRecord): boolean {
+  const ids = [...pending, ...delivered.map(({ notice }) => notice)].map(({ id }) => id);
+  if (watch !== null) ids.push(watch.id);
+  return new Set(ids).size === ids.length;
+}
+
+/** The record in `bytes`, or `undefined` when any part of it is not what the store writes. */
+function parseRecord(name: string, bytes: Buffer): PullRecord | undefined {
   try {
-    const record = JSON.parse(text) as PullRecord;
+    const record = JSON.parse(bytes.toString("utf8")) as PullRecord;
     const valid =
       (record.watch === null || isWatch(name, record.watch)) &&
       record.pending.every((notice) => isNotice(name, notice)) &&
       record.delivered.every((entry) => isNotice(name, entry.notice) && isTime(entry.deliveredAt));
-    return valid ? record : undefined;
+    // The same bytes again, or the next write would lose what the reading changed or left out.
+    return valid && hasOwnIds(record) && Buffer.from(textOf(record)).equals(bytes)
+      ? record
+      : undefined;
   } catch {
     return undefined;
   }
@@ -148,13 +163,13 @@ function parseRecord(name: string, text: string): PullRecord | undefined {
 
 /** `undefined` only when there is no file: whatever else cannot be read is never taken as empty. */
 function readRecord(path: string): PullRecord | undefined {
-  let text: string | undefined;
+  let bytes: Buffer | undefined;
   try {
     // Without waiting for the writer of a pipe.
     const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
     const fd = openSync(path, flags);
     try {
-      if (fstatSync(fd).isFile()) text = readFileSync(fd, "utf8");
+      if (fstatSync(fd).isFile()) bytes = readFileSync(fd);
     } finally {
       closeSync(fd);
     }
@@ -162,8 +177,8 @@ function readRecord(path: string): PullRecord | undefined {
     if (codeOf(error) === "ENOENT") return undefined;
     throw unusable(path, codeOf(error));
   }
-  if (text === undefined) throw unusable(path, "not a regular file");
-  const record = parseRecord(basename(path), text);
+  if (bytes === undefined) throw unusable(path, "not a regular file");
+  const record = parseRecord(basename(path), bytes);
   if (record === undefined) throw unusable(path, "not a queue-watch record");
   return record;
 }
@@ -205,7 +220,7 @@ function save(path: string, record: PullRecord, now: number): void {
       syncDir(folder);
     } else {
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      replaceFile(folder, basename(path), `${JSON.stringify(record)}\n`);
+      replaceFile(folder, basename(path), textOf(record));
     }
   } catch (error) {
     throw unwritable(path, error);
@@ -228,6 +243,10 @@ function change(
     return true;
   });
 }
+
+/** Whether `held` is still what the caller read: a head that another reader set decides anew. */
+const isAsRead = (held: Watch | null, read: Watch): held is Watch =>
+  held !== null && held.id === read.id && held.head === read.head;
 
 /** Puts `watch` in place. Its thread needs no notice about an earlier head any more. */
 function place(record: PullRecord, watch: Watch): void {
@@ -252,12 +271,12 @@ export function addWatch(dir: string, wanted: Registration, now: number): Watch 
   return watch;
 }
 
-/** Sets the head of a watch registered without one. `false` when another replaced it. */
+/** Sets the head of a watch without one. `false` when it has one now, or another replaced it. */
 export function adoptHead(dir: string, watch: Watch, head: string, now: number): boolean {
   if (!SHA.test(head)) throw new Error("not a valid head; action: pass a full commit SHA");
   return change(dir, watch.repo, watch.pr, now, (record) => {
     const held = record.watch;
-    if (held?.id !== watch.id) return false;
+    if (!isAsRead(held, watch) || held.head !== null) return false;
     held.head = head;
     place(record, held);
     return true;
@@ -273,7 +292,7 @@ export const removeWatch = (dir: string, repo: string, pr: number, now: number):
     return true;
   });
 
-/** Ends a watch, with a notice unless `result` is `undefined`. `false` when it is not in place. */
+/** Ends a watch, with a notice unless `result` is `undefined`. `false` when it is not as read. */
 export function endWatch(
   dir: string,
   watch: Watch,
@@ -282,7 +301,7 @@ export function endWatch(
 ): boolean {
   return change(dir, watch.repo, watch.pr, now, (record) => {
     const held = record.watch;
-    if (held?.id !== watch.id) return false;
+    if (!isAsRead(held, watch)) return false;
     record.watch = null;
     if (result !== undefined) {
       const { id, repo, pr, head, thread, inspect } = held;
@@ -308,7 +327,7 @@ export const markDelivered = (dir: string, notice: Notice, now: number): boolean
 export function tidy(dir: string, now: number): void {
   exclusively(dir, () => {
     // Nobody writes while this holds the lock, so every staged file is a leftover.
-    for (const name of readNames(dir).filter((file) => file.startsWith(STAGE_PREFIX))) {
+    for (const name of readNames(dir).filter((file) => STAGED.test(file))) {
       const path = join(folderOf(dir), name);
       try {
         unlinkSync(path);
