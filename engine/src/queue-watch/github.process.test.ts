@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
@@ -131,13 +132,23 @@ void test("cut anywhere or ended in any other way, an answer is not one", async 
 
 void test("an answer whose content cannot be used is a failed check", async (t) => {
   const ok = (body: string) => http("200 OK", ['ETag: "9"'], body);
-  const notUtf8 = Buffer.concat([Buffer.from(ok('["')), Buffer.from([255]), Buffer.from('"]')]);
+  /** The text with a byte that is not UTF-8 in the place of "~". */
+  const damaged = (text: string): Buffer => {
+    const bytes = Buffer.from(text);
+    bytes[bytes.indexOf("~")] = 0xff;
+    return bytes;
+  };
   const rows: [string, string | Buffer, string, string?][] = [
     ["200 without a body", ok(""), "exit 0"],
     ["200 with a scalar", ok("1"), "exit 0"],
     ["200 with null", ok("null"), "exit 0"],
     ["200 with two documents", ok("[][]"), "exit 0"],
-    ["invalid UTF-8", notUtf8, "exit 0"],
+    ["a damaged body", damaged(ok('["~"]')), "exit 0"],
+    ["a damaged ETag", damaged(http("200 OK", ['ETag: "~"'], "[]")), "exit 0"],
+    ["a damaged ETag of a 304", damaged(http("304 Not Modified", ['ETag: "~"'])), "exit 1"],
+    ["a damaged header", damaged(http("200 OK", ["X-Other: ~"], "[]")), "exit 0"],
+    ["a damaged reason", damaged(http("200 ~", [], "[]")), "exit 0"],
+    ["a damaged header of a 404", damaged(http("404 Not Found", ["X: ~"], NOTE)), "exit 1"],
     ["304 with a body", http("304 Not Modified", [], "[]"), "exit 1"],
     // Its caller has no earlier answer to keep.
     ["304 that nobody asked for", http("304 Not Modified", ['ETag: "9"']), "exit 1", ""],
@@ -157,6 +168,11 @@ void test("the ETag for the next read is the one of the answer the caller has", 
   assert.equal(await etag(http("200 OK", [], "[]"), "exit 0"), "");
   assert.equal(await etag(http("304 Not Modified", ['ETag: "9"']), "exit 1"), '"9"');
   assert.equal(await etag(http("304 Not Modified"), "exit 1"), '"1"');
+  // What is no ETag could not be sent back.
+  for (const value of ["", "9", '"9', '"9" "8"', '"\u0000"', '"\t"']) {
+    assert.equal(await etag(http("200 OK", [`ETag: ${value}`], "[]"), "exit 0"), "", value);
+    assert.equal(await etag(http("304 Not Modified", [`ETag: ${value}`]), "exit 1"), '"1"', value);
+  }
 });
 
 void test("a pause in the headers counts on any answer, also on one that is not whole", async (t) => {
@@ -178,6 +194,11 @@ void test("a pause in the headers counts on any answer, also on one that is not 
     [http("403 Forbidden", [], NOTE), 1, undefined],
     [http("401 Unauthorized", [], NOTE), 1, 0],
     [http("503 Unavailable", ["Retry-After: 300"], NOTE), 1, 5],
+    // Cut in its headers: the lines that are whole count.
+    [http("429 Too Many Requests", ["Retry-After: 300", "X-Other: 1"]).slice(0, -8), 1, 5],
+    [`HTTP/2.0 200 OK\n${spent.join("\r\n")}\r\n`, 0, 10],
+    ["HTTP/2.0 429 Too Many Requests\nRetry-After: 9000", 1, 1],
+    ["HTTP/2.0 429 Too Ma", 1, undefined],
   ];
   for (const [text, exit, minutes] of cases) {
     const { pauseMs } = await ghTransport(fakeGh(t, text, exit).env).get("/x", "");
@@ -193,8 +214,13 @@ void test("without a login of its own gh stops the check, and the error says wha
 });
 
 void test("an answer is whole only when every process that writes it has ended", async (t) => {
+  // Bounded, and over once the folder is gone: a failed assertion leaves nobody waiting.
   const script = `
-    (while [ ! -e "$HOME/go" ]; do sleep 0.01; done; printf ',2]') &
+    (for turn in $(seq 3000); do
+      [ -e "$HOME/go" ] && printf ',2]' && break
+      [ -d "$HOME" ] || break
+      sleep 0.01
+    done) &
     ${NOTE_PIDS}`;
   const gh = fakeGh(t, http("200 OK", [], "[1"), 0, script);
   const pending = ghTransport(gh.env).get("/x", "");
@@ -206,7 +232,8 @@ void test("an answer is whole only when every process that writes it has ended",
 });
 
 void test("past its deadline a request fails, without what it had read", async (t) => {
-  const gh = fakeGh(t, http("200 OK", [], "[]"), 0, `sleep 60 &\n${NOTE_PIDS}`);
+  const wait = ["Retry-After: 300"];
+  const gh = fakeGh(t, http("200 OK", wait, "[]"), 0, `sleep 60 &\n${NOTE_PIDS}`);
   const deadlines: (() => void)[] = [];
   const hold = (fire: () => void, ms: number) => {
     assert.equal(ms, 15_000);
@@ -223,16 +250,45 @@ void test("past its deadline a request fails, without what it had read", async (
   for (const fire of deadlines) fire();
   const reply = await pending;
   assert.deepEqual([reply.status, reply.body, reply.error], [0, "", "gh api timed out"]);
+  assert.equal(reply.pauseMs, 300_000, "what it had read asks for a pause");
   assert.equal(kill.mock.callCount(), 0, "gh has exited: its group can be another one");
   kill.mock.restore();
 });
 
+void test("past its deadline no answer counts, also when the timer is late", async (t) => {
+  const reset = Math.floor(Date.now() / 1000) + 600;
+  const spent = ["X-Ratelimit-Remaining: 0", `X-Ratelimit-Reset: ${reset}`];
+  const rows: [string, number, number][] = [
+    [http("200 OK", spent, "[]"), 0, 200],
+    [http("304 Not Modified", spent), 1, 304],
+    [http("404 Not Found", spent, NOTE), 1, 404],
+    [http("429 Too Many Requests", spent, NOTE), 1, 429],
+  ];
+  const now = performance.now.bind(performance);
+  for (const [text, exit, status] of rows)
+    for (const [late, expected] of [
+      [14_000, status],
+      [15_000, 0],
+    ] as const) {
+      let blocked = 0;
+      const clock = t.mock.method(performance, "now", () => now() + blocked);
+      const pending = ghTransport(fakeGh(t, text, exit).env).get("/x", '"1"');
+      blocked = late;
+      const reply = await pending;
+      clock.mock.restore();
+      assert.equal(reply.status, expected, `${status} after ${late} ms`);
+      if (expected === 0) assert.deepEqual([reply.error, reply.etag], ["gh api timed out", ""]);
+      assert.equal(Math.ceil((reply.pauseMs ?? 0) / MINUTE), 10, "its headers count all the same");
+    }
+});
+
 void test("an endless answer is cut at the cap, and gh with it", async (t) => {
   const script = 'echo $$ > "$HOME/pids"; cat "$HOME/reply"; exec cat /dev/zero';
-  const gh = fakeGh(t, http("200 OK"), 0, script);
+  const gh = fakeGh(t, http("200 OK", ["Retry-After: 300"]), 0, script);
   const reply = await ghTransport(gh.env).get("/x", "");
   assert.deepEqual([reply.status, reply.body], [0, ""]);
   assert.match(reply.error, pythonRegex("^answer over 33554432 bytes "));
+  assert.equal(reply.pauseMs, 300_000);
   await until("gh outlived the cap", () => ended(Number(gh.read("pids"))));
 });
 
