@@ -300,7 +300,6 @@ const cases: StdinCase[] = [
     name: "resumed with another model",
     input: seen({ model: "claude-sonnet-5-5" }),
     extra: ["--resumed"],
-    defers: true,
   },
   {
     name: "context flag against the receipt",
