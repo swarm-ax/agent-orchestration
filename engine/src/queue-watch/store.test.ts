@@ -383,6 +383,12 @@ void test("of two readers of a watch without a head, only the first one sets it"
   assert.equal(adoptHead(f.dir, current, OTHER, NOW), false);
   assert.equal(endWatch(f.dir, current, CLOSED, NOW), true);
   assert.deepEqual(f.pending(), ["t1 a", "t1 a"]);
+  // The same head is not the same watch.
+  const older = addWatch(f.dir, wanted({ head: null }), NOW);
+  const newer = addWatch(f.dir, wanted({ head: null }), NOW);
+  assert.equal(adoptHead(f.dir, older, OTHER, NOW), false);
+  assert.equal(endWatch(f.dir, older, CLOSED, NOW), false);
+  assert.deepEqual([f.record()?.watch, f.pending()], [newer, ["t1 a", "t1 a"]]);
 });
 
 void test("only what the writer stages is a leftover, whatever a repository is called", (t) => {
