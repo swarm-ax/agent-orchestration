@@ -61,6 +61,7 @@ export type FileObservation = {
   worker: string | undefined;
   /** Original worker spelling for gate evidence and same-thread recovery. */
   rawWorker?: string | undefined;
+  implicitDefaultTier?: boolean;
   catalog: Catalog;
   /** Why Python refuses the observation, once nothing it checks first has answered. */
   problem?: string;
@@ -303,9 +304,11 @@ export function checkedSettings(
     assetsPath: string;
   },
   binding?: Binding,
-  observedWorker?: string,
+  file?: FileObservation,
 ): CheckedSettings {
   const { assets, assetsPath, catalog, aliasHarness } = scope;
+  if (file?.implicitDefaultTier === true && receipt.service_tier !== "default")
+    args.flags.delete("--service-tier");
   try {
     const settings = verified(
       receipt,
@@ -346,7 +349,7 @@ export function checkedSettings(
         binding,
         assetsPath,
         receipt.candidates,
-        observedWorker,
+        file?.rawWorker,
       ),
       fingerprint: undefined,
     };

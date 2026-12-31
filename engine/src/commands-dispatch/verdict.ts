@@ -220,7 +220,7 @@ function settingsOf(
         worker: file?.rawWorker ?? binding.prior?.worker,
         legacyReplay: binding.prior?.legacy === true,
       },
-      file?.rawWorker,
+      file,
     );
   }
   if (args.flags.has("--final-review")) deferNow("dispatch verification is off for a final review");

@@ -218,3 +218,62 @@ await runCases([
     oracleExitCode: 3,
   }),
 ]);
+
+const neon = "antigravity:gemini-4-neon@high";
+const silentTier = {
+  providerInstanceId: "antigravity",
+  model: "gemini-4-argon",
+  effort: "high",
+  childThreadId: "worker-1",
+  childRunId: "run-1",
+};
+const fastAssets =
+  assets.replace("  pay_per_use:", "  approved_fast: [antigravity]\n  pay_per_use:") +
+  "  - id: antigravity\n    models: [gemini-4-neon, gemini-4-argon]\n";
+const neonReceipt = receipt({
+  rung: neon,
+  candidates: [neon],
+  provider_instance: "antigravity",
+  score_breakdown: { [neon]: { capability: 2.0, measured_cost: [1, 2.5] } },
+});
+const fastReceipt = lines({ ...neonReceipt, service_tier: "fast" });
+
+await runCases([
+  observed("resumed fast receipt leaves a silent T3 tier missing", "t3", silentTier, {
+    files: { "assets.yaml": fastAssets },
+    ledger: fastReceipt,
+    oracleExitCode: 3,
+  }),
+  observed(
+    "resumed fast receipt keeps a reported default tier",
+    "t3",
+    {
+      ...silentTier,
+      serviceTier: "default",
+    },
+    { files: { "assets.yaml": fastAssets }, ledger: fastReceipt, oracleExitCode: 3 },
+  ),
+  observed("resumed default receipt infers the silent default tier", "t3", silentTier, {
+    files: { "assets.yaml": fastAssets },
+    ledger: lines(neonReceipt),
+    oracleExitCode: 3,
+  }),
+  observed("resumed fast expectation leaves a silent T3 tier missing", "t3", silentTier, {
+    args: [
+      ...flags({
+        "--selection": null,
+        "--expected": `${neon},fast`,
+        "--harness": "t3",
+        "--provider": null,
+        "--model": null,
+        "--effort": null,
+        "--service-tier": null,
+        "--worker-run": null,
+        "--observed": "../home/observed.json",
+      }),
+      "--resumed",
+    ],
+    files: { "assets.yaml": fastAssets },
+    oracleExitCode: 3,
+  }),
+]);

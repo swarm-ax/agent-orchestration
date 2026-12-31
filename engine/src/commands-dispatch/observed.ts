@@ -126,7 +126,12 @@ export function normalizeObserved(
   const catalog = readDispatchCatalog(args, env.cwd, path);
   const raw = payload(args, file, env);
   if (typeof raw === "string") return refused(args, catalog, raw);
-  const seen = dispatchObservation(harness, raw, assets, catalog);
+  const { settings: seen, implicitDefaultTier } = dispatchObservation(
+    harness,
+    raw,
+    assets,
+    catalog,
+  );
   const values = settingsKeys.map((key) => setting(seen.get(key)));
   const turn = observationTurn(args, seen, use);
   if (typeof turn === "string") return refused(args, catalog, turn);
@@ -146,6 +151,7 @@ export function normalizeObserved(
   return {
     worker: omitWorker ? undefined : worker,
     rawWorker: typeof rawWorker === "string" && rawWorker !== "" ? rawWorker : undefined,
+    implicitDefaultTier,
     catalog,
     run,
     supplied,

@@ -15,6 +15,7 @@ import type { FileObservation } from "./verdict-settings.ts";
 
 type Catalog = FileObservation["catalog"];
 const tierOptions = ["serviceTier", "fastMode"];
+type DecodedObservation = { settings: PyObject; implicitDefaultTier: boolean };
 
 /** `_map`: anything but an object reads as an empty one. */
 const mapOf = (value: PyJson | undefined): PyObject =>
@@ -56,7 +57,7 @@ function t3Tier(
   options: PyObject,
   instance: PyJson,
   configured: string | undefined,
-): PyJson {
+): PyJson | undefined {
   const speed = configured ?? onlyOption(options, tierOptions);
   let tier: PyJson = (speed === undefined ? undefined : options.get(speed)) ?? null;
   if (speed === "fastMode") tier = typeof tier === "boolean" ? (tier ? "fast" : "default") : null;
@@ -67,7 +68,7 @@ function t3Tier(
     !tierOptions.some((key) => options.has(key)) &&
     !usage.has("serviceTier") &&
     !named.some((key) => raw.has(key));
-  if (silent && typeof instance === "string" && pyStrip(instance) !== "") tier = "default";
+  if (silent && typeof instance === "string" && pyStrip(instance) !== "") return undefined;
   return either(
     raw.get("effectiveServiceTier"),
     usage.get("serviceTier"),
@@ -77,7 +78,7 @@ function t3Tier(
   );
 }
 
-function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
+function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): DecodedObservation {
   const nested = mapOf(raw.get("modelSelection"));
   const selection = nested.size > 0 ? nested : raw;
   const instance = either(selection.get("providerInstanceId"), selection.get("instanceId"));
@@ -95,7 +96,8 @@ function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
   const effort =
     (named === undefined ? undefined : effortKey(named)) ?? onlyOption(options, t3EffortOptions);
   const configured = named === undefined ? undefined : tierKey(named, catalog);
-  return new Map<string, PyJson>([
+  const tier = t3Tier(raw, options, instance, configured);
+  const settings = new Map<string, PyJson>([
     ["provider", provider],
     ["model", selection.get("model") ?? null],
     [
@@ -103,11 +105,12 @@ function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
       (effort !== undefined && options.has(effort) ? options.get(effort) : raw.get("effort")) ??
         null,
     ],
-    ["service_tier", t3Tier(raw, options, instance, configured)],
+    ["service_tier", tier === undefined ? "default" : tier],
     ["executed_model", either(raw.get("executedModel"), raw.get("executed_model"))],
     ["worker", either(raw.get("childThreadId"), raw.get("threadId"))],
     ["run", (raw.has("childRunId") ? raw.get("childRunId") : raw.get("runId")) ?? null],
   ]);
+  return { settings, implicitDefaultTier: tier === undefined };
 }
 
 /** The settings of `data` under the harness that reported it. */
@@ -116,21 +119,27 @@ export function dispatchObservation(
   data: PyObject,
   assets: YamlMap,
   catalog: Catalog,
-): PyObject {
+): DecodedObservation {
   const raw = data.has("structuredContent") ? mapOf(data.get("structuredContent")) : data;
   if (harness === "t3") return t3(raw, assets, catalog);
   const message = mapOf(raw.get("message"));
   if (harness === "claude" && raw.get("type") === "assistant" && message.size > 0)
-    return new Map<string, PyJson>([
-      ["model", message.get("model") ?? null],
-      ["service_tier", mapOf(message.get("usage")).get("speed") ?? null],
-      ["worker", raw.get("sessionId") ?? null],
-    ]);
+    return {
+      settings: new Map<string, PyJson>([
+        ["model", message.get("model") ?? null],
+        ["service_tier", mapOf(message.get("usage")).get("speed") ?? null],
+        ["worker", raw.get("sessionId") ?? null],
+      ]),
+      implicitDefaultTier: false,
+    };
   if (harness === "codex" && raw.get("type") === "turn_context") {
     const payload = mapOf(raw.get("payload"));
-    return new Map(
-      ["model", "effort", "service_tier"].map((key) => [key, payload.get(key) ?? null]),
-    );
+    return {
+      settings: new Map(
+        ["model", "effort", "service_tier"].map((key) => [key, payload.get(key) ?? null]),
+      ),
+      implicitDefaultTier: false,
+    };
   }
-  return raw;
+  return { settings: raw, implicitDefaultTier: false };
 }
