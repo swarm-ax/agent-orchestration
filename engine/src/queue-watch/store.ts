@@ -22,8 +22,8 @@ export type Env = Readonly<Record<string, string | undefined>>;
 export type Registration = {
   repo: string;
   pr: number;
-  /** Empty until the service first reads the pull request. */
-  head: string;
+  /** `null` until the service first reads the pull request. */
+  head: string | null;
   thread: string;
   /** Lower-case queue labels; with none of them the pull request left the queue. */
   labels: string[];
@@ -39,7 +39,7 @@ export type Notice = {
   id: string;
   repo: string;
   pr: number;
-  head: string;
+  head: string | null;
   thread: string;
   outcome: string;
   url: string;
@@ -68,17 +68,21 @@ export function stateDir(env: Env): string | undefined {
 
 /** A kernel lock that ends with its holder, so a crash leaves nothing to recover. */
 export function tryLock(path: string, waitMs: number): (() => void) | undefined {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(path);
+  let db: DatabaseSync | undefined;
   try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    db = new DatabaseSync(path);
     db.exec(`PRAGMA busy_timeout=${waitMs}`);
     db.exec("BEGIN IMMEDIATE");
   } catch (error) {
-    db.close();
+    db?.close();
     if (sqliteCode(error) === 5) return undefined;
-    throw error;
+    throw new Error(
+      `cannot lock ${path} (${(error as Error).message}); action: fix the permissions and the free space of its folder, or move that file to another one, then rerun`,
+    );
   }
-  return () => db.close();
+  const held = db;
+  return () => held.close();
 }
 
 /** Serializes every change between the service and the commands. */
@@ -107,17 +111,21 @@ const unusable = (path: string, reason: string): Error =>
   new Error(
     `cannot read ${path} (${reason}); action: fix its permissions or move it to another folder`,
   );
+const unwritable = (path: string, error: unknown): Error =>
+  new Error(
+    `cannot write ${path} (${codeOf(error)}); action: check the permissions and the free space of its folder, then rerun`,
+  );
 
 const isText = (...values: unknown[]): boolean =>
   values.every((value) => typeof value === "string");
 const isTime = (value: string): boolean => isText(value) && !Number.isNaN(Date.parse(value));
 /** What a watch and its notice share. */
 const isAbout = (name: string, value: Watch | Notice): boolean =>
-  isText(value.id, value.repo, value.head, value.thread, value.inspect) &&
+  isText(value.id, value.repo, value.thread, value.inspect) &&
   REPO_SLUG.test(value.repo) &&
   Number.isSafeInteger(value.pr) &&
   fileName(value.repo, value.pr) === name &&
-  (value.head === "" || SHA.test(value.head)) &&
+  (value.head === null || (isText(value.head) && SHA.test(value.head))) &&
   value.thread.trim() !== "";
 const isWatch = (name: string, watch: Watch): boolean =>
   isAbout(name, watch) && Array.isArray(watch.labels) && isText(...watch.labels);
@@ -200,9 +208,7 @@ function save(path: string, record: PullRecord, now: number): void {
       replaceFile(folder, basename(path), `${JSON.stringify(record)}\n`);
     }
   } catch (error) {
-    throw new Error(
-      `cannot write ${path} (${codeOf(error)}); action: check the permissions and the free space of its folder, then rerun`,
-    );
+    throw unwritable(path, error);
   }
 }
 
@@ -228,12 +234,12 @@ function place(record: PullRecord, watch: Watch): void {
   record.watch = watch;
   record.pending = record.pending.filter(
     ({ thread, head }) =>
-      thread !== watch.thread || head === "" || watch.head === "" || head === watch.head,
+      thread !== watch.thread || head === null || watch.head === null || head === watch.head,
   );
 }
 
 /** Registers a pull request, instead of any earlier watch of it. */
-export function addWatch(dir: string, wanted: Registration, now = Date.now()): Watch {
+export function addWatch(dir: string, wanted: Registration, now: number): Watch {
   const { pr, head, thread, labels, inspect } = wanted;
   const repo = wanted.repo.toLowerCase();
   const watch: Watch = { id: randomUUID(), repo, pr, head, thread, labels, inspect };
@@ -247,7 +253,7 @@ export function addWatch(dir: string, wanted: Registration, now = Date.now()): W
 }
 
 /** Sets the head of a watch registered without one. `false` when another replaced it. */
-export function adoptHead(dir: string, watch: Watch, head: string, now = Date.now()): boolean {
+export function adoptHead(dir: string, watch: Watch, head: string, now: number): boolean {
   if (!SHA.test(head)) throw new Error("not a valid head; action: pass a full commit SHA");
   return change(dir, watch.repo, watch.pr, now, (record) => {
     const held = record.watch;
@@ -259,7 +265,7 @@ export function adoptHead(dir: string, watch: Watch, head: string, now = Date.no
 }
 
 /** Cancels the watch of a pull request and every notice of it still to deliver. */
-export const removeWatch = (dir: string, repo: string, pr: number, now = Date.now()): boolean =>
+export const removeWatch = (dir: string, repo: string, pr: number, now: number): boolean =>
   change(dir, repo, pr, now, (record) => {
     if (record.watch === null && record.pending.length === 0) return false;
     record.watch = null;
@@ -272,7 +278,7 @@ export function endWatch(
   dir: string,
   watch: Watch,
   result: { outcome: string; url: string } | undefined,
-  now = Date.now(),
+  now: number,
 ): boolean {
   return change(dir, watch.repo, watch.pr, now, (record) => {
     const held = record.watch;
@@ -289,7 +295,7 @@ export function endWatch(
 }
 
 /** To call after the delivery: a crash in between repeats the notice. `false` when it is gone. */
-export const markDelivered = (dir: string, notice: Notice, now = Date.now()): boolean =>
+export const markDelivered = (dir: string, notice: Notice, now: number): boolean =>
   change(dir, notice.repo, notice.pr, now, (record) => {
     const sent = record.pending.find(({ id }) => id === notice.id);
     if (sent === undefined) return false;
@@ -299,11 +305,17 @@ export const markDelivered = (dir: string, notice: Notice, now = Date.now()): bo
   });
 
 /** For the start of the service and now and then: clears half-written files and expired history. */
-export function tidy(dir: string, now = Date.now()): void {
+export function tidy(dir: string, now: number): void {
   exclusively(dir, () => {
     // Nobody writes while this holds the lock, so every staged file is a leftover.
-    for (const name of readNames(dir))
-      if (name.startsWith(STAGE_PREFIX)) unlinkSync(join(folderOf(dir), name));
+    for (const name of readNames(dir).filter((file) => file.startsWith(STAGE_PREFIX))) {
+      const path = join(folderOf(dir), name);
+      try {
+        unlinkSync(path);
+      } catch (error) {
+        throw unwritable(path, error);
+      }
+    }
     for (const { path, record } of readRecords(dir))
       if (record?.delivered.some((entry) => !isKept(entry.deliveredAt, now)) === true)
         save(path, record, now);

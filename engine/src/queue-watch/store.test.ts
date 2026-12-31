@@ -78,7 +78,9 @@ function fixture(t: TestContext) {
     },
     /** What waits for delivery, as `<thread> <first letter of the head>`. */
     pending: (pr = 1, repo = "o/r") =>
-      record(pr, repo)?.pending.map(({ thread, head }) => `${thread} ${head.slice(0, 1)}`) ?? [],
+      record(pr, repo)?.pending.map(
+        ({ thread, head }) => `${thread} ${(head ?? "").slice(0, 1)}`,
+      ) ?? [],
   };
 }
 

@@ -69,6 +69,7 @@ void test("what a command cannot use is refused and registers nothing", (t) => {
     [add("1", "o/r"), "action: pass --thread <id>$"],
     [add("1", "o/r", "--thread", " \n"), "action: pass --thread <id>$"],
     [add("1", "o/r", ...thread, "--head", "../../x"), "not a full commit SHA; action: "],
+    [add("1", "o/r", ...thread, "--head", ""), "not a full commit SHA; action: "],
     [add("1", "o/r", ...thread, "--head", `${HEAD}\n`), "not a full commit SHA; action: "],
     [["status", "--repo", "o/r"], "^error: status does not use --repo; action: "],
   ];

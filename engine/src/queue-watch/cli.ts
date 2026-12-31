@@ -1,5 +1,4 @@
 // `orch queue-watch`: register pull requests to watch, cancel a watch, or list them.
-import process from "node:process";
 import { parseArgs } from "node:util";
 
 import { pythonRegex } from "../parity/regex.ts";
@@ -20,7 +19,7 @@ function status(dir: string): number {
   out("queue-watch: not running");
   out(`watches: ${watches.length}`);
   for (const { repo, pr, head, thread } of watches)
-    out(`#${pr} ${repo} head=${head || "-"} thread=${thread}`);
+    out(`#${pr} ${repo} head=${head ?? "-"} thread=${thread}`);
   const waiting = records.reduce((sum, { pending }) => sum + pending.length, 0);
   out(`notices waiting for delivery: ${waiting}`);
   out(NO_SERVICE);
@@ -55,11 +54,12 @@ function refuseUnused(command: string, values: Values): void {
 function add(dir: string, values: Values, env: Env, repo: string, pr: number): void {
   const thread = values.thread ?? env["T3CODE_THREAD_ID"] ?? "";
   if (thread.trim() === "") throw new Error("no thread to notify; action: pass --thread <id>");
-  const head = (values.head ?? "").toLowerCase();
-  if (head !== "" && !SHA.test(head))
+  const head = values.head?.toLowerCase() ?? null;
+  if (head !== null && !SHA.test(head))
     throw new Error("--head is not a full commit SHA; action: pass the one gh pr view shows");
   const labels = (values.label ?? []).map((label) => label.toLowerCase());
-  addWatch(dir, { repo, pr, head, thread, labels, inspect: values.inspect ?? "" });
+  const inspect = values.inspect ?? "";
+  addWatch(dir, { repo, pr, head, thread, labels, inspect }, Date.now());
   out(`registered: ${repo}#${pr} thread=${thread}`);
   out(NO_SERVICE);
 }
@@ -81,12 +81,14 @@ function dispatch(args: string[], env: Env): number {
     throw new Error(USAGE);
   if (command === "add") add(dir, values, env, repo, number);
   else if (command === "remove")
-    out(`${removeWatch(dir, repo, number) ? "removed" : "not registered"}: ${repo}#${number}`);
+    out(
+      `${removeWatch(dir, repo, number, Date.now()) ? "removed" : "not registered"}: ${repo}#${number}`,
+    );
   else throw new Error(USAGE);
   return 0;
 }
 
-export function runQueueWatch(args: string[], env: Env = process.env): number {
+export function runQueueWatch(args: string[], env: Env): number {
   try {
     return dispatch(args, env);
   } catch (error) {
