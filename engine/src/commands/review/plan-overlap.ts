@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { complete, derive, type SourceRow } from "../shared/identity-sources.ts";
 import { classifySpelling } from "./identity-witnesses.ts";
+import * as h from "./node-round-helpers.ts";
 import { expandUser } from "./report-text.ts";
 import { catalogFile } from "./review-identity.ts";
 import * as ad from "./round-adapters.ts";
@@ -132,9 +133,12 @@ function sameRequest(request: SourceRow, entry: SourceRow, aliases: ad.Aliases):
   return spellings(request).some((key) => known.includes(key));
 }
 
+/** Ref listings that split here as Python's `splitlines` and `split` do. */
+const REF_LINES = ad.pythonRegex(String.raw`^[\n -~]*\Z`);
 /** The base and head a rangeless call is judged on: the one remote HEAD, and the checkout's. */
 function checkoutRange(git: Git): readonly [string | undefined, string | undefined] {
   const refs = git(["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]);
+  if (!REF_LINES.test(refs.text)) h.defer("unported review history");
   const tips = new Set<string>();
   for (const line of refs.text.split("\n")) {
     const [name = "", oid = ""] = line.split(" ");
