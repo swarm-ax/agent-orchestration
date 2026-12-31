@@ -40,7 +40,9 @@ export type KeyedGate = {
   ns: Record<string, unknown>;
   run: (ledger: string) => Completion | undefined;
   revalidate: Revalidate;
+  foresee: (previous: Completion["result"], range: unknown) => boolean;
   admit?: (() => boolean) | undefined;
+  whole: boolean;
 };
 export const keyedCommands: ReadonlySet<string> = new Set(["log", "item"]);
 function capture(
@@ -183,7 +185,7 @@ export function keyedMutation(
       Number(days),
       { fingerprint, ledger },
       () => (gate ? gate.run(ledger) : capture(command, parsed, { ...caller, env }, ledger, run)),
-      { durable: durable ? caller : undefined, revalidate: gate?.revalidate, admit },
+      { ...gate, durable: durable ? caller : undefined, admit },
     );
   } catch {
     return undefined;

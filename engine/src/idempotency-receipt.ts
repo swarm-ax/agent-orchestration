@@ -44,8 +44,12 @@ type Caller = { cwd: string; env: NodeJS.ProcessEnv };
 type Options = {
   durable?: Caller | undefined;
   revalidate?: Revalidate | undefined;
+  /** Whether `revalidate` answers without Python, found before the store changes. */
+  foresee?: ((previous: Output, range: unknown) => boolean) | undefined;
   /** Asked only for a key no receipt answers, before the store writes: `false` leaves it unused. */
   admit?: (() => boolean) | undefined;
+  /** Whether `admit` runs the whole call, so that none it admits reaches Python later. */
+  whole?: boolean | undefined;
 };
 export type IdempotencyBackend = (
   root: string,
@@ -171,8 +175,31 @@ function unreadable(error: unknown): Outcome {
 }
 
 /** Whether `existing` still answers its key: a result expires, a reservation never does. */
-export const answers = (slot: Slot, existing: Receipt, expiry: number): boolean =>
+const answers = (slot: Slot, existing: Receipt, expiry: number): boolean =>
   existing.result === undefined || slot.written() > expiry;
+
+const rangeOf = ({ range }: Receipt): unknown => (range === undefined ? undefined : toJson(range));
+
+/** Whether a stored receipt answers this key or the call is fresh, or `undefined` when Python has to
+ * answer. It reads only, so what Python gets is the store as it was. */
+export function admitted(
+  slot: Slot,
+  expiry: number,
+  { fingerprint }: Reservation,
+  { foresee, admit }: Options,
+): "kept" | "fresh" | undefined {
+  let existing: Receipt | undefined;
+  try {
+    existing = slot.read();
+  } catch (error) {
+    return unreadable(error) && "kept";
+  }
+  if (!existing || !answers(slot, existing, expiry))
+    return admit === undefined || admit() ? "fresh" : undefined;
+  const { result } = existing;
+  if (existing.fingerprint !== fingerprint || !result || !foresee) return "kept";
+  return foresee(result, rangeOf(existing)) ? "kept" : undefined;
+}
 
 /** Replays, refuses or runs the mutation once. The caller holds the lock that covers `slot`. */
 export function settle(
@@ -195,8 +222,7 @@ export function settle(
       syncReceipt(slot.path, existing.ledger ?? reservation.ledger, existing.outputs, durable);
     if (!existing.result) return refused(INTERRUPTED);
     if (!revalidate) return { result: existing.result };
-    const range = existing.range === undefined ? undefined : toJson(existing.range);
-    const standing = revalidate(existing.result, range);
+    const standing = revalidate(existing.result, rangeOf(existing));
     return standing && { result: standing };
   }
   const output = withBeforeWrite(

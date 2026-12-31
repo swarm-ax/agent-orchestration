@@ -110,7 +110,7 @@ export function orLikely<T>(work: () => T, likely: () => T | undefined): T {
 /** A check of a stored result that asked a forge and cannot answer: no other engine may ask again. */
 export class ForgeAsked extends Error {}
 
-/** `work`, which only checks a stored result: it may ask a forge and write nothing. */
+/** `work`, which only checks a stored result: it may ask a forge and refresh state files, no more. */
 export function checkOnly<T>(work: () => T | undefined): T | undefined {
   const seen: { asked: boolean } = { asked: false };
   checking = seen;
@@ -140,6 +140,18 @@ export function markUnlink(path: string): void {
   beforeWrite?.();
   wrote = true;
   target = path;
+}
+
+/** Called before a state file changes. The check of a stored result refreshes them as Python does. */
+export function markFile(path: string): void {
+  if (!checking) beforeWrite?.();
+  wrote = true;
+  target = path;
+}
+
+/** Names a file for a receipt once it is in place: Python names none that a failure left out. */
+export function recordFile(path: string, transient: boolean): void {
+  targets.set(path, transient);
 }
 
 /** Called before a forge or a fetch runs: a keyed call reserves its key first, as Python does. */

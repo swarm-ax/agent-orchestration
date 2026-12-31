@@ -125,35 +125,30 @@ export function gateCall(
   if (given(plan) && given(adapter) && adapter !== "github") return undefined;
   for (const value of argv) opaqueArgument(value, caller.env);
   const ns = parsed.namespace;
-  const check: Revalidate =
+  const check = (from: Caller): Revalidate =>
     command === "land-check"
-      ? landing(argv, ns, caller)
-      : (previous) => (stands(command, ns, caller) ? previous : undefined);
+      ? landing(argv, ns, from)
+      : (previous) => (stands(command, ns, from) ? previous : undefined);
   // Archive reads can publish summaries without taking a ledger lock. Keep the
   // admission probe read-only and leave the caller's cache policy for execution.
-  const lands = command === "land-check";
-  const probe = () =>
-    beforeEffects(
-      () => run(command, argv, { ...caller, env: { ...caller.env, AO_LEDGER_CACHE: "0" } }),
-      lands,
-    );
-  /** The check once a probe of it finds nothing for Python, which would ask the forge again. */
-  const stood: Revalidate = (previous, range) => {
-    const python = "python";
-    if (lands && beforeEffects(() => check(previous, range) ?? python, true) === python)
-      return undefined;
-    return checkOnly(() => check(previous, range));
-  };
+  const quiet = { ...caller, env: { ...caller.env, AO_LEDGER_CACHE: "0" } };
+  const whole = command === "land-check";
+  const probe = () => beforeEffects(() => run(command, argv, quiet), whole);
+  // `scope` is not among the commands Python checks again.
+  const final = ({ status }: Parameters<Revalidate>[0]) =>
+    status !== 0 || command === "scope" || !given(ns.ref);
   return {
     ns: Object.fromEntries(
       Object.entries(ns).filter(([name]) => !name.startsWith("_") && name !== "idempotency_key"),
     ),
     run: (ledger) => first(() => run(command, argv, caller), ledger),
     probe,
-    // `scope` is not among the commands Python checks again.
+    whole,
+    // Nothing found here for Python: once the check asks a forge, it may not ask again.
+    foresee: (previous, range) =>
+      final(previous) ||
+      beforeEffects(() => check(quiet)(previous, range) ?? "python", true) !== "python",
     revalidate: (previous, range) =>
-      previous.status !== 0 || command === "scope" || !given(ns.ref)
-        ? previous
-        : stood(previous, range),
+      final(previous) ? previous : checkOnly(() => check(caller)(previous, range)),
   };
 }

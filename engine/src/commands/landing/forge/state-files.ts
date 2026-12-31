@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 
 import { pyRepr } from "../../../core/policy-text.ts";
 import { readRegularFile } from "../../../regular-file.ts";
-import { markUnlink, markWrite, probing } from "../../../slice-router/wrote.ts";
+import { markFile, probing, recordFile } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../../shared/paths.ts";
 import { PyOSError } from "./errors.ts";
@@ -212,14 +212,15 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
           fs.closeSync(fd);
         }
         fsCall(() => fs.chmodSync(temp, 0o600), temp);
-        markWrite(abspath(path), !kept);
+        markFile(abspath(path));
         fsCall(() => fs.renameSync(temp, at(path)), temp, path);
+        recordFile(abspath(path), !kept);
       } finally {
         fs.rmSync(temp, { force: true });
       }
     },
     unlink: (path) => {
-      markUnlink(abspath(path));
+      markFile(abspath(path));
       return fsCall(() => fs.unlinkSync(at(path)), path);
     },
     exists: (path) => fs.existsSync(at(path)),

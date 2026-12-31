@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { holdFlock } from "./commands/landing/forge/flock.ts";
 import { useFlock } from "./commands/landing/forge/node-locks.ts";
 import {
-  answers,
+  admitted,
   attempt,
   parseReceipt,
   PythonReceipt,
@@ -31,20 +31,20 @@ const filename = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const lock = (root: string, name: string) => join(root, "lock-" + name.slice(0, 3));
 
-const NO_ACCESS = new Set(["EACCES", "EPERM", "EROFS", "ENOSPC", "EDQUOT"]);
-/** A step of the store itself, whose lack of access is the answer in Python too. */
-function access<T>(work: () => T): T {
+/** A step of the store itself: its `OSError` is the answer in Python too, but for the one `spared`. */
+function access<T>(work: () => T, spared = "ENOENT"): T {
   try {
     return work();
   } catch (error) {
-    const denied = NO_ACCESS.has((error as NodeJS.ErrnoException).code ?? "");
-    throw denied ? new UnreadReceipt() : error;
+    const { errno, code } = error as NodeJS.ErrnoException;
+    throw errno === undefined || code === spared ? error : new UnreadReceipt();
   }
 }
 
 function locked<T>(path: string, wait: boolean, work: () => T): T | undefined {
   const flags = fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW;
-  const fd = access(() => fs.openSync(path, flags, 0o600));
+  // Python follows a link here, so the call is its own.
+  const fd = access(() => fs.openSync(path, flags, 0o600), "ELOOP");
   try {
     // flock(1) locks the inherited open file description. Node retains it until close or death.
     const acquired = spawnSync(flock, ["-x", ...(wait ? ["-w", "20"] : ["-n"]), "3"], {
@@ -90,7 +90,7 @@ function read(path: string): Receipt | undefined {
   }
   return parseReceipt(decoder.decode(bytes));
 }
-/** `_sweep`, before the key is looked at: a store it may not clean runs nothing, as in Python. */
+/** `_sweep`: a store it may not clean answers no key and runs nothing, as in Python. */
 function sweep(root: string, now: number, expiry: number) {
   const stamp = join(root, ".sweep");
   const written = () => fs.statSync(stamp, { throwIfNoEntry: false })?.mtimeMs ?? 0;
@@ -111,10 +111,12 @@ function sweep(root: string, now: number, expiry: number) {
     if (!filename.test(name)) continue;
     const path = join(root, name);
     try {
-      if (fs.statSync(path).mtimeMs <= expiry)
+      const old = () => access(() => fs.statSync(path)).mtimeMs <= expiry;
+      if (old())
         locked(lock(root, name), false, () => {
-          if (read(path)?.result !== undefined && fs.statSync(path).mtimeMs <= expiry)
-            fs.unlinkSync(path);
+          // An old result behind a link goes by its name: the link does, never its target.
+          if (read(access(() => fs.realpathSync(path)))?.result !== undefined && old())
+            access(() => fs.unlinkSync(path));
         });
     } catch (error) {
       // An invalid or concurrently removed sibling cannot authorize a retry.
@@ -136,40 +138,52 @@ export const fileFlock: IdempotencyBackend = (
   const path = join(root, name + ".json");
   const now = Date.now(),
     expiry = now - days * 86400000;
-  const { admit } = options;
+  let due = true;
+  let refusal: Error | undefined;
+  // Python cleans first. So does a call that can no longer reach Python; any other cleans when it
+  // reserves its key, so that Python finds the store as it was. A refusal lasts, whatever the
+  // handler makes of it.
+  const clean = () => {
+    if (due) {
+      due = false;
+      try {
+        sweep(root, now, expiry);
+      } catch (error) {
+        refusal = error as Error;
+      }
+    }
+    if (refusal !== undefined) throw refusal;
+  };
   const slot = {
     path,
     read: () => read(path),
     written: () => fs.statSync(path).mtimeMs,
-    write: (text: string) => access(() => publish(path, text)),
-  };
-  const stored = (): boolean => {
-    if (!access(() => fs.lstatSync(path, { throwIfNoEntry: false }))) return false;
-    try {
-      const existing = read(path);
-      return existing !== undefined && answers(slot, existing, expiry);
-    } catch {
-      return true; // `settle` names what is wrong with it.
-    }
+    write: (text: string) => {
+      clean();
+      access(() => publish(path, text));
+    },
   };
   return attempt((state) => {
     fs.accessSync(flock, fs.constants.X_OK);
-    if (admit && !stored() && !admit()) return;
-    if (!fs.lstatSync(root, { throwIfNoEntry: false })) {
+    const info = access(() => fs.lstatSync(root, { throwIfNoEntry: false }));
+    if (info?.isFile() === true)
+      return refused(`set ${BACKEND_ENV}=sqlite and retry: ${root} is a SQLite receipt store`);
+    if (info && !info.isDirectory()) return undefined;
+    const seen = admitted(slot, expiry, reservation, options);
+    const own = access(() => fs.lstatSync(lock(root, name), { throwIfNoEntry: false }));
+    if (seen === undefined || own?.isSymbolicLink() === true) return undefined;
+    if (!info)
       try {
         access(() => fs.mkdirSync(root, { mode: 0o700 }));
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory() !== true) throw error;
       }
-    }
-    const info = fs.lstatSync(root);
-    if (info.isFile())
-      return refused(`set ${BACKEND_ENV}=sqlite and retry: ${root} is a SQLite receipt store`);
-    if (!info.isDirectory()) return undefined;
-    sweep(root, now, expiry);
-    return locked(lock(root, name), true, () =>
+    if (seen === "kept" || options.whole === true) clean();
+    const outcome = locked(lock(root, name), true, () =>
       settle(slot, expiry, reservation, invoke, options, state),
     );
+    if (refusal !== undefined) throw refusal;
+    return outcome;
   });
 };
 

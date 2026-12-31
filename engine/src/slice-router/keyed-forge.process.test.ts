@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { after, test } from "node:test";
 
@@ -113,6 +113,14 @@ const CASES: Record<string, Case> = {
     before: mystery,
     status: 0,
     unkeyed: DEFERRED.status,
+  },
+  "a preflight whose receipt is a directory": {
+    args: [...adapted, "--write-receipt", pr],
+    before: () => {
+      approve();
+      mkdirSync(pr);
+    },
+    status: 3,
   },
   "a preflight without a review": {
     args: [...adapted, "--write-receipt", pr],
@@ -271,6 +279,63 @@ void test("a new CI advisory is kept: a durable replay needs its cache", () => {
   });
   assert.deepEqual(seen[1], seen[0]);
 });
+
+void test("a CI cache that cannot be written is not named, so a durable replay stands", () => {
+  const cache = `${ledger}.ci-advisories.json`;
+  const args = keyed([...adapted, "--write-receipt", pr]);
+  const seen = [true, false].map((python) => {
+    fresh();
+    mystery();
+    durably();
+    mkdirSync(cache);
+    const first = call(python, args);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    const { files } = receipt();
+    assert.equal(
+      files?.some(({ path }) => path === cache),
+      false,
+    );
+    rmSync(cache, { recursive: true });
+    for (const replay of [python, !python]) assert.deepEqual(call(replay, args), first);
+    return { first, files };
+  });
+  assert.deepEqual(seen[1], seen[0]);
+});
+
+const CACHES: Record<string, () => void> = {
+  "another advisory": () => {
+    const checks = [{ name: "test", status: "mystery" }];
+    writeFileSync(live, JSON.stringify({ ...range(), draft: true, checks }));
+  },
+  "no advisory cache": () => rmSync(`${ledger}.ci-advisories.json`),
+  "an advisory cache nobody can read": () => writeFileSync(`${ledger}.ci-advisories.json`, "{"),
+  "only the ledger and the receipts": () => {
+    for (const name of readdirSync(state))
+      if (!["ledger.jsonl", "assets.yaml", "pr.json", ".idempotency"].includes(name))
+        rmSync(join(state, name), { recursive: true });
+  },
+};
+for (const [source, asked] of [
+  ["--adapter", adapted],
+  ["--forge-state", [...manual, "--target", REF, "--forge-state", live]],
+] as const)
+  for (const [label, change] of Object.entries(CACHES))
+    void test(`${source}: a stored success stands over ${label}, which its check refreshes`, () => {
+      const args = keyed([...asked, "--write-receipt", pr]);
+      const seen = [true, false].map((python) => {
+        fresh();
+        mystery();
+        const first = call(true, args);
+        assert.equal(first.status, 0, first.stdout + first.stderr);
+        const kept = JSON.stringify(receipt());
+        change();
+        assert.deepEqual(call(python, args), first);
+        assert.equal(JSON.stringify(receipt()), kept);
+        const cache = readFileSync(`${ledger}.ci-advisories.json`, "utf8");
+        return { cache, ran: operations(), tree: tree() };
+      });
+      assert.deepEqual(seen[1], seen[0]);
+    });
 
 void test("only a Python receipt asks for the selection cache Python alone writes", () => {
   const cache = join(state, CACHE);

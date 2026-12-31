@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  copyFileSync,
+  existsSync,
+  statSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -14,6 +18,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
+  ASSETS,
+  bound,
+  pass,
   adapted,
   adapter,
   add,
@@ -231,6 +238,76 @@ for (const [label, answer] of Object.entries(LATE)) {
     assert.equal(JSON.stringify(receipt()), kept);
   });
 }
+
+// What a stored success needs Python for is found before the store is cleaned or locked.
+const REPLAYS: Record<string, { args: readonly string[]; cause: () => void; alone?: false }> = {
+  "land-check under an adapter that lost its interpreter line": {
+    args: preflight,
+    cause: () => writeFileSync(adapter, readFileSync(adapter, "utf8").replace("#!/bin/sh\n", "")),
+  },
+  "land-check under a new ledger row": {
+    args: preflight,
+    cause: () => row("identity-correction"),
+    // Without Python the engine reads that row itself.
+    alone: false,
+  },
+  "land-check with its receipt behind a link": {
+    args: preflight,
+    cause: () => {
+      const [path, target] = [join(store, receipts()[0] ?? ""), join(state, "target")];
+      renameSync(path, target);
+      symlinkSync(target, path);
+    },
+  },
+  "dispatch-check under a cap decision": {
+    args: bound,
+    cause: () => add({ event: "review-cap", repo: "demo", ref: "beds", decision: "close" }),
+  },
+  "review-round under a cap decision": {
+    args: pass,
+    cause: () => add({ event: "review-cap", repo: "demo", ref: "beds", decision: "close" }),
+  },
+};
+for (const [label, { args, cause, alone }] of Object.entries(REPLAYS))
+  void test(`${label}: a replay reaches Python with the store as it was`, () => {
+    const whole = readFileSync(adapter);
+    const seen = [false, true].map((handed) => {
+      rmSync(state, { recursive: true, force: true });
+      rmSync(join(fx.dir, "calls"), { force: true });
+      mkdirSync(state);
+      writeFileSync(fx.assets, ASSETS);
+      writeFileSync(join(state, "ledger.jsonl"), "");
+      if (args === preflight) approve();
+      const first = call(false, keyed(args));
+      assert.equal(first.status, 0, first.stdout + first.stderr);
+      const kept = receipts()[0] ?? "";
+      const old = join(store, `${"ab".repeat(32)}.json`);
+      copyFileSync(join(store, kept), old);
+      const mark = join(store, ".sweep");
+      for (const path of [old, mark]) utimesSync(path, 1, 1);
+      rmSync(join(store, `lock-${kept.slice(0, 3)}`));
+      cause();
+      try {
+        if (!handed) {
+          const [prior, ran] = [tree(), operations()];
+          for (const allowed of alone === false ? ["1"] : ["1", "0"]) {
+            const answer = call(false, keyed(args), { AO_ALLOW_PYTHON: allowed });
+            assert.equal(answer.status, allowed === "1" ? DEFERRED.status : 1);
+            assert.deepEqual([tree(), operations()], [prior, ran]);
+            assert.equal(statSync(mark).mtimeMs, 1000);
+          }
+        }
+        const answer = handed
+          ? call(true, keyed(args))
+          : handing(() => call(false, keyed(args), BIN));
+        assert.equal(existsSync(old), false, "Python cleans the store");
+        return { status: answer.status, stderr: answer.stderr, tree: tree(), ran: operations() };
+      } finally {
+        writeFileSync(adapter, whole);
+      }
+    });
+    assert.deepEqual(seen[0], seen[1]);
+  });
 
 void test("a stored queue whose live answer the engine cannot read is not asked again by Python", () => {
   saved();

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  renameSync,
+  symlinkSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -11,12 +13,14 @@ import {
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
+import { fileFlock } from "../idempotency-store.ts";
 import {
   adapted,
   approve,
   bound,
   call,
   checked,
+  DEFERRED,
   fresh,
   fx,
   keyed,
@@ -76,6 +80,13 @@ void test("a receipts directory that cannot be created or entered", () => {
   close(state);
   for (const python of [true, false])
     assert.deepEqual(call(python, keyed(COMMANDS["scope"] ?? [])), REFUSED);
+  // Behind a closed directory the engine leaves the ledger to Python first, so ask its store alone.
+  close(state, 0o600);
+  assert.deepEqual(call(true, keyed(COMMANDS["scope"] ?? [])), REFUSED);
+  const reservation = { fingerprint: "f", ledger: join(state, "ledger.jsonl") };
+  const alone = fileFlock(store, "k", 7, reservation, () => assert.fail("nothing runs"));
+  assert.ok(alone && "message" in alone);
+  assert.equal(`action: ${alone.message}\n`, REFUSED.stdout);
   open();
   mkdirSync(store);
   close(store, 0o000);
@@ -145,6 +156,36 @@ const STORES: Record<string, { before: () => void; refused: boolean }> = {
     },
     refused: true,
   },
+  "an expired receipt whose lock is a directory": {
+    before: () => {
+      old(0o600);
+      mkdirSync(join(store, `lock-${expired.slice(0, 3)}`));
+    },
+    refused: true,
+  },
+  "a receipt that is a link to itself": {
+    before: () => symlinkSync(`${expired}.json`, join(store, `${expired}.json`)),
+    refused: true,
+  },
+  "an expired receipt behind a link, which goes without its target": {
+    before: () => {
+      old(0o600);
+      renameSync(join(store, `${expired}.json`), join(state, "target"));
+      symlinkSync(join(state, "target"), join(store, `${expired}.json`));
+    },
+    refused: false,
+  },
+  "a sweep mark of the future": {
+    before: () => {
+      swept(Date.now() / 1000 + 1000);
+      inside(".sweep.lock", 0o400);
+    },
+    refused: true,
+  },
+  "a sweep mark that is a link to itself": {
+    before: () => symlinkSync(".sweep", join(store, ".sweep")),
+    refused: true,
+  },
   "an expired receipt that cannot be read": { before: () => old(0o000), refused: true },
   "an expired receipt, which goes": { before: () => old(0o600), refused: false },
   "a store that cannot be listed, swept a minute ago": {
@@ -200,5 +241,36 @@ void test("a reservation past the retention still stops both engines before the 
       assert.ok(held.stdout.startsWith("action: inspect the interrupted mutation"), held.stdout);
       assert.deepEqual(operations(), ran);
     }
+  }
+});
+
+void test("a store that cannot be cleaned stops the commands that lock or write a ledger", () => {
+  for (const [name, args] of Object.entries(COMMANDS))
+    for (const bar of [() => inside(".sweep.lock", 0o400), () => close(store, 0o300)]) {
+      for (const python of [true, false]) {
+        fresh();
+        approve();
+        mkdirSync(store);
+        bar();
+        const prior = written();
+        assert.deepEqual(call(python, keyed(args)), REFUSED, `${name}, Python=${python}`);
+        assert.deepEqual([written(), operations()], [prior, []], name);
+        open();
+        assert.deepEqual(receipts(), [], name);
+      }
+    }
+});
+
+void test("a lock behind a link is Python's to follow, and the store stays as it was", () => {
+  const args = keyed([...adapted, "--write-receipt", pr]);
+  for (const name of [".sweep.lock", "lock-825"]) {
+    fresh();
+    approve();
+    mkdirSync(store);
+    old(0o600);
+    symlinkSync(join(state, "elsewhere"), join(store, name));
+    const prior = tree();
+    assert.deepEqual(call(false, args), DEFERRED, name);
+    assert.deepEqual([tree(), operations()], [prior, []], name);
   }
 });
