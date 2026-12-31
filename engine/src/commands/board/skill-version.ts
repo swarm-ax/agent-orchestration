@@ -96,7 +96,9 @@ export function skillVersionNotes(
     skill = readSkill(vars);
   } catch (error) {
     const miss = (error as Error).message === "missing-version";
-    return lock.failResult(miss ? "restore the installed version in SKILL.md" : ACCESS_ERR);
+    const failed = lock.failResult(miss ? "restore the installed version in SKILL.md" : ACCESS_ERR);
+    // A new object: scriptc refuses to widen `failed` to this return type in place (SC6001).
+    return { kind: "exit", result: failed.result };
   }
   const { version, entries } = skill;
   const current = ver(version) as Semver;
@@ -150,7 +152,7 @@ export function skillVersionNotes(
     const lockRefusal = () => lock.touchLock(state + lock.LOCK_SUFFIX);
     if (deferRefusalLock) return { kind: "exit", result: first.result, lockRefusal };
     lockRefusal();
-    return first;
+    return { kind: "exit", result: first.result };
   }
   const commit = (): VerOut => {
     let fresh: VerOut = first;

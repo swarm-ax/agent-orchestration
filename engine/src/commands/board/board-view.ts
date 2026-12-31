@@ -596,7 +596,8 @@ function preflightClaimDelivery(
     ctx.parsed,
     all,
     views,
-    lines.filter((line) => !line.held),
+    // New objects: scriptc refuses to narrow a written `Line` in place (SC6001).
+    lines.flatMap(({ view, row, held }) => (held ? [] : [{ view, row }])),
   );
   const pending = deliveryRows(lines, commands);
   prepareDelivery(pdir, pending, ctx.now, ctx.nowIso, owner, ctx.full ? undefined : CAP, true);
