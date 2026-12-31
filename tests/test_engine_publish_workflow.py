@@ -321,6 +321,10 @@ gh() {
             bundle.write_text(f"console.log('{check}')")
             smoke = """
 node() {
+  if [[ $1 == tooling/parity/queue-watch-smoke.ts ]]; then
+    [[ $TMPDIR == /tmp && -x $2 && $# == 2 ]] && echo "queue-watch $(basename "$2")"
+    return
+  fi
   [[ $TMPDIR == /tmp && $1 == tooling/parity/must-native.ts && -x $2 ]]
   [[ $3 == --no-hide-source && $4 == --musl-smoke ]]
   "$2" --self-check > /dev/null
@@ -330,7 +334,8 @@ node() {
             script = script.replace('check_identity "$ASSETS/', smoke + 'check_identity "$ASSETS/')
             result = self.execute(script, root)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines()[-2:], ["agent-orchestration-linux-x64-musl", "orch-node"])
+            self.assertEqual(result.stdout.splitlines()[-3:],
+                             ["agent-orchestration-linux-x64-musl", "orch-node", "queue-watch agent-orchestration-linux-x64-musl"])
             for bad in ("console.log(process.env.AO_BUILD_SOURCE_HASH || 'clean')",
                         "console.log('{}')", f"console.log('{check.replace(HASH, 'b' * 64)}')"):
                 bundle.write_text(bad)

@@ -142,6 +142,7 @@ jobs:
           TMPDIR=/tmp node tooling/parity/must-native.ts "$musl" --no-hide-source --musl-smoke
           # The bundle answers keyed calls itself, unlike the binary: it must share Python's receipts.
           TMPDIR=/tmp node tooling/parity/must-native.ts "$wrapper" --no-hide-source --musl-smoke --keyed-shared
+          TMPDIR=/tmp node tooling/parity/queue-watch-smoke.ts "$musl"
       - name: Record the checksums of this leg
         id: sums
         shell: bash
