@@ -47,7 +47,14 @@ void test("a plan swapped after its stat is not read", () => {
 void test("the dispatch journal refuses special assets before a gate can use them", () => {
   const assetsPath = special("assets.yaml");
   const env = { cwd: work, repoRoot: work, assetsPath, env: {} };
-  assert.throws(() => openDispatchJournal({ assetsPath, home: work }, env), {
+  const prepared = {
+    assetsPath,
+    home: work,
+    ledger: join(work, "ledger.jsonl"),
+    now: 0,
+    nowMicros: 0n,
+  };
+  assert.throws(() => openDispatchJournal(prepared, env), {
     message: "not a regular file",
   });
 });
