@@ -23,7 +23,7 @@ import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
 import { deferNow, finish, handled } from "../commands/shared/result.ts";
 import { parseEntryLine } from "../host/ledger.ts";
 import { markAtomicWrite } from "../slice-router/wrote.ts";
-import { formatReportRow, requireReportVersion } from "./report-row.ts";
+import { formatReportRow, reportStamp, requireReportVersion } from "./report-row.ts";
 
 const LOCK_OPEN =
   constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -246,13 +246,6 @@ export type ReportWrite = {
   ts?: string;
 };
 
-/** A row on the wall clock is stamped only in UTC, which needs no zone rules. */
-function requireUtcClock(zone: string | undefined): void {
-  if (zone !== process.env.TZ) deferNow("TZ differs from process TZ");
-  if (zone !== undefined && zone !== "" && zone !== "UTC" && zone !== "Etc/UTC")
-    deferNow("the time zone needs Python");
-}
-
 /**
  * Check `.reports.lock`, suppress duplicates without creating `.write.lock.sqlite`, or scan and
  * append inside `withLedgerLock`. Returns true if the event was already recorded.
@@ -272,7 +265,8 @@ export function recordReport(input: ReportWrite): boolean {
     return true;
   }
   guard();
-  if (input.ts === undefined) requireUtcClock(caller.TZ);
+  // As Python: `--now`, else the caller's zone before the lock; an unknown zone defers here.
+  const ts = input.ts ?? reportStamp(caller);
   const version = requireReportVersion(skillVersion);
   deferOnUnsafeLock(ledger + LEDGER_LOCK);
   let seen = false;
@@ -295,15 +289,7 @@ export function recordReport(input: ReportWrite): boolean {
         if (missingLock) ensureReportsLock(lock);
         if (seen) return undefined;
         const row = (hostId: string): string =>
-          formatReportRow({
-            repo,
-            event,
-            kind,
-            silent,
-            host: hostId,
-            skillVersion: version,
-            ...(input.ts === undefined ? {} : { ts: input.ts }),
-          });
+          formatReportRow({ repo, event, kind, silent, host: hostId, skillVersion: version, ts });
         return currentHost === undefined ? () => row(host.ensure()) : row(currentHost);
       },
       guard,

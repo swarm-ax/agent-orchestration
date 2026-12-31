@@ -305,7 +305,7 @@ export function historyBy(input: LedgerEnv, request: ByRequest): LedgerCommandRe
   const { cwd, assetsPath } = input;
   const { by, role, full, ignored } = request;
   const env = input.env ?? {};
-  const source = historyAssets(cwd, assetsPath, env, undefined, true, true);
+  const source = historyAssets(cwd, assetsPath, env);
   if (by !== "model,effort" || role === "")
     return handled(1, [
       role === "" ? "error: --by needs --role" : "error: --by takes model,effort and needs --role",

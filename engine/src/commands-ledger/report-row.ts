@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { refIdentity } from "../commands/ledger/attempt.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
 import { rowLine } from "../commands/ledger/note.ts";
+import { callerIso } from "../commands/shared/caller-zone.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow } from "./types.ts";
 
@@ -14,6 +15,10 @@ export function requireReportVersion(skillVersion: string | undefined): string {
     return deferNow("skill version needs Python");
   return skillVersion;
 }
+
+/** `ts` of a row, in the caller's zone as Python takes it; an unknown zone defers. */
+export const reportStamp = (caller: Readonly<Record<string, string | undefined>>): string =>
+  callerIso(caller, new Date());
 
 export type ReportRowFields = {
   repo: string;

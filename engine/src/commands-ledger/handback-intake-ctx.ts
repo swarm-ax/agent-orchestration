@@ -7,13 +7,12 @@ import { localStamp } from "../commands/ledger/clock.ts";
 import { ledgerBeside, sealParts, type Target } from "../commands/ledger/common.ts";
 import { logAssets, type LogAssets } from "../commands/ledger/log-assets.ts";
 import { explicitRepo, logCheckoutRepo, toplevel } from "../commands/ledger/log-repo.ts";
-import { preference, pyRepr, type YamlMap } from "../core/entry.ts";
+import { preference, preferenceInt, pyRepr } from "../core/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { climbs } from "./sandbox.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
-export { localStamp, preference, pyRepr };
-export type { YamlMap };
+export { localStamp, preference, preferenceInt, pyRepr };
 
 /**
  * Python records and looks up the cleaned or forge-verified ref; only a ref that is both as typed
@@ -24,16 +23,6 @@ export function requirePlainRef(ref: string): void {
     deferNow("receipt intake ref needs Python");
 }
 
-function guardHandbackOverlay(assets: YamlMap): void {
-  const harnesses = assets.get("harnesses");
-  if (!(harnesses instanceof Map)) return;
-  for (const scope of harnesses.values()) {
-    const prefs = scope instanceof Map ? scope.get("preferences") : undefined;
-    if (prefs instanceof Map && prefs.has("handback"))
-      deferNow("handback harness preferences need Python");
-  }
-}
-
 export function prepareIntakeContext(
   env: LedgerEnv,
   vars: Readonly<Record<string, string | undefined>>,
@@ -41,8 +30,7 @@ export function prepareIntakeContext(
 ): { assets: LogAssets; root: string; repo: string; ledger: string } {
   if (env.assetsPath.startsWith("~") || climbs(env.assetsPath) || env.assetsPath.endsWith("/"))
     deferNow("assets path needs Python");
-  const assets = logAssets(env.cwd, env.assetsPath, vars, true);
-  guardHandbackOverlay(assets.assets);
+  const assets = logAssets(env.cwd, env.assetsPath, vars, true, true);
   if (preference(assets.assets, "handback.auto_classify") === false)
     deferNow("handback.auto_classify is disabled");
   const root = toplevel({ cwd: env.cwd, env: vars }) ?? env.cwd;
