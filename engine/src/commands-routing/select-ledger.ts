@@ -98,6 +98,14 @@ function* archiveLines(archives: readonly string[]) {
   }
 }
 
+/** `runtime-evidence` is read only for the identity doubt an unverified one raises (#3333). */
+function doubts(row: Row): boolean {
+  if (row["event"] !== "runtime-evidence") return true;
+  const identity: unknown = row["ref_identity"];
+  if (typeof identity !== "object" || identity === null) return false;
+  return "kind" in identity && identity.kind === "unverified";
+}
+
 function readRows(
   archives: readonly string[],
   active: Iterable<string>,
@@ -126,7 +134,7 @@ function readRows(
   };
   if (direct) consume(archiveLines(archives));
   consume(active);
-  return { rows, unranked, pending: batch.pending };
+  return { rows, unranked: unranked.filter(doubts), pending: batch.pending };
 }
 
 export function loadSelectLedger(

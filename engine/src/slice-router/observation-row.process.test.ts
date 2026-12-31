@@ -56,6 +56,9 @@ void test("select reads a runtime-evidence row that decides or has a malformed i
   const { answers } = box(t);
   const plain: Row = { ...friction, event: "runtime-evidence" };
   assert.deepEqual(await answers([plain]), await answers([]));
+  // A verified identity was never read: another repository of the same name changes nothing.
+  for (const extra of [{ ref_identity: proven }, { ref_identity: proven, decision: "x" }])
+    assert.deepEqual((await answers([{ ...plain, ...extra }])).select, (await answers([])).select);
   for (const extra of [
     { decision: "final-review" },
     { supersedes: "one" },
