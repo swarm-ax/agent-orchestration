@@ -301,3 +301,31 @@ void test("scope creates missing ledger parents and matches a one-segment forge 
   g("remote", "set-url", "origin", "https://forge.example/example.git");
   compare("FORGE.example/example#7", [], start, true);
 });
+
+for (const event of ["select", "complete"])
+  void test(`scope distinguishes unrelated legacy ${event} rows from possible witnesses`, () => {
+    const { g, start, compare } = fixture("legacy-" + event);
+    g("remote", "set-url", "origin", "https://github.com/team/example.git");
+    const label = "github.com/team/example#7";
+    const row = { event, repo: "example", findings: event === "complete" ? 2 : null };
+    compare(label, [row]);
+    compare(label, [{ ...row, ref: "docs-cleanup" }]);
+    compare(label, [{ ...row, repo: "other", ref: "docs-cleanup" }]);
+    for (const patch of [
+      { ref: label },
+      { ref: "team/example#7" },
+      { ref: "PR-007" },
+      { ref: "github.com-team-example#7" },
+      { ref: "https:-github.com-team-example-pull-7" },
+      { ref: "x".repeat(64) },
+      { ref: null },
+      { ref: "docs-cleanup", ref_identity: { item_id: "7" } },
+      { linked_issues: [label] },
+      { parent_row_id: "other" },
+      { base: start },
+      { pinned: true },
+      { ref_shadow: [] },
+      { findings: ["blocking"] },
+    ])
+      compare(label, [{ ...row, ...patch }], start, false, 0);
+  });
