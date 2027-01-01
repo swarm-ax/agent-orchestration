@@ -27,6 +27,8 @@ export type SelectTailContext = {
   attempt?: number | undefined;
   /** A pool sets `max_concurrent`: any selection or its end can fill or free a slot. */
   capped?: boolean | undefined;
+  /** Of the gate inputs, for a recording that may find a gate left pending under the lock. */
+  digest?: string | undefined;
 };
 export type SelectTailTarget = SelectTailContext & {
   repo: string;

@@ -20,6 +20,24 @@ import {
   type RoutingResult,
 } from "./types.ts";
 
+/** The input digest of a recording that may find a gate left pending once it holds the lock. */
+export function gateDigest(
+  call: ReviewerCall,
+  host: SelectHost,
+  env: RoutingEnv,
+): string | undefined {
+  try {
+    return env.queryFiles?.locked && holdInputs(call, host, env).inputDigest;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A hold of a recording needs the gate index read as Python reads it (#3447). */
+export function requireAnswerableHold(env: RoutingEnv): void {
+  if (env.queryFiles?.locked !== undefined) deferNow("a hold with --catalog needs Python");
+}
+
 /** The forms whose hold the port does not write. */
 const unported = (call: ReviewerCall, held: SelectHold): boolean =>
   call.plan !== undefined ||
@@ -60,6 +78,7 @@ export function prepareQueue(
   env: RoutingEnv,
   held: SelectHold,
 ): () => string[] {
+  requireAnswerableHold(env);
   if (host.queryOnly === true || unported(call, held)) deferNow("instance caps");
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const write = written(() => prepareInstanceQueue(holdTarget(call, host, env, held), env));
@@ -77,6 +96,7 @@ export function trackedQuotaHold(
   env: RoutingEnv,
   held: SelectHold,
 ): RoutingResult | undefined {
+  requireAnswerableHold(env);
   if (host.queryOnly === true) deferNow("query cannot record a quota hold");
   if (unported(call, held)) return undefined;
   const hold = quotaHold(offers, call, host);

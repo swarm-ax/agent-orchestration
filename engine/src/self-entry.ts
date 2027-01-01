@@ -1,6 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import process from "node:process";
 
 import { engineFile, MODULE_FILE } from "./engine-paths.ts";
 import { skillFile } from "./skill-dir.ts";
