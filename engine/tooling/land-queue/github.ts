@@ -20,9 +20,11 @@ export type CommitStatus = Record<"state" | "context" | "description", string> &
   Partial<Record<"target_url", string>>;
 export class GitHubError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly rateLimited: boolean;
+  constructor(status: number, message: string, options?: { rateLimited?: boolean }) {
     super(message);
     this.status = status;
+    this.rateLimited = options?.rateLimited === true;
   }
 }
 export class WaitDeadlineError extends Error {
@@ -130,7 +132,8 @@ function build(options: Options) {
       if (result.ok) return result.page;
       const { status, detail, hint, limited } = result;
       const summary = `GitHub ${verb} ${path} failed (${status}): ${clean(detail)}`;
-      if (!retry || hint === undefined) throw new GitHubError(status, summary);
+      if (!retry || hint === undefined)
+        throw new GitHubError(status, summary, { rateLimited: limited });
       if (window !== undefined && status === 0 && timeout.aborted && left === Math.max(0, timeLeft))
         throw new WaitDeadlineError();
       attemptDeadline = window !== undefined && limited ? started + 3_700_000 : deadline;
@@ -138,7 +141,7 @@ function build(options: Options) {
         Math.max(delay, hint),
         attemptDeadline,
         window,
-        new GitHubError(status, summary),
+        new GitHubError(status, summary, { rateLimited: limited }),
       );
     }
   }

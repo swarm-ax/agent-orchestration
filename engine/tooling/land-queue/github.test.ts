@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { parseGitHubRepo, resolveToken } from "./cli.ts";
-import { createGitHub } from "./github.ts";
+import { createGitHub, GitHubError } from "./github.ts";
 import { parseReviewGateStatus } from "./review-gate.ts";
 
 const TOKEN = "ghs_secret_token";
@@ -48,8 +48,25 @@ void test("waits as long as the rate limit asks, or fails at once past the budge
   await secondary.run();
   assert.deepEqual(secondary.slept, [60_000]);
   const denied = limited(403, { "x-ratelimit-remaining": "4999", "x-ratelimit-reset": "1060" });
-  await assert.rejects(denied.run(), /failed \(403\)/u);
+  await assert.rejects(
+    denied.run(),
+    (error: unknown) =>
+      error instanceof GitHubError &&
+      error.status === 403 &&
+      error.rateLimited === false &&
+      /failed \(403\)/u.test(error.message),
+  );
   assert.deepEqual([denied.slept, denied.attempts()], [[], 1]);
+  const exhausted = limited(403, { "retry-after": "600" }, { message: "quota reached" });
+  await assert.rejects(
+    exhausted.run(),
+    (error: unknown) =>
+      error instanceof GitHubError &&
+      error.status === 403 &&
+      error.rateLimited === true &&
+      /failed \(403\)/u.test(error.message),
+  );
+  assert.deepEqual([exhausted.slept, exhausted.attempts()], [[], 1]);
 });
 
 void test("falls back to the gh token only when the environment has none", () => {
