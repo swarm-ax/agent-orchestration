@@ -92,6 +92,7 @@ export function scopeReceipt(
       argv,
       ledgerArg,
       catalogArg,
+      currentHarness: h.named(a.current_harness),
     });
   } catch {
     return defer("scope author configuration");

@@ -3,6 +3,13 @@ import { safeRef } from "../commands/ledger/attempt.ts";
 import { checkoutPolicy, git, repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import {
+  numbered,
+  oldRowsSettled,
+  oldShorthandRows,
+  otherItems,
+  type OtherItemEvidence,
+} from "../host/item-relation.ts";
+import {
   ambiguousPath,
   classifyOwnRow,
   CONTROLS,
@@ -11,18 +18,13 @@ import {
   parseGithubRemote,
   sameIdentity,
 } from "../host/other-identity.ts";
-import {
-  otherItems,
-  unverifiedCheck,
-  unverifiedSelect,
-  type OtherItemEvidence,
-} from "../host/other-items.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, transfersSet } from "./result.ts";
 
 export { aliasRepo };
+export { numbered };
 export { sameIdentity, parseGithubRemote };
 export { CONTROLS, hasParentLink };
 export { unverified } from "../commands/ledger/attempt.ts";
@@ -111,12 +113,6 @@ export function ownPolicy(
 export function declaresRepo(repo: string, { cwd, env }: DispatchEnv): boolean {
   const where = { cwd, env: env ?? deferNow("no environment") };
   return toplevel(where) === cwd && checkoutPolicy(where).fields.get("Repo-name") === repo;
-}
-
-/** The labels that spell the number, leading zeros and all. */
-export function numbered(number: string): (label: string) => boolean {
-  const spelled = pythonRegex(String.raw`(?<![0-9])0*${number}(?![0-9])`);
-  return (label) => spelled.test(label);
 }
 
 const SUFFIXED_FORGE = pythonRegex(
@@ -249,57 +245,6 @@ export function subjectOf(
   };
 }
 
-// Not `review-round` or `review-cap`, which count, nor the authorship and retro events.
-const OLD_WORK = new Set<unknown>([
-  "select",
-  "select-receipt",
-  "select-floor",
-  "dispatch-check",
-  "complete",
-  "escalate",
-  "friction",
-]);
-const ITEM_NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
-const RANGE_FIELDS = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
-
-/** Which rows are `Subject.oldRow`, for a proven GitHub item under its full spelling. `run` is the
- * selection's own, whose rows the receipt lookup reads. */
-function oldShorthandRows(
-  { ref, repo, identity }: Subject,
-  assets: YamlMap,
-  run: unknown,
-  otherTurn: (id: unknown) => boolean,
-): Subject["oldRow"] {
-  const { authority, item_id: item, repo_path: path } = identity;
-  if (
-    authority !== "github.com" ||
-    typeof item !== "string" ||
-    !ITEM_NUMBER.test(item) ||
-    ambiguousPath(path) ||
-    (cleanRef(ref)?.length ?? 64) >= 64 ||
-    preference(assets, "review.legacy_item_refs") !== undefined
-  )
-    return undefined;
-  const oldCheck = (row: Record<string, unknown>): boolean =>
-    unverifiedCheck(row, item) && (row.run_id === undefined || otherTurn(row.run_id));
-  return (row) =>
-    OLD_WORK.has(row.event) &&
-    row.repo === repo &&
-    row.run_id !== run &&
-    ((row.ref === `#${item}` &&
-      !Object.hasOwn(row, "ref_identity") &&
-      !Object.hasOwn(row, "ref_shadow")) ||
-      (identity.kind === "pr" &&
-        typeof path === "string" &&
-        (oldCheck(row) || unverifiedSelect(row, { repo, path, item })))) &&
-    !hasParentLink(row) &&
-    !CONTROLS.some((field) => Boolean(row[field])) &&
-    (row.blocking ?? false) === false &&
-    (row.linked_issues === undefined ||
-      (Array.isArray(row.linked_issues) && row.linked_issues.length === 0)) &&
-    RANGE_FIELDS.every((field) => (row[field] ?? null) === null);
-}
-
 export function withOldRows(
   subject: Subject | undefined,
   assets: YamlMap,
@@ -311,7 +256,12 @@ export function withOldRows(
   ],
 ): Subject | undefined {
   if (subject === undefined || unclaimable || flags.has("--final-review")) return subject;
-  const oldRow = oldShorthandRows(subject, assets, run, otherTurn);
+  const oldRow = oldShorthandRows(
+    { ref: subject.ref, repo: subject.repo, identity: subject.identity },
+    assets,
+    run,
+    otherTurn,
+  );
   return oldRow === undefined ? subject : { ...subject, oldRow };
 }
 
@@ -319,34 +269,21 @@ export function withOldRows(
  * host's cap, `preferences.review.max_rounds` whatever the repository policy says, and it follows a
  * parent link to that row from any label. */
 export function requireSettledOldRows(
-  { oldRow, names, repo, aliases }: Subject,
+  subject: Subject,
   entries: readonly { row: Readonly<Record<string, unknown>> }[],
   assets: YamlMap,
 ): void {
-  if (oldRow === undefined || !entries.some(({ row }) => oldRow(row))) return;
-  const linked = entries.some(
-    ({ row }) =>
-      hasParentLink(row) &&
-      (typeof row.repo !== "string" || aliasRepo(row.repo, aliases ?? new Map()) === repo),
+  const reason = oldRowsSettled(
+    {
+      oldRow: subject.oldRow,
+      names: subject.names,
+      repo: subject.repo,
+      aliases: subject.aliases,
+    },
+    entries,
+    assets,
   );
-  if (linked) deferNow("a parent link beside an old row");
-  // Every round that spells the number, of any repository, bounds Python's possible spend.
-  const spend = entries.filter(
-    ({ row }) =>
-      row.event === "review-round" &&
-      [row.ref, row.ref_identity].some((value) => spells(value, names)),
-  ).length;
-  // Python falls back to 3 for a value such as `5.0`, which reads here as a number: never above 3.
-  const written = preference(assets, "review.max_rounds") ?? 3;
-  if (typeof written !== "number" || !Number.isInteger(written) || written < 1)
-    deferNow("the pull request is at its review cap");
-  if (spend >= Math.min(written, 3)) deferNow("the pull request is at its review cap");
-}
-
-function spells(value: unknown, names: Subject["names"]): boolean {
-  if (typeof value === "string") return names(value);
-  if (typeof value !== "object" || value === null) return false;
-  return Object.values(value).some((item) => spells(item, names));
+  if (reason !== undefined) deferNow(reason);
 }
 
 /** `subjectOf` for `dispatch-check`: Python's claim strips a `.git` suffix from either spelling. */

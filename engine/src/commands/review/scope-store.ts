@@ -8,6 +8,7 @@ import { reviewLine, reviewWriter } from "./review-append.ts";
 import { reviewsLockBudget, ReviewsLockTimeoutError, type ReviewsLock } from "./reviews-lock.ts";
 import * as pre from "./scope-preflight.ts";
 import {
+  createScopeRelation,
   inputAdvisory,
   prior,
   resolveScopeInput,
@@ -24,6 +25,7 @@ export interface RecordScopeOptions {
   readonly argv?: readonly string[] | undefined;
   readonly ledgerArg?: string | undefined;
   readonly catalogArg?: string | undefined;
+  readonly currentHarness?: string | undefined;
 }
 
 const handled = (exitCode: number, stdout: string): CommandResult => ({
@@ -80,8 +82,17 @@ export function recordScope(
   const run = (): CommandResult => {
     const real = ledgerPath(realPathOf(path), true);
     const canon = options?.canonRepo;
-    const readPrior = () =>
-      pre.scopeRead(real, where.env, () => prior(real, row, raw, resolved, canon, allowUnverified));
+    const readPrior = () => {
+      const related = createScopeRelation(row, raw, resolved, {
+        assets: config.map,
+        where,
+        git: options?.git,
+        currentHarness: options?.currentHarness,
+      });
+      return pre.scopeRead(real, where.env, () =>
+        prior(real, row, raw, resolved, canon, allowUnverified, related),
+      );
+    };
     const unchanged = pre.scopeRevision(real);
     const early = pre.rereadOnce(readPrior);
     if (early.state === "plan-overlap") return planHold(early.planRef);

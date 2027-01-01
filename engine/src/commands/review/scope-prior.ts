@@ -1,6 +1,5 @@
 // Which `scope --ref` labels the engine files itself, and what the ledger already holds for one.
 
-import { plainLocal } from "../../host/other-identity.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { pyShown } from "../assets/probe-text.ts";
@@ -10,7 +9,9 @@ import { repository } from "../ledger/forge-ref.ts";
 import { reviewEntries, type Entry } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
 import * as sr from "./scope-ref.ts";
+import { createScopeRelation, type ScopeRelation } from "./scope-related.ts";
 
+export { createScopeRelation };
 export { inputAdvisory, resolveScopeInput, shQuote } from "./scope-ref.ts";
 
 type PyObject = Entry[1];
@@ -24,7 +25,13 @@ export type Receipt = Record<string, string> & {
   family: string;
 };
 type Plan = readonly [pos: number, repo: string, id: string, base: string, head: string];
-type Ctx = { row: Receipt; raw: string; r: sr.ResolvedScopeRef; canon: CanonRepo };
+type Ctx = {
+  row: Receipt;
+  raw: string;
+  r: sr.ResolvedScopeRef;
+  canon: CanonRepo;
+  related?: ScopeRelation | undefined;
+};
 type Scan = {
   evidence?: PyObject;
   inconsistent: boolean;
@@ -112,33 +119,6 @@ function matchPlan(s: Scan, row: Receipt): string | null | undefined {
   return hits.length === 0 ? undefined : hits.length === 1 ? hits[0] : null;
 }
 
-// Earlier select and complete rows have neither identity nor links to another row.
-// A short, already-clean local name decodes as local in Python's build_scope_entry.
-const LEGACY_FIELDS = new Set(
-  "event repo ref ts role provider model effort complexity risk reviewer surface ui outcome findings provisional".split(
-    " ",
-  ),
-);
-function unrelatedLegacy(entry: PyObject, c: Ctx): boolean {
-  const event = entry.get("event");
-  if (event !== "select" && event !== "complete") return false;
-  if (!c.r.verified || !sr.POS_INT.test(c.r.itemId)) return false;
-  const repo = entry.get("repo");
-  if (!h.isStr(repo) || sr.strip(repo) === "") return false;
-  for (const key of entry.keys()) if (!LEGACY_FIELDS.has(key)) return false;
-  // The old writer stored a count, not a list of blocking findings.
-  const findings = entry.get("findings");
-  if (
-    findings !== null &&
-    findings !== undefined &&
-    !(typeof findings === "number" && Number.isSafeInteger(findings) && findings >= 0)
-  )
-    return false;
-  if (!entry.has("ref")) return true;
-  const label = entry.get("ref");
-  return h.isStr(label) && plainLocal(label) && cleanRef(label) === label && !UNPROVEN.test(label);
-}
-
 function mayCollide(entry: PyObject, c: Ctx): boolean {
   const id = entry.get("ref_identity");
   const local: unknown = id instanceof Map ? id.get("local_id") : undefined;
@@ -146,7 +126,6 @@ function mayCollide(entry: PyObject, c: Ctx): boolean {
   if ([entry.get("ref"), local].some((n) => names(n, c.raw, c.row.ref) || sameShort(n, c.r.itemId)))
     return true;
   if (!c.r.hasClaim) return isUnproven(c.raw, c.row.ref);
-  if (!entry.has("ref_identity") && unrelatedLegacy(entry, c)) return false;
   if (!h.isStr(rawItem) || c.r.itemId === "") return true;
   return sr.normItem(rawItem) === sr.normItem(c.r.itemId) || entry.has("ref_shadow");
 }
@@ -212,7 +191,12 @@ function scanOther(s: Scan, pos: number, entry: PyObject, id: unknown, c: Ctx) {
       s.adv = `advisory: ${c.raw} (scope) current=distinct shadow=same\n`;
     }
     if (sameImplRange(entry, c.row)) recordEvidence(s, entry, c.row);
-  } else if (mayCollide(entry, c) && !otherAuthority(entry, id, c)) return "identity";
+  } else if (
+    mayCollide(entry, c) &&
+    !otherAuthority(entry, id, c) &&
+    c.related?.ignoreOther(entry) !== true
+  )
+    return "identity";
   return undefined;
 }
 
@@ -253,8 +237,9 @@ export function prior(
   r: sr.ResolvedScopeRef,
   canon: CanonRepo = ID_REPO,
   unv = false,
+  related?: ScopeRelation,
 ): PriorResult {
-  const c: Ctx = { row, raw, r, canon };
+  const c: Ctx = { row, raw, r, canon, related };
   const s: Scan = {
     inconsistent: false,
     unresolved: false,
@@ -267,6 +252,7 @@ export function prior(
   for (const [pos, entry] of reviewEntries(path, { strict: true, validate: true })) {
     if (entry.get("event") === "identity-correction") return { state: "identity" };
     if (isTelemetry(entry)) continue;
+    related?.observe(entry);
     const id = entry.get("ref_identity");
     if (entry.get("ref") !== row.ref) {
       const stop = scanOther(s, pos, entry, id, c);
@@ -285,5 +271,6 @@ export function prior(
     }
     if (sameImplRange(entry, row)) recordEvidence(s, entry, row);
   }
+  if (related && !related.settled()) return { state: "identity" };
   return finishPrior(s, row, r.verified && r.identity.kind !== "unknown");
 }
