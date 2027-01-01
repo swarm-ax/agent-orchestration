@@ -89,6 +89,8 @@ const skipped = Array.from({ length: 11 }, (_, i) => "pool" + String(i) + ":unkn
 
 await compare(
   [
+    owner("seed", "owner answer: Later"),
+    owner("other", "note: earlier decision"),
     row(
       "reserve pacing",
       "note: pace unavailable",
@@ -279,8 +281,6 @@ await compare(
       ),
       home: { "plans/sample.md": new Uint8Array([255]) },
     },
-    owner("seed", "owner answer: Later"),
-    owner("other", "note: earlier decision"),
     {
       ...row(
         "independent plan item",
