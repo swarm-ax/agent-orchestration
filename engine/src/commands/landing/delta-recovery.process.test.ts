@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 
 import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
@@ -374,7 +374,7 @@ void test("cached delta merge is reused without extra recovery git reads", (t) =
   assert.equal(calls.filter((c) => c.includes("merge-base --is-ancestor")).length, 3);
 });
 
-void test("merge inside target before delta_from uses at most one merge check", (t) => {
+void test("merge inside target before delta_from uses at most one merge check when early", (t) => {
   const fx = setup(t, policy);
   const { git, base, head, commit } = fx;
   git("checkout", "-q", "--detach", base);
@@ -384,8 +384,8 @@ void test("merge inside target before delta_from uses at most one merge check", 
   const mid = commit("mid");
   const tip = commit("tip");
   const rows = [
-    cleanRow(ref, base, mid, "start"),
     { ...cleanRow(ref, mid, tip, "bad"), ...findings },
+    cleanRow(ref, base, mid, "start"),
     { ...cleanRow(ref, base, tip, "last"), delta_from: mid },
   ];
   const { actual, calls } = traceGit(fx, rows);
@@ -394,3 +394,115 @@ void test("merge inside target before delta_from uses at most one merge check", 
   assert.equal(calls.filter((c) => c.includes("--merges")).length, 2);
   assert.equal(calls.filter((c) => c.includes("merge-base --is-ancestor")).length, 3);
 });
+
+// Round 2 F1: a single open finding already contained in cached target commits holds
+// natively without checking unrelated branch linearity, while early/full pass and blocked holds.
+for (const kind of ["other8", "prefix-merge", "early-pass", "full-pass", "blocked-hold"] as const)
+  void test("contained single finding before linearity check: " + kind, (t) => {
+    const fx = setup(t, '- Review-options: {"max_rounds":40,"chain_automatic_merges":false}\n');
+    const { git, base, head, commit } = fx;
+    let merged = "";
+    if (kind === "other8") {
+      git("checkout", "-q", "--detach", base);
+      const side = commit("side");
+      git("checkout", "-q", "--detach", head);
+      git("merge", "-q", "--no-ff", side, "-m", "merge");
+      merged = commit("merged");
+      git("checkout", "-q", "--detach", head);
+    }
+    const prev = [head];
+    for (let i = 0; i < (kind === "other8" ? 7 : 4); i++) prev.push(commit("f" + String(i)));
+    if (kind === "prefix-merge") {
+      git("checkout", "-q", "--detach", base);
+      const side = commit("side");
+      git("checkout", "-q", "--detach", prev.at(-1) ?? head);
+      git("merge", "-q", "--no-ff", side, "-m", "merge");
+    }
+    const mid = commit("mid");
+    const tip = commit("tip");
+    const earlier = prev.map((h, i) => cleanRow(ref, base, h, "h" + String(i)));
+    if (kind === "other8") earlier.push(cleanRow(ref, base, merged, "unrelated"));
+    const first = cleanRow(ref, base, mid, "start");
+    const bad = { ...cleanRow(ref, mid, tip, "bad"), ...findings };
+    const last = {
+      ...cleanRow(ref, base, tip, "last"),
+      delta_from: mid,
+      ...(kind === "blocked-hold" ? findings : {}),
+    };
+    const rows =
+      kind === "early-pass"
+        ? [...earlier, bad, first, last]
+        : kind === "full-pass"
+          ? [...earlier, first, bad, last, cleanRow(ref, base, tip, "full")]
+          : [...earlier, first, bad, last];
+    const { actual, py, saved, expected } = fx.run(rows, base);
+    const expectCode = kind === "early-pass" || kind === "full-pass" ? 0 : 3;
+    assert.equal(py.exitCode, expectCode, py.stdout);
+    assert.deepEqual(actual, { status: "handled", ...py });
+    assert.deepEqual(saved, expected);
+    if (kind === "other8" || kind === "prefix-merge") {
+      const { calls } = traceGit(fx, rows, base);
+      assert.equal(calls.filter((c) => c.includes("merge-tree")).length, 0);
+      // 1 `--merges` in pre-lock recoveryRoute + 1 in locked recoveryRoute; 0 in checkLinearRanges.
+      assert.equal(calls.filter((c) => c.includes("--merges")).length, 2);
+    }
+  });
+
+// Round 2 F2: concurrent ledger change before recovery entry or before a new recovery
+// read restores pre-lock deferral without replay or lock; unchanged neighbours pass/hold.
+for (const kind of [
+  "entry-dirty",
+  "entry-partial",
+  "mid-recovery-dirty",
+  "unchanged-pass",
+  "unchanged-hold",
+  "present-hold",
+] as const)
+  void test("concurrent ledger guard on recovery path: " + kind, (t) => {
+    const { fx, old, up, prior, tip, base } = rebasedGraph(t);
+    const priorHead = kind === "unchanged-pass" ? fx.commit("extra") : prior;
+    const targetTip = kind === "unchanged-pass" ? fx.commit("extra-tip") : tip;
+    const first = cleanRow(ref, up, priorHead, "start");
+    const bad = { ...cleanRow(ref, base, old, "bad"), ...findings };
+    const last = { ...cleanRow(ref, up, targetTip, "last"), delta_from: priorHead };
+    const extra = { ...cleanRow(ref, up, targetTip, "later"), ...findings, dirty: false };
+    const rows = kind === "present-hold" ? [first, bad, last, extra] : [first, bad, last];
+    if (kind === "unchanged-pass" || kind === "unchanged-hold" || kind === "present-hold") {
+      const { actual, py, saved, expected } = fx.run(rows, up);
+      assert.equal(py.exitCode, kind === "unchanged-pass" ? 0 : 3, py.stdout);
+      assert.deepEqual(actual, { status: "handled", ...py });
+      assert.deepEqual(saved, expected);
+      return;
+    }
+    // Prepare state and ledger via native on a no-op, then clear its lock/receipt and run with hook.
+    const ledger = fx.args[fx.args.indexOf("--ledger") + 1] ?? "";
+    fx.native(rows, up);
+    rmSync(ledger + ".reviews.lock.sqlite", { force: true });
+    rmSync(fx.args.at(-1) ?? "", { force: true });
+    const before = rows.map((r) => JSON.stringify(r) + "\n").join("");
+    writeFileSync(ledger, before);
+    let mergesSeen = 0;
+    let replays = 0;
+    let injected = false;
+    const triggerAt = kind === "mid-recovery-dirty" ? 2 : 1;
+    const exec: Exec = (request) => {
+      if (request.file === "git") {
+        if (request.args.includes("merge-tree")) replays++;
+        if (request.args.includes("--merges")) {
+          mergesSeen++;
+          if (mergesSeen === triggerAt && !injected) {
+            injected = true;
+            const add =
+              kind === "entry-partial" ? "{" : JSON.stringify({ ...extra, dirty: true }) + "\n";
+            appendFileSync(ledger, add);
+          }
+        }
+      }
+      return spawnUtf8Exec(request);
+    };
+    const actual = landCheckCmd(fx.args, { exec, cwd: fx.repo, env: fx.env });
+    assert.equal(injected, true);
+    assert.equal(replays, 0);
+    assert.equal(existsSync(ledger + ".reviews.lock.sqlite"), false);
+    assert.deepEqual(actual, { status: "defer", reason: "cross-base delta" });
+  });
