@@ -7,6 +7,7 @@ import shlex
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
 
 from tests._isolation import isolate_module, run_cli
@@ -199,6 +200,12 @@ class DispatchPreparation(ReceiptFixture, unittest.TestCase):
             "partial": (lambda: append(row(5) + '{"event":'), True),
             "rotated": (lambda: (append(row(5)), rotate()), False),
             "rotated twice": (rotate_twice, True),
+            "active absent": (lambda: os.rename(path, path + ".archive-0000000000000001"), True),
+            "active empty": (lambda: (os.rename(path, path + ".archive-0000000000000001"), append("")), True),
+            "archive added": (lambda: (Path(path + ".archive-0000000000000000").write_text(row(5)), rotate()), True),
+            "archive added without rotation": (
+                lambda: (Path(path + ".archive-0000000000000000").write_text(row(5)), append(row(6))), True),
+            "rewritten in place": (lambda: self.ledger.write_text(row(5) * 9), True),
             "replaced": (lambda: (self.ledger.unlink(), append(row(6))), True),
             "oversized": (lambda: append(row(8, note="x" * 300_000)), True),
             "ordered": (lambda: (append(row(9)), (self.root / "ledger.jsonl.usage.jsonl").write_text("")), None),
@@ -283,7 +290,7 @@ class DispatchPreparation(ReceiptFixture, unittest.TestCase):
             rows = [dict(event="usage", run_key=effort),
                     dict(event="dispatch-check", repo="example", ref="PR-900", result="ok", run_id=effort)]
 
-            def append():
+            def append(rows=rows):
                 with self.ledger.open("a", encoding="utf-8") as ledger:
                     ledger.writelines(json.dumps(row) + "\n" for row in rows)
 

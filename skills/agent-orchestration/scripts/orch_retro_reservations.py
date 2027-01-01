@@ -103,13 +103,16 @@ class PreparedRows:
     """One read, before the locks, of every row that a receipt lookup or its confirmation can use."""
 
     def __init__(self):
-        self.rows, self.revision, self.end = [], None, None
+        self.rows, self.revision, self.before, self.end = [], None, None, None
 
     def read(self, core, path, run_id):
-        """Return the rows of this selection, as the receipt lookup reads them."""
+        """Return the rows of this selection, as the receipt lookup reads them.
+
+        Rows appended during the read belong to the tail that `entries` reads.
+        """
         events = core._sibling_module("orch_retro").RETRO_DISPATCH_EVENTS
         store = core._ledger.backend(path)
-        revision = self._manifest(store)
+        self.before = revision = self._manifest(store)
         active = revision[0][-1][1]
         size = offset = 0
         last = -1
@@ -123,12 +126,11 @@ class PreparedRows:
                     offset += len(item[2]) if item[2].isascii() else len(item[2].encode("utf-8"))
                     last = pos
                     if offset == size and item[2].endswith("\n"):
-                        self.end = (*active[:2], size)
+                        self.end = (*active[:2], size, item[2].encode("utf-8"))
                 yield item
 
         rows = [(pos, row) for pos, row in core._ledger._decode_lines(lines(), True, False)
                 if row.get("event") in events or core._runs.same(row.get("run_id"), run_id)]
-        # Rows appended during the read belong to the tail that `entries` reads.
         self.rows = [(pos, row) for pos, row in rows if pos <= last] if self.end else rows
         self.revision = revision if self._manifest(store) == revision else None
         return [row for _, row in rows if core._runs.same(row.get("run_id"), run_id)]
@@ -149,25 +151,34 @@ class PreparedRows:
         return store.iter_entries(strict=True)
 
     def _tail(self, store, limit=262144):
-        """Return the text after the read, across at most one rotation, or None without that proof."""
-        device, inode, offset = self.end
-        names = [name for name, stamp in store.stream_revision(store.path)[-2:] if stamp]
+        """Return the text after the read, across at most one rotation, or None without proof of continuity.
+
+        The proof needs a nonempty active file at both ends, the same older archives, and the last line read
+        still in place at the end of the old file.
+        """
+        *old, _ = self.before[0]
+        *archives, (_, active) = store.stream_revision(store.path)
+        if not active or not active[2] or archives[:len(old)] != old or len(archives) > len(old) + 1:
+            return None
+        device, inode, offset, last = self.end
         tail = b""
-        for name in reversed(names):
+        for name in (*(name for name, _ in archives[len(old):]), store.path):
             with open(name, "rb") as stream:
                 info = os.fstat(stream.fileno())
-                found = (info.st_dev, info.st_ino) == (device, inode)
-                start = offset if found else 0
+                start = 0
+                if last:
+                    start = offset
+                    stream.seek(offset - len(last))
+                    if (info.st_dev, info.st_ino) != (device, inode) or stream.read(len(last)) != last:
+                        return None
+                    last = b""
                 if not 0 <= info.st_size - start <= limit - len(tail):
                     return None
-                stream.seek(start)
                 part = stream.read(info.st_size - start)
             if (part and not part.endswith(b"\n")) or b"\r" in part:
                 return None
-            tail = part + tail
-            if found:
-                return tail.decode("utf-8")
-        return None
+            tail += part
+        return tail.decode("utf-8")
 
 
 def _confirmation(core, a, assets, path, receipt, ref, now, prepared=None):
