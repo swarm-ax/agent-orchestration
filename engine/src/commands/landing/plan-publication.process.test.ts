@@ -484,7 +484,7 @@ PATH="\${PATH#*:}" exec git "$@"
   );
   const result = fx.native();
   assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
-  assert.match(result.stdout, /changed before writing.*retry with/);
+  assert.match(result.stdout, pythonRegex("changed before writing.*retry with"));
   assert.equal(fx.receiptText(), STALE);
   const pid = Number(readFileSync(fx.done, "utf8"));
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
@@ -492,5 +492,32 @@ PATH="\${PATH#*:}" exec git "$@"
     const lock = tryLockDb(path);
     assert.ok(lock);
     lock.release();
+  }
+});
+
+void test("a different tip before staging cannot become the approved local tip", (t) => {
+  const fx = fixture(t);
+  fx.reset([]);
+  const ref = "refs/remotes/origin/main";
+  const { head } = fx.rows.implementation as { head: string };
+  const { openSync } = fs;
+  let moved = false;
+  const staged = t.mock.method(fs, "openSync", (...args: Parameters<typeof openSync>) => {
+    if (!moved && String(args[0]).startsWith(join(fx.work, ".orch-")) && args[1] === "wx") {
+      const update = spawnSync("git", ["update-ref", ref, head], { cwd: fx.repo, env: fx.env });
+      assert.equal(update.status, 0);
+      moved = true;
+    }
+    return openSync(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = fx.native();
+    assert.ok(moved);
+    assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+    assert.equal(fx.receiptText(), STALE);
+  } finally {
+    staged.mock.restore();
+    syncBuiltinESMExports();
   }
 });

@@ -14,6 +14,8 @@ const ports = {
   realpath: unused,
   current: unused,
   inputs: unused,
+  finalInputs: unused,
+  checkDeadline: unused,
   deadline: () => undefined,
 };
 const clear = {
@@ -41,6 +43,7 @@ for (const [name, found] of [
     const session = planSession(args, ports);
     assert.ok(session);
     session.watch("ledger", unused);
+    session.pin(unused);
     session.bind(() => found as unknown as Projection);
     session.refresh([]);
     assert.throws(() => session.publish("receipt", "", unused), Defer);
@@ -50,6 +53,7 @@ void test("a decision that never read the projection starts no publication", () 
   const session = planSession(args, ports);
   assert.ok(session);
   session.watch("ledger", unused);
+  session.pin(unused);
   session.bind(() => clear);
   assert.throws(() => session.publish("receipt", "", unused), Defer);
 });
@@ -58,6 +62,7 @@ void test("an approving projection reaches the publisher", () => {
   const session = planSession(args, ports);
   assert.ok(session);
   session.watch("ledger", unused);
+  session.pin(unused);
   session.bind(() => clear);
   assert.equal(session.refresh([]), true);
   assert.throws(() => session.publish("receipt", "", unused), {

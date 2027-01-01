@@ -278,7 +278,7 @@ export function watchInputs(
   env: Env,
   forgeTarget = false,
   sameAssets?: () => boolean,
-): () => void {
+): (final?: boolean) => void {
   const journal = guard.createReadJournal();
   if (sameAssets !== undefined) journal.addCheck(sameAssets);
   for (const path of [
@@ -287,16 +287,19 @@ export function watchInputs(
     f.pyJoin(root, ".agents/orchestration.md"),
   ])
     wrapDefer(() => journal.readFile(path));
+  const checkout = guard.createReadJournal();
   try {
     // Local landings resolve mutable branch and remote refs during preflight.
     const semantic = { semanticConfig: true };
-    if (forgeTarget) guard.watchPlainGit(journal, root, env, { ...semantic, mode: "identity" });
-    else guard.watchPlainGit(journal, root, env, semantic);
+    if (forgeTarget) guard.watchPlainGit(checkout, root, env, { ...semantic, mode: "identity" });
+    else guard.watchPlainGit(checkout, root, env, semantic);
   } catch {
     // Earlier argument and policy errors still take precedence over the lock check.
     return () => defer("unsupported Git checkout");
   }
-  return () => {
-    if (!journal.verify()) defer(INPUTS_CHANGED);
+  // The checkout veto belongs before effect validation. Recheck policy, assets and
+  // forge-state after Git without vetoing a concurrent same-tip backend migration.
+  return (final = false) => {
+    if (!journal.verify() || (!final && !checkout.verify())) defer(INPUTS_CHANGED);
   };
 }

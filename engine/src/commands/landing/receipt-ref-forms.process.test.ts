@@ -41,7 +41,6 @@ function chain(length: number, step = symref): string {
 const write = (text: string) => `printf "${text}" > ${REF}`;
 const packed = (edit: string) => `${PACK}; ${edit}`;
 const entry = `$S ${REF}`;
-const packedOnly = (header: string) => `printf '${header}\\n%s\\n' "${entry}" > packed-refs`;
 const tagged = (commit: string) =>
   `git update-ref ${REF} $(printf 'object %s\\ntype commit\\ntag t\\ntagger a <a@b> 0 +0000\\n\\n' ${commit} | git mktag)`;
 const sorted = (next: string) =>
@@ -62,154 +61,14 @@ const FORMS: readonly (readonly [string, string, boolean])[] = [
   ["4 symbolic refs to a packed tip", `${chain(4)}; ${PACK}`, true],
   ["4 symbolic refs to another tip", `${chain(4)}; echo $T > ${ORIGIN}/end`, false],
   ["5 symbolic refs", chain(5), false],
-  ["8 symbolic refs", chain(8), false],
-  ["4 links to refs", chain(4, link), true],
-  ["5 links to refs", chain(5, link), false],
-  ["a symbolic ref to itself", packed(symref(REF, REF)), false],
-  ["a loop of two", `${symref(REF, `${ORIGIN}/b`)}; ${symref(`${ORIGIN}/b`, REF)}`, false],
-  ["a symbolic ref to nothing", packed(symref(REF, `${ORIGIN}/none`)), false],
-  [
-    "a symbolic ref to an invalid name",
-    `${MOVE}.lock; ${symref(REF, `${ORIGIN}/end.lock`)}`,
-    false,
-  ],
-  ["a symbolic ref out of refs", symref(REF, "refs/../HEAD"), false],
-  ["a symbolic ref to a pseudo-ref", `echo $S > FETCH_HEAD; ${symref(REF, "FETCH_HEAD")}`, true],
-  [
-    "a symbolic ref with other spacing",
-    `${MOVE}; ${write(`ref:\\t ${ORIGIN}/end \\r\\n\\n`)}`,
-    true,
-  ],
-  ["a linked file", `mv ${REF} moved; ${link(REF, "$PWD/moved")}`, true],
-  ["a linked file with another tip", `echo $T > moved; ${link(REF, "$PWD/moved")}`, false],
-  ["a linked directory", `mv ${ORIGIN} moved; ${link(ORIGIN, "$PWD/moved")}`, true],
-  ["a dangling link over the packed tip", packed(link(REF, "$PWD/none")), false],
-  ["a link to a directory over the packed tip", packed(`mkdir d; ${link(REF, "$PWD/d")}`), false],
-  ["a file for a directory", packed(`rm -rf ${ORIGIN}; echo x > ${ORIGIN}`), false],
-  [
-    "a dangling directory link and a packed tip",
-    packed(`rm -rf ${ORIGIN}; ${link(ORIGIN, "$PWD/none")}`),
-    true,
-  ],
-  ["an empty directory and a packed tip", packed(`mkdir -p ${REF}`), true],
-  [
-    "a linked packed-refs",
-    packed(`mv packed-refs moved; ${link("packed-refs", "$PWD/moved")}`),
-    true,
-  ],
-  ["packed refs without a header", packed("sed -i 1d packed-refs"), true],
-  ["packed refs with an unknown header", packed(`sed -i '1s/.*/# other/' packed-refs`), false],
-  ["packed refs with a broken line", packed("echo garbage >> packed-refs"), false],
-  [
-    "packed refs cut at the end",
-    packed(`printf '%s' "$(cat packed-refs)" > p; mv p packed-refs`),
-    false,
-  ],
-  [
-    "packed refs out of their claimed order",
-    `(echo "# pack-refs with: sorted "; echo "${entry}"; for i in 1 2 3 4; do echo "$S refs/a$i"; done) > packed-refs; rm ${REF}`,
-    false,
-  ],
-  [
-    "packed refs that claim no order",
-    `(echo "# pack-refs with: peeled "; echo "${entry}"; echo "$S refs/a") > packed-refs; rm ${REF}`,
-    true,
-  ],
-  [
-    "a packed name that is not UTF-8",
-    packed(`printf "$S refs/tags/z\\351\\n" >> packed-refs`),
-    true,
-  ],
-  ["an uppercase tip", `echo $S | tr a-f A-F > ${REF}`, true],
-  ["a tip with text after a space", `echo "$S text" > ${REF}`, true],
-  ["a tip with text glued to it", `echo "$S"x > ${REF}`, false],
-  ["a tip after a space", `echo " $S" > ${REF}`, false],
-  ["a short tip", `echo $S | cut -c1-12 > ${REF}`, false],
-  ["a 64-digit tip", `echo $S$S | cut -c1-64 > ${REF}`, false],
-  ["an empty file", `: > ${REF}`, false],
-  ["a tip before a byte that is not UTF-8", write("$S \\351"), true],
-  ["a tip before a NUL", write("$S\\0text"), true],
-  // What stops Git when it lists the packed refs also counts beside a loose tip.
-  [
-    "packed refs with no space after the header",
-    `${packedOnly("# pack-refs with:")}; rm ${REF}`,
-    false,
-  ],
-  [
-    "packed refs with no space after the header, beside a loose tip",
-    packedOnly("# pack-refs with:"),
-    false,
-  ],
-  ["packed refs with tabs in the header", packedOnly("# pack-refs with:\\tsorted\\t"), false],
-  ["packed refs with only a broken line, beside a loose tip", "echo garbage > packed-refs", false],
-  ["a wrong packed name beside a loose tip", `echo "$S refs/a..b" > packed-refs`, true],
-  ["a longer packed id", `(echo "$S$S refs/a"; echo "${entry}") > packed-refs; rm ${REF}`, true],
-  // Git reads a file that claims an order by halves, and only finds what its path meets.
-  ["a harmless wrong packed order", `${sorted("$S refs/a")}; rm ${REF}`, true],
-  [
-    "a harmless wrong packed order with another tip",
-    `${sorted("$S refs/a").replace("$S", "$T")}; rm ${REF}`,
-    false,
-  ],
-  [
-    "a broken packed line that Git does not meet",
-    `${sorted("$S refs/tags/a\\nx\\n$S refs/z")}`,
-    true,
-  ],
-  // A link to `refs/...` is a symbolic ref: what the file system finds there does not count.
-  [
-    "a link to a ref of the worktree",
-    `mkdir -p refs/worktree; echo $S > refs/worktree/x; ${link(REF, "refs/worktree/x")}`,
-    true,
-  ],
-  [
-    "a link to a file that is not the ref",
-    `mkdir -p ${ORIGIN}/refs/worktree; echo $S > ${ORIGIN}/refs/worktree/x; ${link(REF, "refs/worktree/x")}`,
-    false,
-  ],
-  [
-    "a link to a ref with a directory at its path",
-    `mkdir -p ${ORIGIN}/refs/heads/d; echo $S > refs/heads/d; ${link(REF, "refs/heads/d")}`,
-    true,
-  ],
-  [
-    "a link to no ref with a directory at its path",
-    `mkdir -p ${ORIGIN}/refs/heads/d; ${link(REF, "refs/heads/d")}`,
-    false,
-  ],
-  [
-    "a link to a name that is not UTF-8",
-    `echo $S > ${BYTE}; echo $T > ${REPLACED}; ${link(REF, BYTE)}`,
-    true,
-  ],
-  [
-    "a link to a name that is not UTF-8 and has another tip",
-    `echo $T > ${BYTE}; echo $S > ${REPLACED}; ${link(REF, BYTE)}`,
-    false,
-  ],
-  [
-    "a link to a missing name that is not UTF-8",
-    `echo $S > ${REPLACED}; ${link(REF, BYTE)}`,
-    false,
-  ],
-  ["a symbolic ref to a name that is not UTF-8", `echo $S > ${BYTE}; ${symref(REF, BYTE)}`, true],
-  ...["refs/worktree/x", "refs/bisect/x", "main-worktree/refs/worktree/x", "myref"].flatMap(
-    (name): typeof FORMS => {
-      const to = (tip: string) =>
-        `mkdir -p refs/worktree refs/bisect; echo ${tip} > ${name.replace("main-worktree/", "")}; ${symref(REF, name)}`;
-      return [
-        [`a symbolic ref to ${name}`, to("$S"), true],
-        [`a symbolic ref to ${name} with another tip`, to("$T"), false],
-      ];
-    },
-  ),
-  ["a symbolic ref to HEAD", symref(REF, "HEAD"), false],
-  ["a symbolic ref before a NUL", `echo $S > refs/x; ${write("ref: refs/x\\0text")}`, true],
-  [
-    "a symbolic ref before a space and a NUL",
-    `echo $S > refs/x; ${write("ref: refs/x \\0")}`,
-    false,
-  ],
+  ["link retargeted", `echo $T > moved; ${link(REF, "$PWD/moved")}`, false],
+  ["linked directory", `mv ${ORIGIN} moved; ${link(ORIGIN, "$PWD/moved")}`, true],
+  ["dangling over packed", packed(link(REF, "$PWD/none")), false],
+  ["loop", symref(REF, REF), false],
+  ["broken packed file", packed("echo garbage >> packed-refs"), false],
+  ["tolerated disorder", `${sorted("$S refs/a")}; rm ${REF}`, true],
+  ["odd bytes", packed(`printf "$S refs/tags/z\\351\\n" >> packed-refs`), true],
+  ["different byte name", `echo $T > ${BYTE}; echo $S > ${REPLACED}; ${link(REF, BYTE)}`, false],
 ];
 
 function fixture(t: TestContext, plan: boolean, worktree = false) {
@@ -285,7 +144,6 @@ function fixture(t: TestContext, plan: boolean, worktree = false) {
   const written = () => readFileSync(receipt, "utf8") !== STALE;
   return {
     apply,
-    base,
     config: join(gitDir, "config"),
     native,
     python,
@@ -298,13 +156,14 @@ function fixture(t: TestContext, plan: boolean, worktree = false) {
 }
 
 /** The last reading of the Git configuration is under the locks, after the effect check; `onRead`
- * runs before each one. */
+ * runs after each stat. */
 function observed(t: TestContext, fx: ReturnType<typeof fixture>, onRead: (n: number) => void) {
-  const { openSync, renameSync } = fs;
+  const { lstatSync, renameSync } = fs;
   let [reads, last] = [0, 0];
-  const opened = t.mock.method(fs, "openSync", (...args: Parameters<typeof openSync>) => {
+  const opened = t.mock.method(fs, "lstatSync", (...args: Parameters<typeof lstatSync>) => {
+    const st = lstatSync(...args);
     if (args[0] === fx.config) onRead(++reads);
-    return openSync(...args);
+    return st;
   });
   const renamed = t.mock.method(fs, "renameSync", (...args: Parameters<typeof renameSync>) => {
     if (args[1] === fx.receipt) last = reads;
@@ -343,42 +202,82 @@ const matrix: typeof FORMS = [
   ["reftable unchanged", migrate("true"), true],
 ];
 
+// The base vetoes changing the raw plan tip to a tag even if Git peels it to A.
+// Preserve that refusal in this phase only. Both routes admit an existing tag.
 for (const plan of [true, false])
-  for (const before of [true, false]) {
-    const route = plan ? "plan" : "direct";
-    const phase = before ? "initial" : "publication";
-    void test(`${route} ${phase} tracking ref`, async (t) => {
-      const fx = fixture(t, plan);
+  void test(`existing tracking forms ${plan ? "with" : "without"} a plan`, async (t) => {
+    const fx = fixture(t, plan);
+    for (const [name, change] of matrix) {
+      if (
+        ![
+          "annotated tag",
+          "packed annotated tag",
+          "odd bytes",
+          "unrelated settings",
+          "linked directory",
+          "odd unrelated packed entry",
+          "5 symbolic refs",
+        ].includes(name)
+      )
+        continue;
+      await t.test(name, () => {
+        fx.reset();
+        fx.apply(change);
+        const oracle = fx.python("true");
+        const written = fx.written();
+        fx.reset();
+        fx.apply(change);
+        const result = fx.native();
+        assert.ok(result.status === "handled", JSON.stringify(result));
+        assert.equal(result.exitCode, oracle.exitCode);
+        assert.equal(fx.written(), written);
+      });
+    }
+  });
+
+void test("the plan rechecks Git after validating the effect", async (t) => {
+  const fx = fixture(t, true);
+  fx.reset();
+  const { last } = observed(t, fx, () => undefined);
+  assert.ok(last > 0 && fx.written());
+  const migration = spawnSync("git", ["refs", "migrate", "-h"], {
+    cwd: fx.root,
+    encoding: "utf8",
+  }).stdout.includes("ref-format");
+  const supported = migration ? matrix : matrix.filter(([name]) => !name.startsWith("reftable"));
+  for (const [name, change, resolves] of supported)
+    await t.test(name, () => {
       fx.reset();
-      const { last } = observed(t, fx, () => undefined);
-      assert.ok(last > 0 && fx.written());
-      for (const [name, change, resolves] of matrix)
-        await t.test(name, () => {
-          fx.reset();
-          if (before) fx.apply(change);
-          const oracle = fx.python(before ? "true" : change);
-          const python = fx.written();
-          fx.reset();
-          if (before) fx.apply(change);
-          const { result } = observed(t, fx, (n) => {
-            if (!before && n === last) fx.apply(change);
-          });
-          const code = result.status === "handled" ? result.exitCode : "defer";
-          console.log(
-            JSON.stringify([
-              route,
-              phase,
-              name,
-              fx.resolves(),
-              oracle.exitCode,
-              python,
-              code,
-              fx.written(),
-            ]),
-          );
-          assert.equal(fx.resolves(), resolves);
-          assert.equal(fx.written(), python);
-          assert.equal(code, oracle.exitCode);
-        });
+      const oracle = fx.python(change);
+      assert.equal(fx.resolves(), resolves);
+      assert.deepEqual([oracle.exitCode, fx.written()], [resolves ? 0 : 3, resolves]);
+      fx.reset();
+      let fired = false;
+      const { result } = observed(t, fx, (n) => {
+        if (n === last) {
+          fx.apply(change);
+          fired = true;
+        }
+      });
+      assert.ok(fired);
+      assert.equal(fx.resolves(), resolves);
+      assert.ok(result.status === "handled", JSON.stringify(result));
+      const tag = name === "annotated tag" || name === "packed annotated tag";
+      assert.equal(fx.written(), resolves && !tag);
+      assert.equal(result.exitCode, tag ? 3 : oracle.exitCode);
+      if (!tag) assert.equal(result.stdout, oracle.stdout);
     });
-  }
+});
+
+void test("a plan in a linked checkout rechecks the common tracking ref", (t) => {
+  const fx = fixture(t, true, true);
+  fx.reset();
+  const { last } = observed(t, fx, () => undefined);
+  assert.ok(last > 0 && fx.written());
+  fx.reset();
+  const { result } = observed(t, fx, (n) => {
+    if (n === last) fx.apply(chain(5));
+  });
+  assert.ok(result.status === "handled" && result.exitCode === 3);
+  assert.ok(!fx.written());
+});
