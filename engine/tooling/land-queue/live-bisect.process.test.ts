@@ -299,6 +299,34 @@ void test("a deferred half survives a retry of its sibling and a late probe", as
   assert.deepEqual([f.lanes(), pendingOf(f)], [[1], pending]);
 });
 
+void test("a half deferred after a partial withdrawal survives the sibling retry", async (t) => {
+  const { f, left, right } = await split(t);
+  f.edit(4, { labels: [] });
+  f.fail(OOM);
+  await f.finalize(12, RED, right);
+  f.fail(job());
+  await f.finalize(11, RED, left);
+  const pending = pendingOf(f);
+  f.runs.set(12, { ...DONE, conclusion: "failure" });
+  await f.plan(15);
+  assert.match(f.events().join("\n"), /^rerun 12$/mu);
+  assert.deepEqual(pendingOf(f), pending);
+});
+
+void test("withdrawing one pull of a retried sibling keeps the deferred half", async (t) => {
+  const { f, left, right } = await split(t);
+  await f.finalize(11, RED, left);
+  const pending = pendingOf(f);
+  f.edit(4, { labels: [] });
+  f.fail(OOM);
+  assert.match(await f.finalize(12, RED, right), /RETRY/u);
+  assert.deepEqual(pendingOf(f), pending);
+  f.runs.set(12, { ...DONE, conclusion: "failure" });
+  await f.plan(15);
+  assert.match(f.events().join("\n"), /^rerun 12$/mu);
+  assert.deepEqual(pendingOf(f), pending);
+});
+
 void test("a deferred half is split when its sibling ejects a pull instead of landing", async (t) => {
   const { f, base, left, right } = await split(t);
   await f.finalize(11, RED, left);

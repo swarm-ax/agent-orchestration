@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { job, OOM, RED } from "./coordinator-harness.process.test.ts";
 import { parseCommand } from "./coordinator.ts";
 import { finalizeFailedBatch } from "./judge.ts";
-import { liveFixture } from "./live-harness.process.test.ts";
+import { DONE, liveFixture } from "./live-harness.process.test.ts";
 import { finalizeLiveCycle } from "./live.ts";
 
 const redFlags = Object.entries(RED).map(([suite, result]) => `--${suite}=${result}`);
@@ -84,6 +84,126 @@ void test("early hook reads badJobs once so a flaking second read cannot pair RE
   assert.equal(f.wal()?.batchId, null);
   assert.ok(f.dispatches.length > 0);
   assert.doesNotMatch(outcome.lines.join("\n"), /RETRY|BACKOFF/u);
+});
+
+void test("discards a cancelled batch whose exact heads are no longer queued", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  f.open(2);
+  f.open(3);
+  await f.plan(10);
+  f.store({ infraRetries: 1 });
+  f.edit(1, { labels: [] });
+  f.edit(2, { state: "CLOSED" });
+  f.edit(3, { headSha: "f".repeat(40) });
+  f.open(4);
+  f.runs.set(10, { ...DONE, conclusion: "cancelled" });
+  assert.equal((await f.plan(11)).outputs["batch_id"], "b11");
+  assert.deepEqual(
+    f.active().pulls.map(({ number }) => number),
+    [4],
+  );
+  assert.equal(f.events().filter((event) => event.startsWith("rerun ")).length, 0);
+});
+
+void test("requests cancellation of an empty batch but keeps it until the run has stopped", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  await f.plan(10);
+  f.edit(1, { labels: [] });
+  f.store({ infraRetries: 1, notBeforeMs: f.deps.now() + 300_000 });
+  f.runs.set(10, { status: "in_progress", run_attempt: 2 });
+  const main = f.tip();
+  assert.deepEqual((await f.plan(11)).outputs, { has_batch: "false" });
+  assert.deepEqual(
+    f.events().filter((event) => event.startsWith("cancel ")),
+    ["cancel 10"],
+  );
+  assert.equal(f.active().batchId, "b10");
+  assert.ok(f.refs().includes("land/batch-b10"));
+  f.advance(300_000);
+  f.runs.set(10, { ...DONE, run_attempt: 2, conclusion: "cancelled" });
+  assert.deepEqual((await f.plan(12)).outputs, { has_batch: "false" });
+  assert.equal(f.wal()?.batchId, null);
+  assert.ok(!f.refs().includes("land/batch-b10"));
+  assert.equal(f.tip(), main);
+});
+
+void test("holds a withdrawn batch until its armed backoff ends, so its timer stays current", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  await f.plan(10);
+  f.store({ infraRetries: 1, notBeforeMs: f.deps.now() + 300_000 });
+  f.edit(1, { labels: [] });
+  f.open(2);
+  f.runs.set(10, { ...DONE, conclusion: "cancelled" });
+  assert.match((await f.plan(11)).lines.join(), /is backing off/u);
+  assert.equal(f.active().batchId, "b10");
+  f.advance(300_000);
+  assert.equal((await f.plan(12)).outputs["batch_id"], "b12");
+});
+
+void test("decides the backoff when the turn starts, not after the queue read", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  await f.plan(10);
+  f.store({ infraRetries: 1, notBeforeMs: f.deps.now() + 100 });
+  f.edit(1, { labels: [] });
+  f.runs.set(10, { ...DONE, conclusion: "cancelled" });
+  const { openPulls } = f.deps.github;
+  f.deps.github.openPulls = () => {
+    f.advance(200);
+    return openPulls();
+  };
+  assert.match((await f.plan(11)).lines.join(), /is backing off/u);
+  assert.equal(f.active().batchId, "b10");
+});
+
+void test("keeps retrying a batch while any member is still queued", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  f.open(2);
+  await f.plan(10);
+  f.edit(1, { labels: [] });
+  f.fail(OOM);
+  assert.match(await f.finalize(10, RED), /^RETRY/u);
+  f.runs.set(10, { ...DONE, conclusion: "failure" });
+  assert.match((await f.plan(11)).lines.join(), /rerun its failed jobs/u);
+  assert.equal(f.events().filter((event) => event.startsWith("cancel ")).length, 0);
+});
+
+void test("a withdrawn batch bypasses backoff even if its final judge runs", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  await f.plan(10);
+  f.store({ infraRetries: 1 });
+  f.edit(1, { labels: [] });
+  f.fail(OOM);
+  assert.match(await f.finalize(10, RED, { runAttempt: 2 }), /^REPLAN/u);
+  assert.equal(f.active().notBeforeMs, undefined);
+  assert.equal(f.dispatches[0]?.batchId, "n10-2");
+  f.runs.set(10, { ...DONE, run_attempt: 2, conclusion: "cancelled" });
+  await f.plan(11);
+  assert.equal(f.wal()?.batchId, null);
+});
+
+void test("a failed queue snapshot leaves the held batch and candidate intact", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  await f.plan(10);
+  f.store({ infraRetries: 1, notBeforeMs: f.deps.now() + 300_000 });
+  f.runs.set(10, { status: "in_progress", run_attempt: 1 });
+  const held = f.wal();
+  const refs = f.refs();
+  f.forget();
+  f.failures.set("openPulls", new Error("queue read failed"));
+  await assert.rejects(f.plan(11), /queue read failed/u);
+  assert.deepEqual(f.wal(), held);
+  assert.deepEqual(f.refs(), refs);
+  assert.deepEqual(
+    f.events().filter((event) => /^(?:cancel|rerun|git push) /u.test(event)),
+    [],
+  );
 });
 
 void test("hands a live backoff to a detached timer for the current lane", async (t) => {

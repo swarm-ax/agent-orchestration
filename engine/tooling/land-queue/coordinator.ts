@@ -3,12 +3,14 @@ import { appendFileSync } from "node:fs";
 import { createActions, scrub, type Actions, type Results } from "./actions.ts";
 import { admit } from "./admission.ts";
 import { fetchBaseAndHeads, git } from "./git-ops.ts";
-import { createGitHub, GitHubError, type GitHub } from "./github.ts";
+import { createGitHub, type GitHub } from "./github.ts";
 import {
   finalizeFailedBatch,
   formatFailureSummary,
   judge,
   parseResults,
+  recover,
+  replanAfterFailure,
   wakeAfterBackoff,
   type Verdict,
 } from "./judge.ts";
@@ -26,7 +28,10 @@ const LIVE = "land/batch-";
 const BATCH_ID_RE = /^[A-Za-z0-9][\w-]{0,63}$/u;
 export type Deps = {
   repo: string;
-  github: Pick<GitHub, "openPulls" | "findDispatchedRun" | "rerunFailedJobs" | "dispatchWorkflow">;
+  github: Pick<
+    GitHub,
+    "openPulls" | "findDispatchedRun" | "rerunFailedJobs" | "cancelRun" | "dispatchWorkflow"
+  >;
   actions: Actions;
   now: () => number;
   sealEnabled?: boolean;
@@ -77,26 +82,6 @@ async function release({ repo, github }: Deps, wal: ActiveWal, refSha: Sha, judg
   dropBranch(repo, wal, await github.openPulls());
   const next = { ...state.idleWal(wal), shadowJudged: [...new Set(judged)] };
   return { wal: next, refSha: state.writeWalCas(repo, REMOTE, next, refSha) };
-}
-async function recover(deps: Deps, wal: ActiveWal, runId: number, prefix = SHADOW) {
-  const { repo, github, actions, now } = deps;
-  const mode = prefix === SHADOW ? "shadow" : "live";
-  if (!wal.tempBranch.startsWith(prefix)) return `batch ${wal.batchId} is not a ${mode} batch`;
-  if ((wal.notBeforeMs ?? 0) > now()) return `batch ${wal.batchId} is backing off`;
-  const match = { batchId: wal.batchId, sinceMs: wal.updatedAt - 60_000 };
-  const prior = wal.validationRunId ?? (await github.findDispatchedRun(WORKFLOW, MAIN, match));
-  const run = prior === undefined || prior === runId ? undefined : await actions.run(prior);
-  if (run && run.status !== "completed") return `batch ${wal.batchId} still runs in ${prior}`;
-  const { kind } = state.reconcileWal(repo, fetchBaseAndHeads(repo, REMOTE, MAIN, []), wal);
-  const spent = !run || run.run_attempt >= wal.attempt + wal.infraRetries;
-  if (kind !== "resume-batch" || spent || prior === undefined) return undefined;
-  try {
-    await github.rerunFailedJobs(prior);
-  } catch (error) {
-    if (error instanceof GitHubError && error.status >= 400 && error.status < 500) return undefined;
-    throw error;
-  }
-  return `batch ${wal.batchId}: asked run ${prior} to rerun its failed jobs`;
 }
 function planUnjudged(
   repo: string,
@@ -285,6 +270,7 @@ export const sharedSteps = {
   planUnjudged,
   pushRef,
   recover,
+  replanAfterFailure,
   selectPulls,
   treeOf,
   wakeAfterBackoff,
