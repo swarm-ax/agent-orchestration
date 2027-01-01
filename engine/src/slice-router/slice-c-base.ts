@@ -37,10 +37,7 @@ const IN_CHECKOUT: ReadonlySet<string> = new Set(["plan", "item", "decide", "pau
  * print a path relative to it, and the ops handlers read HOME from the environment themselves.
  */
 function scopeOf(command: string, ctx: SliceCContext): Scope | string {
-  const paths = resolveEnv(
-    command === "probe" ? { ...ctx, assetsPath: ctx.assetsPath ?? "" } : ctx,
-    IN_CHECKOUT.has(command),
-  );
+  const paths = resolveEnv(ctx, IN_CHECKOUT.has(command), command === "probe" ? "" : undefined);
   if (typeof paths === "string") return paths;
   const { env } = ctx.route;
   return { ...paths, home: ctx.home ?? env.HOME ?? "", env };

@@ -14,9 +14,14 @@ function reply(line: Buffer, durable: boolean | undefined, pipe: boolean): strin
       context = false;
     }
   }
+  // Daemon lanes pass a durability argument. Dedicated workers inherit the caller's process state.
   return (
-    (executeRpc(line.subarray(tab + 1), context, { durable, remote: true }, pipe) ??
-      '{"status":"defer"}') + "\n"
+    (executeRpc(
+      line.subarray(tab + 1),
+      context,
+      { durable, remote: durable !== undefined },
+      pipe,
+    ) ?? '{"status":"defer"}') + "\n"
   );
 }
 
