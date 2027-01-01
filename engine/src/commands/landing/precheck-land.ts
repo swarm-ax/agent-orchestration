@@ -1,22 +1,28 @@
-import { reviewEntries, type Entry } from "../review/ledger-read.ts";
+import { strip } from "../../core/yaml.ts";
+import { ledgerLines } from "../ledger/reader.ts";
+import { reviewJson } from "../review/ledger-read.ts";
 import * as rh from "../review/node-round-helpers.ts";
 import * as ld from "./entry.ts";
+import * as f from "./forge/entry.ts";
 import * as nf from "./node-facts.ts";
 import * as nr from "./node-reviews.ts";
 
-type LedgerEntryMap = Entry[1];
+interface PriorRowView {
+  get(key: string): unknown;
+  has(key: string): boolean;
+}
 
-const PRIOR_LAND_EVENTS: readonly string[] = [
+const PRIOR_LAND_EVENTS: ReadonlySet<string> = new Set([
   "review-cap",
   "scope",
   "implementation",
   "select",
   "review-round",
-];
-const PRIOR_LAND_EVENTS_WITH_CORRECTION: readonly string[] = [
+]);
+const PRIOR_LAND_EVENTS_WITH_CORRECTION: ReadonlySet<string> = new Set([
   "identity-correction",
   ...PRIOR_LAND_EVENTS,
-];
+]);
 
 function sameLandRef(
   rawRef: unknown,
@@ -29,8 +35,65 @@ function sameLandRef(
   return targetNum !== null && ld.prNum(rawRef) === targetNum;
 }
 
+function safeCompactValue(value: unknown, depth: number): boolean {
+  if (typeof value === "number")
+    return Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+  if (value === null || typeof value !== "object") return true;
+  if (depth >= 64) return false;
+  if (Array.isArray(value)) {
+    for (const item of value) if (!safeCompactValue(item, depth + 1)) return false;
+    return true;
+  }
+  for (const child of Object.values(value)) if (!safeCompactValue(child, depth + 1)) return false;
+  return true;
+}
+
+function plainRowView(obj: Readonly<Record<string, unknown>>): PriorRowView {
+  return {
+    get: (key) => (Object.hasOwn(obj, key) ? obj[key] : undefined),
+    has: (key) => Object.hasOwn(obj, key),
+  };
+}
+
+function decodeSlowPriorRow(text: string, events: ReadonlySet<string>): PriorRowView | undefined {
+  if (strip(text) === "") return undefined;
+  let value: f.PyJson;
+  try {
+    value = f.pyJsonLoads(text, false);
+  } catch (error) {
+    if (error instanceof f.JsonDecodeError) return undefined;
+    throw error;
+  }
+  if (!f.isDict(value)) return undefined;
+  reviewJson(text);
+  const event = value.get("event");
+  return typeof event === "string" && events.has(event) ? value : undefined;
+}
+
+function decodePriorRow(text: string, events: ReadonlySet<string>): PriorRowView | undefined {
+  if (text.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        safeCompactValue(parsed, 0) &&
+        JSON.stringify(parsed) === text
+      ) {
+        const obj = parsed as Record<string, unknown>;
+        const event = Object.hasOwn(obj, "event") ? obj["event"] : undefined;
+        return typeof event === "string" && events.has(event) ? plainRowView(obj) : undefined;
+      }
+    } catch {
+      return decodeSlowPriorRow(text, events);
+    }
+  }
+  return decodeSlowPriorRow(text, events);
+}
+
 function priorReviewDeferReason(
-  raw: LedgerEntryMap,
+  raw: PriorRowView,
   ref: string,
   base: string | undefined,
   head: string | undefined,
@@ -50,7 +113,7 @@ function priorReviewDeferReason(
 }
 
 function priorRowDeferReason(
-  raw: LedgerEntryMap,
+  raw: PriorRowView,
   ctx: {
     readonly ref: string;
     readonly targetKey: string | null;
@@ -95,8 +158,9 @@ function precheckPriorLedgerRows(
   const events = checkCorrection ? PRIOR_LAND_EVENTS_WITH_CORRECTION : PRIOR_LAND_EVENTS;
   let deferWhy: string | undefined;
   try {
-    for (const [, raw] of reviewEntries(path, { events, strict: false })) {
-      deferWhy ??= priorRowDeferReason(raw, ctx);
+    for (const { text } of ledgerLines(path, { stable: true })) {
+      const row = decodePriorRow(text, events);
+      if (row !== undefined) deferWhy ??= priorRowDeferReason(row, ctx);
     }
   } catch {
     return;

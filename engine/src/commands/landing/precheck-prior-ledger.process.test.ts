@@ -347,6 +347,36 @@ void test("precheckLandBeforeWrite matches unfiltered oracle across all event/re
       active: `${JSON.stringify({ event: "scope", ref })}\r{"event":"usage"}\n`,
       expected: null,
     },
+    {
+      name: "unselected usage duplicate key after scope row matches unfiltered reader",
+      active: `${JSON.stringify({ event: "scope", ref })}\n{"event":"usage","x":1,"x":2}\n`,
+      expected: null,
+    },
+    {
+      name: "unselected usage integer beyond MAX_SAFE_INTEGER after scope row matches unfiltered reader",
+      active: `${JSON.stringify({ event: "scope", ref })}\n{"event":"usage","n":9007199254740993}\n`,
+      expected: null,
+    },
+    {
+      name: "unselected usage nested duplicate key after scope row matches unfiltered reader",
+      active: `${JSON.stringify({ event: "scope", ref })}\n{"event":"usage","m":{"a":1,"a":2}}\n`,
+      expected: null,
+    },
+    {
+      name: "unselected usage deep nesting after scope row matches unfiltered reader",
+      active: `${JSON.stringify({ event: "scope", ref })}\n{"event":"usage","a":${"[".repeat(205)}${"]".repeat(205)}}\n`,
+      expected: null,
+    },
+    {
+      name: "non-dict array with integer beyond MAX_SAFE_INTEGER matches unfiltered reader",
+      active: `${JSON.stringify({ event: "scope", ref })}\n[9007199254740993]\n`,
+      expected: null,
+    },
+    {
+      name: "non-dict array with duplicate key is skipped and scope row still defers",
+      active: `${JSON.stringify({ event: "scope", ref })}\n[{"x":1,"x":2}]\n`,
+      expected: "scope event",
+    },
   ];
 
   for (const [i, c] of cases.entries()) {
@@ -365,6 +395,29 @@ void test("precheckLandBeforeWrite matches unfiltered oracle across all event/re
     const actual = runPrecheck(repo, ledger, targetRef, record);
     assert.equal(actual, expectedOracle, `oracle mismatch on ${c.name}`);
     assert.equal(actual, c.expected, `expected mismatch on ${c.name}`);
+  }
+});
+
+void test("F1 regression: unselected usage duplicate key and >MAX_SAFE_INTEGER match unfiltered reader", async (t) => {
+  const { repo, base, head } = makeRepo("f1-unselected-decoder-errors");
+  const ref = "github.com/org/demo#42";
+  const record = { base, head };
+  const scopeRow = JSON.stringify({ event: "scope", ref });
+  const fixtures: readonly (readonly [string, string])[] = [
+    ["usage-dup-key", `${scopeRow}\n{"event":"usage","x":1,"x":2}\n`],
+    ["usage-unsafe-int", `${scopeRow}\n{"event":"usage","n":9007199254740993}\n`],
+  ];
+  for (const [label, content] of fixtures) {
+    await t.test(label, () => {
+      const dir = join(TEMP, `f1-${label}`);
+      mkdirSync(dir, { recursive: true });
+      const ledger = join(dir, "ledger.jsonl");
+      writeFileSync(ledger, content);
+      const expected = unfilteredOracle(ledger, ref, record);
+      const actual = runPrecheck(repo, ledger, ref, record);
+      assert.equal(expected, null, `${label}: oracle should swallow decoder error`);
+      assert.equal(actual, expected, `${label}: filtered precheck diverged from unfiltered oracle`);
+    });
   }
 });
 
