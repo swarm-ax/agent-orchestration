@@ -163,19 +163,23 @@ async function coverage(env: NodeJS.ProcessEnv, entry = nativeEntry): Promise<vo
   const result = await new Promise<Compiled>((done, failed) => {
     // No stdin, as a compiler that reads it must see its end.
     const child = spawn("scriptc", args, { env, stdio: ["ignore", "pipe", "pipe"] });
-    const out = { stdout: "", stderr: "" };
+    const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+    let size = 0;
     let error: Error | undefined;
     for (const name of ["stdout", "stderr"] as const)
-      child[name].setEncoding("utf8").on("data", (chunk: string) => {
-        if (error) return;
-        out[name] += chunk;
-        if (out[name].length <= MAX_OUTPUT) return;
-        error = new Error(`scriptc coverage ${name} is over ${MAX_OUTPUT} characters (ENOBUFS)`);
+      child[name].on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size <= MAX_OUTPUT) return void chunks[name].push(chunk);
+        error = new Error(`scriptc coverage output is over ${MAX_OUTPUT} bytes (ENOBUFS)`);
+        // Closing both ends too: a descendant may keep them open after the child dies.
+        child.stdout.destroy();
+        child.stderr.destroy();
         child.kill();
       });
-    child
-      .once("error", failed)
-      .once("close", (status) => done({ status, ...out, ...(error && { error }) }));
+    child.once("error", failed).once("close", (status) => {
+      const text = (name: keyof typeof chunks) => Buffer.concat(chunks[name]).toString("utf8");
+      done({ status, stdout: text("stdout"), stderr: text("stderr"), ...(error && { error }) });
+    });
   });
   compiled("coverage", entry, env, result);
 }

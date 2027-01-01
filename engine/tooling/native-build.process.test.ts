@@ -530,11 +530,20 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
   assert.match(result.stderr, /ENOENT/u);
 });
 
-await test("a coverage run ends at its output limit and reads no stdin", (t) => {
+await test("a coverage run ends at its shared output limit and reads no stdin", (t) => {
   const box = checkout(t, '  version: "1.2.3"');
-  writeFileSync(box.compiler, "#!/bin/sh\ncat >/dev/null\nyes | head -c 17000000\n");
+  // Neither stream is over 16 MiB alone, and the descendant keeps both open.
+  const holder = join(box.root, "holder.pid");
+  t.after(() => process.kill(Number(readFileSync(holder, "utf8"))));
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh\ncat >/dev/null\nsleep 60 &\necho $! >'${holder}'\n` +
+      "yes | head -c 9000000\nyes | head -c 9000000 >&2\nwait\n",
+  );
+  const started = Date.now();
   const result = box.build();
-  assert.match(result.stderr, /coverage stdout is over \d+ characters \(ENOBUFS\)/u);
+  assert.match(result.stderr, /coverage output is over \d+ bytes \(ENOBUFS\)/u);
+  assert.ok(Date.now() - started < 30_000);
   assert.equal(box.defines(), "");
 });
 
