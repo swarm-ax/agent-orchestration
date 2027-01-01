@@ -8,7 +8,12 @@ import { checkUnscopedCapabilityProviders, hasFastTierDefault } from "./probe-ac
 import { catalogPathFromCwd, collapseParents } from "./probe-caller.ts";
 import { requireReadOnlyCapabilityAssets } from "./probe-capability-file.ts";
 import type { probeClock } from "./probe-clock.ts";
-import { checkProbeLayout, LEDGER_ADVISORY, readEvidence } from "./probe-evidence.ts";
+import {
+  checkProbeLayout,
+  isRecoverableReadFailure,
+  LEDGER_ADVISORY,
+  readEvidence,
+} from "./probe-evidence.ts";
 export { checkProbeLayout };
 export { readCapabilityAssets } from "./probe-capability-file.ts";
 
@@ -66,18 +71,14 @@ export function planProbeEvidence(
   },
   pendingWork: () => boolean,
 ): (committed?: boolean) => string[] {
-  const lines = (committed: boolean): string[] => {
+  const lines = (): string[] => {
     try {
       const stamps = new Map<string, bigint>();
       const { rows, cachePresent } = readEvidence(ledger, {
         useCache: env.AO_LEDGER_CACHE !== "0",
         fresh: p.fresh,
         fail: (kind, reason, cacheDependent) => {
-          if (
-            (kind === "encoding" || kind === "access" || kind === "unreachable") &&
-            !cacheDependent &&
-            !pendingWork()
-          )
+          if (isRecoverableReadFailure(kind, reason) && !cacheDependent)
             throw new EvidenceUnavailable();
           deferNow(reason);
         },
@@ -87,12 +88,12 @@ export function planProbeEvidence(
       if (cachePresent || p.fresh) requireReadOnlyCapabilityAssets(raw, snapshot, pendingWork());
       return probeCapabilityLines(rows, { asOf: clock.micros, stamps, full: p.full });
     } catch (error) {
-      if (committed || error instanceof EvidenceUnavailable) return [LEDGER_ADVISORY];
+      if (error instanceof EvidenceUnavailable) return [LEDGER_ADVISORY];
       throw error;
     }
   };
-  const initial = lines(false);
-  return (committed) => (committed === true ? lines(true) : initial);
+  const initial = lines();
+  return (committed) => (committed === true ? lines() : initial);
 }
 
 export function checkCapabilityConfiguration(

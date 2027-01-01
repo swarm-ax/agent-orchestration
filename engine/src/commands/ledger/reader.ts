@@ -65,8 +65,11 @@ export function suffixesOf(real: string, fail: Fail = defers): string[] {
   try {
     names = readdirSync(dirname(real));
   } catch (error) {
-    codeOf(error);
-    return fail("defer", "the ledger folder cannot be listed");
+    const code = codeOf(error);
+    return fail(
+      code === "EACCES" || code === "EPERM" ? "access" : "defer",
+      "the ledger folder cannot be listed",
+    );
   }
   const name = basename(real);
   return names

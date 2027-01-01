@@ -10,6 +10,14 @@ export { checkProbeLayout } from "./probe-ledger-layout.ts";
 export const LEDGER_ADVISORY =
   "advisory: restore read access to the ledger and rerun probe --capabilities";
 
+export function isRecoverableReadFailure(kind: ReadFailure, reason: string): boolean {
+  return (
+    kind === "encoding" ||
+    kind === "access" ||
+    (kind === "unreachable" && (reason.endsWith("(EACCES)") || reason.endsWith("(EPERM)")))
+  );
+}
+
 export function readEvidence(
   ledger: string,
   options: {
@@ -32,7 +40,7 @@ export function readEvidence(
         cachePresent = true;
     },
     ...(cache === undefined ? {} : { sidecars: cache.sidecars }),
-    fail: (kind, reason) => fail(kind, reason, cachePresent || fresh),
+    fail: (kind, reason) => fail(kind, reason, cachePresent || (useCache && fresh)),
   })) {
     // Python skips JSON beyond its recursion limit. Avoid replaying a row only JS accepts.
     if (text.length >= 900) {
