@@ -13,6 +13,8 @@ import type { TierSource } from "./history-assets.ts";
 import { loadFastTierMatcher, type TierShape } from "./history-fast-tier-resolve.ts";
 import { LEDGER_LOCK, readExistingHostIdValue } from "./store.ts";
 
+export { loadFastTierMatcher, type TierShape };
+
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
 const SIMPLE_ID = pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z`);
 const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
@@ -52,13 +54,12 @@ export function recordTierFriction(row: Row, state: FastTierState): void {
   )
     state.seenThreads.add(row.thread_key);
 }
-const pyTruthy = (v: unknown): boolean =>
-  v !== undefined &&
-  v !== null &&
-  v !== false &&
-  v !== 0 &&
-  v !== "" &&
-  (typeof v !== "object" || Object.keys(v).length > 0);
+function pyTruthy(v: unknown): boolean {
+  if (v === undefined || v === null || v === false || v === 0 || v === "") return false;
+  if (typeof v !== "object") return true;
+  if (Object.hasOwn(v, "\0float")) return (v as Record<string, unknown>)["\0float"] !== 0;
+  return Object.keys(v).length > 0;
+}
 function tierShape(row: Row, tier: string): TierShape {
   const { provider: rawProv, source: rawSrc, provider_driver: rawDrv } = row;
   const source = rawSrc === "codex" || rawSrc === "claude" || rawSrc === "t3" ? rawSrc : undefined;
@@ -138,6 +139,7 @@ export function resolveFastTierNotes(
   state: FastTierState,
   beforeLock?: () => void,
   reason = "a fast service tier needs Python",
+  loadedMatcher?: (shape: TierShape) => boolean,
 ): string[] {
   const skip = (): string[] => (beforeLock?.(), []);
   if (!state.tiered) return skip();
@@ -150,7 +152,7 @@ export function resolveFastTierNotes(
   // Check policy precedence BEFORE opening the catalog.
   if (source.flagUnapprovedFast === false) return skip();
   if (source.flagUnapprovedFast === undefined) deferNow("usage.flag_unapproved_fast");
-  const isFast = loadFastTierMatcher(source.host, source.loadView());
+  const isFast = loadedMatcher ?? loadFastTierMatcher(source.host, source.loadView());
   if (state.needsPython) deferNow(reason);
   const affected = collectAffected(state, isFast);
   if (affected.size === 0) return skip();

@@ -50,6 +50,16 @@ function nativePoolIds(view: AssetsView | undefined, source: "codex" | "claude")
   return ids.length > 0 ? ids : [source];
 }
 
+function checkQuirkKey(quirks: YamlValue | undefined, key: YamlValue | undefined): void {
+  if (
+    quirks instanceof Map &&
+    typeof key === "string" &&
+    quirks.has(key) &&
+    (!PLAIN_KEY.test(key) || YAML_WORDS.has(key.toLowerCase()))
+  )
+    deferNow("quirk key needs Python");
+}
+
 function isFastForProvider(
   catalog: YamlMap,
   view: AssetsView | undefined,
@@ -61,6 +71,17 @@ function isFastForProvider(
   const config = configOf(view, provider);
   if (config === UNPROVEN) return deferNow("provider config needs Python");
   const canon = view?.canonicalProvider(provider) ?? provider;
+  const quirks = catalog.get("quirks");
+  const configId = config === undefined ? undefined : config.get("id");
+  const probe =
+    config === undefined || (backend !== undefined && backend !== "")
+      ? undefined
+      : inferProbe(config, typeof configId === "string" ? configId : provider);
+  if (probe === UNPROVEN) return deferNow("probe kind needs Python");
+  const probeKind = probe === undefined ? undefined : probe.get("kind");
+  const configFamily = config === undefined ? undefined : config.get("family");
+  for (const key of [provider, canon, backend, probeKind, configFamily, family])
+    checkQuirkKey(quirks, key);
   const names = providerQuirk(
     catalog,
     config,
@@ -117,11 +138,6 @@ export function loadFastTierMatcher(
   view: AssetsView | undefined,
 ): (shape: TierShape) => boolean {
   const catalog = openCatalog(host, skillFile("catalog.yaml", host.env));
-  const quirks = catalog.get("quirks");
-  if (quirks instanceof Map)
-    for (const key of quirks.keys())
-      if (!PLAIN_KEY.test(key) || YAML_WORDS.has(key.toLowerCase()))
-        deferNow("quirk key needs Python");
   let modelResolve: Resolve | undefined;
   const getResolver = (): Resolve => (modelResolve ??= resolver(catalog));
   return (shape: TierShape) => groupIsFast(shape, catalog, view, getResolver);

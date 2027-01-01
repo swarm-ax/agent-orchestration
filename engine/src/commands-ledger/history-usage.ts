@@ -4,11 +4,13 @@ import {
   applyTierEntry,
   captureTierRow,
   createFastTierState,
+  loadFastTierMatcher,
   recordTierFriction,
   resolveFastTierNotes,
   type FastTierState,
   type TierCheckContext,
   type TierEntry,
+  type TierShape,
 } from "../commands/ledger/history-fast-tiers.ts";
 import { entriesOf, type Row } from "../host/ledger.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
@@ -44,6 +46,10 @@ type FieldAcc = {
 type Prov = 0 | 1 | 2;
 type Group = { count: number; fields: FieldAcc[] };
 
+// Threshold at which UsageRing loads the catalog once to drop proven-standard entries.
+const EAGER_TIER_LIMIT = 1024;
+type TierMatcher = (shape: TierShape) => boolean;
+
 // Flat column-oriented ring buffer so --last allocates no objects per row.
 type UsageRing = {
   limit: number;
@@ -53,9 +59,13 @@ type UsageRing = {
   head: number;
   provs: Uint8Array;
   vals: Float64Array;
+  /** 0=none, 1=ignored/standard, 2=needsPython, 3=entry in `tierEntries`. */
   tiers: Uint8Array;
   tierEntries: Map<number, TierEntry>;
   models: string[] | undefined;
+  skipEntries: boolean;
+  matcher: TierMatcher | false | undefined;
+  sigFast: Map<string, boolean>;
 };
 
 const emptyAcc = (): FieldAcc => ({
@@ -67,7 +77,12 @@ const emptyAcc = (): FieldAcc => ({
   large: false,
 });
 
-const createRing = (limit: number, width: number, byModel: boolean): UsageRing => {
+const createRing = (
+  limit: number,
+  width: number,
+  byModel: boolean,
+  skipEntries: boolean,
+): UsageRing => {
   const cap = Math.min(limit, 64);
   return {
     limit,
@@ -80,8 +95,44 @@ const createRing = (limit: number, width: number, byModel: boolean): UsageRing =
     tiers: new Uint8Array(cap),
     tierEntries: new Map(),
     models: byModel ? [] : undefined,
+    skipEntries,
+    matcher: undefined,
+    sigFast: new Map(),
   };
 };
+
+function isSigFast(ring: UsageRing, sig: string, shape: TierShape): boolean {
+  const cached = ring.sigFast.get(sig);
+  if (cached !== undefined) return cached;
+  if (ring.matcher === false || ring.matcher === undefined) return true;
+  const fast = ring.matcher(shape);
+  ring.sigFast.set(sig, fast);
+  return fast;
+}
+
+function tryPruneStandard(ring: UsageRing, tierContext: TierCheckContext): void {
+  if (ring.matcher !== undefined || ring.tierEntries.size < EAGER_TIER_LIMIT) return;
+  const source = tierContext.tierSource;
+  if (source === undefined || source.policyErrors || source.flagUnapprovedFast !== true) {
+    ring.matcher = false;
+    return;
+  }
+  try {
+    ring.matcher = loadFastTierMatcher(source.host, source.loadView());
+    for (const slot of ring.tierEntries.keys()) {
+      const entry = ring.tierEntries.get(slot);
+      if (entry === undefined || entry === true || entry === null) continue;
+      if (!isSigFast(ring, entry.sig, entry.shape)) {
+        ring.tiers[slot] = 1;
+        ring.tierEntries.delete(slot);
+      }
+    }
+  } catch {
+    // Defer errors until after the scan so evicted rows never trigger early deferral.
+    ring.matcher = false;
+    ring.sigFast.clear();
+  }
+}
 
 function growRing(ring: UsageRing): void {
   const cap = Math.min(ring.limit, ring.cap * 2);
@@ -210,12 +261,51 @@ function addRawFields(keys: readonly string[], usage: Row, fields: FieldAcc[], h
   }
 }
 
+function storeRingTier(
+  ring: UsageRing,
+  slot: number,
+  row: Row,
+  tierContext: TierCheckContext,
+): void {
+  if (ring.tiers[slot] === 3) ring.tierEntries.delete(slot);
+  if (!Object.hasOwn(row, "service_tier")) {
+    ring.tiers[slot] = 0;
+    return;
+  }
+  if (ring.skipEntries) {
+    ring.tiers[slot] = 1;
+    return;
+  }
+  const entry = captureTierRow(row);
+  if (entry === undefined || entry === true) {
+    ring.tiers[slot] = 1;
+    return;
+  }
+  if (entry === null) {
+    ring.tiers[slot] = 2;
+    return;
+  }
+  if (ring.matcher === undefined && ring.tierEntries.size >= EAGER_TIER_LIMIT)
+    tryPruneStandard(ring, tierContext);
+  if (
+    ring.matcher !== false &&
+    ring.matcher !== undefined &&
+    !isSigFast(ring, entry.sig, entry.shape)
+  ) {
+    ring.tiers[slot] = 1;
+    return;
+  }
+  ring.tiers[slot] = 3;
+  ring.tierEntries.set(slot, entry);
+}
+
 function pushRing(
   ring: UsageRing,
   keys: readonly string[],
   row: Row,
   usage: Row,
   name: string,
+  tierContext: TierCheckContext,
 ): void {
   let slot: number;
   if (ring.size < ring.limit) {
@@ -225,13 +315,7 @@ function pushRing(
     slot = ring.head;
     ring.head = (ring.head + 1) % ring.limit;
   }
-  if (Object.hasOwn(row, "service_tier")) {
-    ring.tiers[slot] = 1;
-    ring.tierEntries.set(slot, captureTierRow(row));
-  } else if (ring.tiers[slot] === 1) {
-    ring.tiers[slot] = 0;
-    ring.tierEntries.delete(slot);
-  }
+  storeRingTier(ring, slot, row, tierContext);
   if (ring.models !== undefined) ring.models[slot] = name;
   const base = slot * ring.width;
   for (let i = 0; i < ring.width; i++) {
@@ -253,10 +337,12 @@ function applyRing(
   const start = ring.size === ring.limit ? ring.head : 0;
   for (let n = 0; n < ring.size; n++) {
     const slot = (start + n) % ring.size;
-    if (ring.tiers[slot] === 1) {
-      const entry = ring.tierEntries.get(slot);
-      if (entry !== undefined) applyTierEntry(entry, tiers);
-    }
+    const tag = ring.tiers[slot] ?? 0;
+    if (tag === 1) tiers.tiered = true;
+    else if (tag === 2) {
+      tiers.tiered = true;
+      tiers.needsPython = true;
+    } else if (tag === 3) applyTierEntry(ring.tierEntries.get(slot), tiers);
     const name = ring.models?.[slot] ?? "";
     const fields = targetFields(byModel, metricAccs, groups, name);
     const base = slot * ring.width;
@@ -275,11 +361,16 @@ function scanUsage(
   last: number | undefined,
   byModel: boolean,
   hide: boolean,
+  tierContext: TierCheckContext,
 ) {
   const keys = byModel ? MODELS : FIELDS;
   const metricAccs = byModel ? [] : FIELDS.map(() => emptyAcc());
   const groups = new Map<string, Group>();
-  const ring = last === undefined ? undefined : createRing(last, keys.length, byModel);
+  const skipEntries =
+    tierContext.tierSource !== undefined &&
+    !tierContext.tierSource.policyErrors &&
+    tierContext.tierSource.flagUnapprovedFast === false;
+  const ring = last === undefined ? undefined : createRing(last, keys.length, byModel, skipEntries);
   const tiers = createFastTierState();
   let count = 0;
 
@@ -293,7 +384,7 @@ function scanUsage(
       count++;
       if (Object.hasOwn(row, "service_tier")) applyTierEntry(captureTierRow(row), tiers);
       addRawFields(keys, usage, targetFields(byModel, metricAccs, groups, name), hide);
-    } else pushRing(ring, keys, row, usage, name);
+    } else pushRing(ring, keys, row, usage, name, tierContext);
   }
 
   if (ring !== undefined) {
@@ -301,7 +392,8 @@ function scanUsage(
     if (count > 0) applyRing(ring, byModel, metricAccs, groups, hide, tiers);
   }
 
-  return { count, metricAccs, groups, tiers };
+  const loadedMatcher = ring !== undefined && ring.matcher !== false ? ring.matcher : undefined;
+  return { count, metricAccs, groups, tiers, loadedMatcher };
 }
 
 export function usageView(
@@ -315,13 +407,14 @@ export function usageView(
     refuse("use a positive --last and use --by model only with history --usage");
   const byModel = by === "model";
   const hide = flags.has("--hide-amounts");
-  const { count, metricAccs, groups, tiers } = scanUsage(
+  const { count, metricAccs, groups, tiers, loadedMatcher } = scanUsage(
     folder,
     text(flags, "--role"),
     text(flags, "--ref"),
     last,
     byModel,
     hide,
+    tierContext,
   );
   if (count === 0) return handled(0, ["ok: no matching usage rows"]);
   let shown: string[] = [];
@@ -337,6 +430,7 @@ export function usageView(
           : [...lines.slice(0, 10), `… ${lines.length - 10} more (rerun with --full)`];
     },
     "service tier needs Python",
+    loadedMatcher,
   );
   return handled(0, [...notes, ...shown, `ok: ${count} usage row(s)`]);
 }

@@ -290,7 +290,7 @@ void test("history --usage --last 300000 handles 300000 standard rows under a 64
     const actual = runInCappedHeap(args, cwd, assetsPath, env);
     assert.equal(actual.status, "handled", JSON.stringify(actual));
     assert.equal(actual.exitCode, 0);
-    assert.match(actual.stdout, /ok: 300000 usage row\(s\)\n$/);
+    assert.ok(actual.stdout.endsWith("ok: 300000 usage row(s)\n"), actual.stdout);
     assert.equal(actual.stdout.includes("note:"), false);
   });
 });
