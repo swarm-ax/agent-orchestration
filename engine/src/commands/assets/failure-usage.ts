@@ -54,12 +54,22 @@ const ROLE_CHOICES = "implementer|reviewer|orchestrator";
 
 const NEGATIVE = pythonRegex("^-(?:[0-9]+|[0-9]*\\.[0-9]+)\\Z");
 
-function guardHelp(token: string, flag: string, scale: (() => string) | undefined): void {
+type HelpScope = { cwd: string; assetsPath: string; env: NodeJS.ProcessEnv };
+
+function guardHelp(
+  token: string,
+  flag: string,
+  argv: readonly string[],
+  scope: HelpScope | undefined,
+): void {
   if (flag !== "--help" && !token.startsWith("-h")) return;
   if ((flag === "--help" && token.includes("=")) || token.startsWith("-h="))
     failureUsageError("argument -h/--help: ignored explicit argument");
   const text = helpText("failure", ["--help"], process.env, false) ?? "";
-  const stdout = scale === undefined ? text : `${text}\n${scale()}\n`;
+  const stdout =
+    scope !== undefined && argv.includes("--full")
+      ? `${text}\n${severityGuidance(argv, scope.env, scope.cwd, scope.assetsPath)}\n`
+      : text;
   finish({ status: "handled", exitCode: 0, stdout, stderr: "" });
 }
 
@@ -226,15 +236,8 @@ function isUnknownOption(token: string): boolean {
   return token.startsWith("-") && token !== "-" && !NEGATIVE.test(token) && !token.includes(" ");
 }
 
-export function parseArgs(
-  input: readonly string[],
-  scope?: { cwd: string; assetsPath: string; env: NodeJS.ProcessEnv },
-): Parsed {
+export function parseArgs(input: readonly string[], scope?: HelpScope): Parsed {
   const argv = safeFailureArgs(input);
-  const scale =
-    scope !== undefined && argv.includes("--full")
-      ? () => severityGuidance(argv, scope.env, scope.cwd, scope.assetsPath)
-      : undefined;
   const vals = new Map<string, string>();
   const [known, flags, pos]: [string[], Set<string>, string[]] = [[], new Set(), []];
   const [extras, unknownLongs]: [string[], string[]] = [[], []];
@@ -257,7 +260,7 @@ export function parseArgs(
     const eq = tok.indexOf("=");
     const flag = eq >= 0 ? tok.slice(0, eq) : tok;
     const resolved = resolveFlag(flag);
-    guardHelp(tok, resolved, scale);
+    guardHelp(tok, resolved, argv, scope);
     const name = resolved === "--repo-dir" ? "--repo" : resolved;
     if (BFLAGS.has(name)) {
       if (eq >= 0) failureUsageError(`argument ${resolved}: does not take a value`);
