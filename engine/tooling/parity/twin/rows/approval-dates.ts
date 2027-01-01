@@ -20,6 +20,13 @@ const shared = {
   after: "2026-06-01T12:00:00.000001Z",
   millis: "2026-06-01T14:00:00.001+02:00",
   seconds: "2026-06-01X12:00:02+00:00:01",
+  space: "2026-06-01 12:00:01 +00:00",
+  lower: "2026-06-01t12:00:01Z",
+  unicode: "2026-06-01é12:00:01Z",
+  unpadded: "2026-6-1T12:00:01Z",
+  offsetRange: "2026-06-01T12:00:01+24:00",
+  fractionalOffset: "2026-06-01T17:30:16+05:30:15.123456",
+  subsecondOffset: "2026-06-01T12:00:01+00:00:00.000001",
   invalid: "2026-02-30T12:00:00Z",
 };
 
@@ -56,7 +63,7 @@ providers:
   - id: claude
     status: ok
   - id: codex
-    status: ok
+    status: ok${fast && command === "select" ? "\n    service_tier: fast-when-approved" : ""}
 preferences:
   ${key}:
     - {target: "${target}", ${limit}}

@@ -2,7 +2,7 @@ import { formatGeneral } from "../commands-ledger/history-shared.ts";
 import { preference, type YamlMap, type YamlValue } from "../core/entry.ts";
 import { inferProbe, providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import { PROVIDER_ID } from "../host/text.ts";
-import { portableDeadline } from "../reviewer-selection/approval-portability.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { unexpired } from "../reviewer-selection/emergency-grants.ts";
 import type { Now } from "../reviewer-selection/entry.ts";
 import { deferNow } from "./types.ts";
@@ -47,8 +47,10 @@ function readConditions(raw: YamlValue | undefined): Map<Condition, string[]> | 
   return when;
 }
 
+const YEAR = pythonRegex(String.raw`^[0-9]{4}-`);
+
 function currentGrant(entry: YamlMap, until: YamlValue | undefined, now: Now): boolean {
-  if (!portableDeadline(until)) deferNow("a pending grant");
+  if (typeof until !== "string" || !YEAR.test(until)) deferNow("a pending grant");
   return unexpired(entry, until, now);
 }
 

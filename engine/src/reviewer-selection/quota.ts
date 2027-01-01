@@ -99,24 +99,29 @@ function ignored(rest: string, digits: string | undefined): boolean {
 }
 
 /** The time of day in microseconds, or undefined when no supported Python reads it. */
-function clockMicros(date: DatePart, time: RegExpExecArray, rest: string): number | undefined {
+function clockMicros(
+  date: DatePart,
+  time: RegExpExecArray,
+  rest: string,
+  modern = false,
+): number | undefined {
   const [h, m, s] = [Number(time[1]), Number(time[3] ?? 0), Number(time[4] ?? 0)];
   if (h > 24 || m > 59 || s > 59) return undefined;
   const micros = (h * 3600 + m * 60 + s) * 1_000_000 + fraction(time[5]);
   if (h < 24) return micros;
   // Only Python 3.14 accepts hour 24, so its rarer spellings stay rejected.
   const last = new Date(date.ms + DAY).getUTCFullYear() > 9999;
-  return !ONE_IGNORED.test(rest) || last || micros > DAY * 1000 ? undefined : micros;
+  return (!modern && !ONE_IGNORED.test(rest)) || last || micros > DAY * 1000 ? undefined : micros;
 }
 
-function timeOf(date: DatePart, offset: number | undefined): Instant | undefined {
+function timeOf(date: DatePart, offset: number | undefined, modern = false): Instant | undefined {
   const parts = TIME.exec(date.rest);
   const text = parts?.[1] ?? "";
   const time = CLOCK_HEAD.exec(text);
   if (time === null) return undefined;
   const [rest, tz] = [text.slice(time[0].length), parts?.[2]];
   if (tz === undefined ? rest !== "" : !ignored(rest, time[5])) return undefined;
-  const clock = clockMicros(date, time, rest);
+  const clock = clockMicros(date, time, rest, modern);
   const zone = tz === undefined ? localOffset(offset) : zoneOffset(tz);
   if (clock === undefined || zone === undefined) return undefined;
   const micros = date.ms * 1000 + clock - zone.micros;
@@ -125,11 +130,16 @@ function timeOf(date: DatePart, offset: number | undefined): Instant | undefined
   return { micros, split: barePoint ? "text" : zone.split };
 }
 
-function isoTime(text: string, offset?: number, endOfDay = DAY - 1000): Instant | undefined {
+function isoTime(
+  text: string,
+  offset?: number,
+  endOfDay = DAY - 1000,
+  modern = false,
+): Instant | undefined {
   const normalized = text.endsWith("Z") ? `${text.slice(0, -1)}+00:00` : text;
   const date = datePart(normalized);
   if (date === undefined) return undefined;
-  if (date.rest !== "") return timeOf(date, offset);
+  if (date.rest !== "") return timeOf(date, offset, modern);
   if (offset === undefined) return undefined;
   return { micros: (date.ms + (date.endOfDay ? endOfDay : 0)) * 1000 - offset, split: "" };
 }
@@ -147,6 +157,11 @@ export function parseTime(value: YamlValue | undefined, now: Now): number | unde
  */
 export function approvalInstant(value: YamlValue | undefined): Instant | undefined {
   return typeof value === "string" && strip(value) === value ? isoTime(value) : undefined;
+}
+
+/** Include uncommon hour-24 spellings for comparison without widening the other readers. */
+export function modernApproval(value: string): boolean {
+  return isoTime(value, undefined, undefined, true) !== undefined;
 }
 
 export function approvalExpiry(value: YamlValue | undefined): number | undefined {

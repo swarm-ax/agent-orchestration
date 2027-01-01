@@ -17,6 +17,9 @@ void test("emergency expiry stays exclusive at microsecond resolution", () => {
     ["T12:00:00.000001Z", true],
     ["X12:00:01+00:00:01", false],
     [" 11:00:00.001-01:00", true],
+    ["T12:00:01+00:00:00.000001", true],
+    ["T17:30:15.123456+05:30:15.123456", false],
+    ["T12:00:01+24:00", false],
     ["T12:00:01", false],
     ["T12:00:60Z", false],
   ] as const)
@@ -27,8 +30,10 @@ void test("neither interpreter can decide a version-dependent grant for the othe
   for (const stamp of [
     "20260601T120001Z",
     "2026-W23-1T12:00:01Z",
-    ...["12.123Z", "12:00.123456Z", "24:00:00Z", "24:00:000Z"].map((t) => date + "T" + t),
-    ...["+00", "+0000", ".1Z", ".1234Z", ".1234567Z", ",123Z", "+00:00:00.000001"].map(
+    ...["12.123Z", "12:00.123456Z", "24:00:00Z", "24:00:000Z", "24:00:00.000Z"].map(
+      (t) => date + "T" + t,
+    ),
+    ...["ZZ", "+00", "+0000", ".1Z", ".1234Z", ".1234567Z", ",123Z"].map(
       (zone) => date + "T12:00:01" + zone,
     ),
   ]) {
