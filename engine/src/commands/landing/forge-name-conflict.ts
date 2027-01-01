@@ -32,7 +32,8 @@ function spent(hits: readonly Hit[], limit: number): boolean {
     if (event !== "review-round") continue;
     const run = runKey(row.get("run_id"));
     const parent = nonempty(row.get("amendment_of")) ?? nonempty(row.get("amends"));
-    const linked = [digests.get(digest), ...(children.get(digest) ?? [])];
+    const linked = [digests.get(digest)];
+    for (const child of children.get(digest) ?? []) linked.push(child);
     if (run !== undefined) linked.push(runs.get(run));
     if (parent !== undefined) linked.push(digests.get(parent));
     const slot: Slot = {};
