@@ -652,6 +652,13 @@ def _prepare_round(core, a, root, stack):
         vars(change).update(vars(core._refs.Change(core, a)))
 
     def invalidates(row):
+        # H still checks the full identity. For the additional round readers an
+        # exact local echo contributes no keys beyond the repo and ref. Keep
+        # the run, number, links, aliases and all other conservative checks.
+        if (not a.self_review and row.get("event") == "review-round"
+                and row.get("ref_identity") == dict(version=1, kind="local", namespace=row.get("repo"),
+                                                    local_id=row.get("ref"), external="unverified")):
+            row = dict(row, ref_identity=None)
         return tail is None or tail(row)
 
     return stack.enter_context(admission.prepared_lock(
