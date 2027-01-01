@@ -534,7 +534,6 @@ await test("a coverage run ends at its shared output limit and reads no stdin", 
   const box = checkout(t, '  version: "1.2.3"');
   // Neither stream is over 16 MiB alone, and the descendant keeps both open.
   const holder = join(box.root, "holder.pid");
-  t.after(() => process.kill(Number(readFileSync(holder, "utf8"))));
   writeFileSync(
     box.compiler,
     `#!/bin/sh\ncat >/dev/null\nsleep 60 &\necho $! >'${holder}'\n` +
@@ -542,6 +541,7 @@ await test("a coverage run ends at its shared output limit and reads no stdin", 
   );
   const started = Date.now();
   const result = box.build();
+  process.kill(Number(readFileSync(holder, "utf8")));
   assert.match(result.stderr, /coverage output is over \d+ bytes \(ENOBUFS\)/u);
   assert.ok(Date.now() - started < 30_000);
   assert.equal(box.defines(), "");
