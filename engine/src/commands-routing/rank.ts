@@ -9,6 +9,7 @@ export type { RankServiceTier } from "./select-fast-tier.ts";
 import { deferNow } from "./types.ts";
 
 type Model = models.CatalogModel;
+type Blocked = ReadonlySet<string | null>;
 
 const ROUTED = pythonRegex(String.raw`[^ -~]|[:/@+,;&|]|\s(?:and|with)\s`, "i");
 export const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -102,11 +103,7 @@ function independent(author: Model, model: Model): boolean {
 
 type Effort = { effort: string; score: number; top: number; rated: [string, number][] };
 
-export function ratedEfforts(
-  model: Model,
-  blocked: ReadonlySet<string | null>,
-  cap?: string,
-): [string, number][] {
+export function ratedEfforts(model: Model, blocked: Blocked, cap?: string): [string, number][] {
   const last = cap === undefined ? EFFORTS.length - 1 : EFFORTS.indexOf(cap);
   models.hasEffort(model, 0, blocked);
   const scores = model.get("scores");
@@ -207,7 +204,7 @@ export function catalogSkip(
   return undefined;
 }
 
-function offerEffort(context: Context, model: Model, blocked: ReadonlySet<string | null>) {
+export function offerEffort(context: Context, model: Model, blocked: Blocked): Effort | string {
   const { top, floor, taskFloor, ladderCap, emergency } = context;
   if (
     top === true &&

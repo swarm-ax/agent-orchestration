@@ -328,9 +328,9 @@ void test("settings Python cannot read set no tier", (t) => {
   }
 });
 
-void test("reset grants and rarer ISO deadlines defer with zero writes", (t) => {
+void test("reset grants and fractional deadlines match Python while rarer ISO forms defer", (t) => {
   for (const until of ["reset", "reset:5h", "next-reset", "2026-12-20T00:00:00.123456Z"])
-    defers(t, until, { files: codex(PRIORITY, grants([`{target: codex, until: "${until}"}`])) });
+    same(t, until, { files: codex(PRIORITY, grants([`{target: codex, until: "${until}"}`])) });
   for (const until of [
     "2026-12-20T00:00:00+0000",
     "2026-12-20T00:00:00+00",
