@@ -44,7 +44,7 @@ export function overlaid(
   host: { assets: YamlMap; rows: readonly LedgerRow[]; resolve: models.Resolve; now: models.Now },
 ): YamlMap {
   const given = file.get("providers") as YamlValue[];
-  const bare: YamlValue[] = given.map((pool) => new Map(pool as YamlMap));
+  const bare = given.map((pool): YamlValue => new Map(pool as YamlMap));
   for (const pool of bare) (pool as YamlMap).delete("aliases");
   const { rows } = models.viewed(host.assets, host.rows);
   const view = cooled(new Map(file).set("providers", bare), rows, host.resolve, host.now);
