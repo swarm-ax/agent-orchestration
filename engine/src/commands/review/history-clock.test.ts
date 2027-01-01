@@ -25,7 +25,8 @@ void test("review history includes the selection at the cutoff but excludes the 
     risk: "high",
   };
   writeFileSync(path, JSON.stringify(row) + "\n");
-  const context = (at: string) =>
+  const emitted: string[] = [];
+  const ports = (at: string, catalog?: string) =>
     nodeRecordPorts(
       {
         path,
@@ -38,16 +39,19 @@ void test("review history includes the selection at the cutoff but excludes the 
         coordinates: { base: null, head: null },
       },
       {
-        a: {},
+        a: { catalog },
         cwd,
         repoDir: cwd,
         repo: item.repo,
         env: { HOME: cwd },
         assets: { map: new Map(), text: "" },
-        print: () => undefined,
+        print: (line) => {
+          emitted.push(line);
+        },
         retry: () => "retry",
       },
-    ).turn.historyContext();
+    );
+  const context = (at: string) => ports(at).turn.historyContext();
   assert.deepEqual(context("2026-12-25T10:00:00Z"), {});
   assert.deepEqual(context(now), {
     implementer_run: "impl",
@@ -55,4 +59,10 @@ void test("review history includes the selection at the cutoff but excludes the 
     risk: "high",
     complexity: "standard",
   });
+  const missing = ports(now, join(cwd, "missing.yaml"));
+  assert.deepEqual(missing.turn.historyContext(), {});
+  missing.accepted?.();
+  assert.deepEqual(emitted, [
+    `advisory: implementer history context unavailable. Run orch.py ledger-check --ledger ${path}`,
+  ]);
 });

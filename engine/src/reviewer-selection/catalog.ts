@@ -8,7 +8,7 @@ import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
 import { parseYaml, strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { readRegularFile } from "../regular-file.ts";
-import { yamlSpelling, casefold, defer, norm } from "./text.ts";
+import { yamlSpelling, casefold, defer, Defer, norm } from "./text.ts";
 
 /** The loaded catalog, opaque to the review code. */
 export type Catalog = YamlMap;
@@ -103,6 +103,8 @@ function textList(value: YamlValue | undefined): string[] | undefined {
   return out;
 }
 
+export class CatalogReadError extends Defer {}
+
 function readText(path: string, absentIsOk: boolean): string | undefined {
   if (absentIsOk)
     try {
@@ -114,7 +116,7 @@ function readText(path: string, absentIsOk: boolean): string | undefined {
     // Text mode reads \r\n and \r as \n.
     return utf8.decode(readRegularFile(path)).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   } catch {
-    return defer(`cannot read ${path}`);
+    throw new CatalogReadError(`reviewer selection: cannot read ${path}`);
   }
 }
 

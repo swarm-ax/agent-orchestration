@@ -105,6 +105,7 @@ function makeFixture(name: string, policy = ""): Fixture {
     catalog,
     "models:\n" +
       "  - id: engine-a\n" +
+      "    aliases: [first-engine]\n" +
       "    family: fam-a\n" +
       "    tier: high\n" +
       "  - id: engine-a2\n" +
@@ -339,7 +340,7 @@ function cleanRound(fx: Fixture, run: string, reviewer = "pool-b:engine-b@high")
   );
 }
 
-function seedSelection(fx: Fixture) {
+function seedSelection(fx: Fixture, model: string) {
   const common = ["--ref", fx.ref, "--ledger", fx.tsLedger, "--catalog", fx.catalog];
   const author = "pool-a:engine-a@high";
   const scope = [
@@ -354,10 +355,10 @@ function seedSelection(fx: Fixture) {
     "orchestrator",
   ];
   const select =
-    "log --event select --role implementer --run-id impl --complexity standard --risk high --provider pool-a --model engine-a --effort high".split(
+    `log --event select --role implementer --run-id impl --complexity standard --risk high --provider pool-a --model ${model} --effort high`.split(
       " ",
     );
-  select.push("--repo-dir", fx.repo, "--requested", author, "--effective", author);
+  select.push("--repo-dir", fx.repo);
   for (const command of [scope, select]) {
     const result = spawnSync("python3", [ORCH, ...command, ...common], {
       cwd: fx.repo,
@@ -368,61 +369,74 @@ function seedSelection(fx: Fixture) {
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
   }
-  return readFileSync(fx.tsLedger);
+  const rows = readFileSync(fx.tsLedger, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const row = rows.find((r) => r.event === "select" && r.run_id === "impl");
+  assert.ok(row);
+  if (model === "Engine-A") row.effective = "pool-a:Engine-A@high";
+  else assert.equal(row.model, model);
+  return rows.map((r) => JSON.stringify(r) + "\n").join("");
 }
 
-void test("same-family landing inherits high risk from the engine's previous review", () => {
-  const fx = makeFixture("inherit", '- Review-options: {"cross_family_high_risk": true}\n');
-  const initial = seedSelection(fx);
-  const args = [
-    "review-round",
-    "--repo-dir",
-    fx.repo,
-    "--ledger",
-    fx.tsLedger,
-    "--catalog",
-    fx.catalog,
-    ...cleanRound(fx, "rev", "pool-a:engine-a2@high"),
-  ];
-  const replay = (bin: string, prefix: string[], env: Record<string, string>) => {
-    writeFileSync(fx.tsLedger, initial);
-    writeFileSync(fx.opsFile, "");
-    const run = (...flags: string[]) => {
-      const result = spawnSync(bin, [...prefix, ...args, ...flags], {
-        cwd: fx.repo,
-        env,
-        encoding: "utf8",
-        timeout: 15000,
-      });
-      assert.ifError(result.error);
-      return { rc: result.status, stdout: result.stdout, stderr: result.stderr };
-    };
-    const recorded = run();
-    assert.equal(recorded.rc, 0, JSON.stringify(recorded));
-    const review = readFileSync(fx.tsLedger, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-      .find((row) => row.event === "review-round");
-    assert.ok(review);
-    assert.deepEqual(
-      [review.risk, review.complexity, review.implementer_run, review.implementer_effort],
-      ["high", "standard", "impl", "high"],
+for (const model of ["engine-a", "vendor/engine-a", "engine.a", "first-engine", "Engine-A"]) {
+  void test(`same-family landing inherits high risk from the engine's previous review of ${model}`, () => {
+    const fx = makeFixture(
+      "inherit-" + model.replace("/", "-"),
+      '- Review-options: {"cross_family_high_risk": true}\n',
     );
-    const landed = run("--land", "--adapter", fx.adapter, "--target", fx.ref);
-    assert.equal(landed.rc, 3, JSON.stringify(landed));
-    assert.ok(landed.stdout.includes("held:review-required:"), landed.stdout);
-    assert.ok(landed.stdout.includes("outside fam-a"), landed.stdout);
-    assert.equal(readFileSync(fx.opsFile, "utf8").includes('"queue"'), false);
-    return { recorded, landed };
-  };
-  const expected = replay("python3", [ORCH], fx.pyEnv);
-  const env = { ...fx.tsEnv, AO_NO_DAEMON: "0" };
-  assert.deepEqual(replay(process.execPath, [testCliEntry()], env), expected);
-  const native = process.env.AO_TEST_NATIVE_BIN;
-  if (native !== undefined) assert.deepEqual(replay(native, [], env), expected);
-  assert.equal(existsSync(fx.pyStubLog), false);
-});
+    const initial = seedSelection(fx, model);
+    const args = [
+      "review-round",
+      "--repo-dir",
+      fx.repo,
+      "--ledger",
+      fx.tsLedger,
+      "--catalog",
+      fx.catalog,
+      ...cleanRound(fx, "rev", "pool-a:engine-a2@high"),
+    ];
+    const replay = (bin: string, prefix: string[], env: Record<string, string>) => {
+      writeFileSync(fx.tsLedger, initial);
+      writeFileSync(fx.opsFile, "");
+      const run = (...flags: string[]) => {
+        const result = spawnSync(bin, [...prefix, ...args, ...flags], {
+          cwd: fx.repo,
+          env,
+          encoding: "utf8",
+          timeout: 15000,
+        });
+        assert.ifError(result.error);
+        return { rc: result.status, stdout: result.stdout, stderr: result.stderr };
+      };
+      const recorded = run();
+      assert.equal(recorded.rc, 0, JSON.stringify(recorded));
+      const review = readFileSync(fx.tsLedger, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .find((row) => row.event === "review-round");
+      assert.ok(review);
+      assert.deepEqual(
+        [review.risk, review.complexity, review.implementer_run, review.implementer_effort],
+        ["high", "standard", "impl", "high"],
+      );
+      const landed = run("--land", "--adapter", fx.adapter, "--target", fx.ref);
+      assert.equal(landed.rc, 3, JSON.stringify(landed));
+      assert.ok(landed.stdout.includes("held:review-required:"), landed.stdout);
+      assert.ok(landed.stdout.includes("outside fam-a"), landed.stdout);
+      assert.equal(readFileSync(fx.opsFile, "utf8").includes('"queue"'), false);
+      return { recorded, landed };
+    };
+    const expected = replay("python3", [ORCH], fx.pyEnv);
+    const env = { ...fx.tsEnv, AO_NO_DAEMON: "0" };
+    assert.deepEqual(replay(process.execPath, [testCliEntry()], env), expected);
+    const native = process.env.AO_TEST_NATIVE_BIN;
+    if (native !== undefined) assert.deepEqual(replay(native, [], env), expected);
+    assert.equal(existsSync(fx.pyStubLog), false);
+  });
+}
 
 void test("differential: clean landable round queues, merges, waits for checks, or holds matching Python", () => {
   const fxQueue = makeFixture("clean-queue");

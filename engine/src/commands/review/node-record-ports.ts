@@ -297,13 +297,11 @@ export function nodeRecordPorts(
           aliases: inp.aliases,
           row: inp.record,
           now: io.parseStamp(inp.now).micros,
-          canonical: (m) => m,
+          catalog,
           assets: assets.map,
           commandArgs: a,
         },
-        (line) => {
-          if (!dryRecord) historyLines.push(line);
-        },
+        emit,
       ),
     implementerRuns: () =>
       h.reviewAuthorRuns(inp.path, inp.record.ref, seen, inp.aliases, {
