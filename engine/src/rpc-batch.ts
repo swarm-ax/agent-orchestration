@@ -259,7 +259,7 @@ export function refusedReplies(steps: readonly BatchStep[], blocked: BatchStep):
     });
 }
 
-/** An earlier step already wrote, so this defer must not hand the batch to Python again. */
+/** The batch already had an effect, so this defer must not hand it to Python. */
 export const lateDeferReply = (id: unknown): RpcReply => ({
   jsonrpc: "2.0",
   id,

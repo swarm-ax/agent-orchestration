@@ -7,12 +7,12 @@ import {
   ledgerBeside,
   requireSafeWriteLock,
   safeAttemptTarget,
-  sealParts,
+  sealVersion,
   logStamp,
   SKIP_NOTE,
   SKIP_REASON,
   unlocatedNow,
-  writeWithHost,
+  writeFreshRow,
   type LedgerMutationEnv,
 } from "./common.ts";
 import { cleanLabel, fetchedRepositories, forgeIdentity, type ForgeRef } from "./forge-ref.ts";
@@ -68,16 +68,12 @@ function append(
   requireSafeWriteLock(target);
   if (safe !== undefined) safeAttemptTarget(target, safe);
   if (unlocatedNow(flags, env.env)) return false;
-  const seal = sealParts(env);
-  writeWithHost(
+  const version = sealVersion(env);
+  const built = row(ts);
+  writeFreshRow(
     target,
-    (host) =>
-      rowLine({
-        ...row(ts),
-        host_id: host,
-        idempotency_key: seal.key,
-        skill_version: seal.version,
-      }),
+    (host, key) =>
+      rowLine({ ...built, host_id: host, idempotency_key: key, skill_version: version }),
     env,
   );
   return true;

@@ -330,15 +330,23 @@ count = itertools.count(1)
 uuid.uuid4 = lambda: uuid.UUID("00000000-0000-4000-8000-%012d" % next(count))`),
   };
   const written = () => fs.readFileSync(box.ledger, "utf8").replaceAll(clock, "TS");
-  for (const batch of [log(1), [log(1), severity(2)], [log(1), log(2)]]) {
-    reset(box, nothing);
-    const python = runPython(box, batch, mode);
-    const rows = written();
-    assert.ok(rows.includes('"idempotency_key":"00000000000040008000000000000001"'), rows);
-    reset(box, nothing);
-    assert.deepEqual(runTs(box, batch, mode), python);
-    assert.equal(written(), rows);
-  }
+  // Without a host id, the first row makes it: that id comes before the one of the row.
+  for (const [prepare, first] of [
+    [nothing, 1],
+    [without(".local"), 2],
+  ] as const)
+    for (const batch of [log(1), [log(1), severity(2)], [log(1), log(2)]]) {
+      reset(box, prepare);
+      const python = runPython(box, batch, mode);
+      const rows = written();
+      assert.ok(rows.includes(`"idempotency_key":"0000000000004000800000000000000${first}"`), rows);
+      reset(box, prepare);
+      assert.deepEqual(runTs(box, batch, mode), python);
+      assert.equal(written(), rows);
+    }
+  // A row that needs Python comes after one that would make the host id.
+  const refused = [severity(1), log(2), log(3, "--component", "invalid")];
+  assertBlocked(box, without(".local"), refused, [1, 2, 3]);
 });
 
 void test("a single request and a batch of queries keep their route", (t) => {

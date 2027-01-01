@@ -16,14 +16,13 @@ import { basename, dirname, join } from "node:path";
 
 import { stringifyJsonAscii } from "../../core/json-ascii.ts";
 import { strip } from "../../core/yaml.ts";
+import { aheadOfBatch, markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
 import {
-  aheadOfBatch,
-  freshId,
-  markWrite,
-  recordOutput,
-  syncMode,
-} from "../../slice-router/wrote.ts";
-import { deferOnUnsafeLock, holdLockDb, lockPathTooLong } from "../shared/lock-db.ts";
+  countLockChange,
+  deferOnUnsafeLock,
+  holdLockDb,
+  requireFreshLock,
+} from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
 import {
@@ -166,7 +165,7 @@ export function replaceHostMarker(line: string, marker: string, host: string): s
 export function hostLine(env: Env, makeLine: (host: string) => string): string | (() => string) {
   const host = prepareHostId(env);
   if (host.value !== undefined) return makeLine(host.value);
-  const marker = freshId();
+  const marker = crypto.randomUUID().replaceAll("-", "");
   const line = makeLine(marker);
   return () => replaceHostMarker(line, marker, host.ensure());
 }
@@ -233,7 +232,7 @@ export function appendPreflight(real: string, rotateAt?: number): void {
 
 /** An earlier row of the batch may create the ledger or fill it, so this one may have to rotate it. */
 function requireBatchTarget(real: string): void {
-  if (lockPathTooLong(real + LEDGER_LOCK)) deferNow("ledger lock path too long");
+  requireFreshLock(real + LEDGER_LOCK);
   allow(dirname(real), constants.R_OK | constants.W_OK | constants.X_OK);
   const mask = process.umask(0o077);
   process.umask(mask);
@@ -271,6 +270,10 @@ export interface LedgerLock {
  */
 export function withLedgerLock<T>(real: string, work: () => T, locks?: LedgerLock): T {
   if (locks !== undefined) return locks.lock(real + LEDGER_LOCK, work);
+  return countLockChange(real + LEDGER_LOCK, () => holdingLedgerLock(real, work));
+}
+
+function holdingLedgerLock<T>(real: string, work: () => T): T {
   let held: ReturnType<typeof holdLockDb>;
   try {
     held = holdLockDb(real + LEDGER_LOCK);
