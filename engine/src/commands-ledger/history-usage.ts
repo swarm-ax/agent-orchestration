@@ -16,10 +16,9 @@ import { text, type Flags } from "./argv.ts";
 import { MODEL, formatGeneral } from "./history-shared.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult } from "./types.ts";
 
-const MODEL_FIELDS = ["input_tokens", "output_tokens", "usd"];
+const MODELS = ["input_tokens", "output_tokens", "usd"];
 const FIELDS = [
-  "input_tokens",
-  "output_tokens",
+  ...MODELS.slice(0, 2),
   "cached_input_tokens",
   "cache_write_input_tokens",
   "duration_ms",
@@ -37,7 +36,7 @@ type FieldAcc = {
   fractional: boolean;
 };
 
-type CompactField = { prov: 0 | 1 | 2; value: number | undefined };
+type CompactField = { prov: 0 | 1 | 2; raw: unknown };
 type CompactUsage = { model: string; fields: CompactField[]; tier: TierEntry };
 type Group = { count: number; fields: FieldAcc[] };
 
@@ -70,10 +69,10 @@ function addMetric(acc: FieldAcc, prov: 0 | 1 | 2, value: number | undefined, hi
   }
 }
 
-function extractField(raw: unknown, usd: boolean): CompactField {
+function extractField(raw: unknown): CompactField {
   const field = mapping(raw);
   const prov = field.provenance === "observed" ? 1 : field.provenance === "estimated" ? 2 : 0;
-  return { prov, value: amount(field.value, usd) };
+  return { prov, raw: field.value };
 }
 
 function mean(total: number, count: number, fractional: boolean): string {
@@ -115,7 +114,7 @@ function formatByModel(groups: ReadonlyMap<string, Group>, hide: boolean): strin
   return models.map((name) => {
     const group = groups.get(name);
     const total = group?.count ?? 0;
-    const parts = MODEL_FIELDS.map((key, index) => {
+    const parts = MODELS.map((key, index) => {
       const acc = group?.fields[index] ?? emptyAcc();
       return [`${key} ${acc.known}/${total} known`, formatAcc(acc, hide)]
         .filter(Boolean)
@@ -142,7 +141,7 @@ function targetFields(
   if (!byModel) return metricAccs;
   let group = groups.get(name);
   if (group === undefined) {
-    group = { count: 0, fields: MODEL_FIELDS.map(() => emptyAcc()) };
+    group = { count: 0, fields: MODELS.map(() => emptyAcc()) };
     groups.set(name, group);
   }
   group.count++;
@@ -152,14 +151,16 @@ function targetFields(
 function addRawFields(keys: readonly string[], usage: Row, fields: FieldAcc[], hide: boolean) {
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i] ?? "";
-    const extracted = extractField(usage[key], key === "usd");
+    const extracted = extractField(usage[key]);
     const acc = fields[i];
-    if (acc !== undefined) addMetric(acc, extracted.prov, extracted.value, hide);
+    if (acc !== undefined)
+      addMetric(acc, extracted.prov, amount(extracted.raw, key === "usd"), hide);
   }
 }
 
 function applyOrdered(
   ordered: readonly CompactUsage[],
+  keys: readonly string[],
   byModel: boolean,
   metricAccs: FieldAcc[],
   groups: Map<string, Group>,
@@ -172,7 +173,8 @@ function applyOrdered(
     for (let i = 0; i < entry.fields.length; i++) {
       const field = entry.fields[i];
       const acc = fields[i];
-      if (acc !== undefined && field !== undefined) addMetric(acc, field.prov, field.value, hide);
+      if (acc !== undefined && field !== undefined)
+        addMetric(acc, field.prov, amount(field.raw, keys[i] === "usd"), hide);
     }
   }
 }
@@ -185,7 +187,7 @@ function scanUsage(
   byModel: boolean,
   hide: boolean,
 ) {
-  const keys = byModel ? MODEL_FIELDS : FIELDS;
+  const keys = byModel ? MODELS : FIELDS;
   const metricAccs = byModel ? [] : FIELDS.map(() => emptyAcc());
   const groups = new Map<string, Group>();
   const tierState = createFastTierState();
@@ -211,7 +213,7 @@ function scanUsage(
     }
     const compact: CompactUsage = {
       model: name,
-      fields: keys.map((key) => extractField(usage[key], key === "usd")),
+      fields: keys.map((key) => extractField(usage[key])),
       tier,
     };
     if (ring.length < last) ring.push(compact);
@@ -224,7 +226,7 @@ function scanUsage(
   if (last !== undefined) {
     const ordered = oldest === 0 ? ring : ring.slice(oldest).concat(ring.slice(0, oldest));
     count = ordered.length;
-    applyOrdered(ordered, byModel, metricAccs, groups, tierState, hide);
+    applyOrdered(ordered, keys, byModel, metricAccs, groups, tierState, hide);
   }
 
   return { count, metricAccs, groups, tierState };

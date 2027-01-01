@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { createFastTierState, recordTierFriction } from "../commands/ledger/history-fast-tiers.ts";
 import { runLedgerCommand } from "./entry.ts";
 
 const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
@@ -201,4 +202,111 @@ void test("history --usage F1 counts multiple fast runs across threads", () => {
     "ledger.jsonl": ledger,
   });
   assertMatchesPython([], { "assets.yaml": "providers: []\n", "ledger.jsonl": ledger });
+});
+
+// Round 1 R1: flex with pool probe.kind: codex or source: t3 + provider_driver: codex must defer.
+for (const [label, assets, row] of [
+  [
+    "pool-1 with probe.kind codex",
+    "providers:\n  - id: pool-1\n    probe: {kind: codex}\n",
+    { provider: "pool-1", service_tier: "flex", tier_thread: "t1" },
+  ],
+  [
+    "source t3 with provider_driver codex",
+    "providers: []\n",
+    {
+      provider: "other",
+      source: "t3",
+      provider_driver: "codex",
+      service_tier: "flex",
+      tier_thread: "t1",
+    },
+  ],
+] as const) {
+  void test(`history R1-review defers flex with ${label}`, () => {
+    const files = { "assets.yaml": assets, "ledger.jsonl": usageRow(row) + fric("t1") };
+    withBox(files, undefined, (cwd, assetsPath, env) => {
+      const before = readdirSync(cwd).sort();
+      for (const args of [[], ["--usage"]]) {
+        const actual = runLedgerCommand("history", args, { cwd, assetsPath, env });
+        assert.equal(actual.status, "defer", JSON.stringify(actual));
+      }
+      assert.deepEqual(readdirSync(cwd).sort(), before);
+    });
+  });
+}
+
+// Round 1 R2: catalog.local.yaml overrides for standard_service_tiers must defer.
+for (const [label, localCatalog, tier] of [
+  [
+    "removes flex from codex",
+    "quirks:\n  codex: {standard_service_tiers: [default, standard, auto]}\n",
+    "flex",
+  ],
+  [
+    "adds priority to codex",
+    "quirks:\n  codex: {standard_service_tiers: [default, standard, auto, flex, priority]}\n",
+    "priority",
+  ],
+] as const) {
+  void test(`history R2-review defers when catalog.local.yaml ${label}`, () => {
+    const files = {
+      "assets.yaml": "providers: []\n",
+      "catalog.local.yaml": localCatalog,
+      "ledger.jsonl":
+        usageRow({ provider: "codex", service_tier: tier, tier_thread: "t1" }) + fric("t1"),
+    };
+    withBox(files, undefined, (cwd, assetsPath, env) => {
+      const before = readdirSync(cwd).sort();
+      for (const args of [[], ["--usage"]]) {
+        const actual = runLedgerCommand("history", args, { cwd, assetsPath, env });
+        assert.equal(actual.status, "defer", JSON.stringify(actual));
+      }
+      assert.deepEqual(readdirSync(cwd).sort(), before);
+    });
+  });
+}
+
+// Round 1 R3: unusable ledger.jsonl.write.lock.sqlite must defer to preserve Python's warning.
+void test("history R3-review defers when write lock is unusable", () => {
+  const files = {
+    "assets.yaml": "providers: []\n",
+    "ledger.jsonl":
+      usageRow({ provider: "codex", service_tier: "ultrafast", tier_thread: "t1" }) + fric("t1"),
+  };
+  withBox(files, undefined, (cwd, assetsPath, env) => {
+    mkdirSync(join(cwd, "ledger.jsonl.write.lock.sqlite"));
+    for (const args of [[], ["--usage"]]) {
+      const actual = runLedgerCommand("history", args, { cwd, assetsPath, env });
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+    }
+  });
+});
+
+// Round 1 R4: discarded --last row with out-of-range usd must not force deferral.
+for (const args of [
+  ["--usage", "--last", "1"],
+  ["--usage", "--last", "1", "--by", "model", "--hide-amounts"],
+]) {
+  void test(`history R4-review ignores out-of-range usd outside ${args.join(" ")}`, () => {
+    const ledger =
+      usageRow({ model: "alpha", usage: { usd: { value: 1e30, provenance: "observed" } } }) +
+      usageRow({ model: "beta", usage: { usd: { value: 1, provenance: "observed" } } });
+    assertMatchesPython(args, { "assets.yaml": "providers: []\n", "ledger.jsonl": ledger });
+  });
+}
+
+// Round 1 R5: invalid thread_key friction rows must not be retained.
+void test("history R5-review drops invalid non-hex thread_key friction rows", () => {
+  const state = createFastTierState();
+  recordTierFriction(
+    { event: "friction", failure_class: "unapproved-fast-tier", thread_key: "x".repeat(200) },
+    state,
+  );
+  recordTierFriction(
+    { event: "friction", failure_class: "unapproved-fast-tier", thread_key: threadKey("t1") },
+    state,
+  );
+  assert.equal(state.seenThreads.size, 1);
+  assert.ok(state.seenThreads.has(threadKey("t1")));
 });
