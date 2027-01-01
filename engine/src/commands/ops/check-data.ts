@@ -192,8 +192,9 @@ export function selectQuotaRules(group: boolean): [string, Rule][] {
 export function selectQuotaProjection(scope: YamlMap, group: boolean): YamlMap | undefined {
   const quota: Readonly<Record<string, QuotaRule>> = group ? { ...QUOTA, ...MODEL_QUOTA } : QUOTA;
   let projected = scope;
-  for (const [key, value] of scope) {
+  for (const key of scope.keys()) {
     if (!Object.hasOwn(quota, key)) continue;
+    const value = scope.get(key) ?? null;
     const field = quota[key];
     // The full reader has already parsed the YAML with the check grammar.
     // Preserve values check supported before expanding its selection projection.
