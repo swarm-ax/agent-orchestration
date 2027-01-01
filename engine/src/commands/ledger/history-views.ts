@@ -172,10 +172,9 @@ function readRefs(assets: HistoryAssets, want: string, only: string, last: numbe
   for (const [pos, row, chars] of entriesOf(assets.folder)) {
     const { event } = row;
     recordTierFriction(row, found.tiers);
-    if (event === "usage") {
-      const matched = matchesUsage(row, want, only);
-      if (want !== "" && matched) found.used = true;
-      if (matched && last !== 0) {
+    if (event === "usage" && matchesUsage(row, want, only)) {
+      found.used = want !== "";
+      if (last !== 0) {
         const entry = captureTierRow(row, found.tiers, last === null || last >= 1024);
         if (last === null) applyTierEntry(entry, found.tiers);
         else {
