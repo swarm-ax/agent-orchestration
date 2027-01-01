@@ -64,6 +64,9 @@ export class DeltaWalk {
     if (this.scoped(row.head)) defer("scoped predecessor qualification");
     return true;
   }
+  cached(range: Range, ...flags: string[]): ReadonlySet<string> | undefined {
+    return this.known.get([...flags, keyOf(range)].join(" "));
+  }
   commits(range: Range, ...flags: string[]): ReadonlySet<string> {
     const key = [...flags, keyOf(range)].join(" ");
     const known = this.known.get(key);

@@ -51,13 +51,18 @@ function checkConflicts(
   if ((unread && bad.has(keyOf(w.target))) || mayLose(git, w, bad) || asked())
     defer("conflicting scope on a contributing range");
 }
+export type AuthorPass = {
+  readonly check: (reviews: readonly Pair[]) => void;
+  readonly asks: boolean;
+};
+
 /** Returns the check that a landing that passes still needs. */
 export function checkAuthors(
   rc: RC,
   w: DeltaWalk,
   matching: readonly Pair[],
   lines: readonly string[],
-): (reviews: readonly Pair[]) => void {
+): AuthorPass {
   const { lp } = rc.pol;
   const issues: string[] = [];
   const receipt = receiptFor(lp, rc.entries ?? [], (line) => void issues.push(line));
@@ -81,8 +86,11 @@ export function checkAuthors(
   const family = matching.every(([, row]) => rev.truthy(row.family));
   const loaded = lp.required || lp.signal !== "none" || family;
   const asks = !loaded && scoped.some((row) => row.role === "reviewer");
-  return (reviews) => {
-    if (asks && !reviews.every(([, row]) => byAuthor(row)))
-      defer("scoped predecessor qualification");
+  return {
+    asks,
+    check: (reviews) => {
+      if (asks && !reviews.every(([, row]) => byAuthor(row)))
+        defer("scoped predecessor qualification");
+    },
   };
 }

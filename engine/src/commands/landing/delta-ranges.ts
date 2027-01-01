@@ -107,14 +107,17 @@ export function landing(
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
   const c = { rc, lines, walk: new DeltaWalk({ o, pre, pol, git, entries }, rows, target) };
-  const checkPass = checkAuthors({ ...rc }, c.walk, matching, lines);
+  const authorPass = checkAuthors({ ...rc }, c.walk, matching, lines);
   if (matching.length === 0) defer("stale delta history");
-  const findings = checkOpen(c.walk, matching);
+  const findings = checkOpen(c.walk, matching, authorPass);
   const reviews = deltaReviews(c, matching);
   const mayPass = () => {
-    if (reviews.every(([, row]) => c.walk.ready(row))) checkPass(reviews);
+    if (reviews.every(([, row]) => c.walk.ready(row))) authorPass.check(reviews);
   };
-  const inherited = findings(mayPass);
+  const inherited = findings(
+    mayPass,
+    reviews.some(([, row]) => !c.walk.ready(row)),
+  );
   if (inherited.length === 0) mayPass();
   return { reviews, inheritedFindings: inherited, head: target.head, lines };
 }

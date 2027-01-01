@@ -20,7 +20,7 @@ import {
   type DeltaWalk,
   type Pair,
 } from "./delta-ranges-walk.ts";
-import { checkRecoveryHistory, recover } from "./delta-recovery.ts";
+import { checkRecoveryHistory, recover, type AuthorPass } from "./delta-recovery.ts";
 
 const openRows = (w: DeltaWalk): Pair[] => w.rows.filter(([, row]) => !w.ready(row));
 /** Whether a finding of another base may belong to the chain. */
@@ -73,11 +73,15 @@ function recoveryRoute(w: DeltaWalk, matching: readonly Pair[]): string | undefi
 export function checkOpen(
   w: DeltaWalk,
   matching: readonly Pair[],
-): (beforeReplay: () => void) => rev.Row[] {
+  authorPass: AuthorPass,
+): (beforeReplay: () => void, reviewsBlocking: boolean) => rev.Row[] {
   const reason = recoveryRoute(w, matching);
-  if (reason === undefined) return (beforeReplay) => chainFindings(w, matching, beforeReplay);
-  checkRecoveryHistory(w, matching, reason);
-  return (beforeReplay) => recover(w, matching, beforeReplay);
+  if (reason === undefined)
+    return (beforeReplay, reviewsBlocking) =>
+      chainFindings(w, matching, authorPass, beforeReplay, reviewsBlocking);
+  const plan = checkRecoveryHistory(w, matching, reason, authorPass);
+  return (beforeReplay, reviewsBlocking) =>
+    recover(w, matching, plan, reviewsBlocking, beforeReplay);
 }
 /** Python also carries findings back to a predecessor that the landing range matches. */
 function returns(w: DeltaWalk, heads: readonly string[]): boolean {
@@ -166,7 +170,9 @@ function recoveryReason(
 function chainFindings(
   w: DeltaWalk,
   matching: readonly Pair[],
+  authorPass: AuthorPass,
   beforeReplay: () => void,
+  reviewsBlocking: boolean,
 ): rev.Row[] {
   const [open, pair] = [openRows(w), matching.find(([, row]) => deltaOf(row) !== undefined)];
   const delta = pair && deltaOf(pair[1]);
@@ -178,8 +184,8 @@ function chainFindings(
   const { heads, first } = w.chain(n, delta);
   const reason = recoveryReason(w, open, heads, delta, ready);
   if (reason !== undefined && (w.crossed || w.all.some((r) => w.scoped(r.head)))) {
-    checkRecoveryHistory(w, matching, reason);
-    return recover(w, matching, beforeReplay);
+    const plan = checkRecoveryHistory(w, matching, reason, authorPass);
+    return recover(w, matching, plan, reviewsBlocking, beforeReplay);
   }
   if (reason !== undefined) return ready ? defer(reason) : inherited(w, heads, first, reason);
   if (ready) return [];
