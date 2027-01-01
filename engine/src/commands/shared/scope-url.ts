@@ -1,5 +1,9 @@
 // Clean PR/issue URL and stored flattened-label validation for native `scope --ref`.
 import { pythonRegex } from "../../parity/regex.ts";
+import { cleanRef } from "../../projection/clean-ref.ts";
+
+const FLAT = pythonRegex(String.raw`^https?:-`, "i");
+const WEB = pythonRegex(String.raw`^\s*https?://`, "i");
 
 // Lowercase RFC 1123 DNS host (1..63-char labels, alphabetic 2..63-char TLD, total <= 253 chars,
 // no port/credentials/IP literal/`..`).
@@ -18,9 +22,11 @@ const FLAT_ROUTE_WORD = pythonRegex(
   String.raw`(?:^|-)(?:pulls?|pull-requests|issues|merge_requests)(?:-|\Z)`,
   "i",
 );
-const MALFORMED_WEB_SCHEME = pythonRegex(String.raw`^\s*https?:(?!//|-)`, "i");
 const MAX_DNS_HOST = 253;
 const MAX_FLAT_LABEL = 63;
+
+/** True when `cleanRef(ref)` flattens an `http:`/`https:` input into `https?:-...` (not `://`). */
+export const isFlatRef = (ref: string): boolean => !WEB.test(ref) && FLAT.test(cleanRef(ref) ?? "");
 
 /** True when `value` is a clean PR or issue URL whose `scope` behavior matches Python exactly. */
 export function isCleanScopeRefUrl(value: string): boolean {
@@ -52,5 +58,5 @@ export function isStoredFlatLabel(value: string): boolean {
 export const refUrlNeedsArgparse = (command: string, value: string): boolean => {
   if (command === "review-round") return false;
   if (value.includes("://")) return !(command === "scope" && isCleanScopeRefUrl(value));
-  return command === "scope" && MALFORMED_WEB_SCHEME.test(value);
+  return command === "scope" && isFlatRef(value) && !isStoredFlatLabel(value) && !FLAT.test(value);
 };

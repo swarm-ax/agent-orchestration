@@ -8,10 +8,10 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { fetchedRepositories } from "../ledger/forge-ref.ts";
 import type { Where } from "../ledger/log-repo.ts";
-import { isStoredFlatLabel } from "./scope-url.ts";
+import { isFlatRef, isStoredFlatLabel } from "./scope-url.ts";
 
-const FLAT = pythonRegex(String.raw`^https?:-`, "i");
-const WEB = pythonRegex(String.raw`^\s*https?://`, "i");
+export { isFlatRef };
+
 const NUMBER = pythonRegex(String.raw`-([0-9]{1,9})$`);
 const ROUTES = ["pull", "issues", "-/merge_requests", "-/issues", "merge_requests"];
 const PLACEHOLDER = "<PR-or-issue-URL>";
@@ -28,8 +28,6 @@ const WRITERS = new Set(
     "pause resume review-round scope select usage"
   ).split(" "),
 );
-
-export const isFlatRef = (ref: string): boolean => !WEB.test(ref) && FLAT.test(cleanRef(ref) ?? "");
 
 /** The one URL a fetch remote of `dirs` proves for a flattened label, or undefined. */
 function originalUrl(ref: string, dirs: readonly Where[]): string | undefined {
