@@ -22,6 +22,7 @@ import {
   finalSlot,
   mismatchedImplementerRange,
   otherRef,
+  requireClaimLocks,
   ownPolicy,
   shadowOf,
 } from "./verdict-final.ts";
@@ -170,13 +171,14 @@ function historyRefusal(
   return mismatch === undefined ? undefined : handled(1, [...advice, action(mismatch)]);
 }
 
+/** Python compares the worker as observed, even one it leaves out of the binding as no ID. */
 function boundWorkerMismatch(
   bound: ReturnType<typeof requireAttempt>["bound"],
   file: FileObservation | undefined,
   advice: string[],
 ): DispatchResult | undefined {
   const boundWorker = bound?.worker ?? "";
-  const fileWorker = file?.worker ?? "";
+  const fileWorker = file?.rawWorker ?? file?.worker ?? "";
   return boundWorker !== "" && fileWorker !== "" && fileWorker !== boundWorker
     ? handled(1, [...advice, action("use an observation for the recorded worker and run")])
     : undefined;
@@ -230,6 +232,22 @@ function settingsOf(
   };
 }
 
+/** These replays can still defer from under a lock, so they take none that does not exist. */
+function requirePartialReplayLocks(
+  file: FileObservation | undefined,
+  checked: ReturnType<typeof requireAttempt>,
+  real: string,
+  { hold, missing }: DispatchSettings,
+  indexed: boolean,
+): void {
+  if (file?.relaxed !== true || checked.bound === undefined) return;
+  requireClaimLocks(
+    real,
+    hold !== undefined || (indexed && missing.length === 0),
+    checked.role === "implementer" && hold === undefined,
+  );
+}
+
 function decide(
   args: Args,
   accepted: Accepted,
@@ -261,7 +279,7 @@ function decide(
     ref: checked.subject.ref,
   });
   const { settings } = comparison;
-  const { resolution } = prepareDispatchGate(
+  const { exists, resolution } = prepareDispatchGate(
     comparison,
     view.real,
     { repo: checked.subject.repo, ref: checked.subject.ref },
@@ -269,6 +287,7 @@ function decide(
     checked.bound,
   );
   if (view.malformed !== 0) deferNow("ledger line needs Python");
+  requirePartialReplayLocks(file, checked, view.real, settings, exists);
   const history = checkDispatchHistory(args, accepted, checked, env, now, final, project);
   if ("status" in history) return history;
   const { shadowed, rounds, claim, stop, replayed } = history;

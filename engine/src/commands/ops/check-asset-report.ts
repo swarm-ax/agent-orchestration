@@ -2,7 +2,7 @@ import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { scopedLegacyRefs } from "../landing/legacy-item-refs.ts";
 import { deferNow } from "../selection/types.ts";
 import { orchCommand } from "../shared/orch-command.ts";
-import { approvalAction, approvalReport } from "./check-approvals.ts";
+import { approvalAction, approvalReport, approvalWindowWarning } from "./check-approvals.ts";
 import { escalationPreferences } from "./check-escalation.ts";
 import { preferenceReport } from "./check-preference-report.ts";
 import { plainPreferences } from "./check-prefs.ts";
@@ -18,7 +18,13 @@ export function assetReport(
   path: string,
   full: boolean,
   tzpath: string | undefined,
-): { projected: YamlMap; retro: string[]; errors: string[]; approvalProviders: string[] } {
+): {
+  projected: YamlMap;
+  retro: string[];
+  errors: string[];
+  approvalProviders: string[];
+  approvalWindows: string[];
+} {
   if (tzpath !== undefined && typeof preference(assets, "ledger.daily_timezone") === "string")
     deferNow("custom time zone database needs the full check");
   const escalation = escalationPreferences(safe);
@@ -82,6 +88,7 @@ export function assetReport(
     retro,
     errors: lines,
     approvalProviders: approvals.missing,
+    approvalWindows: approvalWindowWarning(approvals.windows, full),
   };
 }
 

@@ -26,6 +26,7 @@ import {
   metered,
   reviewsLockBudget,
   ReviewsLockTimeoutError,
+  underWriteLock,
 } from "./verdict-lock.ts";
 import { boundRow, checkRow, shadowMark, type Plan } from "./verdict-rows.ts";
 
@@ -91,7 +92,10 @@ const verifyJournal = (cur: ReadyAttempt): boolean =>
 
 const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
   cur.plan.bound !== undefined
-    ? verifyJournal(cur)
+    ? // A replayed correction claim is the one Python answers without reaching `bind`.
+      cur.plan.replayed === true
+      ? verifyJournal(cur)
+      : underWriteLock(cur.accepted.view.real, () => verifyJournal(cur))
     : w(
         cur.plan.receipt === null ? (cur.plan.claim ?? tailChanged()) : boundRow(cur.plan),
         () => (verifyJournal(cur) ? undefined : RETRY_HOLD),
