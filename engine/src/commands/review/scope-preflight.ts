@@ -9,7 +9,7 @@ import { deferOnUnsafeLock } from "../shared/lock-db.ts";
 import { captureLedgerRevision, createLedgerRecorder, sameStamp } from "./entry-e1.ts";
 import { readReviewLines } from "./record-snapshot.ts";
 import { underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
-export { withArchiveMemo } from "./entry-e1.ts";
+export { rereadOnce, withArchiveMemo } from "./entry-e1.ts";
 
 /** A receipt inside the checkout would change the diff Python takes after writing it. */
 export function newLabelDefer(real: string, where: Where): string | undefined {

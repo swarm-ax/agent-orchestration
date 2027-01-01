@@ -16,7 +16,7 @@ import {
   type Receipt,
 } from "./scope-prior.ts";
 
-interface RecordScopeOptions {
+export interface RecordScopeOptions {
   readonly git?: Git | undefined;
   readonly full?: boolean | undefined;
   readonly canonRepo?: CanonRepo | undefined;
@@ -40,9 +40,7 @@ const RETRY_NEEDS_PARSER = pythonRegex(
   "i",
 );
 
-export const recordScope: typeof record = (...args) => pre.withArchiveMemo(() => record(...args));
-
-function record(
+export function recordScope(
   path: string,
   config: h.RoundAssets,
   where: { cwd: string; env: h.Env },
@@ -78,12 +76,12 @@ function record(
     status: "defer",
     reason: "scope receipt identity",
   };
-  try {
+  const run = (): CommandResult => {
     const real = ledgerPath(realPathOf(path), true);
     const canon = options?.canonRepo;
     const readPrior = () =>
       pre.scopeRead(real, where.env, () => prior(real, row, raw, resolved, canon, allowUnverified));
-    const early = readPrior();
+    const early = pre.rereadOnce(readPrior);
     if (early.state === "plan-overlap") return planHold(early.planRef);
     if (early.state === "identity") return held;
     const python = pre.newLabelDefer(real, where);
@@ -157,6 +155,9 @@ function record(
         return error(cause.message + "; check active orch processes and rerun scope");
       return error("restore access to the implementation ledger");
     }
+  };
+  try {
+    return pre.withArchiveMemo(run);
   } catch {
     return { status: "defer", reason: "scope ledger preflight" };
   }
