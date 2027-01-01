@@ -6,13 +6,13 @@ import {
   formatProbeOutput,
   inferProbe,
   seedDefaultProviders,
-  type Env,
   type EnvProbes,
   type ParsedLiveProbe,
   type ProbeEmit,
 } from "./probe-live-args.ts";
 import { environmentProbes, fastTierLines, type fastTierReport } from "./probe-live-defaults.ts";
 import { has, strOf } from "./probe-merge.ts";
+import type { ProbeCaller } from "./probe-paths.ts";
 
 export { probeFollowups } from "./probe-inert.ts";
 
@@ -46,18 +46,18 @@ export function visible(a: YamlMap, pools: YamlMap[], scope: Scope): YamlMap[] {
 }
 
 export function resolveTargets(
-  pre: Scope & { a: YamlMap; env: Env; home: string; cwd: string; existed: boolean },
+  pre: Scope & { a: YamlMap; caller: ProbeCaller; existed: boolean },
   configured: YamlMap[],
   o?: Partial<EnvProbes>,
 ): { ps: YamlMap[]; targets: YamlMap[] } {
-  const { a, env, home, existed, p } = pre;
-  const fallback = environmentProbes(env, pre.cwd);
+  const { a, caller, existed, p } = pre;
+  const fallback = environmentProbes(caller.env, caller.cwd);
   const probes: EnvProbes = {
     dirExists: o?.dirExists ?? fallback.dirExists,
     fileExists: o?.fileExists ?? fallback.fileExists,
     hasAgy: o?.hasAgy ?? fallback.hasAgy,
   };
-  const ps = visible(a, existed ? configured : seedDefaultProviders(env, home, probes), pre);
+  const ps = visible(a, existed ? configured : seedDefaultProviders(caller, probes), pre);
   if (!has(p.provider)) return { ps, targets: ps };
   const tid = resolvePoolId(a, p.provider);
   const targets = ps.filter((x) => strOf(x, "id") === tid);

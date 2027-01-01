@@ -58,11 +58,12 @@ const supported = new Set([
   "log",
   "snapshot",
 ]);
-type RpcOptions = { durable?: boolean | undefined };
+type RpcOptions = { durable?: boolean | undefined; remote?: boolean };
 type Caller = {
   cwd: string;
   env: NodeJS.ProcessEnv;
   probeBridge?: slices.RouteContext["probeBridge"];
+  probeContextMissing?: boolean;
   permit?: Permit;
   pipe?: boolean;
 } & RpcOptions;
@@ -232,6 +233,8 @@ function commandAction(
 ): Action {
   const answer = parserReply(command, argv, id, caller, method, defer);
   if (answer !== undefined) return answer;
+  if (command === "probe" && caller.probeContextMissing === true)
+    return refuse(paramsError(id, "Supply the caller's absolute cwd and environment for probe"));
   const index = argv.findIndex(
     (arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="),
   );
@@ -335,8 +338,11 @@ export function executeRpc(
   }
   const caller = resolveCaller(context);
   if (!caller) return execute(request, undefined);
-  const extra = typeof options === "function" ? { permit: options } : options;
+  const extra = typeof options === "function" ? { permit: options, remote: false } : options;
+  const absolute =
+    record(context) && typeof context.cwd === "string" && context.cwd.startsWith("/");
+  const probeContextMissing = extra.remote === true && (!absolute || caller.env === process.env);
   return withCallerProcessState(caller, (valid) =>
-    execute(request, valid ? { ...caller, pipe, ...extra } : undefined),
+    execute(request, valid ? { ...caller, pipe, ...extra, probeContextMissing } : undefined),
   );
 }

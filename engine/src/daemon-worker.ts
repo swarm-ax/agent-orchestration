@@ -14,14 +14,13 @@ export async function workerProcess(
 ): Promise<Worker> {
   if (backend === "ts") {
     const { executeRpc } = await import("./rpc-executor.ts");
+    const options = { durable: config.durable, remote: true };
     return {
       alive: () => true,
       dispatch: (line) => {
         const i = line.indexOf("\t");
         const ctx: unknown = JSON.parse(line.slice(0, i));
-        return Promise.resolve(
-          executeRpc(Buffer.from(line.slice(i + 1)), ctx, { durable: config.durable }),
-        );
+        return Promise.resolve(executeRpc(Buffer.from(line.slice(i + 1)), ctx, options));
       },
       close: () => undefined,
     };

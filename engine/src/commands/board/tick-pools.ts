@@ -1,16 +1,16 @@
 // What `_fast_default_actions` reads: the native tier pools (`_native_tier_pools`, `infer_probe`),
 // their homes (`probe_account_home`) and the tier each settings file sets. It prints or acts only on
 // a fast tier. A simple root Codex assignment or Claude fastMode can also yield a correction.
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
-import { preference } from "../../core/assets.ts";
-import type { YamlMap } from "../../core/yaml.ts";
+import { preference, type YamlMap } from "../../core/entry.ts";
 import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote, shown } from "../../supervision/text.ts";
+import { readBounded } from "../ops/files.ts";
 import { deferNow } from "../selection/types.ts";
 
 type PoolView = Pick<AssetsView, "raw" | "canonicalProvider">;
@@ -69,6 +69,7 @@ export function settingsFiles(
   source: Source,
   cwd: string,
   vars: NodeJS.ProcessEnv,
+  settingsPath = (home: string, file: string) => resolve(cwd, expanded(home, vars), file),
 ): [string, string][] {
   const [key, variable, fallback, file] = HOMES[source];
   return nativePools(view, source).map(([id, probe]) => {
@@ -81,25 +82,37 @@ export function settingsFiles(
         : set !== undefined && set !== ""
           ? set
           : fallback;
-    return [id, resolve(cwd, expanded(home, vars), file)];
+    return [id, settingsPath(home, file)];
   });
 }
 
 /** The file's bytes, or undefined where Python's `open` fails and it skips the file. */
-export function opened(path: string): Buffer | undefined {
-  const read = <T>(step: () => T): T | undefined => {
+export function opened(path: string, strict = false): Buffer | undefined {
+  const stat = () => {
     try {
-      return step();
+      return statSync(path, { bigint: true });
     } catch (error) {
-      if (error instanceof Error && "code" in error) return undefined;
-      throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === undefined || (strict && code !== "ENOENT" && code !== "ENOTDIR")) throw error;
+      return undefined;
     }
   };
-  const info = read(() => statSync(path));
+  const info = stat();
   // A folder fails to open; a FIFO would block Python's read.
   if (info === undefined || info.isDirectory()) return undefined;
-  if (!info.isFile() || info.size > MAX) deferNow("tier settings file needs Python");
-  return read(() => readFileSync(path));
+  if (!info.isFile() || info.size > BigInt(MAX)) deferNow("tier settings file needs Python");
+  const bytes = readBounded(path, Number(info.size));
+  if (!strict && bytes === "error") return undefined;
+  const after = stat();
+  if (
+    typeof bytes === "string" ||
+    bytes.length !== Number(info.size) ||
+    after?.dev !== info.dev ||
+    after.ino !== info.ino ||
+    after.ctimeNs !== info.ctimeNs
+  )
+    deferNow("tier settings changed during probe");
+  return bytes;
 }
 
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);

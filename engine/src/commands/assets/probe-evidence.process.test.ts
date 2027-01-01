@@ -109,16 +109,20 @@ void test("a ledger directory without search bits follows Python's strict read",
     process.geteuid?.() === 0 ? `${advisory}|^action: no provider was probed` : advisory;
   const directories: string[] = [];
   try {
-    differential(
-      t,
-      ({ cwd }) => {
-        const dir = join(cwd, "d");
-        mkdirSync(dir, { mode: 0o600 });
-        directories.push(dir);
-      },
-      outcome,
-      args.map((arg) => (arg === "log" ? "d/log" : arg)),
-    );
+    for (const ledger of ["d/log", "d/nested/log"]) {
+      differential(
+        t,
+        ({ cwd }) => {
+          const dir = join(cwd, "d");
+          mkdirSync(dir);
+          symlinkSync("..", join(dir, "nested"));
+          chmodSync(dir, 0o600);
+          directories.push(dir);
+        },
+        outcome,
+        args.map((arg) => (arg === "log" ? ledger : arg)),
+      );
+    }
   } finally {
     for (const dir of directories) chmodSync(dir, 0o700);
   }

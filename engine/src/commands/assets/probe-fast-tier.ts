@@ -1,13 +1,13 @@
 // The fast tiers account settings set by default (`_fast_provider_defaults` in orch_usage_tiers.py).
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { providerQuirk, UNPROVEN } from "../../host/quirks.ts";
-import { casefold } from "../../plan-catalog/states.ts";
 import { pools, providerConfig } from "../../reviewer-selection/entry.ts";
 import { opened, settingsFiles, type Source } from "../board/tick-pools.ts";
 import { deferNow } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
 import { claudeFastMode } from "./probe-accounts.ts";
-import { isPyPrintable, pyAsciiInner, pyShown } from "./probe-text.ts";
+import { settingsFile, type ProbeCaller } from "./probe-paths.ts";
+import { casefold, isPyPrintable, pyAsciiInner, pyShown } from "./probe-text.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 
 export { resolvePoolId };
@@ -68,14 +68,17 @@ function isFastTier(
 /** `_fast_provider_defaults(catalog, assets)`. */
 export function fastTierDefaults(
   assets: YamlMap,
-  from: { readonly catalog: YamlMap; readonly cwd: string; readonly env: NodeJS.ProcessEnv },
+  { catalog, caller }: { readonly catalog: YamlMap; readonly caller: ProbeCaller },
+  admitPaths: boolean,
 ): FastTierDefault[] {
   const view = { raw: assets, canonicalProvider: (id: string) => resolvePoolId(assets, id) };
   const found: FastTierDefault[] = [];
+  const pathOf = (home: string, file: string) =>
+    settingsFile(caller.userPath(home, admitPaths), file);
   for (const backend of ["codex", "claude"] as const)
-    for (const [provider, path] of settingsFiles(view, backend, from.cwd, from.env)) {
+    for (const [provider, path] of settingsFiles(view, backend, caller.cwd, caller.env, pathOf)) {
       const set = configured(path, backend);
-      if (set !== undefined && isFastTier(from.catalog, assets, provider, backend, set.tier))
+      if (set !== undefined && isFastTier(catalog, assets, provider, backend, set.tier))
         found.push({ provider, path, ...set });
     }
   return found;

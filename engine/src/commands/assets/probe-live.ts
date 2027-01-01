@@ -1,19 +1,18 @@
-import { dirname, join, resolve } from "node:path";
-
-import { assetsPath, preference, preferenceNumber } from "../../core/assets.ts";
+import { preference, preferenceNumber } from "../../core/assets.ts";
 import { splitLines, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import * as res from "../shared/result.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import * as discovery from "./probe-available.ts";
 import * as h from "./probe-live-args.ts";
 import * as defaults from "./probe-live-defaults.ts";
+import { admitPath, probeFiles, type ProbeCaller } from "./probe-paths.ts";
 import * as pe from "./provider-edit.ts";
 import * as tx from "./transaction.ts";
 
 export type { QuotaSampleSink } from "./probe-sample-sink.ts";
 export type LiveProbeOptions = h.StatusCommandOptions &
+  defaults.ProbeCapabilitiesOptions &
   Partial<h.EnvProbes> & {
-    readonly cwd?: string;
     readonly bridgedAvailability?: h.BridgeAvailability;
     readonly samplers?: h.ProbeSamplers;
     readonly onQuotaSamples?: defaults.QuotaSampleSink;
@@ -45,9 +44,10 @@ function checkDefer(
   r: Pre,
   existed: boolean,
   savedFast?: defaults.FastTierDefault[],
+  admitPaths = true,
 ): defaults.FastTierDefault[] {
   if (existed) h.checkProbeGroups(ps, r.given);
-  const fast = savedFast ?? defaults.fastTierDefaults(a, r);
+  const fast = savedFast ?? defaults.fastTierDefaults(a, r, admitPaths);
   defaults.fastTierReport(fast, a, r.now.ms);
   return fast;
 }
@@ -146,14 +146,14 @@ function applyLockedPlan(base: string | undefined, st: Ctx) {
     res.deferNow("probe selection changed");
   // Thresholds, TTL, durability and interval belong to the admitted invocation.
   if (st.history.kind === "append" && st.rows.length > 0) {
-    defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "defer");
+    defaults.checkProbeLayout(st.ledger, preference(a, "ledger.layout"), "defer");
     if (defaults.rotateAt(a) !== st.history.binding.rotation) res.deferNow("quota history changed");
   }
   if (st.p.capabilities)
-    defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "refuse");
+    defaults.checkProbeLayout(st.ledger, preference(a, "ledger.layout"), "refuse");
   const visible = discovery.visible(a, listP(a), { ...st, providerIds });
   const prior = sampled.length === 0 ? undefined : st.refresh;
-  const fast = checkDefer(a, visible, st, doc.existed, prior?.fast);
+  const fast = checkDefer(a, visible, st, doc.existed, prior?.fast, false);
   // Python clears expiry before sampling. The writer wins changes made to those rows
   // during the sample, including a newly exhausted status.
   const expiries = prior
@@ -206,12 +206,6 @@ function applyPlan(
   };
 }
 
-const claudeDirOf = (r: Pre) => (configured: unknown) => {
-  const own = typeof configured === "string" && configured !== "" ? configured : undefined;
-  const fallback = h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude";
-  return h.expandUser(own ?? fallback, r.home);
-};
-
 function commitLive(
   st: Ctx,
   dry: ReturnType<typeof applyPlan>,
@@ -230,20 +224,31 @@ function commitLive(
   if (unsaved) return discovery.renderProbe(dry, dry.emits, finalEvidence(), options);
   if (evidence !== undefined && dry.bytes === undefined && st.acts.length === 0)
     return discovery.renderProbe(dry, dry.emits, evidence(), options);
+  const verifyTarget = () => {
+    if (admitPath(st.raw, st.ops) !== st.real) res.deferNow("assets target changed");
+  };
   const txOpts: tx.AssetsTransactionOptions = {
     ...o,
     argv: rerun,
     create: st.p.init,
     durability: st.existed && preference(st.a, "daemon.durability") === "on",
     ops: st.ops,
+    hooks: {
+      ...o?.hooks,
+      afterCheck: (event) => {
+        o?.hooks?.afterCheck?.(event);
+        verifyTarget();
+      },
+    },
   };
   let out = dry;
   try {
+    if (st.real === undefined) res.deferNow("assets target changed");
+    verifyTarget();
     tx.editAssetsTransaction(
       st.real,
       ({ bytes, exists }) => {
-        if (tx.resolveAssetsTarget(st.raw, st.ops) !== st.real)
-          res.deferNow("assets target changed");
+        verifyTarget();
         const base = exists ? dec(bytes) : undefined;
         out = base === st.snapshot ? dry : applyLockedPlan(base, st);
         return out.bytes;
@@ -272,56 +277,54 @@ function commitLive(
 
 function readProbeAssets(
   raw: string,
-  real: string,
+  target: ReturnType<typeof h.probeAssetsTarget>,
   ops: tx.AssetsFileOps,
-  init: boolean,
   requireExisting: boolean,
 ): string | undefined {
+  if (target === undefined) return undefined;
   try {
-    if (requireExisting) return dec(defaults.readCapabilityAssets(raw));
-    const snap = ops.readFile(real);
-    if (init || snap !== undefined) h.checkProbeAccess(real);
+    if (requireExisting) return dec(defaults.readCapabilityAssets(raw, target.real));
+    const snap = ops.readFile(target.real);
+    if (target.exists !== (snap !== undefined)) res.deferNow("assets changed during the probe");
+    h.checkProbeAccess(target.real);
     return snap === undefined ? undefined : dec(snap.bytes);
   } catch {
     res.deferNow("assets");
   }
 }
 
-function loadPreflight(p: h.ParsedLiveProbe, o?: LiveProbeOptions) {
-  const { env, home, cwd } = h.liveCaller(o);
+function loadPreflight(p: h.ParsedLiveProbe, caller: ProbeCaller, o?: LiveProbeOptions) {
+  const { env } = caller;
   const harness = h.detectHarness(env, p.discovery.kind === "capabilities");
   const targeted =
     p.capabilities || p.init || p.provider !== undefined || p.discovery.pairs !== undefined;
-  if (!targeted && cwd !== process.cwd()) res.deferNow("live probe cwd");
   const clock = h.parseLiveProbeNow(p.now, env);
   const ops: tx.AssetsFileOps = { ...tx.nodeAssetsFileOps(), ...o?.ops };
-  const given = p.assets ?? assetsPath(env, home);
-  const readPath = p.capabilities ? h.capabilityPath : h.callerPath;
-  const raw = readPath(cwd, given);
-  const ledger = p.ledger === undefined ? undefined : readPath(cwd, p.ledger);
-  const catalog = p.catalog === undefined ? undefined : h.catalogPathFromCwd(cwd, p.catalog);
+  const { assets, catalog, ...paths } = probeFiles(caller, p);
+  const { raw, shown: given, lexical } = assets;
   const kind = p.capabilities ? p.discovery.kind : undefined;
-  const real = tx.resolveAssetsTarget(raw, ops);
-  const snapshot = readProbeAssets(raw, real, ops, p.init, kind === "omitted");
-  const loadedCatalog = defaults.loadCatalogOrEmpty(catalog, raw, snapshot !== undefined || p.init);
+  const target = h.probeAssetsTarget(assets, ops, p);
+  const snapshot = readProbeAssets(raw, target, ops, kind === "omitted");
+  const saved = snapshot !== undefined || p.init;
+  const loadedCatalog = defaults.loadCatalogOrEmpty(catalog, lexical, saved);
   if (loadedCatalog === undefined) res.deferNow("catalog");
   const doc = h.probeDocument(snapshot, harness);
-  defaults.checkCapabilityConfiguration(kind, doc.a, { env, home, cwd, raw, ledger });
+  defaults.checkCapabilityConfiguration(kind, doc.a, caller, lexical, paths.ledger);
   return {
+    ...paths,
+    caller,
     env,
-    home,
-    cwd,
     harness,
     given,
     targeted,
-    p: { ...p, ledger, catalog },
+    p,
     catalog: loadedCatalog,
     clock,
     nowIso: clock.iso,
     now: clock.now,
     ops,
     raw,
-    real,
+    real: target?.real,
     ...doc,
   };
 }
@@ -329,14 +332,16 @@ function loadPreflight(p: h.ParsedLiveProbe, o?: LiveProbeOptions) {
 export function runLiveProbeCommand(
   argv: readonly string[],
   options?: LiveProbeOptions,
-  parsed?: h.ParsedLiveProbe,
+  flags?: Parameters<typeof h.liveProbeArgs>[0],
 ): res.CommandResult {
   return res.guarded(() => {
-    const pre = loadPreflight(
-      parsed ?? h.parseLiveProbeArgv(argv, options?.cwd ?? process.cwd()),
-      options,
-    );
-    const { env, p, raw, preText, existed, a } = pre;
+    const caller = h.liveCaller(options);
+    const p =
+      flags === undefined
+        ? h.parseLiveProbeArgv(argv, caller.cwd)
+        : h.liveProbeArgs(flags, caller.cwd, options?.bridgedAvailability);
+    const pre = loadPreflight(p, caller, options);
+    const { env, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
     const fast = checkDefer(a, ps, pre, existed);
     const samplable = targets.filter((x) => h.inferProbe(x) !== undefined);
@@ -350,18 +355,15 @@ export function runLiveProbeCommand(
       preText === undefined ||
       pe.finalizeAssetsText(splitLines(preText), refreshed.next) !== undefined;
     const evidence = p.capabilities
-      ? defaults.planProbeEvidence(defaults.ledgerPath(pre), pre, pending)
+      ? defaults.planProbeEvidence(pre.ledger, pre, pending)
       : undefined;
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
-    const cacheDir = join(dirname(resolve(raw)), "usage-cache");
     const samplers = options?.samplers ?? defaults.defaultSamplers(env);
-    const local = pre.targeted
-      ? h.localSamplers(samplers, pre.cwd, claudeDirOf(pre), pre.ops)
-      : samplers;
+    const local = pre.targeted ? h.localSamplers(samplers, pre.ops) : samplers;
     const plans = defaults.prepareTargets(
       targets,
-      { ...pre, cacheDir, fresh: p.fresh, cacheTtl },
+      { ...pre, fresh: p.fresh, cacheTtl },
       options?.samplers,
       local,
     );

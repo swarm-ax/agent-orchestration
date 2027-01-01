@@ -1,11 +1,10 @@
 // Argv parsing, probe inference, seeding, sampling, and output formatting for AC-16d3a (#618).
-import { join } from "node:path";
-
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
-import { expandUser as sharedExpandUser } from "../shared/paths.ts";
+import { pyJoin } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import { probeClock } from "./probe-clock.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
+import { probeAccountSetting, type ProbePath, type ProbeCaller } from "./probe-paths.ts";
 import * as sh from "./probe-sample-helpers.ts";
 import { mergeAccountSample, mergeGroupSample } from "./probe-sample-merge.ts";
 import type { StatusCommandOptions } from "./status.ts";
@@ -37,6 +36,7 @@ export type EnvProbes = {
 };
 export type ProbeSamplerContext = {
   readonly cwd?: string;
+  readonly accountPath?: ProbePath | undefined;
   readonly cacheDir: string;
   readonly fresh: boolean;
   readonly cacheTtl: number;
@@ -51,7 +51,7 @@ export type SampleAct =
   | { ok: true; pid: string; cfg: Rec; res: sh.ProbeRecord };
 export type { ParsedAvailableFile as BridgeAvailability } from "../../host/discovery.ts";
 export type { StatusCommandOptions };
-export { parseLiveProbeArgv } from "./probe-argv.ts";
+export { liveProbeArgs, parseLiveProbeArgv } from "./probe-argv.ts";
 export * from "./probe-caller.ts";
 export type { ProbeEmit, ProbeRecord, QuotaSampleRow } from "./probe-sample-helpers.ts";
 export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };
@@ -64,10 +64,6 @@ export function parseLiveProbeNow(
   env: Env,
 ): ReturnType<typeof probeClock> {
   return probeClock(raw, env, new Date());
-}
-
-export function expandUser(raw: string, home: string): string {
-  return sharedExpandUser(raw, home) ?? deferNow("tilde");
 }
 
 export function yamlToPlain(v: YamlValue | undefined): unknown {
@@ -92,9 +88,9 @@ export function inferProbe(pool: YamlMap): Record<string, unknown> | undefined {
   return BUILTIN.has(id) ? { kind: id } : undefined;
 }
 
-export function seedDefaultProviders(env: Env, home: string, probes: EnvProbes): YamlMap[] {
-  const cx = has(env.CODEX_HOME) ? env.CODEX_HOME : "~/.codex";
-  const cl = has(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : "~/.claude";
+export function seedDefaultProviders(caller: ProbeCaller, probes: EnvProbes): YamlMap[] {
+  const cx = probeAccountSetting("codex", undefined, caller.env);
+  const cl = probeAccountSetting("claude", undefined, caller.env);
   const out: YamlMap[] = [];
   const add = (id: string, p: [string, YamlValue][]) => {
     const m: YamlMap = new Map();
@@ -102,8 +98,8 @@ export function seedDefaultProviders(env: Env, home: string, probes: EnvProbes):
     m.set("probe", new Map(p));
     out.push(m);
   };
-  if (probes.dirExists(expandUser(cx, home))) add("codex", [["kind", "codex"]]);
-  if (probes.fileExists(join(expandUser(cl, home), ".credentials.json")))
+  if (probes.dirExists(caller.userPath(cx).raw)) add("codex", [["kind", "codex"]]);
+  if (probes.fileExists(pyJoin(caller.userPath(cl).raw, ".credentials.json")))
     add("claude", [
       ["kind", "claude"],
       ["config_dir", cl],

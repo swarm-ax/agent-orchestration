@@ -18,6 +18,7 @@ import {
   seedDefaultProviders,
   type ProbeSamplers,
 } from "./entry-probe-live.ts";
+import { probeCaller } from "./probe-paths.ts";
 import { nodeAssetsFileOps, type AssetsFileOps } from "./transaction.ts";
 
 const NOW = "2026-12-25T12:00:00+00:00";
@@ -166,8 +167,11 @@ void test("inferProbe matches orch_harness.infer_probe rules", () => {
 void test("seedDefaultProviders detects codex dir, claude credentials, and agy", () => {
   const home = "/fake/home";
   const seeded = seedDefaultProviders(
-    { HOME: home, CODEX_HOME: "~/alt-codex", CLAUDE_CONFIG_DIR: "~/alt-claude" },
-    home,
+    probeCaller(
+      home,
+      { HOME: home, CODEX_HOME: "~/alt-codex", CLAUDE_CONFIG_DIR: "~/alt-claude" },
+      { kind: "unknown" },
+    ),
     {
       dirExists: (p) => p === "/fake/home/alt-codex",
       fileExists: (p) => p === "/fake/home/alt-claude/.credentials.json",

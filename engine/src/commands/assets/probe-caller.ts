@@ -1,11 +1,13 @@
 // Caller-relative I/O and harness projection for live probe.
-import { accessSync, constants, lstatSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, statSync, type BigIntStats } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { deferNow } from "../shared/result.ts";
+import { deferNow, finish, handled } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
 import { assetsLockPath } from "./lock.ts";
-import type { ProbeSamplers } from "./probe-live-args.ts";
+import type { ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
+import type { ParsedLiveProbe, ProbeSamplers } from "./probe-live-args.ts";
+import { admitPath, probeCaller, type ProbeCaller, type ProbePath } from "./probe-paths.ts";
 import type { AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
@@ -24,7 +26,7 @@ export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 
 // Python opens the raw path but places the ledger, cache and catalog beside its collapsed form.
 // Collapse `..` only when both spellings reach the same folder.
-export function collapseParents(path: string): string {
+function collapseParents(path: string): string {
   const parts = path.split("/");
   const cut = parts.lastIndexOf("..") + 1;
   if (cut === 0) return path;
@@ -43,35 +45,44 @@ export function callerPath(cwd: string, path: string): string {
   return isAbsolute(path) ? path : join(cwd, path);
 }
 
-export function capabilityPath(cwd: string, path: string): string {
-  if (!isAbsolute(cwd) || path.startsWith("//") || path.endsWith("/") || path.includes("\ufffd"))
-    deferNow("probe path needs Python");
-  if (path === "." || path.endsWith("/.")) deferNow("probe path needs Python path resolution");
-  return collapseParents(catalogPathFromCwd(cwd, path));
-}
-
 // Keep `..` uncollapsed so POSIX resolves symlinks before parent segments, matching Python.
-export function catalogPathFromCwd(cwd: string, path: string): string {
+function catalogPathFromCwd(cwd: string, path: string): string {
   if (!isAbsolute(cwd)) deferNow("live probe cwd");
   return isAbsolute(path) ? path : `${cwd === "/" ? "" : cwd}/${path}`;
 }
 
+export function probeAssetsTarget(
+  path: ProbePath,
+  ops: AssetsFileOps,
+  flags: Pick<ParsedLiveProbe, "init" | "discovery">,
+): { real: string; exists: boolean } | undefined {
+  let seen: BigIntStats | undefined;
+  try {
+    seen = statSync(path.raw, { bigint: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOTDIR" && flags.discovery.pairs !== undefined)
+      finish(handled(1, ["action: restore read access to assets.yaml and rerun"]));
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+  }
+  if (seen === undefined && !flags.init) return undefined;
+  if (seen !== undefined && !seen.isFile()) deferNow("assets target is not a regular file");
+  const real = admitPath(path.raw, ops);
+  const actual = ops.lstat(real);
+  if (actual?.dev !== seen?.dev || actual?.ino !== seen?.ino) deferNow("assets target changed");
+  return { real, exists: seen !== undefined };
+}
+
 // The router supplies only the local Codex sampler. A missing account directory
 // proves the Claude result without opening a credential or running a live sampler.
-export function localSamplers(
-  supplied: ProbeSamplers,
-  cwd: string,
-  claudeDir: (configured: unknown) => string,
-  ops: AssetsFileOps,
-): ProbeSamplers {
+export function localSamplers(supplied: ProbeSamplers, ops: AssetsFileOps): ProbeSamplers {
   if (Object.hasOwn(supplied, "claude") && supplied.claude !== undefined) return supplied;
   return {
     ...supplied,
-    claude: (cfg) => {
-      const dir = claudeDir(cfg["config_dir"]);
-      if (ops.lstat(callerPath(cwd, dir)) !== undefined)
-        deferNow("configured provider needs Python");
-      return { ok: false, error: `unverified (no OAuth credentials in ${dir})` };
+    claude: (_cfg, _now, { accountPath }) => {
+      if (accountPath === undefined) deferNow("probe home needs caller account resolution");
+      if (ops.lstat(accountPath.raw) !== undefined) deferNow("configured provider needs Python");
+      return { ok: false, error: `unverified (no OAuth credentials in ${accountPath.shown})` };
     },
   };
 }
@@ -100,11 +111,8 @@ export function checkProbeAccess(real: string): void {
   }
 }
 
-type Caller = { env: NodeJS.ProcessEnv; home: string; cwd: string };
-export function liveCaller(o?: Partial<Caller>): Caller {
-  const source = o?.env ?? process.env;
-  const home = o?.home ?? source.HOME;
-  if (home === undefined || home === "") deferNow("missing HOME");
+export function liveCaller(o?: ProbeCapabilitiesOptions): ProbeCaller {
+  const source = o?.env ?? (o?.cwd === undefined ? process.env : {});
   const env = o?.home === undefined ? source : { ...source, HOME: o.home };
-  return { env, home, cwd: o?.cwd ?? process.cwd() };
+  return probeCaller(o?.cwd ?? process.cwd(), env, o?.identity ?? { kind: "unknown" });
 }
