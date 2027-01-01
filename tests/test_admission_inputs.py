@@ -91,3 +91,108 @@ class AdmissionInputs(LandingAdapterFixture):
             self.assertIsNotNone(router.ensure_bundle(orch, repo="example", reader="dispatch"))
             with self.assertRaisesRegex(ValueError, "identity evidence changed"):
                 orch._sibling_module("orch_identity_admission").validate_effect(orch)
+
+    def test_unchanged_dangling_remote_head(self):
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/pruned")
+        self.record("dangling", self.head)
+
+    def test_legacy_git_and_warning_on_absent_ref(self):
+        git = orch._git
+
+        def legacy(root, *args, **kwargs):
+            if "--no-recurse" in args:
+                return 129, "unknown option"
+            if args[-1] == "refs/remotes/origin/HEAD^{commit}":
+                return 1, "warning: ignoring dangling symref"
+            return git(root, *args, **kwargs)
+
+        with mock.patch.object(orch, "_git", legacy):
+            self.record("legacy", self.head)
+
+    def test_optional_review_state(self):
+        state = self.root / "review-state.json"
+        for i, content in enumerate((None, "{", "[]", "{}")):
+            with self.subTest(content=content):
+                if content is not None:
+                    state.write_text(content)
+                self.record(f"optional-{i}", self.head, "--forge-state", str(state))
+
+    def test_unrelated_fork_fetch(self):
+        self.git("remote", "add", "fork", "https://forge.example/contributor/example")
+        self.git("update-ref", "refs/remotes/fork/main", self.base)
+        self.receipt_after(lambda: self.git("update-ref", "refs/remotes/fork/main", self.head))
+
+    def test_input_matrix_preserves_stable_states(self):
+        self.check_matrix(changed=False)
+
+    def test_input_matrix_rejects_drift(self):
+        self.check_matrix(changed=True)
+
+    def check_matrix(self, *, changed):
+        """Exercise the shared gate with each caller's live or local input shape."""
+        from argparse import Namespace
+        from contextlib import nullcontext
+
+        admission = orch._sibling_module("orch_identity_admission")
+        cap = orch._sibling_module("orch_review_cap")
+        router = orch._sibling_module("orch_identity_shadow_router")
+        locality = orch._sibling_module("orch_identity_locality_io")
+        default = "refs/remotes/origin/HEAD"
+        main = "refs/remotes/origin/main"
+        url = "https://forge.example/team/example"
+        git = {
+            "remote": (0, "origin"), "url": (0, url),
+            "HEAD": (0, "refs/heads/work"), default: (0, main),
+            "HEAD^{commit}": (0, self.head), default + "^{commit}": (0, self.base),
+            main + "^{commit}": (0, self.base),
+        }
+        errors = ((1, ""), (128, "unreadable"), (1, "warning: ignoring dangling symref"))
+        callers = (
+            ("select", "refresh"), ("select", "write"), ("dispatch-check", "binding"),
+            ("review-round", "write"), ("escalate", "write"), ("launch", "write"),
+            ("land-check", "preflight"), ("land-check", "settled"),
+            ("land-check", "receipt"), ("land-check", "once"), ("land-check", "queue"),
+        )
+
+        def read(root, *args, **kwargs):
+            key = "url" if args[:2] == ("remote", "get-url") else args[-1]
+            return inputs.get(key, (1, ""))
+
+        def policy(root):
+            if inputs.get("policy") == "error":
+                raise orch._policy_module.PolicyReadError(root)
+            return inputs.get("policy", {"Repo-name": "example"})
+
+        with mock.patch.object(orch, "_git", read), mock.patch.object(orch, "_project_options", policy), \
+                mock.patch.object(locality, "batch_check_present_commits", return_value=frozenset()):
+            for cmd, route in callers:
+                landing = cmd == "land-check"
+                target = main if landing else default
+                args = Namespace(cmd=cmd, ref=self.ref, repo_dir=str(self.checkout), ledger=str(self.ledger),
+                                 assets=self.env["AGENT_ORCHESTRATION_ASSETS"], base=self.base, head=self.head)
+                cases = [(key, value) for key in ("remote", "url", "HEAD", "HEAD^{commit}", target + "^{commit}")
+                         for value in errors]
+                cases += [("policy", {}), ("policy", "error"), ("HEAD", (0, "refs/heads/other")),
+                          ("url", (0, "git@forge.example:team/example.git")), (target + "^{commit}", (0, self.head))]
+                if not landing:
+                    cases.append((default, (0, "refs/remotes/origin/stable")))
+                for key, value in cases:
+                    with self.subTest(cmd=cmd, route=route, key=key, value=value), orch._refs.change_input(orch, args):
+                        inputs = dict(git)
+                        inputs[key] = value
+                        live = None
+                        if landing:
+                            live = self.target
+                            router.configure_context(orch, base_ref="main", base_tip=self.base, target=self.ref,
+                                                     linked_issue_live_links=())
+                        bundle = router.ensure_bundle(orch, reader="scope", repo="example", path=args.ledger, raw_assets={})
+                        self.assertIsNotNone(bundle)
+                        if changed:
+                            inputs = git
+                        with self.assertRaisesRegex(ValueError, "identity evidence changed") if changed else nullcontext():
+                            if route == "refresh":
+                                self.assertFalse(cap.refresh_locked_scope(orch))
+                            elif route in ("receipt", "once", "queue"):
+                                admission.validate_effect(orch, live=live, verified_base=self.base)
+                            else:
+                                admission.validate_effect(orch, live=live)

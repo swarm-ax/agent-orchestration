@@ -296,59 +296,51 @@ def checkout_revision(core, a, root, assets, stamps, *, tips=True):
     """
     core._landing_base._clear_git_cache(core)
     values = _asset_values(core, assets, stamps, tips=tips)
-    if tips and values is None:
-        raise ValueError(_DRIFT)
     if not root:
         return values, None
     try:
         policy = core._project_options(root)
     except core._policy_module.PolicyReadError as error:
-        if tips:
-            raise ValueError(_DRIFT) from None
         policy = {"Repo-name": type(error)}
     project = core._log_repo(None, values[0] if values else {}, root)
 
-    def commit(name):
-        return core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}")
+    commit = ("--no-replace-objects", "rev-parse", "--verify", "--quiet", "--end-of-options")
 
     if not tips:
         try:
             remotes = frozenset(repo for _, repo in core._forge.fetch_repositories(core, root))
         except (OSError, ValueError):
             remotes = frozenset()
-        return values, remotes, policy.get("Repo-name"), project, commit("HEAD")
+        return values, remotes, policy.get("Repo-name"), project, core._git(root, *commit, "HEAD^{commit}")
 
-    rc, listing = core._git(root, "remote")
-    if rc:
-        if rc == 128 and "not a git repository" in listing and not os.path.lexists(os.path.join(root, ".git")):
-            return values, policy, project
-        raise ValueError(_DRIFT)
-
+    # Preserve advisory failures as comparable states. Error output includes localized
+    # diagnostics and warnings, even for Git's ordinary "not found" exit status.
     def read(*args, missing=False):
-        status, out = core._git(root, *args)
-        if status == 1 and missing and not out:
+        try:
+            status, out = core._git(root, *args)
+            if status == 129 and "--no-recurse" in args:
+                status, out = core._git(root, "symbolic-ref", "--quiet", "--", args[-1])
+        except (OSError, UnicodeError):
+            return _UNREADABLE
+        if status == 1 and missing:
             return None
-        if status:
-            raise ValueError(_DRIFT)
-        return out.strip()
+        return _UNREADABLE if status else out.strip()
 
-    remotes = tuple((name, read("remote", "get-url", "--", name)) for name in listing.splitlines())
+    listing = read("remote")
+    remote_names = listing.splitlines() if isinstance(listing, str) else ()
+    remotes = tuple((name, read("remote", "get-url", "--", name)) for name in remote_names)
 
     def resolve(name):
-        # Preserve the symbolic chain even when two branches currently point at the same commit.
         chain = []
         ref = name
         while ref == "HEAD" or ref.startswith("refs/"):
             ref = read("symbolic-ref", "--quiet", "--no-recurse", "--", ref, missing=True)
             if not ref:
                 break
-            if ref in chain:
-                raise ValueError(_DRIFT)
+            if ref is _UNREADABLE or ref in chain:
+                return tuple(chain), _UNREADABLE
             chain.append(ref)
-        status, oid = commit(name)
-        if status and (status != 1 or oid):
-            raise ValueError(_DRIFT)
-        return tuple(chain), oid
+        return tuple(chain), read(*commit, name + "^{commit}", missing=True)
 
     names = {"HEAD"}
     change = core._refs.current_change()
@@ -362,16 +354,36 @@ def checkout_revision(core, a, root, assets, stamps, *, tips=True):
     if path := core._opt_str(a, "forge_state"):
         try:
             state = core._read_json(os.path.expanduser(path))
-            forge = tuple(state.get(k) for k in ("repo", "target", "base_ref", "base", "head", "linked_issues"))
-            branch = branch or state.get("base_ref")
-        except (OSError, ValueError, AttributeError):
-            raise ValueError(_DRIFT) from None
+            if not isinstance(state, dict):
+                raise ValueError
+            if a.cmd == "land-check":
+                forge = tuple(state.get(k) for k in ("repo", "target", "base_ref", "base", "head", "linked_issues"))
+            elif (state.get("target") == change.raw and isinstance(state.get("base_ref"), str)
+                  and state.get("head") == (core._opt_str(a, "head") or core._review_commit(root, "HEAD"))):
+                forge = state["base_ref"], core._sibling_module("orch_gate_target")._forge_base(core, state)
+                branch = state["base_ref"]
+        except (OSError, ValueError, RecursionError):
+            if a.cmd == "land-check":
+                raise ValueError(_DRIFT) from None
+            forge = _UNREADABLE
+    item = core.ForgeItem.parse(ctx.get("target") or change.raw)
+    selected = remote_names
+    if item and remote_names:
+        readable = "\n".join(name for name, url in remotes if url is not _UNREADABLE)
+        matches = tuple(core._checkout_forge_remotes(root, item.repo, readable))
+        # With no URL match, review may still select the configured or sole remote.
+        selected = matches or remote_names
     if branch:
-        names.update(f"refs/remotes/{remote}/{branch}" for remote, _ in remotes)
-    if not branch or not (ctx.get("base") or ctx.get("head")):
+        names.update(f"refs/remotes/{remote}/{branch}" for remote in selected)
+    defaults = ()
+    if not any(names - {"HEAD", None}) and not branch:
+        # Local plan discovery considers every remote HEAD, including unconfigured refs.
         refs = read("for-each-ref", "--format=%(refname)", "refs/remotes")
-        names.update(ref for ref in refs.splitlines() if ref.endswith("/HEAD"))
-        names.update(f"refs/remotes/{remote}/HEAD" for remote, _ in remotes)
+        defaults = tuple(ref for ref in refs.splitlines() if ref.endswith("/HEAD")) if isinstance(refs, str) else _UNREADABLE
+        if defaults is not _UNREADABLE:
+            names.update(defaults)
+    if not branch:
+        names.update(f"refs/remotes/{remote}/HEAD" for remote in selected)
     names.discard(None)
     commits = {name for name in names if core.COMMIT_SHA.fullmatch(name.lower())}
     bundle = scope.bundle
@@ -380,7 +392,7 @@ def checkout_revision(core, a, root, assets, stamps, *, tips=True):
     present = locality.batch_check_present_commits(root, commits | consulted)
     if bundle and present & consulted != bundle.present_commits & consulted:
         raise ValueError(_DRIFT)
-    return values, remotes, policy, project, forge, present & commits, tuple(
+    return values, listing, remotes, policy, project, forge, defaults, present & commits, tuple(
         (name, resolve(name)) for name in sorted(names - commits) if name)
 
 
@@ -463,6 +475,7 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
             del change.prepared_guard
 
 
+_UNREADABLE = object()
 _DRIFT = "identity evidence changed before admission; repeat the original command"
 
 
