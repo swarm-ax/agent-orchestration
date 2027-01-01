@@ -47,7 +47,7 @@ export function requireNoLocalPlan(
     if (base === undefined && !candidates.has(range[0])) return;
     watchPlainGit(journal, env.repoRoot, vars, { mode: "identity", requireFullHistory: true });
     // Python can replace a supplied base with the merge base before checking the plan.
-    if (base !== undefined && git(["merge-base", "--is-ancestor", ...range]).code !== 0)
+    if (base !== undefined && git(["merge-base", "--is-ancestor", range[0], range[1]]).code !== 0)
       deferNow("local plan");
     if (!candidates.has(range[0])) return;
 
