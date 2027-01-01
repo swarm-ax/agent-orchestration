@@ -1,4 +1,4 @@
-"""A reading plus its proven tail must equal a strict read of the final ledger, or be refused."""
+"""The rows of a read plus its proven tail must equal a strict read of the final ledger, or the attempt must end."""
 
 from contextlib import contextmanager
 from functools import partial
@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -21,28 +22,36 @@ def line(name, order=None):
     return json.dumps(row if order is None else {"_ledger_order": order, **row}, separators=(",", ":")).encode() + b"\n"
 
 
+def refs(rows):
+    return [row["ref"] for _, row in rows]
+
+
 class LedgerFiles(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = Path(os.path.realpath(self.root / "ledger.jsonl"))
         self.usage = Path(f"{self.path}.usage.jsonl")
+        self.order = Path(f"{self.path}.order")
         self.reset()
 
     def reset(self, split=False):
         for path in self.root.iterdir():
             path.unlink()
         self.store = orch._ledger.backend(str(self.path))
-        self.order = Path(self.store.order)
         self.orders = 0 if split else None
         self.append("archived")
         self.rotate()
         self.append("first", "second")
+        if split:
+            self.append("usage-archived", path=self.usage)
+            self.rotate(self.usage)
+            self.append("usage-first", "usage-second", path=self.usage)
 
-    def append(self, *names, path=None, mode=b"S"):
+    def append(self, *names, path=None):
         for name in names:
             if self.orders is not None:
                 self.orders += 1
-                self.raw(mode, self.order)
+                self.raw(b"S", self.order)
             self.raw(line(name, self.orders), path)
 
     def raw(self, data, path=None):
@@ -60,12 +69,17 @@ class LedgerFiles(unittest.TestCase):
         """Change one byte of a name in the same file."""
         path = path or self.path
         info = path.stat()
+        at = path.read_bytes().index(b'"ref":"', offset) + 7
         with path.open("r+b") as stream:
-            at = path.read_bytes().index(b'"ref":"', offset) + 7
             stream.seek(at)
             stream.write(b"X")
-        if keep_time:
-            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        while True:
+            if keep_time:
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+            if path.stat().st_ctime_ns != info.st_ctime_ns:
+                return
+            time.sleep(0.001)  # The clock of the file system can be coarser than this test.
+            os.utime(path)
 
     def put(self, path, data):
         staged = self.root / "staged"
@@ -73,197 +87,165 @@ class LedgerFiles(unittest.TestCase):
         staged.replace(path)
 
     def strict(self):
-        return list(self.store.iter_entries(strict=True, validate=True))
+        return tuple(self.store.iter_entries(strict=True, validate=True))
 
     def read(self):
-        reading = cuts.Reading(self.store)
-        rows = list(reading.rows())
-        return rows, reading.cut()
+        """Return the rows and the cut of a reusable read."""
+        found = cuts.read(self.store)
+        self.assertIsNotNone(found.cut, found.reason)
+        return found.rows, found.cut
 
-    def reason(self, result):
-        self.assertIsInstance(result, cuts.Refusal, result)
-        return result.reason
+    def ended(self, cut, reason=None):
+        """The comparison refuses, and the whole attempt ends with it: no later comparison and no write."""
+        with self.assertRaises(cuts.Invalidated) as caught:
+            tail = cuts.compare(self.store, cut)
+            self.fail(f"accepted {refs(tail.rows)}")
+        if reason:
+            self.assertEqual(caught.exception.reason, reason)
+        self.assert_closed(cut)
+
+    def assert_closed(self, cut):
+        effect = mock.Mock()
+        for use in (partial(cuts.compare, self.store, cut), partial(cuts.write, self.store, cut, lambda rows: True, effect)):
+            with self.assertRaises(cuts.Invalidated) as caught:
+                use()
+            self.assertEqual(caught.exception.reason, "closed")
+        effect.assert_not_called()
 
     def assert_tail(self, rows, cut, names):
-        """The reading and its tail equal a strict read, and the new cut equals the cut of a fresh reading."""
-        rest = cuts.pending(self.store, cut)
-        self.assertIsInstance(rest, cuts.Pending, rest)
-        self.assertEqual([row["ref"] for _, row in rest.rows], names)
-        self.assertEqual(rows + list(rest.rows), self.strict())
-        self.assertEqual(list(map(json.loads, rest.lines)), [row for _, row in rest.rows])
-        self.assertEqual(cuts.replace(rest.cut, rotated=False), self.read()[1])
-        return rest
+        """The read and its tail equal a strict read, and the new cut equals the cut of a fresh read."""
+        tail = cuts.compare(self.store, cut)
+        self.assertEqual(refs(tail.rows), names)
+        self.assertEqual(rows + tail.rows, self.strict())
+        self.assertEqual(cuts.replace(tail.cut, rotated=False), self.read()[1])
+        return rows + tail.rows, tail.cut
+
+    def assert_strict_path(self, reason="order"):
+        """The read is the one that the store makes, without a cut and without hashing."""
+        expected = self.strict()
+        plain_read = type(self.store).iter_entries
+        with mock.patch.object(type(self.store), "iter_entries", autospec=True, side_effect=plain_read) as plain, \
+                mock.patch.object(cuts, "_Hashed") as hashed:
+            found = cuts.read(self.store)
+        hashed.assert_not_called()
+        plain.assert_called_once()
+        self.assertEqual((found.rows, found.cut, found.reason), (expected, None, reason))
 
 
-class Reading(LedgerFiles):
-    def test_a_reading_equals_the_strict_lines(self):
-        for split in (False, True):
-            with self.subTest(split=split):
-                self.reset(split)
-                self.append("usage", path=self.usage if split else None)
-                self.append("a\u2028b", "c\x85d")
-                reading = cuts.Reading(self.store)
-                self.assertEqual(list(reading.lines()), list(self.store.lines()))
-                self.assert_tail(self.strict(), reading.cut(), [])
-
-    def test_line_endings_and_blank_lines_match_the_strict_read(self):
-        self.raw(b"\n" + line("third")[:-1] + b"\r\n" + line("fourth"))
+class Read(LedgerFiles):
+    def test_the_rows_of_a_strict_read(self):
+        self.raw(b"\n" + line("a\u2028b") + line("crlf")[:-1] + b"\r\n" + line("c\x85d"))
         rows, cut = self.read()
         self.assertEqual(rows, self.strict())
-        self.append("fifth")
-        self.assert_tail(rows, cut, ["fifth"])
+        self.append("third")
+        self.assert_tail(rows, cut, ["third"])
 
-    def test_a_reading_without_an_end_has_no_cut(self):
-        reading = cuts.Reading(self.store)
-        self.assertEqual(self.reason(reading.cut()), "incomplete-read")
-        lines = reading.lines()
-        next(lines)
-        self.assertEqual(self.reason(reading.cut()), "incomplete-read")
-        lines.close()
-        self.raw(b"[]\n")
-        with self.assertRaisesRegex(ValueError, "malformed"):
-            list(reading.rows())
-        self.assertEqual(self.reason(reading.cut()), "incomplete-read")
+    def test_errors_are_those_of_a_strict_read(self):
+        for data in b"[]\n", b'{"event":\n', b"\xff\n":
+            with self.subTest(data=data):
+                self.reset()
+                self.raw(data)
+                with self.assertRaises(ValueError) as strict:
+                    self.strict()
+                with self.assertRaises(ValueError) as found:
+                    cuts.read(self.store)
+                self.assertEqual(str(found.exception), str(strict.exception))
 
-    def test_an_unfinished_row_or_a_rotation_in_progress_has_no_cut(self):
-        self.raw(b'{"event":"select"}')
-        rows, cut = self.read()
-        self.assertEqual(rows, self.strict())
-        self.assertEqual(self.reason(cut), "partial-row")
+    def test_no_cut_without_an_active_file(self):
+        for archives in (True, False):
+            with self.subTest(archives=archives):
+                self.reset()
+                self.rotate()
+                if not archives:
+                    for path in self.root.iterdir():
+                        path.unlink()
+                found = cuts.read(self.store)
+                self.assertEqual((found.rows, found.cut, found.reason), (self.strict(), None, "no-active"))
+
+    def test_any_sign_of_the_split_layout_takes_the_strict_path(self):
+        self.reset(split=True)
+        self.assert_strict_path()
+        self.order.unlink()
+        self.assert_strict_path()
         self.reset()
-        self.rotate()
-        rows, cut = self.read()
-        self.assertEqual(rows, self.strict())
-        self.assertEqual(self.reason(cut), "no-active")
+        self.order.write_bytes(b"")
+        self.assert_strict_path()
 
-    def test_a_ledger_that_does_not_exist_yet(self):
-        for path in self.root.iterdir():
-            path.unlink()
-        rows, cut = self.read()
-        self.assert_tail(rows, cut, [])
-        self.append("first")
-        self.assert_tail(rows, cut, ["first"])
-        self.rotate()
-        self.append("second")
-        self.assertEqual(self.reason(cuts.pending(self.store, cut)), "gap")
+    @contextmanager
+    def during_the_read(self, change):
+        """Run `change` after the first row was read."""
+        decode, pending = self.store.ledger._decode_lines, [change]
+
+        def racing(lines, *args):
+            for item in decode(lines, *args):
+                yield item
+                if pending:
+                    pending.pop()()
+
+        with mock.patch.object(self.store.ledger, "_decode_lines", racing):
+            yield
 
     def test_changes_during_the_read(self):
-        """The barrier runs between two rows. The proof covers the bytes that were read, not those found later."""
+        """The proof covers the bytes that were read, not those found later."""
         def rotate_and_append():
             self.rotate()
             self.append("third")
 
-        for split in (False, True):
-            for change, expected in ((partial(self.append, "third"), None), (rotate_and_append, None),
-                                     (self.rewrite, "replaced"), (partial(self.rewrite, self.archive(1)), "replaced"),
-                                     (partial(self.rewrite, keep_time=True), "replaced")):
-                with self.subTest(split=split, change=change):
-                    self.reset(split)
-                    reading = cuts.Reading(self.store)
-                    rows = []
-                    for number, item in enumerate(reading.rows()):
-                        rows.append(item)
-                        if number == 1:
-                            change()
-                    if expected:
-                        self.assertEqual(self.reason(cuts.pending(self.store, reading.cut())), expected)
-                        continue
-                    rest = cuts.pending(self.store, reading.cut())
-                    self.assertEqual(rows + list(rest.rows), self.strict())
+        for name, change, valid in (("append", partial(self.append, "third"), True), ("rotation", rotate_and_append, True),
+                                    ("archive", partial(self.rewrite, self.archive(1), keep_time=True), False)):
+            with self.subTest(change=name):
+                self.reset()
+                with self.during_the_read(change):
+                    rows, cut = self.read()
+                if valid:
+                    self.assertEqual(rows + cuts.compare(self.store, cut).rows, self.strict())
+                else:
+                    self.ended(cut, "replaced")
 
-    def test_a_rollup_during_the_read_leaves_no_cut(self):
-        self.append("x" * 10)
-        snapshot = self.store.ledger._ledger_snapshot
-        missing = self.archive(7)
+    def test_the_split_layout_appears_during_the_read(self):
+        for path in self.order, self.usage:
+            with self.subTest(path=path.name):
+                self.reset()
+                with self.during_the_read(path.touch):
+                    found = cuts.read(self.store)
+                self.assertEqual((found.rows, found.cut, found.reason), (self.strict(), None, "order"))
+
+    def test_an_archive_that_a_rollup_removed(self):
+        snapshot, stale = self.store.ledger._ledger_snapshot, [str(self.archive(7))]
 
         @contextmanager
-        def stale(path, **options):
+        def listed(path, **options):
             with snapshot(path, **options) as (archives, active):
-                yield [*archives, str(missing)], active
+                yield [*archives, *(stale and [stale.pop()])], active
 
-        with mock.patch.object(self.store.ledger, "_ledger_snapshot", stale):
-            reading = cuts.Reading(self.store)
-            lines = reading.lines()
-            read = [next(lines)]
-        read.extend(lines)
-        self.assertEqual(read, list(self.store.lines()))
-        self.assertEqual(self.reason(reading.cut()), "gap")
+        with mock.patch.object(self.store.ledger, "_ledger_snapshot", listed):
+            found = cuts.read(self.store)
+        self.assertEqual((found.rows, found.cut, found.reason), (self.strict(), None, "gap"))
 
 
-class Tail(LedgerFiles):
-    def test_appended_rows_are_returned_once(self):
-        rows, cut = self.read()
-        self.assert_tail(rows, cut, [])
+class Compare(LedgerFiles):
+    def test_each_new_row_is_returned_once(self):
+        rows, cut = self.assert_tail(*self.read(), [])
         self.append("third")
-        rest = self.assert_tail(rows, cut, ["third"])
+        rows, cut = self.assert_tail(rows, cut, ["third"])
+        rows, cut = self.assert_tail(rows, cut, [])
         self.append("first")  # a real duplicate of a row that was read
-        self.assert_tail(rows + list(rest.rows), rest.cut, ["first"])
+        self.assert_tail(rows, cut, ["first"])
 
     def test_one_rotation(self):
-        for before, after in ((), ("fourth",)), (("third",), ("fourth",)):
+        for before in ((), ("third",)):
             with self.subTest(before=before):
                 self.reset()
                 rows, cut = self.read()
                 self.append(*before)
                 self.rotate()
-                self.append(*after)
-                rest = self.assert_tail(rows, cut, [*before, *after])
+                self.append("fourth")
+                rows, cut = self.assert_tail(rows, cut, [*before, "fourth"])
                 self.append("fifth")
-                self.assert_tail(rows + list(rest.rows), rest.cut, ["fifth"])
+                rows, cut = self.assert_tail(rows, cut, ["fifth"])
                 self.rotate()
                 self.append("sixth")
-                self.assertEqual(self.reason(cuts.pending(self.store, rest.cut)), "second-rotation")
-
-    def test_split_layout(self):
-        self.reset(split=True)
-        self.append("usage-1", path=self.usage)
-        rows, cut = self.read()
-        self.append("third")
-        self.append("usage-2", path=self.usage)
-        self.append("fourth")
-        rest = self.assert_tail(rows, cut, ["third", "usage-2", "fourth"])
-        self.rotate(self.usage)
-        self.append("usage-3", path=self.usage)
-        rest = self.assert_tail(rows + list(rest.rows), rest.cut, ["usage-3"])
-        self.rotate()
-        self.append("fifth")
-        self.assertEqual(self.reason(cuts.pending(self.store, rest.cut)), "second-rotation")
-
-    def test_split_layout_changes_are_refused(self):
-        def late():
-            """A writer reserved its order before the read and wrote its row after it."""
-            self.raw(line("late", 1), self.usage)
-
-        for change in (late, partial(self.append, "single", mode=b"M"), self.order_rewritten, self.order_removed):
-            with self.subTest(change=change):
-                self.reset(split=True)
-                cut = self.read()[1]
-                change()
-                self.assertEqual(self.reason(cuts.pending(self.store, cut)), "order")
-        self.reset()
-        cut = self.read()[1]
-        self.order.write_bytes(b"S")
-        self.assertEqual(self.reason(cuts.pending(self.store, cut)), "order")
-        self.reset(split=True)
-        self.append("usage", path=self.usage)
-        self.order.unlink()
-        self.assertEqual(self.reason(self.read()[1]), "order")
-
-    def test_the_size_limit_covers_both_streams(self):
-        self.reset(split=True)
-        self.append("usage", path=self.usage)
-        cut = self.read()[1]
-        half = "x" * (cuts.SUFFIX_BYTES // 2)
-        self.append(half)
-        self.append(half, path=self.usage)
-        self.assertEqual(self.reason(cuts.pending(self.store, cut)), "too-long")
-        self.assertEqual(len(cuts.pending(self.store, cut, limit=None).rows), 2)
-
-    def order_rewritten(self):
-        self.order.write_bytes(b"M" * self.order.stat().st_size)
-
-    def order_removed(self):
-        self.order.unlink()
+                self.ended(cut, "second-rotation")
 
     def cases(self):
         """Yield each change that leaves no proof, with its reason."""
@@ -271,204 +253,119 @@ class Tail(LedgerFiles):
             return lambda: [step() for step in steps]
 
         append, rotate = partial(self.append, "third"), self.rotate
-        late = partial(self.append, "fourth")
-        archive = self.archive(1)
-        rotated = self.archive(2)
+        archive, rotated = self.archive(1), self.archive(2)
         yield "replaced", self.rewrite
         yield "replaced", partial(self.rewrite, keep_time=True)
-        yield "replaced", then(self.rewrite, append)
-        yield "replaced", then(self.rewrite, rotate, append)
-        yield "replaced", then(self.rewrite, append, rotate, late)
+        yield "replaced", then(self.rewrite, append)  # R8
+        yield "replaced", then(self.rewrite, append, rotate, append)
         yield "replaced", then(rotate, append, partial(self.rewrite, rotated, keep_time=True))
         yield "replaced", partial(self.rewrite, archive)
         yield "replaced", partial(self.rewrite, archive, keep_time=True)
+        yield "replaced", partial(self.raw, line("more"), archive)
         yield "replaced", lambda: self.put(self.path, self.path.read_bytes())
         yield "replaced", lambda: self.put(archive, archive.read_bytes())
-        yield "replaced", partial(self.raw, line("more"), archive)
         yield "truncated", lambda: os.truncate(self.path, len(line("first")))
         yield "truncated", lambda: os.truncate(archive, 3)
         yield "gap", archive.unlink
-        yield "gap", lambda: self.put(self.archive(0), line("older"))
-        yield "gap", then(lambda: os.replace(self.path, self.archive(9)), append)
-        yield "second-rotation", then(rotate, append, rotate, late)
-        yield "no-active", rotate
+        yield "gap", rotate  # R6: the new active file does not exist yet
+        yield "gap", then(rotate, append, rotate, append)
         yield "no-active", then(rotate, self.path.touch)
         yield "partial-row", partial(self.raw, b'{"event":')
         yield "undecodable", partial(self.raw, b"{}\r\n")
         yield "undecodable", partial(self.raw, b"\xff\n")
         yield "undecodable", partial(self.raw, b"[]\n")
         yield "too-long", partial(self.append, "x" * cuts.SUFFIX_BYTES)
+        yield "too-long", then(partial(self.append, "x" * (cuts.SUFFIX_BYTES // 2)), rotate,
+                               partial(self.append, "x" * (cuts.SUFFIX_BYTES // 2)))
+        yield "order", self.order.touch
+        yield "order", self.usage.touch
 
-    def test_changes_without_proof_are_refused(self):
+    def test_changes_without_proof_end_the_attempt(self):
         for number, (reason, change) in enumerate(self.cases()):
             with self.subTest(number=number, reason=reason):
                 self.reset()
                 cut = self.read()[1]
                 change()
-                self.assertEqual(self.reason(cuts.pending(self.store, cut)), reason)
+                self.ended(cut, reason)
+
+    def test_a_read_error_ends_the_attempt(self):
+        cut = self.read()[1]
+        with mock.patch.object(cuts, "_prove", side_effect=PermissionError):
+            self.ended(cut, "unreadable")
+
+    def test_one_failure_ends_every_cut_of_the_read(self):
+        first = self.read()[1]
+        self.append("third")
+        second = cuts.compare(self.store, first).cut
+        self.rewrite()
+        self.ended(second, "replaced")
+        self.assert_closed(first)
+        self.read()
 
     def test_equal_stamps_do_not_prove_equal_bytes(self):
-        """A file system can report the same stamp after a rewrite. Simulate it for each kind of segment."""
+        """A file system can report the same stamps after a rewrite. Simulate it for each kind of segment."""
         def rotate():
             self.rotate()
             self.append("third")
 
-        for split in (False, True):
-            for prepare, target in (lambda: None, self.path), (lambda: None, self.archive(1)), (rotate, self.archive(2)):
-                with self.subTest(split=split, target=target.name):
-                    self.reset(split)
-                    cut = self.read()[1]
-                    prepare()
-                    revisions = {path: self.store.stream_revision(path) for path in (self.store.path, self.store.usage)}
-                    self.rewrite(target, keep_time=True)
-                    with mock.patch.object(type(self.store), "stream_revision", lambda _, path, seen=revisions: seen[path]):
-                        self.assertEqual(self.reason(cuts.pending(self.store, cut)), "replaced")
-
-    def test_changes_while_the_check_runs(self):
-        """A later append waits for the next check. Any other change refuses this one."""
-        def rotate_and_append():
-            self.rotate()
-            self.append("fourth")
-
-        prove = cuts._Check._prove
-        for change, expected in ((partial(self.append, "fourth"), None), (self.rotate, "gap"), (rotate_and_append, "replaced"),
-                                 (partial(self.rewrite, self.archive(1)), "changed"),
-                                 (lambda: os.truncate(self.path, 3), "truncated")):
-            with self.subTest(change=change):
+        for prepare, target in (lambda: None, self.path), (lambda: None, self.archive(1)), (rotate, self.archive(2)):
+            with self.subTest(target=target.name):
                 self.reset()
-                rows, cut = self.read()
-                self.append("third")
-                calls = []
+                cut = self.read()[1]
+                prepare()
+                before = self.store.stream_revision(self.store.path)
+                stamps = {stamp[:2]: stamp for _, stamp in before}
+                self.rewrite(target, keep_time=True)
 
-                def racing(check, segment, name, *args, calls=calls, change=change):
-                    result = prove(check, segment, name, *args)
-                    if not calls:
-                        calls.append(change())
-                    return result
+                def stamp(stream, real=cuts._stamp, stamps=stamps):
+                    return stamps[real(stream)[:2]]
 
-                with mock.patch.object(cuts._Check, "_prove", racing):
-                    rest = cuts.pending(self.store, cut)
-                if expected:
-                    self.assertEqual(self.reason(rest), expected)
-                else:
-                    self.assertEqual([row["ref"] for _, row in rest.rows], ["third"])
-                    self.assert_tail(rows + list(rest.rows), rest.cut, ["fourth"])
-
-    def test_a_rewrite_after_the_check_is_found_by_the_next_one(self):
-        """The guard before a write repeats the proof that the lock made."""
-        for keep_time in (False, True):
-            for rotate in (False, True):
-                with self.subTest(keep_time=keep_time, rotate=rotate):
-                    self.reset()
-                    cut = self.read()[1]
-                    self.append("third")
-                    rest = cuts.pending(self.store, cut)
-                    self.rewrite(keep_time=keep_time, offset=len(line("first") + line("second")))
-                    if rotate:
-                        self.rotate()
-                        self.append("fourth")
-                    self.assertEqual(self.reason(cuts.pending(self.store, rest.cut)), "replaced")
+                with mock.patch.object(cuts, "_manifest", return_value=before), mock.patch.object(cuts, "_stamp", stamp):
+                    self.ended(cut, "replaced")
 
     def test_history_is_hashed_and_never_parsed_again(self):
-        rows, cut = self.read()
+        cut = self.read()[1]
         self.append("third")
         decode, seen = self.store.ledger._decode_lines, []
 
         def counted(lines, *args):
-            lines = list(lines)
             seen.extend(lines)
-            return decode(lines, *args)
+            return decode(seen, *args)
 
         with mock.patch.object(self.store.ledger, "_decode_lines", counted):
-            cuts.pending(self.store, cut)
+            cuts.compare(self.store, cut)
         self.assertEqual(len(seen), 1)
 
 
-class Views(LedgerFiles):
-    def views(self, *relevant):
-        views, seen = cuts.Views(self.store), [[] for _ in relevant]
-        for names, rows in zip(relevant, seen):
-            views.add(self.read()[1], lambda row, names=names: row["ref"] in names, partial(self.keep, rows))
-        return views, seen
-
-    @staticmethod
-    def keep(rows, rest):
-        rows.extend(row["ref"] for _, row in rest.rows)
-
-    def test_each_cleared_row_is_added_once(self):
-        views, seen = self.views((), ())
-        for name in ("third", "fourth"):
-            self.append(name)
-            self.assertIsNone(views.advance())
-            self.assertIsNone(views.advance())
-        self.assertEqual(seen, [["third", "fourth"]] * 2)
-
-    def test_views_cut_on_both_sides_of_a_rotation(self):
-        views, rows = cuts.Views(self.store), ([], [])
-        views.add(self.read()[1], lambda row: False, partial(self.keep, rows[0]))
+class Write(LedgerFiles):
+    def test_the_effect_runs_once_and_ends_the_attempt(self):
+        cut = self.read()[1]
         self.append("third")
-        self.rotate()
-        self.append("fourth")
-        views.add(self.read()[1], lambda row: False, partial(self.keep, rows[1]))
-        self.append("fifth")
-        self.assertIsNone(views.advance())
-        self.assertEqual(rows, (["third", "fourth", "fifth"], ["fifth"]))
+        seen = []
 
-    def test_one_refusal_changes_no_view(self):
-        views, seen = self.views((), ("third",))
-        before = [view.cut for view in views.held]
-        self.append("third")
-        self.assertEqual(views.advance(), cuts.Refusal("relevant"))
-        self.assertEqual((seen, [view.cut for view in views.held]), ([[], []], before))
+        def effect():
+            self.assertFalse(cut.attempt.open)
+            self.append("own")
+            return "written"
 
-    def test_a_refused_cut_leaves_nothing_to_reuse(self):
-        views, _ = self.views(())
-        views.add(cuts.Refusal("no-active"), lambda row: False)
-        self.assertEqual(views.advance(), cuts.Refusal("no-active"))
+        self.assertEqual(cuts.write(self.store, cut, lambda rows: seen.extend(refs(rows)) or True, effect), "written")
+        self.assertEqual(seen, ["third"])
+        self.assert_closed(cut)
 
-    def test_an_own_write_joins_the_views_that_outlive_it(self):
-        for rotate in (False, True):
-            with self.subTest(rotate=rotate):
-                self.reset()
-                views, seen = self.views(("own",))
-                dropped = []
-                views.add(self.read()[1], lambda row: False, partial(self.keep, dropped), outlives_write=False)
-                self.append("third")
-                wrote = views.own_write()
-                if rotate:
-                    self.rotate()
-                self.append("own")
-                wrote()
-                self.assertIsNone(views.advance())
-                self.assertEqual((seen, dropped), ([["third", "own"]], ["third"]))
-                self.rotate()
-                self.append("fourth")
-                self.assertIsNone(views.advance())
-                self.rewrite(self.archive(1), keep_time=True)
-                self.assertEqual(self.reason(views.advance()), "replaced")
+    def test_only_an_explicit_yes_runs_the_effect(self):
+        for answer in (False, None, 1, "yes"):
+            with self.subTest(answer=answer):
+                cut, effect = self.read()[1], mock.Mock()
+                with self.assertRaises(cuts.Invalidated) as caught:
+                    cuts.write(self.store, cut, lambda rows, answer=answer: answer, effect)
+                self.assertEqual(caught.exception.reason, "relevant")
+                effect.assert_not_called()
+                self.assert_closed(cut)
 
-    def test_an_own_write_may_rotate_after_the_one_allowed_rotation(self):
-        views, seen = self.views(())
-        self.rotate()
-        self.append("third")
-        wrote = views.own_write()
-        self.rotate()
-        self.append("own")
-        wrote()
-        self.assertIsNone(views.advance())
-        self.assertEqual(seen, [["third", "own"]])
-        self.rotate()
-        self.append("fourth")
-        self.assertEqual(self.reason(views.advance()), "second-rotation")
-
-    def test_an_own_write_does_not_hide_a_foreign_change(self):
-        for change, reason in (partial(self.append, "foreign"), "relevant"), (self.rewrite, "replaced"):
-            with self.subTest(reason=reason):
-                self.reset()
-                views, seen = self.views(("foreign",))
-                change()
-                wrote = views.own_write()
-                self.append("own")
-                wrote()
-                self.assertEqual(self.reason(views.advance()), reason)
-                self.assertEqual(seen, [[]])
+    def test_an_error_ends_the_attempt(self):
+        for accepts, effect in ((mock.Mock(side_effect=KeyError), mock.Mock()),
+                                (lambda rows: True, mock.Mock(side_effect=KeyError))):
+            cut = self.read()[1]
+            with self.assertRaises(KeyError):
+                cuts.write(self.store, cut, accepts, effect)
+            self.assert_closed(cut)
