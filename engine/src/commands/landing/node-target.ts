@@ -113,10 +113,12 @@ export function nodeTargetReader(o: Env, root: string, as: YamlMap, emit: Emit):
   return ld.targetReader({ git, root, assets: as, emit, ports });
 }
 
+const receiptTime = (o: Env) => o.clock?.monotonic() ?? p9a.nodeClock().monotonic();
+
 export function checkReceiptDeadline(o: Env): void {
   const deadline = o.gitDeadline?.() ?? null;
-  if (deadline !== null && (o.clock ?? p9a.nodeClock()).monotonic() >= deadline)
-    throw new Defer(ld.INPUTS_CHANGED);
+  if (deadline !== null && receiptTime(o) >= deadline)
+    throw new f.LandingRetry("wait-checks budget expired before writing the landing receipt");
 }
 
 /** One budget for all attempts to publish this decision. A missing observation
@@ -125,7 +127,6 @@ export function receiptProbe(o: Env, root: string, target: ld.Target): () => voi
   const { remote, branch, receiptLocalTip: expected } = target;
   const ref = `refs/remotes/${remote}/${branch}`;
   const args = ["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"];
-  const clock = o.clock ?? p9a.nodeClock();
   let remaining = 0.5;
   const changed = () => new f.PyValueError(`${ref} changed before writing the landing receipt`);
   return () => {
@@ -137,12 +138,12 @@ export function receiptProbe(o: Env, root: string, target: ld.Target): () => voi
     )
       throw changed();
     if (expected !== null && !isCommitSha(expected)) throw changed();
-    const start = clock.monotonic();
+    const start = receiptTime(o);
     const end = Math.min(start + remaining, o.gitDeadline?.() ?? Infinity);
     if (end <= start) throw changed();
     const git = nodeCheckoutGit(o, root, end);
     const result = git(args);
-    const finish = clock.monotonic();
+    const finish = receiptTime(o);
     remaining -= finish - start;
     if (finish >= end) throw changed();
     if (expected === null) {
