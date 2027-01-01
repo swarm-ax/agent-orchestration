@@ -7,8 +7,11 @@ import { truthy } from "../reviewer-selection/catalog.ts";
 
 const PLAIN_KEY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9._/-]*\Z`);
 const YAML_WORDS = new Set(["yes", "no", "true", "false", "on", "off", "null"]);
-const plainQuirkKey = (quirks: YamlMap, key: string | null): boolean =>
-  key === null || !quirks.has(key) || (PLAIN_KEY.test(key) && !YAML_WORDS.has(key.toLowerCase()));
+const supportedQuirkKey = (quirks: YamlMap, key: string | null, guardKeys: boolean): boolean =>
+  !guardKeys ||
+  key === null ||
+  !quirks.has(key) ||
+  (PLAIN_KEY.test(key) && !YAML_WORDS.has(key.toLowerCase()));
 const NATIVE = new Set(["antigravity", "claude", "codex"]);
 
 /** A value or key this cannot spell as Python would. */
@@ -99,7 +102,7 @@ export function providerQuirk(
   if (!(quirks instanceof Map)) return undefined;
   for (const key of keys) {
     if (key === UNPROVEN) return UNPROVEN;
-    if (guardKeys && !plainQuirkKey(quirks, key)) return UNPROVEN;
+    if (!supportedQuirkKey(quirks, key, guardKeys)) return UNPROVEN;
     // Both YAML readers keep mapping keys as strings, including quoted and scalar-looking keys.
     const values = key === null ? undefined : quirks.get(key);
     if (values instanceof Map && values.has(field)) return values.get(field);
