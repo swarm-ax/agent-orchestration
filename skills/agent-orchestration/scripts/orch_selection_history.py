@@ -167,6 +167,7 @@ class _LedgerSummary:
         self.model_views = model_views
         self.line_count = 0
         self.segments = []
+        self.end = None
         self.usage_until = usage_until
         self.usage = {} if usage_until is not None else None
         self.next_usage = None
@@ -486,6 +487,7 @@ class _RankingRows(list):
                             if segments and len(self) == sum(count for count, _ in segments) else None)
         self.shadow_rows = tuple(summary.shadow_rows)
         self.shadow_strict_invalid = bool(summary.strict_invalid)
+        self.end = summary.end
 
 
 def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False, path=None):
@@ -525,6 +527,16 @@ def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False, path
         )
         router._record_reader(router._state(change), "selection_history")
     return rows
+
+
+def extend_rows(core, rows, appended):
+    """Add what a fresh default strict read would add for rows appended after `rows` was read."""
+    for row in appended:
+        if (compact := _compact(core, row)) is not None:
+            if "_source_digest" in compact and compact["event"] not in _MODEL_VIEW_EVENTS:
+                compact = _restore_projection(core, compact)
+            rows.append((len(rows), compact))
+            rows.fingerprint = None
 
 
 def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlog=False, cache_writes=True, strict=False, model_views=False, identity_only=False):
@@ -575,6 +587,8 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
                     active_after = _active_summary(core, active, active_before, summary)
                 else:
                     _summarize(core, active, summary)
+                info = os.fstat(active.fileno())
+                summary.end = info.st_dev, info.st_ino, active.tell()
     except UnicodeError:
         if backlog:
             raise

@@ -81,11 +81,10 @@ class HistoryPreparation(ReceiptFixture):
     @contextmanager
     def prepared(self, change, *, mutate=None, repeat=False, invalidates=None, calls=1):
         """The consumer seam, with a competitor that runs while the command waits for the lock."""
-        self.attempts = 0
+        self.attempts, self.accepted = 0, False
         lock = orch._reviews_lock
 
         def prepare():
-            self.assertFalse(self.locked)
             self.attempts += 1
             self.router.configure_context(
                 orch, base=self.base, head=self.head, repo_dir=str(self.checkout), assets_path=self.assets_path)
@@ -110,7 +109,7 @@ class HistoryPreparation(ReceiptFixture):
 
         def guarded(function):
             def call(*args, **kwargs):
-                self.assertFalse(self.locked, "full history work under the reviews lock")
+                self.assertFalse(self.accepted, "full history work after the accepted preparation")
                 return function(*args, **kwargs)
             return call
 
@@ -124,6 +123,7 @@ class HistoryPreparation(ReceiptFixture):
             try:
                 with self.admission.prepared_lock(orch, self.path, inputs=lambda: True, prepare=prepare,
                                                   reset=reset, retry="rerun it", invalidates=invalidates):
+                    self.accepted = True
                     yield
             finally:
                 for patch in reversed(patches):
@@ -176,36 +176,56 @@ class HistoryPreparation(ReceiptFixture):
     def ranking(self):
         return list(self.reader.ranking_rows(orch, self.path, strict=True))
 
-    def test_rows_no_consumer_reads_keep_the_attempt(self):
-        cleared = ({"event": "usage"}, {"event": "gate", "ref": "PR-7"}, {"event": "usage", "repo": "example"})
-        for row in cleared:
-            with self.subTest(row=row):
-                actual = self.run_prepared(mutate=lambda row=row: self.write(row), repeat=True)
-                self.assertEqual(self.attempts, 1)
-                self.assert_parity(actual)
+    def others(self):
+        """What the other six callers of a mixed dispatch wave append: their own selections, claims and rounds."""
+        rows = []
+        for n, repo in ((11, "example"), (12, "another")):
+            base, head = f"{n:x}" * 40, f"{n + 2:x}" * 40
+            mine = dict(repo=repo, ref=f"PR-{n}", run_id=f"run-{n}", ts="2026-01-01T00:00:00+00:00")
+            picked = dict(mine, role="reviewer", provider="pool-b", model="engine-b", effort="high",
+                          base=base[:40], head=head[:40])
+            rows += [dict(picked, event="select-receipt", rung="pool-b:engine-b@high"),
+                     dict(picked, event="select", worker_run=f"worker-{n}", requested="pool-b:engine-b@high"),
+                     dict(mine, event="review-cap", decision="final-review", cycle=f"c{n}", base=base[:40],
+                          head=head[:40], worker_run=f"worker-{n}"),
+                     dict(mine, event="dispatch-check", role="reviewer"),
+                     dict(mine, event="review-round", result="clean", run_id=f"round-{n}")]
+        return [*rows, {"event": "usage"}, {"event": "gate", "ref": "PR-11"}, {"event": "quota-sample"}]
 
-    def test_another_project_is_cleared_only_in_a_ledger_that_already_names_one(self):
-        row = {"event": "usage", "repo": "another"}
-        self.assert_parity(self.run_prepared(mutate=lambda: self.write(row)))
-        self.assertEqual(self.attempts, 2)
-        self.write(dict(review("elsewhere", ref="PR-1"), repo="another"))
-        actual = self.run_prepared(mutate=lambda: self.write(row), repeat=True)
+    def absorbed(self, *appended, **kwargs):
+        """Run with `appended` written during the wait, and return the prepared view beside a fresh preparation."""
+        output = io.StringIO()
+        with redirect_stdout(output), self.command() as change, self.prepared(
+                change, mutate=lambda: self.write(*appended), repeat=True, **kwargs):
+            prepared = self.view(), self.read(), self.diagnostics(change)
+        return (*prepared, output.getvalue())
+
+    def view(self):
+        rows = self.reader.ranking_rows(orch, self.path, strict=True)
+        return [(pos, dict(row), getattr(row, "digest", None)) for pos, row in rows]
+
+    def test_rows_of_other_subjects_are_absorbed_like_a_fresh_preparation(self):
+        self.review_limit(9)
+        rows, result, diagnostics, output = self.absorbed(*self.others())
         self.assertEqual(self.attempts, 1)
-        self.assert_parity(actual)
+        expected = self.frozen()
+        self.assertEqual((result, output, diagnostics), expected)
+        self.cold()
+        self.assertEqual(rows, self.view())
+        self.assertEqual(len([row for _, row, _ in rows if row.get("ref") in ("PR-11", "PR-12")]), 10)
 
-    def test_a_cleared_tail_leaves_ranking_rows_as_a_fresh_read(self):
-        with self.command() as change, self.prepared(change, mutate=lambda: self.write({"event": "usage"})):
-            prepared = list(self.reader.ranking_rows(orch, self.path, strict=True))
-        self.assertEqual((self.attempts, prepared), (1, self.ranking()))
-
-    def test_rows_a_consumer_can_read_prepare_again(self):
+    def test_rows_of_this_subject_prepare_again(self):
         original = self.ledger.read_bytes()
-        for row in ({"event": "quota-sample"}, {"event": "usage", "head": "a" * 40}, {"event": "friction"},
-                    {"event": "review-round", "repo": "another", "ref": "PR-1", "run_id": "x"},
-                    {"event": "dispatch", "repo": "another"}):
+        self.review_limit(9)
+        for row in (review("r3"), dict(event="review-cap", repo="example", ref="PR-7", decision="final-review"),
+                    {"event": "dispatch", "repo": "example", "ref": "PR-7"}, {"event": "capacity"},
+                    {"event": "ReviewFindingAdjudicated", "repo": "another", "ref": "PR-1", "data": {}}):
             with self.subTest(row=row):
                 self.ledger.write_bytes(original)
-                self.run_prepared(mutate=lambda row=row: self.write(row))
+                try:
+                    self.run_prepared(mutate=lambda row=row: self.write(row))
+                except ValueError as exc:
+                    self.assertIn("adjudication", str(exc))
                 self.assertEqual(self.attempts, 2)
 
     def test_a_caller_filter_still_applies_to_cleared_rows(self):
@@ -231,17 +251,20 @@ class HistoryPreparation(ReceiptFixture):
         self.assertIn("repair malformed review ledger row", expected[0])
         self.assert_parity(actual, expected)
 
-    def test_churn_exhausts_without_output_and_leaves_the_original_read(self):
-        output = io.StringIO()
-        with redirect_stdout(output), self.command() as change:
-            with self.assertRaisesRegex(ValueError, "rerun it"):
-                with self.prepared(change, mutate=lambda: self.write({"event": "quota-sample"}), repeat=True):
+    def test_drift_during_the_locked_pass_holds_without_output(self):
+        output, project = io.StringIO(), self.scans.project_ledger_scope
+
+        def drifting(*args, **kwargs):
+            result = project(*args, **kwargs)
+            if self.locked:
+                self.write(review("late"))
+            return result
+
+        with mock.patch.object(self.scans, "project_ledger_scope", drifting), redirect_stdout(output):
+            with self.command() as change, self.assertRaisesRegex(ValueError, "rerun it"):
+                with self.prepared(change, mutate=lambda: self.write(review("early"))):
                     self.fail("an unstable ledger must not be accepted")
-            self.assertEqual((self.attempts, output.getvalue(), change.prepared_history), (8, "", None))
-            change._scope_state = None
-            with orch._reviews_lock(self.path):
-                original = self.read()
-        self.assertEqual(original, self.frozen()[0])
+        self.assertEqual((self.attempts, output.getvalue()), (2, ""))
 
     def test_nested_strict_reads_use_the_prepared_rows(self):
         with self.command() as change, self.prepared(change):
@@ -280,7 +303,7 @@ class HistoryPreparation(ReceiptFixture):
         with self.command() as change, self.prepared(change):
             self.assertEqual(caps(), [])
             orch._append_ledger(self.path, cap("final-review"))
-            self.locked = False
+            self.accepted = False
             self.assertEqual(caps(), ["final-review"])
             orch._append_ledger(self.path, cap("close-and-redesign"))
             self.assertEqual(caps(), ["final-review", "close-and-redesign"])
@@ -291,6 +314,6 @@ class HistoryPreparation(ReceiptFixture):
         with self.assertRaisesRegex(ValueError, "rerun it"):
             with self.command() as change, self.prepared(change):
                 orch._append_ledger(self.path, row)
-                self.write({"event": "quota-sample"})
+                self.write(review("foreign"))
                 orch._append_ledger(self.path, row)
         self.assertEqual(self.ledger.read_text().count('"review-cap"'), 1)

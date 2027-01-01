@@ -330,7 +330,8 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
                     prior = (*prior[:-1], latest[-2], (target, None))
             if not store._unaffected(prior, latest, target, tail, validate=True):
                 return False
-        return True
+        held = change.prepared_history
+        return held is None or held.extend()
 
     def guard():
         if change._scope_state is not state or state.bundle is not bundle or not current():

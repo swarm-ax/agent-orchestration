@@ -94,37 +94,19 @@ def _history_key(core, change, path, repo, ref, aliases):
     return os.path.realpath(path), repo, cap_ref_key(core, ref), aliases, frozenset(change.checkout_names)
 
 
-def _changes_history(core, row, repo, aliases, mixed):
-    """Whether an appended row can reach the prepared history, the ranking rows or the identity projection.
-
-    Proof for the rows it clears. The default strict ranking rows, the only view served from preparation
-    (history, adjudications, selection ranking), keep no `usage` or `gate` event. A consumer that reuses the
-    usage or backlog view adds its own rule. The projection and correction matching skip both events. The projection
-    still reads every row's commits, and reads committed repository names once any row names another project.
-    A row without commits that names no project, names this one, or joins a ledger that already names another
-    (`mixed`) changes neither. Every other event, including `quota-sample`, prepares again.
-    """
-    if row.get("event") not in ("gate", "usage"):
-        return True
-    if core._sibling_module("orch_identity_locality_io").extract_row_commits(row):
-        return True
-    named = row.get("repo")
-    return not (mixed or not named or core._alias_repo(named, aliases) == core._alias_repo(repo, aliases))
-
-
 def prepare_history(core, path, repo, ref, assets):
     """Call from `prepare` of `prepared_lock`, so that `history` and strict `ranking_rows` read nothing under the lock.
 
-    Output, diagnostics and errors wait for the first `history` call of the accepted attempt. That attempt
-    tolerates a bounded ledger tail of rows `_changes_history` clears. A consumer that prepares anything else
-    passes its own `invalidates`, and both must clear a row.
+    Output, diagnostics and errors wait for the first `history` call of the accepted attempt. A ledger tail
+    keeps the attempt only when the projection rule of `scope` clears every row and `_extend_prepared` can add
+    the rows to the prepared view. A consumer that derives anything else from the ledger, such as its own
+    ranking, passes `invalidates`, and both must clear a row.
     """
     change = core._refs.current_change()
     router = core._sibling_module("orch_identity_shadow_router")
     aliases = core._repo_aliases(assets)
     held = SimpleNamespace(key=_history_key(core, change, path, repo, ref, aliases), path=os.path.realpath(path),
-                           rows=None, parts=None, error=None, output="", lookup=None, mixed=False)
-    held.invalidates = lambda row: _changes_history(core, row, repo, aliases, held.mixed)
+                           rows=None, parts=None, error=None, output="", lookup=None, end=None)
     failed = not router.ensure_bundle(core, reader="cap", path=path, repo=repo)
     if failed:
         router._state(change).context["prepared_failure"] = True
@@ -132,9 +114,11 @@ def prepare_history(core, path, repo, ref, assets):
         held.rows = core._sibling_module("orch_selection_history").ranking_rows(core, path, strict=True)
     except (ValueError, OSError) as exc:
         held.error = exc.with_traceback(None)
-    own = core._alias_repo(repo, aliases)
-    held.mixed = any(isinstance(name := row.get("repo"), str) and name.strip() and core._alias_repo(name, aliases) != own
-                     for _, row in held.rows or ())
+    held.end = getattr(held.rows, "end", None)
+    bundle = router._state(change).bundle
+    held.invalidates = (core._sibling_module("orch_scope")._scope_tail(core, change, bundle.snapshot, aliases)
+                        if bundle else lambda row: True)
+    held.extend = lambda: _extend_prepared(core, held, ref)
     if held.error is None:
         output = io.StringIO()
         with core._refs.change_input(core, change.args), redirect_stdout(output):
@@ -151,6 +135,40 @@ def prepare_history(core, path, repo, ref, assets):
                 held.error = exc.with_traceback(None)
         held.output = output.getvalue()
     change.prepared_history = held
+
+
+def _extend_prepared(core, held, ref):
+    """Add appended rows to the prepared view. False means a fresh preparation could differ, so prepare again.
+
+    The caller has already cleared every appended row against the projection. Ranking rows then grow as a fresh
+    read would. The history result stays valid only while no appended review row belongs to this subject.
+    """
+    if held.end is None or held.error is not None or core._ledger.backend(held.path).ordered():
+        return False
+    device, inode, offset = held.end
+    with open(held.path, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (info.st_dev, info.st_ino) != (device, inode) or not 0 <= info.st_size - offset <= 262144:
+            return False
+        stream.seek(offset)
+        delta = stream.read(info.st_size - offset)
+    if not delta:
+        return True
+    if not delta.endswith(b"\n") or b"\r" in delta:
+        return False
+    try:
+        lines = ((held.path, n, line) for n, line in enumerate(delta.decode("utf-8").split("\n")[:-1], 1))
+        appended = [row for _, row in core._ledger._decode_lines(lines, True, True)]
+    except (ValueError, RecursionError):
+        return False
+    ref_key = cap_ref_key(core, ref)
+    if any(row.get("event") == "ReviewFindingAdjudicated" or (
+            row.get("event") in ("review-round", "review-cap") and cap_ref_key(core, row.get("ref")) == ref_key)
+           for row in appended):
+        return False
+    core._sibling_module("orch_selection_history").extend_rows(core, held.rows, appended)
+    held.end = device, inode, offset + len(delta)
+    return True
 
 
 def _accept_history(core, change, held):
