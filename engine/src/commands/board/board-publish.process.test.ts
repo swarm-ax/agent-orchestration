@@ -590,10 +590,10 @@ void test("board only rejects non-finite decisions when the page encodes them", 
     });
     const vars = { ...env, PATH: `${box}:${env.PATH}` };
     const host = { cwd: box, assetsPath: assets, home: box, env: vars };
-    const py = runPy(args, box, vars);
-    assert.equal(py.status, 0, py.stderr);
-    assert.ok(py.stdout.includes('"plan":"p"'), py.stdout);
-    assert.ok(!py.stdout.includes('"plan":"r"'), py.stdout);
+    const first = runPy(args, box, vars);
+    assert.equal(first.status, 0, first.stderr);
+    assert.ok(first.stdout.includes('"plan":"p"'), first.stdout);
+    assert.ok(!first.stdout.includes('"plan":"r"'), first.stdout);
     const compare = (flags: string[], status: number) => {
       writeFileSync(calls, "");
       const ts = runBoard(flags, host);
@@ -607,7 +607,7 @@ void test("board only rejects non-finite decisions when the page encodes them", 
       assert.equal(tsCalls, readFileSync(calls, "utf8"));
       if (flags.includes("--reconcile")) assert.ok(tsCalls.length > 0);
       if (flags.includes("--publish")) {
-        assert.ok(tsFile?.includes("NaN"));
+        assert.ok(tsFile?.includes("NaN") === true);
         assert.equal(tsFile, readFileSync(target, "utf8"));
       }
     };
