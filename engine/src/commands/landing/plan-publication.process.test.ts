@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs, { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { tryLockDb } from "../shared/lock-db.ts";
 import {
@@ -566,7 +566,7 @@ for (const external of [false, true])
             cwd: fx.repo,
             env: { ...fx.env, AO_ENGINE: "python" },
             encoding: "utf8",
-            timeout: 40_000,
+            timeout: PROCESS_HANG_TIMEOUT_MS,
           },
         );
         assert.equal(writer.status, 0, writer.stdout + writer.stderr);
