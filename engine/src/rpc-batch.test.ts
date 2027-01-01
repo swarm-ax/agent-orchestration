@@ -41,6 +41,9 @@ void test("after a plain friction row only another row or severity may follow", 
   }
   for (const command of ["history", "backlog", "classify", "plan-check", "policy", "check"])
     assert.equal(stopped(row, step(command, false)), 1, command);
+  // A row still counts once `severity` stands between it and the next step.
+  for (const next of [step("history", false), step("scope --base b")])
+    assert.equal(stopped(row, severity, next), 2, next.command);
 });
 
 void test("queries come before the first row, and no other writer joins a batch", () => {
