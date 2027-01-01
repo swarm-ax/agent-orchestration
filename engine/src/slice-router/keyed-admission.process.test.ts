@@ -110,6 +110,17 @@ void test("a closed state directory does not change the refusal of a used key", 
   }
 });
 
+void test("a closed state directory keeps a stored self-review on Node", () => {
+  const counted = call(true, keyed(pass));
+  assert.equal(counted.status, 0);
+  chmodSync(state, 0o500);
+  try {
+    assert.deepEqual(call(false, keyed(pass)), counted);
+  } finally {
+    chmodSync(state, 0o700);
+  }
+});
+
 void test("a closed state directory keeps a stored hold and a stored queue operation on Node", () => {
   const held = call(true, keyed(checked));
   assert.notEqual(held.status, 0);
@@ -188,4 +199,13 @@ void test("a closed state directory keeps the refusal of a keyed operator-turn o
   });
   assert.deepEqual(ours, theirs);
   assert.ok(JSON.stringify(theirs).includes("run it without --idempotency-key"));
+});
+
+void test("without Python a first select its handler leaves names the reason and leaves no store", () => {
+  const args = keyed([...pick, "--catalog", "missing.yaml"]);
+  const refused = call(false, args, { AO_ALLOW_PYTHON: "0" });
+  assert.equal(refused.status, 1);
+  const told = refused.stdout + refused.stderr;
+  assert.ok(told.includes("recording with alternate select inputs"), told);
+  assert.equal(files(), undefined);
 });
