@@ -128,6 +128,9 @@ function observe(q: SubjectSnapshot, req: SourceRow, [position, row]: Entry) {
 }
 type Observation = ReturnType<typeof observe>;
 
+// Locality compares witness text across discovery kinds. Keep the tagged keys for cohort proof.
+const localityToken = (key: string) => key.slice(key.indexOf(":") + 1);
+
 // Resolve one parent against direct evidence before indexing attempts.
 function resolveParents(rows: Observation[]) {
   const parents = new Map<string, Observation | null>();
@@ -138,7 +141,11 @@ function resolveParents(rows: Observation[]) {
     if (!p || p.conflict || r.conflict || r.project === undefined || p.project !== r.project)
       continue;
     if (p.direct && p.position !== r.position) bound.add(r);
-    if (!r.local && p.local && p.tokens.some((t) => r.tokens.includes(t))) {
+    if (
+      !r.local &&
+      p.local &&
+      p.tokens.some((t) => r.tokens.some((u) => localityToken(t) === localityToken(u)))
+    ) {
       r.local = true;
       r.denyOnly = p.denyOnly;
       r.witnesses = p.witnesses;
@@ -148,7 +155,8 @@ function resolveParents(rows: Observation[]) {
 }
 function indexEvidence(rows: Observation[]) {
   const groups = new Map<string, Locality>();
-  const key = (r: Observation, t: string, a?: string) => JSON.stringify([r.project, t, a]);
+  const key = (r: Observation, t: string, a?: string) =>
+    JSON.stringify([r.project, localityToken(t), a]);
   for (const r of rows) {
     if (!r.local || r.conflict || r.project === undefined || r.linkedOnly) continue;
     for (const token of r.tokens)
