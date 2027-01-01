@@ -151,6 +151,12 @@ const SHORT_RESET_WAIT = 90 * 60_000;
 
 const reserve = (row: Row): boolean => row.key[4] === POLICIES.indexOf("preserve");
 
+export function pickedPaceNotes(pick: Row, competitors: number): string[] {
+  return pick.paceMissing === true && competitors > 1
+    ? [`note: pace unavailable: ${pick.pair}`]
+    : [];
+}
+
 /**
  * `_picked_pace_notes` for a reserve pick. A pick among reserves of one family may instead queue its
  * step for a short reset (`_short_reset_target`); that answer records a follow-up and stays Python's.
@@ -190,7 +196,5 @@ export function reserveNotes(
     if (spent?.reset !== undefined && spent.reset.ms - host.now.ms <= SHORT_RESET_WAIT)
       deferNow("a short reset may queue this step");
   }
-  return pick.paceMissing === true && meet.length > 1
-    ? [`note: pace unavailable: ${pick.pair}`]
-    : [];
+  return pickedPaceNotes(pick, meet.length);
 }

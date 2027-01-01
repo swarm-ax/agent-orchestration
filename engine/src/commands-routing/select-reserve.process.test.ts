@@ -1,4 +1,4 @@
-// Implementers dispatch with pacing advice. Reviewer reserves, phase advice and short waits
+// Reserve picks dispatch with pacing advice. Phase advice and short waits
 // defer silently before locks or writes. Only a tracked dispatch appends a selection.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -44,7 +44,21 @@ const conditional = "service_tier: fast-when-approved";
 const near = window(5, 0.4);
 const premium = pool("codex", conditional, near);
 const premiumReserve = pool("codex", conditional, near, "policy: preserve");
+// Phase boundaries suppress the missing-pace note. A pacing preference still defers.
+const boundary = ["--phase", "supervise", "--current", "claude:claude-opus-5-5@high"];
 const reservePicks: Case[] = [
+  row("reserve ladder", reserves, orchestrator),
+  row("reserve reviewer missing pace", reserves, reviewer, sonnet + "," + sol, {
+    python: "pace unavailable",
+  }),
+  row("same-family reserve reviewer", assets(reserve()), reviewer, sonnet, {
+    python: "action: dispatch",
+  }),
+  row("independent reserve reviewer", reserves, reviewer, both, {
+    python: "action: dispatch",
+  }),
+  row("a reserve start at a phase boundary", reserves, [...orchestrator, ...boundary]),
+
   row("reserve premium surplus advisory", assets(reserve(), premiumReserve), []),
   row(
     "reserve premium surplus ordering",
@@ -81,8 +95,6 @@ const reservePicks: Case[] = [
     [],
   ),
 ];
-/** Python prints a pace note at a phase boundary too; the ladder's note order there is not ported. */
-const boundary = ["--phase", "supervise", "--current", "claude:claude-opus-5-5@high"];
 const phased = (name: string, policy: string[], more: object): Case =>
   row(
     name,
@@ -96,20 +108,16 @@ const phased = (name: string, policy: string[], more: object): Case =>
   );
 
 const deferred: Case[] = [
-  row("same-family reserve reviewer", assets(reserve()), reviewer, sonnet, {
-    reason: "a reserve pick",
-    python: "action: dispatch",
-  }),
-  row("independent reserve reviewer", reserves, reviewer, both, {
-    reason: "a reserve pick",
-    python: "action: dispatch",
-  }),
+  row(
+    "reserve reviewer near a same-family reset",
+    assets(reserve(), out("other", spent(1))),
+    reviewer,
+    sonnet + ",other:claude-opus-5-5",
+    { reason: "a short reset may queue this step" },
+  ),
   phased("a reserve pace preference at a phase boundary", ["policy: preserve"], {
     reason: "a pace note at a phase boundary",
     python: "over over-pace",
-  }),
-  row("a reserve start at a phase boundary", reserves, [...orchestrator, ...boundary], both, {
-    reason: "a reserve pick",
   }),
   phased("a pace preference at a phase boundary", [], {
     reason: "a pace note at a phase boundary",
@@ -253,57 +261,58 @@ await compare(routes, [
 
 const manualReserve = assets(reserve("manual_reset: true"), pool("codex", "policy: preserve"));
 await compare(
-  [row("manual reserve with a single routed peer", manualReserve, [], opus + "," + qualified)],
   [
+    row("manual reserve with a single routed peer", manualReserve, [], opus + "," + qualified),
     row(
       "manual reserve reviewer with a routed peer",
       manualReserve,
       reviewer,
       opus + "," + qualified,
-      { reason: "a reserve pick", python: "action: dispatch" },
+      { python: "action: dispatch" },
     ),
+  ],
+  [
     row("two routes to a manual reserve", manualReserve, [], qualified + "," + sol, {
       reason: "two routes to one model",
     }),
   ],
 );
 
-const HEX = pythonRegex(String.raw`\b[0-9a-f]{32}\b`, "g");
-
-/** The answer and the appended row, without the values each run draws. */
+/** Only the idempotency key varies with a fixed run and clock. */
 function answered(box: Box, stdout: string) {
-  const line = readFileSync(box.ledger, "utf8").trim().split("\n").at(-1) ?? "";
-  const written = JSON.parse(line) as Record<string, unknown>;
-  for (const key of ["ts", "idempotency_key", "host_id", "run_id"]) delete written[key];
-  return { stdout: stdout.replaceAll(HEX, "<id>"), written };
+  const written = readFileSync(box.ledger, "utf8").replaceAll(
+    pythonRegex('"idempotency_key":"[0-9a-f]{32}"', "g"),
+    '"idempotency_key":"generated"',
+  );
+  return { stdout, written };
 }
 
-await test("tracked reserve pick", () =>
-  fixture((box) => {
-    const args = [
-      "--available",
-      both,
-      "--complexity",
-      "standard",
-      "--risk",
-      "low",
-      "--role",
-      "implementer",
-    ];
-    args.push("--ref", "item-7", "--run-id", "auto");
-    writeFileSync(box.env.assetsPath, reserves);
-    const native = runSelect(args, box.env);
-    assert.equal(native.kind, "handled", JSON.stringify(native));
-    const mine = answered(box, native.stdout);
-    fixture((other) => {
-      writeFileSync(other.env.assetsPath, reserves);
-      const oracle = pythonSelect(other, args);
-      assert.equal(native.stderr, oracle.stderr);
-      assert.equal(native.exitCode, oracle.status, oracle.stdout + oracle.stderr);
-      assert.ok(oracle.stdout.includes("pace unavailable"), oracle.stdout);
-      assert.deepEqual(mine, answered(other, oracle.stdout));
-    });
-  }));
+for (const role of [["--role", "implementer"], reviewer])
+  await test(`tracked reserve pick: ${role.join(" ")}`, () =>
+    fixture((box) => {
+      const args = [
+        "--available",
+        sonnet + "," + sol,
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        ...role,
+      ];
+      args.push(...now, "--ref", "item-7", "--run-id", "test-run");
+      writeFileSync(box.env.assetsPath, reserves);
+      const native = runSelect(args, box.env);
+      assert.equal(native.kind, "handled", JSON.stringify(native));
+      const mine = answered(box, native.stdout);
+      fixture((other) => {
+        writeFileSync(other.env.assetsPath, reserves);
+        const oracle = pythonSelect(other, args);
+        assert.equal(native.stderr, oracle.stderr);
+        assert.equal(native.exitCode, oracle.status, oracle.stdout + oracle.stderr);
+        assert.ok(oracle.stdout.includes("pace unavailable"), oracle.stdout);
+        assert.deepEqual(mine, answered(other, oracle.stdout));
+      });
+    }));
 
 /** The record would hold the routes in Python's order, so nothing is written here. */
 for (const role of [["--role", "implementer"], reviewer])
@@ -321,3 +330,34 @@ for (const role of [["--role", "implementer"], reviewer])
       );
       assert.equal(readFileSync(box.ledger, "utf8"), before);
     }));
+
+await test("a tracked short reset leaves the follow-up and lock to Python", () =>
+  fixture((box) => {
+    const config = assets(pool("codex", "policy: preserve"), out("other", spent(1.5)));
+    writeFileSync(box.env.assetsPath, config);
+    const args = [
+      ...reviewer,
+      ...now,
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "item-7",
+      "--run-id",
+      "retry",
+      "--available",
+      sol + ",other:gpt-6-1-terra",
+    ];
+    const result = runSelect(args, {
+      ...box.env,
+      selectHooks: { beforeLock: () => assert.fail("locked before deferral") },
+    });
+    assert.deepEqual(result, { kind: "defer", reason: "a short reset may queue this step" });
+    assert.equal(readFileSync(box.ledger, "utf8"), "");
+    assert.equal(readFileSync(box.env.assetsPath, "utf8"), config);
+    const oracle = pythonSelect(box, args);
+    assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+    assert.ok(oracle.stdout.includes("queue only this step"), oracle.stdout);
+    assert.ok(readFileSync(box.env.assetsPath, "utf8").includes("followups:"));
+  }));
