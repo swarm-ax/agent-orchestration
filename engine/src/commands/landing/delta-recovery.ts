@@ -297,8 +297,11 @@ export type RecoveryWatch = {
 export function watchRecovery(raw: rev.Git, moved?: () => boolean): RecoveryWatch {
   let [replayed, entered] = [false, false];
   const git: rev.Git = (args, input) => {
-    if (args[0] === "merge-tree" || args.includes("--remerge-diff")) replayed = true;
-    return raw(args, input);
+    const replay = args[0] === "merge-tree" || args.includes("--remerge-diff");
+    if (entered && replay && !replayed) defer("recovery requires replay");
+    const result = raw(args, input);
+    replayed ||= replay;
+    return result;
   };
   const enter = moved
     ? () => {
