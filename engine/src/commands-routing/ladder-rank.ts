@@ -24,10 +24,10 @@ export function rankLadder(
   env: RoutingEnv,
   harness: string,
   host: SelectHost,
-  select?: Pick<RankCall, "serviceTier" | "unreadableOffer">,
+  select?: Pick<RankCall, "serviceTier" | "unreadableOffer" | "onEmpty">,
 ): ReturnType<typeof buildLadder> & { excluded: ReadonlyMap<string, Set<string>> } {
   if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
-  const { scan, floor, assets } = implementerOffers(
+  const offers = implementerOffers(
     {
       available: given.pairs,
       implementer: "",
@@ -40,7 +40,12 @@ export function rankLadder(
     },
     host,
   );
-  if (scan.rows.length === 0) given.onEmpty?.();
+  const { scan, floor, assets } = offers;
+  if (scan.rows.length === 0) {
+    // Among the free offers alone, none to take means a queue and not a stop.
+    if (given.onEmpty !== undefined) given.onEmpty();
+    else if (given.current === undefined) select?.onEmpty?.(offers);
+  }
   const order = (rows: typeof scan.rows) => {
     orderOffers(host.catalog, rows);
     bands(rows, assets);

@@ -7,6 +7,7 @@ import { closestMatch } from "../ledger/log-refusals.ts";
 import { usageError } from "../shared/argv.ts";
 import { helpText } from "../shared/help.ts";
 import { finish, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { severityGuidance } from "../shared/severity-guidance.ts";
 import { originalSelect, pyStrip } from "./failure-select.ts";
 
 export type Parsed = {
@@ -53,12 +54,23 @@ const ROLE_CHOICES = "implementer|reviewer|orchestrator";
 
 const NEGATIVE = pythonRegex("^-(?:[0-9]+|[0-9]*\\.[0-9]+)\\Z");
 
-function guardHelp(token: string, flag: string, attached: boolean): void {
+type HelpScope = { cwd: string; assetsPath: string; env: NodeJS.ProcessEnv };
+
+function guardHelp(
+  token: string,
+  flag: string,
+  argv: readonly string[],
+  scope: HelpScope | undefined,
+): void {
   if (flag !== "--help" && !token.startsWith("-h")) return;
-  if ((flag === "--help" && attached) || token.startsWith("-h="))
+  if ((flag === "--help" && token.includes("=")) || token.startsWith("-h="))
     failureUsageError("argument -h/--help: ignored explicit argument");
   const text = helpText("failure", ["--help"], process.env, false) ?? "";
-  finish({ status: "handled", exitCode: 0, stdout: text, stderr: "" });
+  const stdout =
+    scope !== undefined && argv.includes("--full")
+      ? `${text}\n${severityGuidance(argv, scope.env, scope.cwd, scope.assetsPath)}\n`
+      : text;
+  finish({ status: "handled", exitCode: 0, stdout, stderr: "" });
 }
 
 function safeFailureArgs(input: readonly string[]): string[] {
@@ -224,7 +236,7 @@ function isUnknownOption(token: string): boolean {
   return token.startsWith("-") && token !== "-" && !NEGATIVE.test(token) && !token.includes(" ");
 }
 
-export function parseArgs(input: readonly string[]): Parsed {
+export function parseArgs(input: readonly string[], scope?: HelpScope): Parsed {
   const argv = safeFailureArgs(input);
   const vals = new Map<string, string>();
   const [known, flags, pos]: [string[], Set<string>, string[]] = [[], new Set(), []];
@@ -248,7 +260,7 @@ export function parseArgs(input: readonly string[]): Parsed {
     const eq = tok.indexOf("=");
     const flag = eq >= 0 ? tok.slice(0, eq) : tok;
     const resolved = resolveFlag(flag);
-    guardHelp(tok, resolved, eq >= 0);
+    guardHelp(tok, resolved, argv, scope);
     const name = resolved === "--repo-dir" ? "--repo" : resolved;
     if (BFLAGS.has(name)) {
       if (eq >= 0) failureUsageError(`argument ${resolved}: does not take a value`);

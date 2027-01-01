@@ -2,7 +2,7 @@ import * as models from "../reviewer-selection/entry.ts";
 import { rankUntracked, rankUntrackedLadder } from "./capped-rank.ts";
 import type { Ladder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
-import { untrackedQuotaHold } from "./quota-hold.ts";
+import { noOfferStop, untrackedQuotaHold, type Asking } from "./quota-hold.ts";
 import {
   dispatchRef,
   NO_USABLE_MODEL,
@@ -145,6 +145,14 @@ function fullSelection(given: Selection, call: RankCall, host: SelectHost): Rout
   ]);
 }
 
+/** Ends a query on a stop; `undefined` leaves the answer to Python. */
+function finishStop(stop: RoutingResult | undefined, { host, env }: Asking): void {
+  if (stop === undefined) return;
+  if (!host.journal.verify()) deferNow("the host changed meanwhile");
+  saveArchiveCache(host.pending, env.env);
+  finish(stop);
+}
+
 export function selectRanked(
   given: Selection,
   env: RoutingEnv,
@@ -155,9 +163,11 @@ export function selectRanked(
   const { harness } = context;
   return untracked(env, harness, failOnLow, (host) => {
     const asked = { ...given, available: given.pairs };
+    const asking = { host, env, harness };
     const onEmpty: RankCall["onEmpty"] = (offers) => {
       const { notes } = offers.scan;
       if (
+        given.role === "reviewer" &&
         notes.length === asked.pairs.length &&
         notes.every(
           ([, reason]) =>
@@ -171,6 +181,11 @@ export function selectRanked(
       }
       const hold = untrackedQuotaHold(offers, asked, host, env);
       if (hold !== undefined) finish(hold);
+      if (given.role === "reviewer") return;
+      const { rt: tier, floor } = offers;
+      // A stop dispatches nothing, so no instance limit changes it.
+      const below: RankCall = { ...call, capsCounted: true };
+      finishStop(noOfferStop({ offers, tier, floor, below }, asking), asking);
     };
     const call: RankCall = {
       ...asked,
@@ -211,9 +226,17 @@ export function selectLadder(
     const ignored = hasConditionalApproval(host.assets)
       ? given.ignored.filter((flag) => flag !== "--complexity" && flag !== "--risk")
       : given.ignored;
+    const asking = { host, env, harness };
     const { notes, action: act } = rankUntrackedLadder({ ...given, ignored }, host, context, env, {
       serviceTier,
       unreadableOffer,
+      onEmpty: (offers) => {
+        const first = ignored.length
+          ? [`note: ignored for --role orchestrator: ${ignored.join(", ")}`]
+          : [];
+        const { rt: tier, floor } = offers;
+        finishStop(noOfferStop({ offers, tier, floor, first }, asking), asking);
+      },
     });
     return handled(0, [...notes, ...ledgerLines(host, true), action(act)]);
   });

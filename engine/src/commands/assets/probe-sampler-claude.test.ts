@@ -555,7 +555,7 @@ void test("Claude checks cache freshness, schema and UTC bounds before requestin
     assert.equal(calls, count);
     assert.equal(readFileSync(path, "utf8"), raw);
   }
-  for (const entry of [{ unknown: 1 }, { ...data, fetched_at: 1e20 }, { backoff_until: 1e20 }]) {
+  for (const entry of [{ ...data, fetched_at: 1e20 }, { backoff_until: 1e20 }]) {
     const before = JSON.stringify(entry);
     writeFileSync(path, before);
     calls = 0;

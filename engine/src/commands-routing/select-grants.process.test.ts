@@ -100,6 +100,23 @@ for (const [grant, assets] of Object.entries(grants))
       });
     });
 
+// No offer meets the tier: the stop prints the grants that do not apply, as a dispatch does.
+for (const [grant, assets] of Object.entries(grants))
+  for (const form of ["worker", "ladder", "ladder without a task"])
+    for (const pairs of [`claude:${FABLE}`, `claude:${FABLE},claude:claude-haiku-5-5`])
+      void test(`select grants: ${grant}, ${form} offered ${pairs}`, () => {
+        fixture((b) => {
+          writeFileSync(b.env.assetsPath, assets);
+          const start = readFileSync(b.ledger, "utf8");
+          const args = (forms[form] ?? []).map((arg) => (arg === OFFERS[1] ? pairs : arg));
+          const python = answers(b, start, args);
+          const native = runSelect(args, b.env);
+          assert.equal(native.kind, "handled", JSON.stringify([native, python]));
+          const { exitCode: exit, stdout, stderr } = native;
+          assert.deepEqual(answered(b, start, { exit, stdout, stderr }), python);
+        });
+      });
+
 for (const [grant, effort] of [
   ["an unmet complexity", "low"],
   ["a met risk", "low"],

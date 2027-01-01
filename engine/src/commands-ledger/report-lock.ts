@@ -148,31 +148,32 @@ function rollupSegments(ledger: string): string[] | undefined {
   return [`${ledger}.rollup-${through}`, ...archives.filter((p) => p.slice(-16) > through)];
 }
 
-function isReportMatch(line: string, repo: string, event: string): boolean {
-  const row = parseEntryLine(line, true);
-  return row?.event === "report" && row.repo === repo && row.ref === event;
-}
+export type ReportMatches = { seen: boolean; refreshed: boolean };
 
-/**
- * Whether a `report` row for this repository and event is already there. `notes` are the lines
- * already due, which a ledger that cannot be read still prints.
- */
-export function recordedReport(
+/** Check both the report's event and the daily plan refresh claim, including archived rows. */
+export function scanReport(
   ledger: string,
   repo: string,
   event: string,
   notes: readonly string[] = [],
-): boolean {
-  let found = false;
+  refreshKey?: string,
+): ReportMatches {
+  const matches = { seen: false, refreshed: false };
+  const scan = (line: string): void => {
+    const row = parseEntryLine(line, true);
+    if (row?.event !== "report") return;
+    matches.seen ||= row.repo === repo && row.ref === event;
+    matches.refreshed ||= refreshKey !== undefined && row.plan_refresh === refreshKey;
+  };
   let segments: string[] | undefined;
   try {
     segments = rollupSegments(ledger);
     if (segments === undefined) {
       // Exhaust the reader even after a match so it can detect a concurrent rotation.
       for (const line of ledgerLines(ledger, { stable: true })) {
-        if (isReportMatch(line.text, repo, event)) found = true;
+        scan(line.text);
       }
-      return found;
+      return matches;
     }
     const fail = (kind: string, message: string): never => {
       if (kind === "defer") deferNow(message);
@@ -197,10 +198,11 @@ export function recordedReport(
         const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
         if (line === "") continue;
         // Match Python: stop immediately at the first duplicate without opening later segments.
-        if (isReportMatch(line, repo, event)) return true;
+        scan(line);
+        if (matches.seen && (refreshKey === undefined || matches.refreshed)) return matches;
       }
     }
-    return false;
+    return matches;
   } catch (error) {
     if (error instanceof LedgerReadError) finish(handled(1, [...notes, RESTORE_LEDGER]));
     throw error;
@@ -243,14 +245,15 @@ export type ReportWrite = {
   caller: Readonly<Record<string, string | undefined>>;
   skillVersion: string | undefined;
   ts: string;
+  refreshKey?: string | undefined;
 };
 
 /**
  * Check `.reports.lock`, suppress duplicates without creating `.write.lock.sqlite`, or scan and
- * append inside `withLedgerLock`. Returns true if the event was already recorded.
+ * append inside `withLedgerLock`. The refresh decision is repeated under the writers’ lock.
  */
-export function recordReport(input: ReportWrite): boolean {
-  const { ledger, repo, event, kind, silent, rotateAt, caller, skillVersion } = input;
+export function recordReport(input: ReportWrite): ReportMatches {
+  const { ledger, repo, event, kind, silent, rotateAt, caller, skillVersion, refreshKey } = input;
   // A missing host id is only checked here: Python creates it for an append, not for a duplicate.
   const host = prepareHostId(caller);
   const lock = `${ledger}.reports.lock`;
@@ -259,14 +262,14 @@ export function recordReport(input: ReportWrite): boolean {
   const guard = (): void => appendPreflight(ledger, rotateAt);
   // Fast path for already-recorded events: avoid creating `.write.lock.sqlite` when Python
   // only reads the ledger and holds `.reports.lock`.
-  if (recordedReport(ledger, repo, event)) {
+  let matches = scanReport(ledger, repo, event, [], refreshKey);
+  if (matches.seen) {
     if (missingLock) ensureReportsLock(lock);
-    return true;
+    return matches;
   }
   guard();
   const version = requireReportVersion(skillVersion);
   deferOnUnsafeLock(ledger + LEDGER_LOCK);
-  let seen = false;
   try {
     appendLocked(
       ledger,
@@ -282,15 +285,16 @@ export function recordReport(input: ReportWrite): boolean {
             : (caller.AO_HOST_ID ?? "") !== ""
               ? host.value
               : readExistingHostIdValue(caller);
-        seen = recordedReport(ledger, repo, event);
+        matches = scanReport(ledger, repo, event, [], refreshKey);
         if (missingLock) ensureReportsLock(lock);
-        if (seen) return undefined;
+        if (matches.seen) return undefined;
         const row = (hostId: string): string =>
           formatReportRow({
             repo,
             event,
             kind,
             silent,
+            refreshKey: matches.refreshed ? undefined : refreshKey,
             host: hostId,
             skillVersion: version,
             ts: input.ts,
@@ -307,5 +311,5 @@ export function recordReport(input: ReportWrite): boolean {
     }
     throw error;
   }
-  return seen;
+  return matches;
 }

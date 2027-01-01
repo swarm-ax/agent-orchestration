@@ -1,0 +1,12 @@
+{
+  "src/commands-dispatch/direct-final-fields-identity.process.test.ts": 80,
+  "src/commands-dispatch/direct-final-fields-tuning.process.test.ts": 80,
+  "src/commands-dispatch/direct-final-fields-turn.process.test.ts": 80,
+  "src/commands-dispatch/direct-final-fields.process.test.ts": 80,
+  "src/commands-dispatch/direct-final-harness.process.test.ts": 5,
+  "src/commands-dispatch/direct-final-holds-state.process.test.ts": 80,
+  "src/commands-dispatch/direct-final-holds.process.test.ts": 80,
+  "src/commands-dispatch/direct-final-race.process.test.ts": 60,
+  "src/commands-dispatch/direct-final-rivals-lock.process.test.ts": 80,
+  "src/commands-dispatch/direct-final-rivals.process.test.ts": 80
+}
