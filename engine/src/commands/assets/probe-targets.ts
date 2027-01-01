@@ -32,8 +32,7 @@ function identity(kind: string, cfg: h.ProbeRecord, c: Context, account?: paths.
   if (path.shown.includes("\0") || path.shown.split("/").includes(".."))
     deferNow("unknown probe identity");
   const real = paths.admitPath(path.raw, c.ops, { requireOpenable: false });
-  const stat = c.ops.lstat(real);
-  return JSON.stringify([kind, real, stat?.dev.toString(), stat?.ino.toString()]);
+  return JSON.stringify([kind, real]);
 }
 
 function sampleAccount(kind: string, cfg: h.ProbeRecord, caller: paths.ProbeCaller) {

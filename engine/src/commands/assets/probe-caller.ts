@@ -109,7 +109,7 @@ export function checkProbeAccess(real: string): void {
 }
 
 export function liveCaller(o?: ProbeCapabilitiesOptions): ProbeCaller {
-  const source = o?.env ?? (o?.cwd === undefined ? process.env : {});
+  const source = o?.env ?? process.env;
   const env = o?.home === undefined ? source : { ...source, HOME: o.home };
   return probeCaller(o?.cwd ?? process.cwd(), env, o?.identity ?? { kind: "unknown" });
 }

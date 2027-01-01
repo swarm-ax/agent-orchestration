@@ -17,15 +17,7 @@ const SAMPLE_KEY = pythonRegex('"idempotency_key":\\s*"[a-f0-9]{32}"', "g");
 const NOW = "2026-12-31T10:00:00+00:00";
 const MANUAL = "version: 1\nproviders:\n  - id: manual\n";
 const CODEX = "version: 1\nproviders:\n  - id: codex\n";
-const SESSION = JSON.stringify({
-  timestamp: NOW,
-  payload: {
-    type: "token_count",
-    rate_limits: {
-      primary: { used_percent: 92, window_minutes: 300, resets_at: "2026-12-31T13:00:00Z" },
-    },
-  },
-});
+const SESSION = `{"timestamp":"${NOW}","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":92,"window_minutes":300,"resets_at":"2026-12-31T13:00:00Z"}}}}`;
 
 function fixture(t: TestContext, files: Record<string, string> = {}) {
   const root = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-probe-caller-paths-"));
@@ -56,14 +48,18 @@ function fixture(t: TestContext, files: Record<string, string> = {}) {
     } as NodeJS.ProcessEnv,
   };
 }
-
 type Fixture = ReturnType<typeof fixture>;
-
 const clean = (body: string, { root }: Fixture) => body.replaceAll(root, "<box>");
-
+function walk(dir: string, prefix = "", out: string[] = []): string[] {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const name = prefix === "" ? ent.name : `${prefix}/${ent.name}`;
+    out.push(name);
+    if (ent.isDirectory() && !ent.isSymbolicLink()) walk(join(dir, ent.name), name, out);
+  }
+  return out;
+}
 function tree(f: Fixture) {
-  return fs
-    .readdirSync(f.root, { recursive: true, encoding: "utf8" })
+  return walk(f.root)
     .sort()
     .map((name) => {
       const path = join(f.root, name);
@@ -470,6 +466,25 @@ void test("antigravity home admission matches base and Python (row 3, F2, R2-F2)
   }
 });
 
+void test("creating a second account directory during the first agy call still probes both", (t) => {
+  const mkdir = execFileSync("which", ["mkdir"], { encoding: "utf8" }).trim();
+  const setup = () => {
+    const f = fixture(t, {
+      "work/a.yaml":
+        "version: 1\nproviders:\n" +
+        "  - id: first\n    probe: {kind: antigravity, home: acct1}\n" +
+        "  - id: second\n    probe: {kind: antigravity, home: acct2}\n",
+      "bin/agy": `#!/bin/sh\n${mkdir} -p "$PWD/acct2"\nprintf "%s\\n" "$HOME" >> "$PWD/agy-calls"\nprintf "{}\\n"\n`,
+    });
+    fs.chmodSync(join(f.root, "bin/agy"), 0o700);
+    fs.mkdirSync(join(f.cwd, "acct1"));
+    return f;
+  };
+  const { ts } = compare(setup, ["--assets", "a.yaml"], 0);
+  assert.equal(fs.readFileSync(join(ts.cwd, "agy-calls"), "utf8"), "acct1\nacct2\n");
+  assert.equal(fs.statSync(join(ts.cwd, "acct2")).isDirectory(), true);
+});
+
 void test("a blocked ledger path after staging reports that only the assets were saved", (t) => {
   const f = fixture(t, { "work/a.yaml": CODEX, "work/blocker": "unchanged\n" });
   const link = join(f.cwd, "current");
@@ -478,26 +493,13 @@ void test("a blocked ledger path after staging reports that only the assets were
   const sample = t.mock.fn(
     () => ({ ok: true, result: { used_percent: 20, window: "5h" } }) as const,
   );
-  const args = [
-    "--assets",
-    "a.yaml",
-    "--ledger",
-    "current/history",
-    "--provider",
-    "codex",
-    "--now",
-    NOW,
-  ];
+  const args = "--assets a.yaml --ledger current/history --provider codex --now".split(" ");
+  args.push(NOW);
   const out = runProbeCommand(args, {
     cwd: f.cwd,
     env: f.env,
     samplers: { codex: sample },
-    hooks: {
-      afterCheck: () => {
-        fs.unlinkSync(link);
-        fs.symlinkSync("blocker", link);
-      },
-    },
+    hooks: { afterCheck: () => (fs.unlinkSync(link), fs.symlinkSync("blocker", link)) },
   });
   assert.equal(sample.mock.callCount(), 1);
   assert.notEqual(fs.readFileSync(join(f.cwd, "a.yaml"), "utf8"), CODEX);
@@ -525,9 +527,7 @@ void test("permission loss between quota-history preflight and publication keeps
         cwd: f.cwd,
         env: f.env,
         samplers: { codex: sample },
-        hooks: {
-          afterCheck: () => fs.chmodSync(dir, 0),
-        },
+        hooks: { afterCheck: () => fs.chmodSync(dir, 0) },
       },
     );
     assert.equal(sample.mock.callCount(), 1);
@@ -573,10 +573,10 @@ void test("an unreadable account tier setting is skipped as Python skips it (row
     ],
     [
       "account home as a symlink loop",
-      (f) => {
-        fs.rmSync(dirname(join(f.root, config)), { recursive: true });
-        fs.symlinkSync(".codex", dirname(join(f.root, config)));
-      },
+      (f) => (
+        fs.rmSync(dirname(join(f.root, config)), { recursive: true }),
+        fs.symlinkSync(".codex", dirname(join(f.root, config)))
+      ),
       () => {},
     ],
   ];
