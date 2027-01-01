@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,8 +70,11 @@ const randomId = pythonRegex("[0-9a-f]{32}", "g");
 export const clock = pythonRegex('"ts":"[^"]*"', "g");
 const plain = (text: string) => text.replaceAll(randomId, "ID").replaceAll(clock, "TS");
 
-/** Every entry with its mode and content. Random row ids, clocks and SQLite pages are left out. */
-export function files(root: string): string[] {
+/**
+ * Every entry with its mode and content. Random row ids, clocks and SQLite pages are left out to
+ * compare two engines; `exact` takes the bytes as they are, to see that nothing changed.
+ */
+export function files(root: string, exact = false): string[] {
   const seen: string[] = [];
   const walk = (dir: string) => {
     for (const name of fs.readdirSync(dir).sort()) {
@@ -81,6 +85,8 @@ export function files(root: string): string[] {
         seen.push(entry + "directory");
         walk(path);
       } else if (info.isSymbolicLink()) seen.push(entry + "to " + fs.readlinkSync(path));
+      else if (exact && (info.mode & 0o400) !== 0)
+        seen.push(entry + createHash("sha256").update(fs.readFileSync(path)).digest("hex"));
       else if (name.endsWith(".sqlite")) seen.push(entry + "sqlite");
       else if ((info.mode & 0o400) === 0) seen.push(`${entry}${info.size} bytes`);
       else seen.push(entry + plain(fs.readFileSync(path, "utf8")));
@@ -108,6 +114,29 @@ export function runTs(box: Box, request: unknown, { veto, node = [] }: Mode = {}
     timeout: 30_000,
   });
   return finished(box, done);
+}
+
+/** Runs many requests in one worker, each with its own paths, and gives its stderr and every reply. */
+export function runAll(
+  frames: readonly (readonly [Box, unknown])[],
+  { veto, node = [], engine = "ts" }: { veto?: "process"; node?: string[]; engine?: string } = {},
+): { stderr: string; replies: string[] } {
+  const [file, args] =
+    engine === "ts"
+      ? [process.execPath, [...node, cli, "--rpc-worker"]]
+      : ["python3", ["-I", bridge, "--serve"]];
+  const { HOME, ...env } = frames[0]?.[0].env ?? {};
+  const done = spawnSync(file, args, {
+    env: { ...env, HOME, ...(veto === undefined ? {} : { AO_ALLOW_PYTHON: "0" }) },
+    input: frames.map(([box, request]) => frame(box, request)).join(""),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.ifError(done.error);
+  assert.equal(done.status, 0, done.stderr);
+  const replies = done.stdout.split("\n").slice(0, -1);
+  assert.equal(replies.length, frames.length);
+  return { stderr: done.stderr, replies };
 }
 
 export function runPython(box: Box, request: unknown, { python }: Mode = {}): Run {
@@ -147,31 +176,51 @@ export const row = "--event friction --ref item-7 --note note --repo orchard".sp
 export const log = (id: unknown, ...flags: string[]): Request =>
   mutate(id, "log", [...row, "--now", "2026-12-31T10:00:00Z", ...flags]);
 
-/** The batch changes nothing: it is handed on whole, or refused whole when Python is blocked. */
+/** Every step that asks for a reply is refused, each with what to do about it. */
+export function assertRefused(reply: string, ids: unknown[], label = ""): void {
+  assert.deepEqual(
+    (JSON.parse(reply) as Reply[]).map(({ id, error }) => [id, error?.code]),
+    ids.map((id) => [id, -32000]),
+    label,
+  );
+  assert.equal(reply.split("action: ").length - 1, ids.length, label);
+}
+
+/**
+ * The batch changes nothing and takes no id: it is handed on whole, or refused whole when Python is
+ * blocked. Without `prepare`, the box stays as the caller left it.
+ */
 export function assertBlocked(
   box: Box,
-  prepare: Prepare,
+  prepare: Prepare | undefined,
   batch: unknown[],
   ids: unknown[],
   { veto = "context", ...mode }: Mode = {},
 ): void {
-  reset(box, prepare);
-  const before = files(box.root);
-  const open = runTs(box, batch, mode);
-  assert.deepEqual(open, { status: 0, stdout: DEFER, stderr: "", files: before });
-  const blocked = runTs(box, batch, { ...mode, veto });
+  const node = [...(mode.node ?? []), ...showIds];
+  if (prepare !== undefined) reset(box, prepare);
+  const before = [files(box.root), files(box.root, true)];
+  const open = runTs(box, batch, { ...mode, node });
+  assert.deepEqual(open, { status: 0, stdout: DEFER, stderr: "", files: before[0] });
+  const blocked = runTs(box, batch, { ...mode, node, veto });
   assert.deepEqual({ ...blocked, stdout: "" }, { ...open, stdout: "" });
-  assert.deepEqual(
-    (JSON.parse(blocked.stdout) as Reply[]).map(({ id, error }) => [id, error?.code]),
-    ids.map((id) => [id, -32000]),
-  );
-  assert.equal(blocked.stdout.split("action: ").length - 1, ids.length);
+  assertRefused(blocked.stdout, ids);
+  assert.deepEqual(files(box.root, true), before[1]);
 }
 
 export const nodeHook = (code: string): string[] => [
   "--import",
   "data:text/javascript," + encodeURIComponent(code),
 ];
+/** Writes a line to stderr for each UUID that the process takes. */
+export const showIds = nodeHook(`import crypto from "node:crypto";
+import { writeSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const take = crypto.randomUUID;
+const shown = () => (writeSync(2, "id\\n"), take());
+crypto.randomUUID = shown;
+globalThis.crypto.randomUUID = shown;
+syncBuiltinESMExports();`);
 export const pythonHook = (code: string): string => `import runpy, subprocess, sys, uuid
 ${code}
 sys.argv = sys.argv[1:]

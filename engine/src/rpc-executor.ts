@@ -35,8 +35,8 @@ import {
 import {
   effectCount,
   resetWrite,
+  runInBatch,
   vetoesPython,
-  withoutCache,
   withSyncMode,
   setReadOnlyQuery,
   writeGuard,
@@ -325,16 +325,15 @@ function execute(
   const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
   const held = steps.some(({ action }) => typeof action === "object" && refused.has(action));
   const mixed = steps.length > 1 && steps.some((item) => item.mutation);
-  // Until a step writes, one that needs Python stops the whole batch, whatever ran before it.
+  // Until a step has an effect, one that needs Python stops the whole batch.
   const stop = (blocked: BatchStep): string | undefined =>
     mixed && noPython ? encodeReplies(refusedReplies(steps, blocked), true) : undefined;
   if (!held) {
     const blocked = mixed ? findBlockedStep(steps, defer) : steps.find((e) => e.action === defer);
     if (blocked !== undefined) return stop(blocked);
   }
-  // A row can still find its lock unusable, and that stops the batch: no query before it may save.
-  const run = (item: Step) =>
-    mixed && !held ? withoutCache(() => evalStep(item)) : evalStep(item);
+  // A row can still find its lock busy, and that stops the batch: no query before it may save.
+  const run = (item: Step) => (mixed && !held ? runInBatch(() => evalStep(item)) : evalStep(item));
   const replies: Reply[] = [];
   const start = effectCount();
 

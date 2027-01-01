@@ -48,8 +48,19 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = 
 
 let wrote = false;
 let effects = 0;
-/** How many writes this process has marked. A step that leaves it unchanged can still be handed on. */
+/**
+ * How many writes this process has marked, with the row ids it took and the locks it changed in a
+ * batch. A step that leaves it unchanged can still be handed on.
+ */
 export const effectCount = (): number => effects;
+export function countEffect(): void {
+  effects++;
+}
+/** The id of a row, taken when nothing but the write itself is left. */
+export function newRowId(): string {
+  countEffect();
+  return randomUUID().replaceAll("-", "");
+}
 let target = "";
 let created: string[] = [];
 let targets = new Set<string>();
@@ -61,15 +72,17 @@ let barred = false;
 let rehearsed = false;
 let trips = 0;
 
-let uncached = false;
-/** Whether a cache may not be saved: ahead of admission, or in a batch that can still be handed on. */
-export const savesNoCache = (): boolean => barred || rehearsed || uncached;
-export function withoutCache<T>(work: () => T): T {
-  uncached = true;
+let inBatch = false;
+/** Whether a step of a batch runs that can still be handed on whole. */
+export const runsInBatch = (): boolean => inBatch;
+/** Whether a cache may not be saved: ahead of admission, or in such a batch. */
+export const savesNoCache = (): boolean => barred || rehearsed || inBatch;
+export function runInBatch<T>(work: () => T): T {
+  inBatch = true;
   try {
     return work();
   } finally {
-    uncached = false;
+    inBatch = false;
   }
 }
 
@@ -126,10 +139,6 @@ export function beforeEffects<T>(work: () => T): T | undefined {
     resetWrite();
   }
 }
-
-/** A row id. A dry run ahead of admission takes none, so the ids of the real run do not shift. */
-export const freshId = (): string =>
-  (barred ? "0" : randomUUID()).replaceAll("-", "").padEnd(32, "0");
 
 export function markWrite(path = ""): void {
   beforeWrite?.();

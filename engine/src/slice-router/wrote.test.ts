@@ -7,9 +7,10 @@ import {
   effectCount,
   markAtomicWrite,
   markWrite,
+  newRowId,
   resetWrite,
+  runInBatch,
   savesNoCache,
-  withoutCache,
 } from "./wrote.ts";
 
 void test("a write counts as an effect unless its one system call failed", (t) => {
@@ -26,10 +27,24 @@ void test("a write counts as an effect unless its one system call failed", (t) =
   assert.equal(effectCount(), start + 2);
 });
 
+void test("a row id counts as an effect, since it cannot be given back", () => {
+  const start = effectCount();
+  const ids = [newRowId(), newRowId()];
+  assert.equal(effectCount(), start + 2);
+  assert.equal(new Set(ids).size, 2);
+  assert.deepEqual(
+    ids.map((id) => [id.length, id.includes("-")]),
+    [
+      [32, false],
+      [32, false],
+    ],
+  );
+});
+
 void test("the batch check and the cache bar end with their work, also when that fails", () => {
   for (const [during, seen] of [
     [beforeBatch, aheadOfBatch],
-    [withoutCache, savesNoCache],
+    [runInBatch, savesNoCache],
   ] as const) {
     assert.equal(during(seen), true);
     assert.equal(seen(), false);

@@ -8,7 +8,7 @@ export { vetoesPython } from "./env-backend.ts";
 export {
   effectCount,
   resetWrite,
-  withoutCache,
+  runInBatch,
   withSyncMode,
   writeGuard,
 } from "./slice-router/wrote.ts";
