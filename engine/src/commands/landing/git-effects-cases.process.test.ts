@@ -434,6 +434,7 @@ void test("R1-3: GIT_CONFIG and sibling config/attr/diff-opts env divergences re
       ours,
       theirs,
       includeDiffDrivers: false,
+      env: fx.env,
     });
     assert.equal(r.isolated, false, `raw GIT_CONFIG=${cfgPath}: ${JSON.stringify(r)}`);
     assert.deepEqual(r.kinds, ["unreadable"]);
