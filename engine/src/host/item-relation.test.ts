@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { skillFile } from "../skill-dir.ts";
 import {
   isCleanPlainLocal,
   isPlainLegacyRow,
@@ -9,6 +11,12 @@ import {
   rowRelation,
   type LegacyRowPolicy,
 } from "./item-relation.ts";
+
+const SKILL_VERSION = readFileSync(skillFile("SKILL.md"), "utf8")
+  .split("\n")
+  .find((line) => line.startsWith('  version: "'))
+  ?.split('"')[1];
+if (SKILL_VERSION === undefined) throw new Error("metadata.version not found in SKILL.md");
 
 const STRICT_LOCAL = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
 
@@ -28,6 +36,7 @@ const DISPATCH_HISTORY_POLICY: LegacyRowPolicy = {
   allowOtherRepo: false,
   repo: "widget",
   validLocalRef: (label) => STRICT_LOCAL.test(label),
+  coerceEventString: true,
   allowLocalIdentity: true,
   treatUndefinedRefAsAbsent: true,
 };
@@ -70,7 +79,7 @@ await test("strict legacy metadata accepts string store keys and rejects malform
     repo: "widget",
     idempotency_key: "0".repeat(32),
     host_id: "fixture",
-    skill_version: "0.152.7",
+    skill_version: SKILL_VERSION,
   };
   assert.equal(isPlainLegacyRow(withStoreMeta, SCOPE_POLICY), true);
   assert.equal(isPlainLegacyRow({ ...withStoreMeta, ref: "docs-cleanup" }, SCOPE_POLICY), true);
@@ -78,6 +87,18 @@ await test("strict legacy metadata accepts string store keys and rejects malform
   assert.equal(isPlainLegacyRow({ ...withStoreMeta, findings: 2 }, SCOPE_POLICY), true);
   assert.equal(isPlainLegacyRow({ ...withStoreMeta, findings: ["blocking"] }, SCOPE_POLICY), false);
   assert.equal(isPlainLegacyRow({ ...withStoreMeta, ref_shadow: [] }, SCOPE_POLICY), false);
+  assert.equal(
+    isPlainLegacyRow({ event: ["select"], repo: "widget", ref: "abc" }, DISPATCH_HISTORY_POLICY),
+    true,
+  );
+  assert.equal(
+    isPlainLegacyRow({ event: ["retro"], repo: "widget" }, DISPATCH_HISTORY_POLICY),
+    false,
+  );
+  assert.equal(
+    isPlainLegacyRow({ event: ["select"], repo: "widget", ref: "abc" }, SCOPE_POLICY),
+    false,
+  );
 });
 
 await test("rowRelation separates advised elsewhere rows so dispatch-check and scope apply their own oracle rule", () => {

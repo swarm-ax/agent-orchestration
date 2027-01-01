@@ -6,8 +6,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
+import { skillFile } from "../../skill-dir.ts";
 import { tree } from "../../slice-router/host-shape/tree.ts";
 import { runScopeCommand } from "./scope-cli.ts";
+
+const SKILL_VERSION = readFileSync(skillFile("SKILL.md"), "utf8")
+  .split("\n")
+  .find((line) => line.startsWith('  version: "'))
+  ?.split('"')[1];
+if (SKILL_VERSION === undefined) throw new Error("metadata.version not found in SKILL.md");
 
 export type Row = Record<string, unknown>;
 export type WriterMode = "default" | "split" | "anonymous" | "direct" | "legacy";
@@ -48,7 +55,7 @@ export const leg = (event: string, over: Row = {}): Row => ({
 export const storeMeta = (k: string): Row => ({
   idempotency_key: k.repeat(32),
   host_id: "fixture",
-  skill_version: "0.152.7",
+  skill_version: SKILL_VERSION,
 });
 export const foreignRound = (ref: string, repo = "other"): Row => ({
   event: "review-round",

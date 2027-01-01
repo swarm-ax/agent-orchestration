@@ -71,6 +71,7 @@ export type LegacyRowPolicy = {
   readonly allowLocalIdentity?: boolean | undefined;
   readonly strictLegacyFields?: boolean | undefined;
   readonly treatUndefinedRefAsAbsent?: boolean | undefined;
+  readonly coerceEventString?: boolean | undefined;
 };
 
 function validLegacyMetadata(row: Record<string, unknown>): boolean {
@@ -117,7 +118,8 @@ function matchesLegacyRef(row: Record<string, unknown>, policy: LegacyRowPolicy)
 
 /** Shared check for unlinked, shadow-free legacy or plain-local history rows. */
 export function isPlainLegacyRow(row: Record<string, unknown>, policy: LegacyRowPolicy): boolean {
-  if (!policy.events.has(row.event) || !repoAllowed(row.repo, policy)) return false;
+  const event = policy.coerceEventString === true ? String(row.event) : row.event;
+  if (!policy.events.has(event) || !repoAllowed(row.repo, policy)) return false;
   if (
     row.ref_shadow !== undefined ||
     (policy.strictLegacyFields === true && Object.hasOwn(row, "ref_shadow"))

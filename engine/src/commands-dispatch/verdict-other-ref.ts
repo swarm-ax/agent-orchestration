@@ -44,6 +44,7 @@ function ambiguousHistory({ view }: Accepted, repo: string): boolean {
         validLocalRef: (label) => plainLocal.test(label),
         allowLocalIdentity: true,
         treatUndefinedRefAsAbsent: true,
+        coerceEventString: true,
       }),
   );
 }
