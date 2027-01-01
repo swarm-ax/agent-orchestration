@@ -14,7 +14,7 @@ import {
   type Revalidate,
 } from "./idempotency-sqlite.ts";
 import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-key-validation.ts";
-import { dispatchSliceC } from "./slice-router/entry.ts";
+import { dispatchSliceC } from "./slice-router/slice-c.ts";
 import {
   recordedOutputs,
   rehearse,
@@ -25,12 +25,13 @@ import {
 
 export { askNewKey, encode, invalidKeyMessage, isDurableFailure, validKey };
 
-type Caller = {
+export type KeyedCaller = {
   cwd: string;
   env: NodeJS.ProcessEnv;
   durable?: boolean | undefined;
   pipe?: boolean;
 };
+type Caller = KeyedCaller;
 type Dispatched =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
@@ -124,11 +125,16 @@ function syncsAlone(
 const besideOf = (command: string, ns: KeyedArgs["ns"]) =>
   (ns.operation ?? ns.clear_followup ?? null) === null ? BESIDE[command] : undefined;
 
-const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
-  const assets = { preferences: { runtime: { engine: "ts" } } };
-  const route = { env, assets, nativeAvailable: false, nodeAvailable: true };
-  return dispatchSliceC(command, args, { cwd, route });
-};
+const runSliceC: KeyedRun = (command, args, { cwd, env }) =>
+  dispatchSliceC(command, args, {
+    cwd,
+    route: {
+      env,
+      assets: { preferences: { runtime: { engine: "ts" } } },
+      nativeAvailable: false,
+      nodeAvailable: true,
+    },
+  });
 
 export type BackendSelector = (env: NodeJS.ProcessEnv, root: string) => IdempotencyBackend;
 
@@ -197,7 +203,7 @@ export function keyedMutation(
       { fingerprint, ledger },
       () => (gate ? gate.run(ledger) : capture(command, parsed, { ...caller, env }, ledger, run)),
       {
-        durable: durable ? caller : undefined,
+        durable: durable ? { cwd: caller.cwd, env: caller.env } : undefined,
         revalidate: gate?.revalidate,
         admit,
         beside: besideOf(command, parsed.ns),

@@ -112,7 +112,6 @@ const timingAsked = (process.env.SCRIPTC_TIMING ?? "") !== "";
 const extraEntries = [
   "tooling/projection-parity.ts",
   "src/index-store/entry.ts",
-  // Prepared for keyed calls in the binary (KEYED_PYTHON in parity/must-native-keyed.ts); not wired yet.
   "src/idempotency-sqlite.ts",
 ];
 const coverageCommand = "cd engine && pnpm exec node tooling/native-build.ts --coverage-only";
