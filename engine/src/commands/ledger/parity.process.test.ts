@@ -490,6 +490,13 @@ const cases: Case[] = [
     .map((flags) => d(`unsupported ${flags.split(" ")[0]}`, [sel({}, ...flags.split(" "))])),
   c("a relative --assets", [sel({}, "--assets", "a.yaml")]),
   c("full on an unreferenced select", [sel({}, "--full")]),
+  c("select and complete ignore a URL in --note as Python does", [
+    sel({}, "--note", "see https://example.test/jobs/2"),
+    fin({}, "--note=https://example.test/jobs/2"),
+  ]),
+  d("an unsupported flag with a URL still defers without writing", [
+    sel({}, "--model=https://example.test/model"),
+  ]),
   c("catalog unused by an unreferenced select", [sel({}, "--catalog", "c.yaml")]),
   c("revert derives the repo outside a checkout", [
     ["log", "--event", "revert", "--ref", "x", "--now", "2026-01-01T00:00:00+00:00"],
