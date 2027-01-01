@@ -44,6 +44,7 @@ function checkout(t: TestContext, version: string) {
     "native-build.ts",
     "cgroup.ts",
     "local-priority.ts",
+    "local-slot-queue.ts",
     "scratch-dir.ts",
     "scratch-place.ts",
     "scratch-root.ts",

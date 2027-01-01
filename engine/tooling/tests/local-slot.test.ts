@@ -177,6 +177,7 @@ void test("a held slot excludes others, stays empty on disk and is private", (t)
   assert.throws(() => lock(dir, "slot-0"), /database is locked/u);
   // SQLite keeps a zeroed journal header beside the empty database while the lock is held.
   assert.deepEqual(readdirSync(dir).toSorted(), [
+    ".queue-verify",
     "slot-0.lock.sqlite",
     "slot-0.lock.sqlite-journal",
   ]);
@@ -184,7 +185,7 @@ void test("a held slot excludes others, stays empty on disk and is private", (t)
   assert.equal(statSync(dir).mode & 0o777, 0o700);
   slot.release();
   assert.equal(process.env["AO_VERIFY_SLOT_HELD"], undefined);
-  assert.deepEqual(readdirSync(dir), ["slot-0.lock.sqlite"]);
+  assert.deepEqual(readdirSync(dir).toSorted(), [".queue-verify", "slot-0.lock.sqlite"]);
   lock(dir, "slot-0").close();
 });
 
@@ -203,6 +204,8 @@ void test("an existing pool of this user is made private, whatever the umask", (
   for (const slot of slots) slot.release();
   assert.deepEqual(modes, [
     ["", "700"],
+    [".queue-replay", "700"],
+    [".queue-verify", "700"],
     ["replay.lock.sqlite", "600"],
     ["replay.lock.sqlite-journal", "600"],
     ["slot-0.lock.sqlite", "600"],
@@ -251,38 +254,28 @@ for (const env of [{ CI: "true" }, { CI: "false" }, { AO_VERIFY_SLOT: "0" }])
     assert.deepEqual(lines, []);
   });
 
-const notices = [
-  [
-    "verify",
-    "slot-0",
-    "[verify-slot] waiting for a free verification slot (1 of 1 busy); set AO_VERIFY_SLOTS=N or AO_VERIFY_SLOT=0 to override\n",
-  ],
-  [
-    "native-build",
-    "native-build",
-    "[verify-slot] waiting for the native-build slot (1 of 1 busy); set AO_VERIFY_SLOT=0 to override\n",
-  ],
-  [
-    "replay",
-    "replay",
-    "[verify-slot] waiting for the replay slot (1 of 1 busy); set AO_VERIFY_SLOT=0 to override\n",
-  ],
-] as const;
-for (const [kind, file, message] of notices)
-  void test(`${kind} waits, reports the wait once after 5 s and returns it`, (t) => {
-    const { dir, lines } = sandbox(t, { AO_VERIFY_SLOTS: kind === "verify" ? "1" : "3" });
-    acquireVerifySlot(kind, noWait).release();
-    const early = clock(lock(dir, file), 5);
-    const first = acquireVerifySlot(kind, early);
-    assert.equal(first.waitedMs, 5_000);
-    first.release();
-    assert.deepEqual(lines, []);
-    const late = clock(lock(dir, file), 6);
-    const second = acquireVerifySlot(kind, late);
-    assert.equal(second.waitedMs, 6_000);
-    second.release();
-    assert.deepEqual(lines, [message]);
-    for (const ms of [...early.sleeps, ...late.sleeps]) assert.ok(ms >= 150 && ms <= 350);
+for (const [kind, file] of [
+  ["verify", "slot-0"],
+  ["native-build", "native-build"],
+  ["replay", "replay"],
+] as const)
+  void test(`${kind} reports immediately and every 15 s while a legacy holder runs`, (t) => {
+    const { dir, lines } = sandbox(t, { AO_VERIFY_SLOTS: "1" });
+    mkdirSync(dir);
+    const waiting = clock(lock(dir, file), 31);
+    const slot = acquireVerifySlot(kind, waiting);
+    assert.equal(slot.waitedMs, 31_000);
+    slot.release();
+    assert.equal(lines.length, 3);
+    for (const line of lines) {
+      assert.ok(
+        line.includes(
+          `queue position 1; 1 eligible slots busy; holders: ${file}.lock.sqlite: holder unknown`,
+        ),
+      );
+      assert.doesNotMatch(line, /estimated wait/u);
+    }
+    for (const ms of waiting.sleeps) assert.ok(ms >= 150 && ms <= 350);
   });
 
 const GiB = 2 ** 30;
@@ -383,7 +376,7 @@ for (const [short, enough, text] of shortages)
     slot.release();
     assert.equal(slot.waitedMs, 7_000);
     assert.deepEqual(lines, [
-      `[verify-slot] waiting for memory (cgroup at ${text}); set AO_VERIFY_SLOT=0 to override\n`,
+      `[verify-slot] waiting for memory (cgroup at ${text}); queue position 1; 0 eligible slots busy; holders: none; set AO_VERIFY_SLOT=0 to override\n`,
     ]);
   });
 
@@ -459,15 +452,19 @@ void test("the directory falls back from the override to the runtime and home di
   assert.deepEqual([existsSync(dir), existsSync(runtime)], [true, false]);
   process.env["AO_VERIFY_SLOT_DIR"] = join(blocked, "slots");
   acquireVerifySlot("native-build", noWait).release();
-  assert.deepEqual(readdirSync(join(runtime, "agent-verify-slots-v1")), [
-    "native-build.lock.sqlite",
-  ]);
+  assert.deepEqual(
+    readdirSync(join(runtime, "agent-verify-slots-v1")).filter((name) => name.endsWith(".sqlite")),
+    ["native-build.lock.sqlite"],
+  );
   assert.equal(existsSync(join(root, ".local")), false);
   delete process.env["XDG_RUNTIME_DIR"];
   acquireVerifySlot("native-build", noWait).release();
-  assert.deepEqual(readdirSync(join(root, ".local/state/agent-verify-slots-v1")), [
-    "native-build.lock.sqlite",
-  ]);
+  assert.deepEqual(
+    readdirSync(join(root, ".local/state/agent-verify-slots-v1")).filter((name) =>
+      name.endsWith(".sqlite"),
+    ),
+    ["native-build.lock.sqlite"],
+  );
   assert.deepEqual(lines, []);
 });
 
@@ -537,7 +534,7 @@ for (const [name, target] of [
     acquireVerifySlot("verify", noWait).release();
     assert.deepEqual(readdirSync(root).toSorted(), ["slots", "victim"]);
     assert.equal(statSync(victim).mode & 0o777, 0o644);
-    assert.deepEqual(readdirSync(dir), ["slot-0.lock.sqlite"]);
+    assert.deepEqual(readdirSync(dir).toSorted(), [".queue-verify", "slot-0.lock.sqlite"]);
     assert.deepEqual(lines, [
       `[verify-slot] running without a slot: ${path} is not a file of this user\n`,
     ]);
@@ -564,7 +561,7 @@ void test("a slot file of another user or with other content is refused, not wai
   writeFileSync(path, "not a database ".repeat(100));
   chmodSync(path, 0o644);
   const uid = process.getuid?.() ?? 0;
-  const owners = [uid, uid + 1];
+  const owners = [uid, uid, uid, uid, uid, uid + 1];
   t.mock.method(process as { getuid(): number }, "getuid", () => owners.shift() ?? uid);
   acquireVerifySlot("verify", noWait).release();
   assert.equal(statSync(path).mode & 0o777, 0o644);

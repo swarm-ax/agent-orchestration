@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { getPriority } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -19,6 +19,8 @@ const workers = {
   node: `
     import { spawn } from "node:child_process";
     import { existsSync, readdirSync, readFileSync, readlinkSync, readSync, writeSync } from "node:fs";
+    import { join } from "node:path";
+    import { DatabaseSync } from "node:sqlite";
     import { acquireVerifySlot } from ${JSON.stringify(cli)};
     let said = false;
     const host = { readHostFile: (path) => path === "/proc/meminfo"
@@ -29,6 +31,16 @@ const workers = {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     } };
     const [, kind, mode] = process.argv;
+    if (mode === "legacy") {
+      const name = kind === "verify" ? "slot-0" : kind;
+      const db = new DatabaseSync(join(process.env.AO_VERIFY_SLOT_DIR, name + ".lock.sqlite"));
+      db.exec("BEGIN IMMEDIATE");
+      writeSync(1, "held\\n");
+      readFileSync(0);
+      db.close();
+      writeSync(1, "released\\n");
+      process.exit(0);
+    }
     const slot = acquireVerifySlot(kind, host);
     if (mode === "orphan") {
       const table = "/proc/self/fd";
@@ -135,10 +147,14 @@ function start(
   const child = spawn(command, [...flags, workers[language], kind, mode], {
     cwd: repository,
     env,
-    stdio: ["pipe", "pipe", "inherit"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
   t.after(() => child.kill("SIGKILL"));
-  return { child, lines: createInterface({ input: child.stdout })[Symbol.asyncIterator]() };
+  return {
+    child,
+    lines: createInterface({ input: child.stdout })[Symbol.asyncIterator](),
+    notices: createInterface({ input: child.stderr })[Symbol.asyncIterator](),
+  };
 }
 type Worker = Pick<ReturnType<typeof start>, "lines">;
 
@@ -166,7 +182,7 @@ void test(
     assert.deepEqual([holding.length, waiting.length], [2, 4]);
     assert.deepEqual(
       readdirSync(dir)
-        .filter((name) => !name.endsWith("-journal"))
+        .filter((name) => name.endsWith(".lock.sqlite"))
         .toSorted(),
       ["slot-0.lock.sqlite", "slot-1.lock.sqlite"],
     );
@@ -189,6 +205,91 @@ void test(
     assert.deepEqual([holding.length, waiting.length], [0, 0]);
   },
 );
+
+for (const [kind, first, last] of [
+  ["verify", "node", "python"],
+  ["native-build", "python", "node"],
+] as const)
+  void test(
+    `${kind} admits live tickets in FIFO order behind a legacy holder`,
+    limit,
+    async (t) => {
+      const { dir, env } = sandbox(t, 1);
+      const legacy = start(t, env, "node", kind, "legacy");
+      assert.equal(await next(legacy), "held");
+
+      // An interrupted registration can leave a numbered directory without its lifetime lock.
+      const queue = join(dir, `.queue-${kind}`);
+      mkdirSync(join(queue, "1"), { recursive: true, mode: 0o700 });
+      const head = start(t, env, first, kind);
+      assert.equal(await next(head), "busy");
+        head.child.kill("SIGSTOP");
+
+      const dead = start(t, env, last, kind);
+      assert.equal(await next(dead), "busy");
+      dead.child.kill("SIGKILL");
+      await exited(dead.child);
+
+      legacy.child.stdin.end();
+      assert.equal(await next(legacy), "released");
+      const tail = start(t, env, last, kind);
+      assert.equal(await next(tail), "busy");
+    assert.match(await next({ lines: head.notices }), /queue position 1;.*holder unknown/u);
+      assert.match(await next({ lines: tail.notices }), /queue position 2;.*holders: none/u);
+      head.child.kill("SIGCONT");
+      assert.equal(await next(head), "held");
+      head.child.stdin.end();
+      assert.equal(await next(head), "released");
+      assert.equal(await next(tail), "held");
+      tail.child.stdin.end();
+      assert.equal(await next(tail), "released");
+      assert.deepEqual(readdirSync(queue).toSorted(), ["duration", "gate.sqlite"]);
+    },
+  );
+
+void test(
+  "killing the front waiter hands the free slot to the next live ticket",
+  limit,
+  async (t) => {
+    const { env } = sandbox(t, 1);
+    const holder = start(t, env, "python", "verify");
+    assert.equal(await next(holder), "held");
+    const front = start(t, env, "node", "verify");
+    assert.equal(await next(front), "busy");
+    front.child.kill("SIGSTOP");
+    const nextInLine = start(t, env, "python", "verify");
+    assert.equal(await next(nextInLine), "busy");
+    holder.child.stdin.end();
+    assert.equal(await next(holder), "released");
+    front.child.kill("SIGKILL");
+    await exited(front.child);
+    assert.equal(await next(nextInLine), "held");
+    nextInLine.child.stdin.end();
+    assert.equal(await next(nextInLine), "released");
+  },
+);
+
+for (const [owner, contender] of [languages, languages.toReversed()] as const)
+  void test(
+    `a ${contender} waiter reports its ${owner} holder and uses cross-language history`,
+    limit,
+    async (t) => {
+      const { dir, env } = sandbox(t, 1);
+      const holder = start(t, env, owner, "verify");
+      assert.equal(await next(holder), "held");
+      writeFileSync(join(dir, ".queue-verify", "duration"), "[60000]\n");
+      const waiter = start(t, env, contender, "verify");
+      assert.equal(await next(waiter), "busy");
+      const message = await next({ lines: waiter.notices });
+      assert.ok(message.includes(`pid ${holder.child.pid}`));
+      assert.match(message, /\("(node|python[0-9.]*)", [0-9]+s\); estimated wait ~[0-9]+s/u);
+      holder.child.stdin.end();
+      assert.equal(await next(holder), "released");
+      assert.equal(await next(waiter), "held");
+      waiter.child.stdin.end();
+      assert.equal(await next(waiter), "released");
+    },
+  );
 
 void test(
   "Node and Python share native-build headroom while both try to start",
@@ -294,11 +395,11 @@ void test("the slot command runs under a slot at nice 10 and returns the exit co
     [local.status, local.stdout, local.stderr],
     [7, `${Math.max(10, getPriority())} 1\n`, ""],
   );
-  assert.deepEqual(readdirSync(dir), ["slot-0.lock.sqlite"]);
+  assert.deepEqual(readdirSync(dir).toSorted(), [".queue-verify", "slot-0.lock.sqlite"]);
   rmSync(join(dir, "slot-0.lock.sqlite"));
   const ci = spawnSync(process.execPath, args, { env: { ...env, CI: "true" }, encoding: "utf8" });
   assert.deepEqual([ci.status, ci.stdout, ci.stderr], [7, `${getPriority()} undefined\n`, ""]);
-  assert.deepEqual(readdirSync(dir), []);
+  assert.deepEqual(readdirSync(dir), [".queue-verify"]);
   const signal = [...slotCommand, "--", "sh", "-c", "kill -TERM $$"];
   assert.equal(spawnSync(process.execPath, signal, { env }).status, 143);
   const usage = spawnSync(process.execPath, [cli, "slot"], { env, encoding: "utf8" });
