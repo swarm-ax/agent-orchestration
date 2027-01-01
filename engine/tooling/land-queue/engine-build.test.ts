@@ -38,6 +38,7 @@ void test("engine-build blocks nothing when skipped and is judged when it runs",
     });
   const failed = { ...required, "engine-build": "failure" } as const;
   for (const step of COMPILE_STEPS) assert.equal(judge(failed, [leg(step)]), "bisect", step);
+  assert.equal(judge(failed, [leg("Run bash scripts/worktree-setup.sh")]), "retry-failed-jobs");
   for (const step of ["Install the cross-build tools", "Collect the files of the three legs"])
     assert.equal(judge(failed, [leg(step)]), "retry-failed-jobs", step);
 });
