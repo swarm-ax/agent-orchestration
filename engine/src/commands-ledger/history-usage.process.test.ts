@@ -50,6 +50,13 @@ const files = {
   [active]: recorded,
 };
 
+const largeUsdDiscarded =
+  usage({ model: "old", usage: { usd: { value: 1e30, provenance: "observed" } } }) +
+  usage({ model: "new", usage: { usd: { value: 0.25, provenance: "observed" } } });
+const largeUsdSurviving =
+  usage({ model: "old", usage: { usd: { value: 0.25, provenance: "observed" } } }) +
+  usage({ model: "new", usage: { usd: { value: 1e30, provenance: "observed" } } });
+
 const matching: [string, string[], Record<string, string>][] = [
   ["without usage", [], { [active]: '{"event":"select"}\n' }],
   ["provenance and means", [], files],
@@ -84,12 +91,19 @@ const matching: [string, string[], Record<string, string>][] = [
     [],
     { [active]: usage({ provider: "codex", service_tier: "fast" }) },
   ],
+  ["discarded large usd row", ["--last", "1"], { [active]: largeUsdDiscarded }],
+  [
+    "discarded large usd row by model hiding amounts",
+    ["--last", "1", "--by", "model", "--hide-amounts"],
+    { [active]: largeUsdDiscarded },
+  ],
 ];
 
 const deferred: [string, Record<string, string>][] = [
   ["strict malformed archive", { ...files, [archive]: "[]\n" }],
   ["runtime evidence", { [active]: '{"event":"runtime-evidence"}\n' }],
   ["integers outside the safe range", { [active]: usage({ usage: { usd: { value: 2 ** 53 } } }) }],
+  ["surviving large usd row", { [active]: largeUsdSurviving }],
   [
     "local quirks that change the standard tiers",
     {
@@ -174,3 +188,62 @@ for (const [name, records] of deferred) {
     });
   });
 }
+
+void test("history --usage defers for surviving large usd with --last 1 --by model --hide-amounts", () => {
+  withLedger({ [active]: largeUsdSurviving }, (cwd, assetsPath, env) => {
+    assert.equal(
+      runLedgerCommand("history", ["--usage", "--last", "1", "--by", "model", "--hide-amounts"], {
+        cwd,
+        assetsPath,
+        env,
+      }).status,
+      "defer",
+    );
+  });
+});
+
+void test("history --usage --last 175 drops large invalid metric strings under a 64 MB heap cap", () => {
+  const big = "x".repeat(490_000);
+  const rows = usage({
+    model: "m",
+    usage: { input_tokens: { value: big, provenance: "observed" } },
+  }).repeat(175);
+  const entryUrl = new URL("./entry.ts", import.meta.url).href;
+  withLedger({ [active]: rows }, (cwd, assetsPath, env) => {
+    const args = ["--usage", "--last", "175"];
+    const script = [
+      `import { runLedgerCommand } from ${JSON.stringify(entryUrl)};`,
+      `const result = runLedgerCommand("history", ${JSON.stringify(args)}, {`,
+      `  cwd: ${JSON.stringify(cwd)},`,
+      `  assetsPath: ${JSON.stringify(assetsPath)},`,
+      `  env: ${JSON.stringify(env)},`,
+      `});`,
+      `process.stdout.write(JSON.stringify(result));`,
+    ].join("\n");
+    const node = spawnSync(
+      process.execPath,
+      ["--max-old-space-size=64", "--input-type=module", "-e", script],
+      { cwd, env, encoding: "utf8", timeout: 30_000 },
+    );
+    assert.ifError(node.error);
+    assert.equal(node.status, 0, `stderr:\n${node.stderr}`);
+    const actual = JSON.parse(node.stdout) as {
+      status: string;
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+    };
+    assert.equal(actual.status, "handled", node.stdout);
+    const python = spawnSync("python3", [orch.pathname, "history", ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.ifError(python.error);
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [python.status, python.stdout, python.stderr],
+    );
+  });
+});
