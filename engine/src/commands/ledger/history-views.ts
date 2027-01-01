@@ -159,24 +159,24 @@ function applyRow(run: Run, row: Row, chars: number, keep: (chars: number) => vo
 }
 
 /** `read_ledger_refs`, and the fast-tier state of the matching usage window (`--last`). */
-function readRefs(folder: string, want: string, only: string, last: number | null): Runs {
+function readRefs(assets: HistoryAssets, want: string, only: string, last: number | null): Runs {
   const found: Runs = {
     runs: new Map(),
     unreferenced: 0,
     used: false,
-    tiers: createFastTierState(),
+    tiers: createFastTierState(assets),
   };
   const keep = retention();
   const ring: TierEntry[] = [];
   let oldest = 0;
-  for (const [pos, row, chars] of entriesOf(folder)) {
+  for (const [pos, row, chars] of entriesOf(assets.folder)) {
     const { event } = row;
     recordTierFriction(row, found.tiers);
     if (event === "usage") {
       const matched = matchesUsage(row, want, only);
       if (want !== "" && matched) found.used = true;
       if (matched && last !== 0) {
-        const entry = captureTierRow(row);
+        const entry = captureTierRow(row, found.tiers, last === null || last >= 1024);
         if (last === null) applyTierEntry(entry, found.tiers);
         else {
           ring[oldest] = entry;
@@ -233,7 +233,7 @@ export function listHistory(
   query: HistoryQuery,
 ): { code: number; lines: string[] } {
   const { want, last, role, full } = query;
-  const { runs, unreferenced, used, tiers } = readRefs(assets.folder, want, role, last);
+  const { runs, unreferenced, used, tiers } = readRefs(assets, want, role, last);
   const pending = new Map<string, string[]>();
   for (const { ref, kind } of assets.followups)
     pending.set(ref, [...(pending.get(ref) ?? []), kind]);

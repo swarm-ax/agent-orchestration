@@ -16,18 +16,17 @@ import {
 } from "./history-fast-tier-resolve.ts";
 import { LEDGER_LOCK, readExistingHostIdValue } from "./store.ts";
 
-export { loadFastTierMatcher, type TierMatcher };
-
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
 const SIMPLE_ID = pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z`);
 const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
-const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const SHA256_HEX = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
 
 type TierGroup = { shape: TierShape; threads: Map<string, number> };
 export type TierEntry = undefined | true | null | { sig: string; shape: TierShape; thread: string };
 export type FastTierState = {
+  disabled: boolean;
+  matcher: TierMatcher | undefined;
   tiered: boolean;
   needsPython: boolean;
   seenThreads: Set<string>;
@@ -35,12 +34,17 @@ export type FastTierState = {
 };
 export type TierCheckContext = Pick<HistoryAssets, "tierSource" | "checkTiers">;
 
-export const createFastTierState = (): FastTierState => ({
-  tiered: false,
-  needsPython: false,
-  seenThreads: new Set(),
-  groups: new Map(),
-});
+export function createFastTierState({ tierSource: source }: TierCheckContext): FastTierState {
+  const flag = source?.policyErrors === false ? source.flagUnapprovedFast : undefined;
+  return {
+    disabled: flag === false,
+    matcher: source !== undefined && flag === true ? loadFastTierMatcher(source) : undefined,
+    tiered: false,
+    needsPython: false,
+    seenThreads: new Set(),
+    groups: new Map(),
+  };
+}
 
 export function recordTierFriction(row: Row, state: FastTierState): void {
   if (
@@ -73,17 +77,23 @@ function tierShape(row: Row, tier: string): TierShape {
 }
 
 /** Captures the compact tier context of one usage row without retaining raw rows or hashing. */
-export function captureTierRow(row: Row): TierEntry {
-  if (!Object.hasOwn(row, "service_tier")) return undefined;
+export function captureTierRow(row: Row, state: FastTierState, eager: boolean): TierEntry {
+  if (state.disabled || !Object.hasOwn(row, "service_tier")) return undefined;
   const { service_tier: tier, tier_thread: thread, provider: rawProv } = row;
-  if (typeof tier !== "string" || typeof thread !== "string") return true;
+  if (typeof tier !== "string" || typeof thread !== "string" || !RUN_ID.test(thread)) return true;
   if (!ASCII.test(tier)) return null;
   const tierLower = pyStrip(tier).toLowerCase();
   if (tierLower === "") return true;
-  if (!PRINTABLE.test(thread)) return null;
-  if (!RUN_ID.test(thread)) return true;
   if (typeof rawProv === "string" && !SIMPLE_ID.test(rawProv) && POOL_ID.test(rawProv)) return null;
   const shape = tierShape(row, tierLower);
+  // Keep failures on the row until the scan completes and any window evicts old rows.
+  if (eager && state.matcher !== undefined) {
+    try {
+      if (!state.matcher()(shape)) return undefined;
+    } catch {
+      return null;
+    }
+  }
   const sig = `${tierLower}\0${shape.source ?? ""}\0${shape.provider ?? ""}\0${shape.driver ?? ""}\0${shape.model ?? ""}`;
   return { sig, shape, thread };
 }
@@ -131,7 +141,6 @@ export function resolveFastTierNotes(
   state: FastTierState,
   beforeLock?: () => void,
   reason = "a fast service tier needs Python",
-  loadedMatcher?: TierMatcher,
 ): string[] {
   const skip = (): string[] => (beforeLock?.(), []);
   if (!state.tiered) return skip();
@@ -143,7 +152,7 @@ export function resolveFastTierNotes(
   if (source.policyErrors) deferNow("policy errors may warn");
   if (source.flagUnapprovedFast === false) return skip();
   if (source.flagUnapprovedFast === undefined) deferNow("usage.flag_unapproved_fast");
-  const isFast = (loadedMatcher ?? loadFastTierMatcher(source))();
+  const isFast = (state.matcher ?? loadFastTierMatcher(source))();
   if (state.needsPython) deferNow(reason);
   const affected = collectAffected(state, isFast);
   if (affected.size === 0) return skip();

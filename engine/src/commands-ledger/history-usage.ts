@@ -4,13 +4,11 @@ import {
   applyTierEntry,
   captureTierRow,
   createFastTierState,
-  loadFastTierMatcher,
   recordTierFriction,
   resolveFastTierNotes,
   type FastTierState,
   type TierCheckContext,
   type TierEntry,
-  type TierMatcher,
 } from "../commands/ledger/history-fast-tiers.ts";
 import { entriesOf, type Row } from "../host/ledger.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
@@ -57,7 +55,6 @@ type UsageRing = {
   vals: Float64Array;
   tierEntries: Map<number, TierEntry>;
   models: string[] | undefined;
-  matcher: TierMatcher | undefined;
 };
 
 const emptyAcc = (): FieldAcc => ({
@@ -81,7 +78,6 @@ const createRing = (limit: number, width: number, byModel: boolean): UsageRing =
     vals: new Float64Array(cap * width),
     tierEntries: new Map(),
     models: byModel ? [] : undefined,
-    matcher: undefined,
   };
 };
 
@@ -209,37 +205,13 @@ function addRawFields(keys: readonly string[], usage: Row, fields: FieldAcc[], h
   }
 }
 
-function storeRingTier(ring: UsageRing, slot: number, row: Row, context: TierCheckContext): void {
-  ring.tierEntries.delete(slot);
-  const source = context.tierSource;
-  if (source?.flagUnapprovedFast === false && !source.policyErrors) return;
-  let entry = captureTierRow(row);
-  // Small windows classify only their surviving rows. For large windows, discard proven
-  // standard rows as they stream in. Failed classifications travel with their ring slots.
-  if (
-    ring.limit >= 1024 &&
-    source?.flagUnapprovedFast === true &&
-    !source.policyErrors &&
-    typeof entry === "object" &&
-    entry !== null
-  ) {
-    ring.matcher ??= loadFastTierMatcher(source);
-    try {
-      if (!ring.matcher()(entry.shape)) entry = undefined;
-    } catch {
-      entry = null;
-    }
-  }
-  if (entry !== undefined) ring.tierEntries.set(slot, entry);
-}
-
 function pushRing(
   ring: UsageRing,
   keys: readonly string[],
   row: Row,
   usage: Row,
   name: string,
-  tierContext: TierCheckContext,
+  tiers: FastTierState,
 ): void {
   let slot: number;
   if (ring.size < ring.limit) {
@@ -249,7 +221,9 @@ function pushRing(
     slot = ring.head;
     ring.head = (ring.head + 1) % ring.limit;
   }
-  storeRingTier(ring, slot, row, tierContext);
+  const tier = captureTierRow(row, tiers, ring.limit >= 1024);
+  if (tier === undefined) ring.tierEntries.delete(slot);
+  else ring.tierEntries.set(slot, tier);
   if (ring.models !== undefined) ring.models[slot] = name;
   const base = slot * ring.width;
   for (let i = 0; i < ring.width; i++) {
@@ -296,7 +270,7 @@ function scanUsage(
   const metricAccs = byModel ? [] : FIELDS.map(() => emptyAcc());
   const groups = new Map<string, Group>();
   const ring = last === undefined ? undefined : createRing(last, keys.length, byModel);
-  const tiers = createFastTierState();
+  const tiers = createFastTierState(tierContext);
   let count = 0;
 
   for (const [, row] of entriesOf(folder, undefined, true)) {
@@ -307,9 +281,9 @@ function scanUsage(
     const name = byModel ? modelName(row) : "";
     if (ring === undefined) {
       count++;
-      if (Object.hasOwn(row, "service_tier")) applyTierEntry(captureTierRow(row), tiers);
+      applyTierEntry(captureTierRow(row, tiers, true), tiers);
       addRawFields(keys, usage, targetFields(byModel, metricAccs, groups, name), hide);
-    } else pushRing(ring, keys, row, usage, name, tierContext);
+    } else pushRing(ring, keys, row, usage, name, tiers);
   }
 
   if (ring !== undefined) {
@@ -317,7 +291,7 @@ function scanUsage(
     if (count > 0) applyRing(ring, byModel, metricAccs, groups, hide, tiers);
   }
 
-  return { count, metricAccs, groups, tiers, loadedMatcher: ring?.matcher };
+  return { count, metricAccs, groups, tiers };
 }
 
 export function usageView(
@@ -331,7 +305,7 @@ export function usageView(
     refuse("use a positive --last and use --by model only with history --usage");
   const byModel = by === "model";
   const hide = flags.has("--hide-amounts");
-  const { count, metricAccs, groups, tiers, loadedMatcher } = scanUsage(
+  const { count, metricAccs, groups, tiers } = scanUsage(
     folder,
     text(flags, "--role"),
     text(flags, "--ref"),
@@ -354,7 +328,6 @@ export function usageView(
           : [...lines.slice(0, 10), `… ${lines.length - 10} more (rerun with --full)`];
     },
     "service tier needs Python",
-    loadedMatcher,
   );
   return handled(0, [...notes, ...shown, `ok: ${count} usage row(s)`]);
 }
