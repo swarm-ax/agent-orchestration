@@ -90,10 +90,9 @@ function observeSafety(readSafety: ReadSafety, thread: string): Safety {
 function planBatch(current: Checked[], safety: Safety, time: number) {
   const deferred: { notice: Notice; decision: Decision }[] = [];
   const sending: Notice[] = [];
+  const expired: string[] = [];
   let text = HEADER;
   for (const { notice, start, forge, section, observedAt } of current) {
-    const age = time - observedAt;
-    if (age < 0 || age >= FORGE_FRESH_MS) continue;
     const decision = decideNotice({
       ...start,
       ...safety,
@@ -101,6 +100,11 @@ function planBatch(current: Checked[], safety: Safety, time: number) {
       now: time,
       proof: safety.proof ?? null,
     });
+    const age = time - observedAt;
+    if (age < 0 || age >= FORGE_FRESH_MS) {
+      if (decision.action === "send") expired.push(notice.id);
+      continue;
+    }
     if (decision.action !== "send") {
       deferred.push({ notice, decision });
       continue;
@@ -109,7 +113,7 @@ function planBatch(current: Checked[], safety: Safety, time: number) {
     sending.push(notice);
   }
 
-  return { text, sending, deferred };
+  return { text, sending, deferred, expired };
 }
 
 /** Runs one delivery pass at a time for the service that owns this evaluator. */
@@ -124,6 +128,7 @@ export function createDelivery(
 ) {
   let active: Promise<Result> | undefined;
   const accepted = new Map<string, Notice>();
+  const refreshFirst = new Set<string>();
   const failures = new Map<string, { delay: number; until: number; error: string }>();
 
   const recordAcceptance = (notice: Notice, time: number): void => {
@@ -245,29 +250,39 @@ export function createDelivery(
     let error = "";
     let remaining = PAYLOAD_BYTES;
     const checked: Checked[] = [];
-    for (const entry of entries) {
+    const skipped: Entry[] = [];
+    const ordered = entries.toSorted(
+      (a, b) => Number(refreshFirst.has(b.notice.id)) - Number(refreshFirst.has(a.notice.id)),
+    );
+    for (const entry of ordered) {
       if (signal?.aborted === true) break;
       const first = checked[0];
-      if (first !== undefined && now() - first.observedAt >= FORGE_FRESH_MS) break;
+      if (first !== undefined && now() - first.observedAt >= FORGE_FRESH_MS) remaining = 0;
+      if (remaining === 0) {
+        skipped.push(entry);
+        continue;
+      }
       try {
         const prepared = prepare(entry, remaining);
         if (typeof prepared === "string") {
           if (prepared !== "") error = prepared;
           continue;
         }
+        const refreshing = refreshFirst.delete(prepared.notice.id);
         const forge = await readForge(prepared.notice);
-        if (forge !== "unknown" && forge !== "merged") remaining -= prepared.bytes;
+        // Give a previously expired notice a chance to send before another slow forge read.
+        if (forge !== "unknown" && forge !== "merged")
+          remaining = refreshing ? 0 : remaining - prepared.bytes;
         checked.push({ ...prepared, forge, observedAt: now() });
       } catch {
         error = STATE_ERROR;
       }
     }
-    return { checked, error };
+    return { checked, skipped, error };
   };
 
-  const deliverThread = async (thread: string, entries: Entry[]): Promise<string> => {
-    const { checked, error: checkError } = await checkThread(entries);
-    let error = checkError;
+  const finishThread = async (thread: string, checked: Checked[]): Promise<string> => {
+    let error = "";
     const current: Checked[] = [];
     for (const entry of checked) {
       try {
@@ -283,6 +298,7 @@ export function createDelivery(
     const safety = observeSafety(readSafety, thread);
     const time = now();
     const batch = planBatch(current, safety, time);
+    for (const id of batch.expired) refreshFirst.add(id);
     if (batch.sending.length > 0) {
       const problem = await sendBatch(thread, batch.text, batch.sending, time);
       if (problem !== "") error = problem;
@@ -290,6 +306,22 @@ export function createDelivery(
     for (const { notice, decision } of batch.deferred) {
       try {
         settle(notice, decision, time);
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
+    return error;
+  };
+
+  const deliverThread = async (thread: string, entries: Entry[]): Promise<string> => {
+    const { checked, skipped, error: checkError } = await checkThread(entries);
+    let error = (await finishThread(thread, checked)) || checkError;
+    // Reconcile local holds without putting their I/O between the final forge read and send.
+    for (const entry of skipped) {
+      if (signal?.aborted === true) break;
+      try {
+        const problem = prepare(entry, 0);
+        if (typeof problem === "string" && problem !== "") error = problem;
       } catch {
         error = STATE_ERROR;
       }
@@ -313,6 +345,7 @@ export function createDelivery(
         records.flatMap(({ record }) => record?.pending.map(({ id }) => id) ?? []),
       );
       for (const id of failures.keys()) if (!pending.has(id)) failures.delete(id);
+      for (const id of refreshFirst) if (!pending.has(id)) refreshFirst.delete(id);
       const threads = new Map<string, Entry[]>();
       for (const { path, record } of records) {
         if (record === undefined) {

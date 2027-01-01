@@ -532,3 +532,42 @@ void test("the byte limit defers excess notices with their fact keys intact", as
     assert.equal(record(pr)?.delivered[0]?.notice.id, id);
   }
 });
+
+void test("a ready notice survives slow permanent forge failures, even when its own read is slow", async (t) => {
+  for (const delay of [0, 1500]) {
+    const { f, end, run, record, messages } = fixture(t);
+    const ready = end();
+    for (let pr = 2; pr <= 6; pr++) end("closed", { pr });
+    f.safety = { target: "question", listener: "none" };
+    await run();
+    f.safety = { target: "clear", listener: "none" };
+    let clock = START + 60_000;
+    f.forge = (pr) => {
+      clock += pr === 1 ? delay : 1500;
+      f.time(clock);
+      return pr === 1 ? reply() : reply({}, 404);
+    };
+    await run();
+    await run();
+    assert.equal(messages.length, 1);
+    assert.equal(record()?.delivered[0]?.notice.id, ready.id);
+    assert.equal(record(6)?.pending.length, 1);
+    assert.notEqual(record(6)?.pending[0]?.held?.reason, "question");
+  }
+});
+
+void test("when every ready notice has a slow forge read, each pass makes progress", async (t) => {
+  const { f, end, run, record, messages } = fixture(t);
+  const watches = Array.from({ length: 6 }, (_, i) => end("closed", { pr: i + 1 }));
+  let clock = START + 60_000;
+  f.forge = (pr) => {
+    clock += 1500;
+    f.time(clock);
+    return reply({ ...pull, number: pr });
+  };
+  for (let pass = 0; pass < watches.length; pass++) {
+    await run();
+    assert.equal(messages.length, pass + 1);
+  }
+  for (const { id, pr } of watches) assert.equal(record(pr)?.delivered[0]?.notice.id, id);
+});
