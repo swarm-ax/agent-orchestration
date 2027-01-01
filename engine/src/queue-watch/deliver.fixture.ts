@@ -37,7 +37,7 @@ export const reply = (data: unknown = pull, status = 200): Reply => ({
   body: JSON.stringify(data),
 });
 
-export function fixture(t: TestContext) {
+function makeFixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "ao-queue-delivery-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let clock = START + 60_000;
@@ -89,3 +89,5 @@ export function fixture(t: TestContext) {
     );
   return { ...f, f, run: evaluator(), evaluator };
 }
+
+export const fixture: (t: TestContext) => ReturnType<typeof makeFixture> = makeFixture;

@@ -154,7 +154,7 @@ void test("a GitHub-only requeue restores the watch and its next dequeue is anno
   assert.equal(messages.length, 1);
   assert.equal(messages[0]?.includes(first.id), false);
   for (const sibling of siblings) {
-    assert.equal(messages[0]?.includes(sibling.id), true);
+    assert.equal(messages[0].includes(sibling.id), true);
     assert.equal(record(sibling.pr)?.delivered[0]?.notice.id, sibling.id);
   }
 
