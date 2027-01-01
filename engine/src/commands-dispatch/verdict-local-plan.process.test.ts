@@ -320,6 +320,7 @@ const history = Array.from({ length: 48 }, (_, i) => {
 for (const role of ["implementer", "reviewer"])
   for (const [mode, args, first] of [
     ["receipt", flags(), [receipt({ role })]],
+    ["named receipt", flags({ "--repo-name": "r" }), [receipt({ role })]],
     ["flags", direct("flags", { "--role": role }), []],
     ["observed", direct("observed", { "--role": role }), []],
     ["resumed", [...flags(), "--resumed"], [receipt({ role })]],
@@ -333,6 +334,7 @@ for (const role of ["implementer", "reviewer"])
     });
 for (const [mode, args, first] of [
   ["receipt", flags(), [receipt()]],
+  ["named receipt", flags({ "--repo-name": "r" }), [receipt()]],
   ["flags", direct("flags"), []],
 ] as const)
   cases.push({
