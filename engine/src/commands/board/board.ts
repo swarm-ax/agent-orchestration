@@ -322,7 +322,7 @@ function showBoard(
     assets,
     structured,
     owner?.mine,
-    json && publishTarget === undefined,
+    json,
     output.admit,
   );
   return planBoard(
@@ -359,7 +359,7 @@ function boardPlansReader(
   assets: ReturnType<typeof requireRealHost> | undefined,
   structured: boolean,
   mine: string | undefined,
-  pageOnly: boolean,
+  json: boolean,
   admit: (visible: boolean) => void,
 ) {
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
@@ -367,7 +367,7 @@ function boardPlansReader(
     const plans = hasBoardPlans(names)
       ? (openPlans(input, assets, pdir, structured ? "board-json" : "board").plans ?? [])
       : [];
-    if (structured) admit(preflightBoardItems(plans, pageOnly, mine));
+    if (structured) admit(preflightBoardItems(plans, json, mine));
     return plans;
   };
 }
