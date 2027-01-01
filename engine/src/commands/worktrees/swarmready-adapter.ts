@@ -3,8 +3,8 @@
  * missing, unverified, failed or slow binary keeps every worktree it has not already retired.
  *
  * `swarmready worktree retire` previews without `--apply`, except under `--mode auto`, so every
- * explicit retirement passes it. A filtered preview uses `inventory`, the only listing macOS has;
- * macOS retires one `--path` per call and nothing else.
+ * explicit retirement passes it. macOS lists through `inventory` and retires one `--path` per
+ * call.
  */
 import { resolve } from "node:path";
 
@@ -25,7 +25,13 @@ import {
   type SwarmreadyRow,
 } from "./swarmready-call.ts";
 import { configure, createScratch, registered, userPreferences } from "./swarmready-config.ts";
-import { candidates, isRetired, lineFor, nonUtf8 } from "./swarmready-report.ts";
+import {
+  candidates,
+  isRetired,
+  lineFor,
+  nonUtf8,
+  requirePathVerdict,
+} from "./swarmready-report.ts";
 import { readWorktreePolicy, type WorktreePolicy } from "./worktree-policy.ts";
 
 export { sessionsCommandEnv } from "./ownership-source.ts";
@@ -57,16 +63,18 @@ function filtered(run: Run, rows: SwarmreadyRow[]): SwarmreadyRow[] {
 }
 
 /**
- * A read-only listing. `bulk` lists through a Linux `retire` preview without a selector, the only
- * listing with `retire` verdicts; it also refreshes the advisory.
+ * A read-only listing. A Linux `retire` preview reads the same trusted policy as apply. Only
+ * the unscoped preview can refresh the advisory.
  */
-function preview(run: Run, bulk: boolean): Answer {
+function preview(run: Run, retireVerdicts: boolean): Answer {
   const { path, detached } = run.request;
-  const selected = detached === true ? ["--detached"] : [];
+  const selected = path !== undefined ? ["--path", path] : detached === true ? ["--detached"] : [];
+  const useRetire = retireVerdicts && !run.darwin && (path === undefined || !run.nonUtf8);
+  const listed = call(run, useRetire ? "retire" : "inventory", selected);
   const answer =
-    bulk && !run.darwin && path === undefined
-      ? call(run, "retire", selected)
-      : call(run, "inventory", path === undefined ? selected : ["--path", path]);
+    path !== undefined && run.request.operation === "preview"
+      ? requirePathVerdict(run, path, listed)
+      : listed;
   const rows = filtered(run, answer.rows);
   if (answer.unanswered !== true) return { rows, failure: answer.failure };
   return { rows: rows.filter(isRetired), failure: answer.failure, unanswered: true };
@@ -199,7 +207,7 @@ const prefixOf = (request: RetireRequest): string =>
 const stopped = (line: string): RetireReport => ({ ok: false, rows: [], retired: 0, line });
 
 function crashed(request: RetireRequest, error: unknown): RetireReport {
-  const cause = messageOf(error).replaceAll("\n", " ");
+  const cause = messageOf(error).replaceAll("\r", " ").replaceAll("\n", " ");
   return stopped(
     `${prefixOf(request)} worktrees could not be retired (${cause}); orch removes nothing itself; check git worktree list, then rerun`,
   );

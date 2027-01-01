@@ -47,6 +47,7 @@ const LONE = offers(`codex:${SOL}`);
 const PAIR = offers(`codex:${SOL}`, `spare:${SOL}`);
 const ITEM = ["--role", "implementer", "--ref", "next", "--repo", "orchard", "--run-id", "run-1"];
 const REVIEW = ["--role", "reviewer", "--implementer", OPUS];
+const STACKED = ["--surface-rule", "stacked"];
 const LADDER = ["--role", "orchestrator", "--coordination", "1", "--now", NOW];
 
 type Case = {
@@ -293,6 +294,26 @@ const cases: Case[] = [
     rows: [busy({ provider: "default" })],
     says: `queue this step ${QUEUED}`,
   },
+  {
+    name: "orchestrator whose free pool is below the tier",
+    args: [...offers(`codex:${SOL}`, "claude:claude-haiku-5-5"), ...LADDER],
+    rows: [busy()],
+    says: QUEUED,
+  },
+  // No offer meets the tier, so nothing is dispatched and the full instance changes nothing.
+  ...(
+    [
+      ["an implementer", "codex:claude-haiku-5-5", task, [busy()], "no tier match"],
+      ["an orchestrator", "codex:claude-haiku-5-5", LADDER, [busy()], "no tier match"],
+      ["an emergency model", "codex:claude-fable-5-2", task, [busy()], "need"],
+      ["a stacked call", "codex:claude-haiku-5-5", [...task, ...STACKED], [], "no tier match"],
+    ] as const
+  ).map(([name, pair, args, rows, says]) => ({
+    name: `a stop for ${name}`,
+    args: [...offers(pair), ...args],
+    rows: [...rows],
+    says,
+  })),
 ];
 
 /** Forms left to Python: nothing is printed, written or locked. */

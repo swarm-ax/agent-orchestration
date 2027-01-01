@@ -31,6 +31,7 @@ import {
   UnknownRequiredChecks,
 } from "./entry.ts";
 import type { PyJson, PyObject } from "./entry.ts";
+import { pyJsonLoadsLenient } from "./py-json.ts";
 
 type Call = { source: string; rc: number; stdout: string; stderr: string };
 const recorded = (
@@ -412,4 +413,31 @@ void test("each exception class extends the class its Python counterpart extends
     [PyTypeError, Error],
   ];
   for (const [child, base] of bases) assert.equal(Object.getPrototypeOf(child), base, child.name);
+});
+
+void test("the lenient reader reads past the shared depth like the recursive one", () => {
+  const wrap = (text: string) => "[".repeat(200) + text + "]".repeat(200);
+  const inner = (value: PyJson): PyJson | undefined => {
+    let found: PyJson | undefined = value;
+    for (let depth = 0; depth < 200; depth++) found = isList(found) ? found[0] : undefined;
+    return found;
+  };
+  for (const text of [
+    "[]",
+    "{}",
+    "[ [ ] , { } ]",
+    '{"a":[1,2.0,{"b":null}],"c":{"d":[],"a":"x"},"a":true}',
+    '[{"a" : 1 , "b":[[3],4]}, "s", NaN, 9007199254740993]',
+  ])
+    assert.deepEqual(inner(pyJsonLoadsLenient(wrap(text))), pyJsonLoads(text, false, true), text);
+  for (const text of ["[", "[1}", '{"a":1]', "[1,]", '{"a"}', '{"a":1,}', "{1:2}", "[1 2]"])
+    assert.throws(() => pyJsonLoadsLenient(wrap(text)), JsonDecodeError, text);
+  assert.throws(() => pyJsonLoadsLenient(wrap("[]") + "x"), JsonDecodeError);
+  assert.throws(() => pyJsonLoads(wrap("[]"), false, true), Defer);
+  const deep = (depth: number) => "[".repeat(depth) + "]".repeat(depth);
+  assert.equal(isList(pyJsonLoadsLenient(deep(50_200))), true);
+  assert.throws(() => pyJsonLoadsLenient(deep(50_201)), Defer);
+  assert.throws(() => pyJsonLoads("1".repeat(641), false, true), Defer);
+  assert.deepEqual(pyJsonLoadsLenient("1".repeat(4300)), new PyInt(BigInt("1".repeat(4300))));
+  assert.throws(() => pyJsonLoadsLenient("-" + "1".repeat(4301)), Defer);
 });

@@ -1,4 +1,6 @@
 /** What a run's rows mean: which checkouts `--path` may retire and the one line worth showing. */
+import { realpathSync } from "node:fs";
+
 import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { missingSessionsAction, sessionsCommandEnv } from "./ownership-source.ts";
@@ -13,6 +15,78 @@ export const nonUtf8 = (rows: SwarmreadyRow[]): boolean =>
   rows.some((row) => row.reason === "non-utf8-registration");
 export const isRetired = (row: SwarmreadyRow): boolean =>
   row.verdict === "retired" || row.verdict === "already-retired";
+
+/** Swarmready can report a canonical path when the caller uses a checkout alias. */
+function matchesPath(requested: string, reported: string): boolean {
+  if (requested === reported) return true;
+  try {
+    return realpathSync(requested) === reported;
+  } catch {
+    return false;
+  }
+}
+
+function pathLookupNext(run: Run, row: SwarmreadyRow | undefined): string {
+  return typeof row?.next === "string" && row.next.trim() !== ""
+    ? row.next
+    : `git -C ${shellQuote(run.root)} worktree list --porcelain`;
+}
+
+/** A complete reply can still identify the checkout even if part of the inspection failed. */
+function failedPathAnswer(run: Run, path: string, answer: Answer, failure: string): Answer {
+  if (answer.unanswered === true) throw new Error(failure);
+  const matching = answer.rows.filter(
+    (row) =>
+      row.path !== undefined &&
+      (row.verdict === "keep" || row.verdict === "retire") &&
+      matchesPath(path, row.path),
+  );
+  const missing = matching.find((row) => row.reason === "registration-missing");
+  if (missing !== undefined)
+    return {
+      rows: [],
+      failure: `registration-missing. Run ${pathLookupNext(run, missing)}`,
+      unanswered: true,
+    };
+  const [row] = matching;
+  if (matching.length !== 1 || row === undefined) throw new Error(failure);
+  const kept =
+    row.verdict === "keep"
+      ? row
+      : {
+          ...row,
+          verdict: "keep",
+          reason: "inspection-incomplete",
+          next: pathLookupNext(run, undefined),
+        };
+  return { rows: [kept], failure };
+}
+
+export function requirePathVerdict(run: Run, path: string, answer: Answer): Answer {
+  if (answer.failure !== undefined) return failedPathAnswer(run, path, answer, answer.failure);
+  const [first] = answer.rows;
+  const problem = answer.rows.find(
+    (row) => row.path === undefined || row.reason === "registration-missing",
+  );
+  if (
+    problem === undefined &&
+    answer.rows.length === 1 &&
+    first?.path !== undefined &&
+    (first.verdict === "keep" || first.verdict === "retire") &&
+    matchesPath(path, first.path)
+  )
+    return answer;
+
+  const next = pathLookupNext(run, problem ?? first);
+  if (problem?.reason === "registration-missing")
+    throw new Error(
+      `registration-missing: --path must match a registered worktree in --repo-dir. Next: ${next}`,
+    );
+  const detail =
+    problem?.reason ?? "swarmready did not return one verdict for the requested checkout";
+  const message = typeof problem?.message === "string" ? `${detail}: ${problem.message}` : detail;
+  throw new Error(`${message}${message.endsWith(".") ? "" : "."} Next: ${next}`);
+}
 
 /** What `--path` may retire. macOS inventory cannot see processes; `retire --path` can. */
 export function candidates(run: Run, rows: SwarmreadyRow[]): string[] {
@@ -34,13 +108,19 @@ function missingRegistration(run: Run, rows: SwarmreadyRow[]): string | undefine
   return `registration-missing. Run ${next}`;
 }
 
+function lookupFailure(run: Run, answer: Answer): string | undefined {
+  // Nothing below may say a checkout was kept when the outcome is unknown.
+  if (answer.unanswered === true) return oneLine(String(answer.failure));
+  const scopedPreview = run.request.operation === "preview" && run.request.path !== undefined;
+  if (scopedPreview && answer.failure !== undefined) return oneLine(answer.failure);
+  return missingRegistration(run, answer.rows);
+}
+
 /** The one line worth showing, most urgent first. */
 export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): string | undefined {
   const prefix = run.request.mode === "auto" ? "note:" : "action:";
-  // Nothing below may say a checkout was kept when the outcome is unknown.
-  if (answer.unanswered === true) return `${prefix} ${oneLine(String(answer.failure))}`;
-  const registration = missingRegistration(run, answer.rows);
-  if (registration !== undefined) return `${prefix} ${registration}`;
+  const failure = lookupFailure(run, answer);
+  if (failure !== undefined) return `${prefix} ${failure}`;
   if (run.nonUtf8 || nonUtf8(answer.rows))
     return `action: a registered worktree has a non-UTF-8 name, so every worktree is kept (non-utf8-registration); run git -C ${shellQuote(run.root)} worktree list --porcelain -z | od -An -tx1, rename or remove it, then rerun`;
   for (const row of answer.rows) {
