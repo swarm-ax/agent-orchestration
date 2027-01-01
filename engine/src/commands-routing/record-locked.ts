@@ -41,11 +41,13 @@ const ATTEMPTS = 3;
 
 const inHand = (error: unknown): boolean => mustSurface(error) && !isConflict(error);
 
-/** The inputs of a call whose lock found them changed: `select` runs again with the lock held. */
-export function lockedInputs(select: () => RoutingResult): LockedInputs {
+/** Rerank simple catalog calls under the lock. Ranges must restart outside it. */
+export function lockedInputs(select?: () => RoutingResult): LockedInputs {
   const locked: LockedInputs = { held: false, again };
   return locked;
   function again(): never {
+    // A range needs Git and correction history. Never gather them under the reviews lock.
+    if (!select) return finish(handled(1, [action(CHANGED)]));
     locked.held = true;
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       try {
@@ -71,6 +73,7 @@ export type Recorded = { action: string; failed?: true; gateNotes?: readonly str
 
 type Receipt = {
   locked: LockedInputs;
+  ranged?: boolean | undefined;
   row: Row;
   run: string;
   action: string;
@@ -133,20 +136,27 @@ export function recordLocked(target: Target, given: Receipt): Recorded {
       target.hooks?.beforeLock?.(target.attempt ?? 0);
     }
     const record = (seen?: string): Recorded => {
-      const used = () => seen !== stampOf(real) && selectionRecorded(real, run);
-      const refused = writer(row, () => (used() ? ID_IN_USE : undefined));
+      const check = () => {
+        if (seen === stampOf(real)) return undefined;
+        if (given.ranged === true) return CHANGED;
+        return selectionRecorded(real, run) ? ID_IN_USE : undefined;
+      };
+      const refused = writer(row, check, undefined, target.companion);
       if (refused !== undefined) return { action: refused, failed: true };
       return { action: given.action, gateNotes: passGate(real, target, given, writer) };
     };
     if (locked.held) return record();
     return underReviewsLock(real, locks, () => {
-      const seen = stampOf(real);
-      if (!verify()) return locked.again();
+      const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
       try {
+        const seen = stampOf(real);
+        if (!verify()) return locked.again();
         return record(seen);
       } catch (error) {
         if (inHand(error) || ledgerAccessFailed(error)) throw error;
         return finish(handled(1, [action(CHANGED)]));
+      } finally {
+        target.hooks?.onLockMs?.(globalThis.performance.now() - start);
       }
     });
   } catch (error) {

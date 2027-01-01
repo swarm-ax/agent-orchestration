@@ -54,6 +54,7 @@ export type QueryFiles = {
   inputs: SelectInputs;
   /** The `--catalog` of a call that records: read with the other inputs the lock covers. */
   recorded?: string;
+  ranged?: boolean;
   locked?: LockedInputs;
 };
 
@@ -65,30 +66,33 @@ export function requirePlainLocal(assets: string, inputs: SelectInputs): void {
   if (local !== undefined) parseYaml(local, { number: requirePlainWhole });
 }
 
-const DIRECT = [
-  "--override",
-  "--reason",
-  "--surface-rule",
-  "--prefer-family",
-  "--base",
-  "--head",
-  "--final-review",
-];
+const DIRECT = ["--override", "--reason", "--surface-rule", "--prefer-family"];
+const RANGE = ["--base", "--head", "--final-review"];
+
+export const hasReviewRange = (flags: Flags): boolean => RANGE.some((key) => flags.has(key));
 
 /** Python holds the reviews lock over the whole ranking only when it has both a ref and a run ID. */
 function recordingFiles(flags: Flags, cwd: string): QueryFiles {
   const offers = text(flags, "--available");
+  const ranged = hasReviewRange(flags);
   if (
     text(flags, "--ref").trim() === "" ||
     text(flags, "--run-id") === "" ||
     text(flags, "--role") === "orchestrator" ||
+    (ranged && (text(flags, "--role") === "implementer" || !text(flags, "--implementer"))) ||
     offers === "" ||
     offers.startsWith("@") ||
     ["--plan", "--plans-dir", ...DIRECT].some((key) => flags.has(key))
   )
     deferNow("recording with alternate select inputs");
   const recorded = pathOf(cwd, text(flags, "--catalog"));
-  return { catalog: undefined, plansDir: undefined, inputs: selectJournal(), recorded };
+  return {
+    catalog: undefined,
+    plansDir: undefined,
+    inputs: selectJournal(),
+    recorded,
+    ranged,
+  };
 }
 
 function pathOf(cwd: string, given: string): string {
@@ -125,7 +129,7 @@ export function queryFiles(flags: Flags, cwd: string, assetsPath: string): Query
   if (!flags.has("--catalog") && !flags.has("--plans-dir")) return undefined;
   if (["--ref", "--run-id", "--plan"].some((key) => flags.has(key)))
     return recordingFiles(flags, cwd);
-  if (!flags.has("--available") || DIRECT.some((key) => flags.has(key)))
+  if (!flags.has("--available") || [...DIRECT, ...RANGE].some((key) => flags.has(key)))
     deferNow("alternate select inputs need a direct query");
   if (
     assetsPath.startsWith("~") ||

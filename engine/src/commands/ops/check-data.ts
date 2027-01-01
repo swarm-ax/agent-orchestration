@@ -61,7 +61,7 @@ const READING = {
 } satisfies Record<string, QuotaRule>;
 const WINDOW = {
   ...READING,
-  used_percent: { ...READING.used_percent, check: scalar },
+  used_percent: { check: scalar, select: readingValue },
   informational: same(bool),
   status: same(scalar),
   observed_at: { check: scalar, select: resetTime },
@@ -102,6 +102,7 @@ const QUOTA = {
   unparsed: { select: bool },
 } satisfies Record<string, QuotaRule>;
 
+const lockKey = pythonRegex(String.raw`^[ -~]+\Z`);
 const MODEL_QUOTA = {
   exhausted_models: {
     check: (value) =>
@@ -111,7 +112,8 @@ const MODEL_QUOTA = {
       ),
     select: (value) =>
       readingValue(value) ||
-      (value instanceof Map && [...value].every(([key, time]) => text(key) && resetTime(time))),
+      (value instanceof Map &&
+        [...value].every(([key, time]) => lockKey.test(key) && resetTime(time))),
   },
   unprobed: { check: bool, select: scalar },
 } satisfies Record<string, QuotaRule>;
@@ -193,12 +195,15 @@ export function selectQuotaProjection(scope: YamlMap, group: boolean): YamlMap |
   for (const [key, value] of scope) {
     if (!Object.hasOwn(quota, key)) continue;
     const field = quota[key];
-    if (field?.select(value) !== true) return undefined;
+    // The full reader has already parsed the YAML with the check grammar.
+    // Preserve values check supported before expanding its selection projection.
+    const checkable = field?.check?.(value) === true;
+    if (!checkable && field?.select(value) !== true) return undefined;
     const informational =
       key === "windows" &&
       Array.isArray(value) &&
       value.some((item) => item instanceof Map && item.has("informational"));
-    if (informational || field.check?.(value) !== true) {
+    if (informational || !checkable) {
       if (projected === scope) projected = new Map(scope);
       projected.delete(key);
     }

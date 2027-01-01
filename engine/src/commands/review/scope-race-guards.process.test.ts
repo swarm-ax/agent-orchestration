@@ -15,6 +15,7 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { tryLockDb } from "../shared/lock-db.ts";
 import { reviewsLockBudget, underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
 import { runScopeCommand } from "./scope-cli.ts";
 import { recordScope } from "./scope-store.ts";
@@ -235,4 +236,40 @@ void test("scope exits 1 instead of deferring when the writer lock times out", (
   );
   assert.ok(parsed.stdout.includes("rerun scope"), child.stdout);
   assert.equal(readFileSync(path, "utf8"), "");
+});
+
+void test("scope waits for reviews and writer locks with separate acquisition budgets", (t) => {
+  const { path } = ledger();
+  let reviews = tryLockDb(`${path}.reviews.lock.sqlite`);
+  let writer = tryLockDb(`${path}.write.lock.sqlite`);
+  assert.ok(reviews);
+  assert.ok(writer);
+  t.after(() => {
+    reviews?.release();
+    writer?.release();
+  });
+
+  let elapsed = 0;
+  t.mock.method(Math, "random", () => 0.5);
+  t.mock.method(performance, "now", () => elapsed);
+  t.mock.method(Atomics, "wait", (_a: unknown, _i: unknown, _v: unknown, ms: number) => {
+    elapsed += ms;
+    if (elapsed >= 45_000 && reviews) {
+      reviews.release();
+      reviews = undefined;
+    }
+    if (elapsed >= 65_000 && writer) {
+      writer.release();
+      writer = undefined;
+    }
+    return "timed-out";
+  });
+
+  const row = { ...receipt, ref: "item 1" };
+  const result = recordScope(path, { map: new Map(), text: "" }, { cwd: repo, env }, row, now, []);
+  assert.equal(result.status, "handled", JSON.stringify(result));
+  assert.equal(result.exitCode, 0, result.stdout);
+  assert.ok(elapsed >= 65_000);
+  assert.equal(readFileSync(path, "utf8").trim().split("\n").length, 1);
+  assert.ok(readFileSync(path, "utf8").includes('"event":"implementation"'));
 });

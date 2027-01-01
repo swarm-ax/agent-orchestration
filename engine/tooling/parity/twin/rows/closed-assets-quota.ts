@@ -132,10 +132,75 @@ const windows = {
 };
 const flags = { enabled: "true", disabled: "false", null: "null" };
 const note = { text: "fixture", number: "42", map: "{summary: fixture}", null: "null" };
+// These cases enter the full reader, including the rank scalar guards, without
+// the comment that forces the restricted reader in the rest of the table.
+function fullQuota(
+  name: string,
+  assets: string,
+  expected: TwinCase["expected"] = "answer",
+): TwinCase {
+  return {
+    ...select(`full quota: ${name}`, assets, expected),
+    files: { [assetsPath]: `version: 1\n${assets}\n` },
+  };
+}
+
+const legacyTimes = {
+  "remaining time": '"resets in 3h"',
+  "clock only": '"14:00"',
+  weekday: '"Mon 9:00"',
+  "month and day": '"Jan 5"',
+  relative: '"in 2 hours"',
+  "day count": '"3 days"',
+  unknown: '"(unknown)"',
+  "epoch number": "1767229200",
+  boolean: "true",
+};
+const isoTimes = {
+  "compact positive offset": '"2026-01-01T01:00:00+0200"',
+  "compact UTC offset": '"2026-01-01T01:00:00+0000"',
+  "compact invalid offset": '"2026-01-01T01:00:00+2460"',
+  "long fractional seconds": '"2026-01-01T01:00:00.123456789+00:00"',
+};
+
 // Queries can answer using their original readings. An unknown window member or
 // marker defers in the vetoed engine before any writes or forge calls. The direct
 // refusal has no item, ledger, or receipt and never acquires an item write lock.
 export const cases = [
+  ...Object.entries({ ...legacyTimes, ...isoTimes }).flatMap(([name, value]) => [
+    fullQuota(`provider resets_at ${name}`, pool("resets_at", value)),
+    fullQuota(`group windows resets_at ${name}`, group("windows", `[{resets_at: ${value}}]`)),
+  ]),
+  ...Object.entries(isoTimes).flatMap(([name, value]) => [
+    fullQuota(`provider exhausted_until ${name}`, pool("exhausted_until", value, "exhausted")),
+    fullQuota(`provider windows observed_at ${name}`, pool("windows", `[{observed_at: ${value}}]`)),
+  ]),
+  ...Object.entries(isoTimes)
+    .filter(([name]) => name !== "compact invalid offset")
+    .map(([name, value]) =>
+      fullQuota(
+        `group exhausted_models ${name}`,
+        group("exhausted_models", `{gpt-6-2-sol: ${value}}`),
+      ),
+    ),
+  ...[
+    ["epoch", "1767229200"],
+    ["boolean", "true"],
+  ].map(([name, value]) =>
+    fullQuota(`group exhausted_until ${name}`, group("exhausted_until", value ?? "", "exhausted")),
+  ),
+  fullQuota("boolean window usage defers", pool("windows", "[{used_percent: true}]"), {
+    exit: 1,
+    reason: "assets shape",
+  }),
+  fullQuota("out-of-range window usage defers", pool("windows", "[{used_percent: 101}]"), {
+    exit: 1,
+    reason: "assets shape",
+  }),
+  fullQuota("date-only exhaustion defers", pool("exhausted_until", "2099-01-01", "exhausted"), {
+    exit: 1,
+    reason: "assets shape",
+  }),
   ...routeVariants(select("closed-reader control", providers)),
   select("unknown root key", `${providers}\nunmodelled: true`, { exit: 1, reason: "assets shape" }),
   select("unknown window member", pool("windows", "[{window: 5h, unmodelled: true}]"), {

@@ -13,6 +13,7 @@ import {
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { skillFile } from "../skill-dir.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
@@ -221,6 +222,9 @@ function exercise(b: Box, spec: Example) {
     b.ledger = join(b.work, "ledger.jsonl");
     b.env.env = { ...b.env.env, _AO_HANDED_OFF: "1" };
   }
+  if (spec.extra?.includes("--catalog") === true)
+    writeFileSync(join(b.work, "catalog.yaml"), readFileSync(skillFile("catalog.yaml")));
+  if (spec.extra?.includes("--ledger") === true) b.ledger = join(b.work, "alternate.jsonl");
   const start = initialLedger(spec, base, head);
   writeFileSync(b.ledger, start);
   const args = argumentsFor(b, spec, base, head);
@@ -238,7 +242,34 @@ function stableLedger(b: Box, start: string) {
 const correction = '- Review-options: {"post_cap_fix_review":"once"}\n';
 const scoped =
   '- High risk: src/**\n- Review-options: {"by_harness":{"t3":{"cross_family_high_risk":true}}}\n';
+const catalog = ["--catalog", "catalog.yaml"];
+const alternate = [
+  "--assets",
+  "alt.yaml",
+  ...catalog,
+  "--ledger",
+  "alternate.jsonl",
+  "--now",
+  "2026-01-01T00:00:00+00:00",
+];
 const examples: Example[] = [
+  {
+    name: "catalog final binding",
+    final: "open",
+    extra: alternate,
+    marker: "--catalog catalog.yaml --ledger alternate.jsonl --base",
+  },
+  { name: "catalog final reserved", final: "reserved", extra: alternate },
+  { name: "catalog final absent", final: "absent", extra: catalog },
+  { name: "catalog range", extra: catalog },
+  {
+    name: "catalog correction",
+    final: "absent",
+    policy: correction,
+    rounds: "complete",
+    extra: catalog,
+    exit: 0,
+  },
   {
     name: "explicit assets in final binding",
     final: "open",

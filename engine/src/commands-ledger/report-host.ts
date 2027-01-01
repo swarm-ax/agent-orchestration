@@ -1,21 +1,19 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { logAssets } from "../commands/ledger/log-assets.ts";
 import { ROTATE_BYTES } from "../commands/ledger/store.ts";
+import { isAbsent } from "../commands/shared/sandbox.ts";
 import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { checkoutRoot, gitAnswer } from "./checkout.ts";
+import {
+  checkoutRoot,
+  gitAnswer,
+  reportCommonDirectory,
+  selectedReportDirectory,
+} from "./checkout.ts";
 import { reportOriginPath, reportRepoKey } from "./report-origin.ts";
-import { refuse, type LedgerEnv } from "./types.ts";
+import { deferNow, refuse, type LedgerEnv } from "./types.ts";
 
 const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 const DECLARED_REPO = pythonRegex(String.raw`^[\w.-]+\Z`);
@@ -42,7 +40,7 @@ type CheckoutPolicy = {
   boardPolicy?: boolean;
 };
 
-function readCheckoutPolicy(root: string): CheckoutPolicy {
+function readCheckoutPolicy(root: string, explicit: boolean): CheckoutPolicy | undefined {
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const path = join(root, file);
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
@@ -56,12 +54,14 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
     }
   };
   const policy = loadPolicy(root, read);
-  if (!policy.found) return {};
-  if (policy.errors.some((error) => error.startsWith("cannot read ")))
+  if (!policy.found) return undefined;
+  if (policy.errors.some((error) => error.startsWith("cannot read "))) {
+    if (explicit) deferNow("reporting checkout policy read error needs Python");
     refuse(
       "restore access to the repository policy and rerun report",
       "error: cannot read the repository policy",
     );
+  }
   // Python `_project_options` drops invalid (None) policy fields and ignores unrelated errors.
   const rawRepo = policy.fields.get("Repo-name");
   const rawLang = policy.fields.get("Owner-language");
@@ -97,17 +97,9 @@ function resolveReportRepo(
     const fromOrigin = resolveCandidate(reportOriginPath(url), alias);
     if (fromOrigin !== undefined) return fromOrigin;
   }
-  const common = gitAnswer(env, cwd, ["rev-parse", "--git-common-dir"]);
-  let path = cwd;
-  if (common !== undefined && common !== "") {
-    const joined = resolve(cwd, common);
-    try {
-      path = realpathSync.native(joined);
-    } catch {
-      path = joined;
-    }
-    if (basename(path).startsWith(".")) path = dirname(path);
-  }
+  const common = reportCommonDirectory(env, cwd);
+  const path =
+    common === undefined ? cwd : basename(common).startsWith(".") ? dirname(common) : common;
   return resolveCandidate(path, alias);
 }
 
@@ -129,31 +121,34 @@ function reportAcks(assets: YamlMap, policyAcks: boolean | undefined): boolean {
   return typeof opt === "boolean" ? opt : false;
 }
 
-/** Resolve repository, rotation limit and reporting preferences for a run without assets. */
-export function defaultReportContext(env: LedgerEnv): ReportContext {
-  const cwd = checkoutRoot(env) ?? env.cwd;
-  const policy = readCheckoutPolicy(cwd);
-  return {
-    repo: resolveReportRepo(env, cwd, policy.repoName, (name) => name),
-    rotateAt: ROTATE_BYTES,
-    language: policy.language,
-    acks: policy.acks ?? false,
-    assets: new Map(),
-    boardPolicy: policy.boardPolicy === true,
-  };
+/** The flag selects a directory. Prefer its policy, then try the repository root. */
+function reportingCheckout(
+  env: LedgerEnv & { env: NonNullable<LedgerEnv["env"]> },
+  given: string | undefined,
+): { cwd: string; policy: CheckoutPolicy } {
+  if (given === undefined) {
+    const cwd = checkoutRoot(env) ?? env.cwd;
+    return { cwd, policy: readCheckoutPolicy(cwd, false) ?? {} };
+  }
+  const cwd = selectedReportDirectory(given, env.cwd, env.env.HOME);
+  const local = readCheckoutPolicy(cwd, true);
+  if (local !== undefined) return { cwd, policy: local };
+  const root = checkoutRoot({ ...env, cwd });
+  const policy = root === undefined || root === cwd ? undefined : readCheckoutPolicy(root, true);
+  return { cwd, policy: policy ?? {} };
 }
 
-/** Resolve a configured checkout with the same policy and alias readers as `log`. */
-export function configuredReportContext(
+/** Resolve reporting preferences without changing where assets or ledger flags are opened. */
+export function reportContext(
   env: LedgerEnv & { env: NonNullable<LedgerEnv["env"]> },
+  given: string | undefined,
 ): ReportContext {
-  const caller = env.env;
-  const names = logAssets(env.cwd, env.assetsPath, caller, true, true);
-  const { assets, repoKey: alias, rotateAt } = names;
-  const cwd = checkoutRoot(env) ?? env.cwd;
-  const policy = readCheckoutPolicy(cwd);
+  const { assets, repoKey, rotateAt } = isAbsent(resolve(env.cwd, env.assetsPath))
+    ? { assets: new Map(), repoKey: (name: string) => name, rotateAt: ROTATE_BYTES }
+    : logAssets(env.cwd, env.assetsPath, env.env, true, true);
+  const { cwd, policy } = reportingCheckout(env, given);
   return {
-    repo: resolveReportRepo(env, cwd, policy.repoName, alias),
+    repo: resolveReportRepo(env, cwd, policy.repoName, repoKey),
     rotateAt,
     language: ownerLanguage(assets, policy.language),
     acks: reportAcks(assets, policy.acks),

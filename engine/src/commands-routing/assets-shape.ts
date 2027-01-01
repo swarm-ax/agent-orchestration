@@ -149,10 +149,10 @@ export function requireClosedAssets(assets: YamlMap): void {
   if (!ASSETS(assets)) deferNow("assets shape");
 }
 
-function requireReading(item: YamlValue, selectParity: boolean): void {
+function requireReading(item: YamlValue): void {
   if (!(item instanceof Map)) return;
   const used = item.get("used_percent");
-  if (!selectParity && used !== undefined && (typeof used !== "number" || used < 0 || used > 100))
+  if (used !== undefined && (typeof used !== "number" || used < 0 || used > 100))
     deferNow("assets shape");
   if (item.has("observed_at") && typeof item.get("observed_at") !== "string")
     deferNow("assets shape");
@@ -236,13 +236,13 @@ function checkedPool(pool: YamlValue, harness: string, selectParity: boolean): Y
   return projected;
 }
 
-function requireGroup(item: YamlValue, utf8: boolean, selectParity: boolean): void {
+function requireGroup(item: YamlValue, utf8: boolean): void {
   if (!(item instanceof Map)) return;
-  requireReading(item, selectParity);
+  requireReading(item);
   const windows = item.get("windows");
-  if (Array.isArray(windows)) windows.forEach((window) => requireReading(window, selectParity));
+  if (Array.isArray(windows)) windows.forEach(requireReading);
   const until = item.get("exhausted_until");
-  if (!selectParity && typeof until === "string" && !until.includes("T")) deferNow("assets shape");
+  if (typeof until === "string" && !until.includes("T")) deferNow("assets shape");
   // With an explicit model list the group name is a display label, not a model lookup.
   const name = item.get("name") ?? null;
   if (item.has("name") && !text(name) && !(utf8 && item.has("models") && prose(name)))
@@ -280,7 +280,7 @@ export function requireRankScalars(
       if (!(item instanceof Map)) continue;
       const groups = item.get("groups");
       for (const group of [item, ...(Array.isArray(groups) ? groups : [])])
-        requireGroup(group, utf8, selectParity);
+        requireGroup(group, utf8);
     }
     checked.set(
       "providers",

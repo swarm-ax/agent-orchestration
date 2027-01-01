@@ -1,6 +1,8 @@
 /** What `handback` and `report` read from the caller's checkout, under the caller's environment. */
+import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
+import { expandUser, pyJoin, pyNormpath } from "../commands/shared/paths.ts";
 import { hasDroppedGitStateEnv, runGit, spawnTextExec } from "../core/entry.ts";
 import { strip } from "../core/yaml.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
@@ -25,3 +27,35 @@ export function gitAnswer(
 /** The checkout root, where Python runs every later Git query; undefined outside a checkout. */
 export const checkoutRoot = (env: LedgerEnv): string | undefined =>
   gitAnswer(env, env.cwd, ["rev-parse", "--show-toplevel"]);
+
+export function reportCommonDirectory(env: LedgerEnv, cwd: string): string | undefined {
+  const common = gitAnswer(env, cwd, ["rev-parse", "--git-common-dir"]);
+  if (common === undefined || common === "") return undefined;
+  try {
+    // Git's relative path starts at the physical directory even when cwd is a symlink.
+    return realpathSync.native(pyJoin(cwd, common));
+  } catch {
+    deferNow("reporting Git common directory needs Python");
+  }
+}
+
+/** Argparse can recover a missing checkout or print a corrected invocation. Let it do both. */
+export function selectedReportDirectory(
+  given: string,
+  cwd: string,
+  home: string | undefined,
+): string {
+  const expanded = expandUser(given, home);
+  if (expanded === undefined || expanded.startsWith("//"))
+    deferNow("reporting checkout path needs Python");
+  const path = pyJoin(cwd, expanded);
+  const normalized = pyNormpath(path);
+  if (statSync(path, { throwIfNoEntry: false })?.isDirectory() !== true)
+    deferNow("reporting checkout resolution needs Python");
+  if (
+    path.split("/").includes("..") &&
+    realpathSync.native(path) !== realpathSync.native(normalized)
+  )
+    deferNow("reporting checkout through a symlink and .. needs Python");
+  return normalized;
+}

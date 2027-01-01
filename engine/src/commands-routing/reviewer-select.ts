@@ -137,13 +137,32 @@ function capHoldResult(
   env: RoutingEnv,
 ): RoutingResult {
   // The hold's commands repeat --ledger.
-  if (env.ledgerPath !== undefined) deferNow("--ledger hold needs Python");
+  if (env.ledgerPath !== undefined && !prepared.call.range) deferNow("--ledger hold needs Python");
   if ((prepared.call.range || host.queryOnly === true) && !host.journal.verify())
     deferNow("review inputs changed during select");
   if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
   if (prepared.call.runId !== undefined && prepared.call.runId !== "") lockCapHold(host, env);
   if (host.pendingDefer === undefined) saveArchiveCache(host.pending, env.env);
   return handled(3, [...held.advisories, action(held.hold ?? "")]);
+}
+
+function checkRun(
+  call: ReviewerCall,
+  host: Parameters<typeof lockCapHold>[0],
+  env: RoutingEnv,
+  advisories: readonly string[],
+): void {
+  requireLockedInputs(call, host, env, advisories);
+  runInputs(
+    call,
+    host,
+    call.range && env.queryFiles?.locked
+      ? (reason) => {
+          lockCapHold(host, env);
+          return finish(handled(1, [...advisories, action(reason)]));
+        }
+      : undefined,
+  );
 }
 
 function attemptSelect(
@@ -160,8 +179,7 @@ function attemptSelect(
     return capHoldResult(held, host, prepared, env);
   }
   const call = prepared.filter();
-  requireLockedInputs(call, host, env, held.advisories);
-  runInputs(call, host);
+  checkRun(call, host, env, held.advisories);
   const onEmpty: NonNullable<RankCall["onEmpty"]> = (offers) => {
     const hold = trackedQuotaHold(offers, call, host, env, held);
     if (hold !== undefined) finish(hold);
@@ -257,11 +275,15 @@ export function selectReviewer(
   return withArchiveMemo(() => {
     let current = call;
     if (env.queryFiles?.recorded !== undefined)
-      env.queryFiles.locked = lockedInputs(() => {
-        owner.note = "";
-        const next = refresh();
-        return "done" in next ? next.done : attemptSelect(next.call, env, ATTEMPTS, owner);
-      });
+      env.queryFiles.locked = lockedInputs(
+        call.range
+          ? undefined
+          : () => {
+              owner.note = "";
+              const next = refresh();
+              return "done" in next ? next.done : attemptSelect(next.call, env, ATTEMPTS, owner);
+            },
+      );
     for (let attempt = 0; ; attempt++) {
       try {
         return attemptSelect(current, env, attempt, owner);

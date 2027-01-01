@@ -48,9 +48,14 @@ function checkQuota(scope: YamlMap, group: boolean): YamlMap {
   return selectQuotaProjection(scope, group) ?? deferNow("assets shape");
 }
 
-function checkedProvider(provider: YamlValue): YamlValue {
+function checkedProvider(provider: YamlValue, ranged: boolean): YamlValue {
   if (!(provider instanceof Map)) return provider;
-  const checked = checkQuota(provider, false);
+  let checked = checkQuota(provider, false);
+  // The pool family routes offers. Python checks the model family in the catalog.
+  if (ranged && typeof provider.get("family") === "string" && provider.get("family") !== "") {
+    checked = new Map(checked);
+    checked.delete("family");
+  }
   const groups = provider.get("groups");
   if (!Array.isArray(groups)) return checked;
   const projected = groups.map((group) => (group instanceof Map ? checkQuota(group, true) : group));
@@ -59,10 +64,10 @@ function checkedProvider(provider: YamlValue): YamlValue {
 }
 
 /** Validate the readings before projecting them into the check-only view. */
-export function projectSelectQuotaMetadata(assets: YamlMap): YamlMap {
+export function projectSelectQuotaMetadata(assets: YamlMap, ranged = false): YamlMap {
   const providers = assets.get("providers");
   if (!Array.isArray(providers)) return assets;
-  const projected = providers.map(checkedProvider);
+  const projected = providers.map((provider) => checkedProvider(provider, ranged));
   return projected.every((provider, index) => provider === providers[index])
     ? assets
     : new Map(assets).set("providers", projected);
