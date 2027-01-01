@@ -5,8 +5,15 @@ import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { runWithoutPython } from "../shared/standalone.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
-import { cleanRow, git, github, makeRepoFixture } from "./node-compositor-fixture.test.ts";
+import {
+  cleanRow,
+  git,
+  github,
+  makeAdapter,
+  makeRepoFixture,
+} from "./node-compositor-fixture.test.ts";
 
 const SCRIPTS = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
 const REF = "refs/remotes/origin/main";
@@ -28,7 +35,7 @@ sys.argv = [os.path.join(scripts, "orch.py"), "land-check", *sys.argv[4:]]
 sys.exit(orch.main())
 `;
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, external = false) {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   const { dir, repo, assets, base, head } = fx;
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -43,7 +50,11 @@ function fixture(t: TestContext) {
   };
   const [ledger, receipt] = [join(work, "ledger.jsonl"), join(out, "receipt")];
   const args = ["--repo", repo, "--ledger", ledger, "--assets", assets, "--write-receipt", receipt];
-  args.push("--target", TARGET, "--adapter", "github");
+  const live = { repo: "github.com/org/demo", target: TARGET, base, head, base_ref: "main" };
+  const adapter = external
+    ? makeAdapter(join(dir, "adapter"), `print(json.dumps(${JSON.stringify(live)}))`)
+    : "github";
+  args.push("--target", TARGET, "--adapter", adapter);
   args.push("--ref", TARGET, "--risk", "low", "--plan-ref", "plan-x");
   const ref = "plan-x";
   const local = { kind: "local", version: 1, namespace: "demo", local_id: ref };
@@ -70,7 +81,10 @@ function fixture(t: TestContext) {
     const res = spawnSync("python3", argv, { ...options, env: { ...env, AO_ENGINE: "python" } });
     return { exitCode: res.status, stdout: res.stdout, stderr: res.stderr };
   };
-  const native = () => landCheckCmd(["land-check", ...args], { cwd: repo, env });
+  const native = () =>
+    (external ? runWithoutPython : <T>(run: () => T) => run())(() =>
+      landCheckCmd(["land-check", ...args], { cwd: repo, env }),
+    );
   return { config: join(repo, ".git/config"), native, python, receipt, repo, reset, tip };
 }
 
@@ -102,40 +116,41 @@ function observed<T>(
   }
 }
 
-for (const packed of [false, true])
-  for (const change of ["moves", "is deleted"])
-    void test(`no receipt when the ${packed ? "packed" : "loose"} target ref ${change} after the effect check`, (t) => {
-      const fx = fixture(t);
-      const update = change === "moves" ? `${REF} ${fx.tip}` : `-d ${REF}`;
-      const message = `${REF} changed before writing the landing receipt`;
-      const reset = () => {
-        fx.reset();
-        if (packed) git(fx.repo, ["pack-refs", "--all"]);
-      };
-      reset();
-      const admitted = fx.python("");
-      assert.equal(admitted.exitCode, 0, admitted.stdout + admitted.stderr);
-      reset();
-      const oracle = fx.python(update);
-      assert.equal(oracle.exitCode, 3, JSON.stringify(oracle));
-      assert.ok(oracle.stdout.includes(message), oracle.stdout);
-      assert.equal(readFileSync(fx.receipt, "utf8"), STALE);
+for (const external of [false, true])
+  for (const packed of [false, true])
+    for (const change of ["moves", "is deleted"])
+      void test(`no receipt when the ${packed ? "packed" : "loose"} target ref ${change} after the effect check${external ? " for an external adapter" : ""}`, (t) => {
+        const fx = fixture(t, external);
+        const update = change === "moves" ? `${REF} ${fx.tip}` : `-d ${REF}`;
+        const message = `${REF} changed before writing the landing receipt`;
+        const reset = () => {
+          fx.reset();
+          if (packed) git(fx.repo, ["pack-refs", "--all"]);
+        };
+        reset();
+        const admitted = fx.python("");
+        assert.equal(admitted.exitCode, 0, admitted.stdout + admitted.stderr);
+        reset();
+        const oracle = fx.python(update);
+        assert.equal(oracle.exitCode, 3, JSON.stringify(oracle));
+        assert.ok(oracle.stdout.includes(message), oracle.stdout);
+        assert.equal(readFileSync(fx.receipt, "utf8"), STALE);
 
-      reset();
-      const clean = observed(t, fx, () => undefined, fx.native);
-      assert.deepEqual(clean.result, { status: "handled", ...admitted });
-      assert.ok(clean.last > 0);
-      assert.notEqual(readFileSync(fx.receipt, "utf8"), STALE);
+        reset();
+        const clean = observed(t, fx, () => undefined, fx.native);
+        assert.deepEqual(clean.result, { status: "handled", ...admitted });
+        assert.ok(clean.last > 0);
+        assert.notEqual(readFileSync(fx.receipt, "utf8"), STALE);
 
-      reset();
-      let moved = false;
-      const fetch = (n: number) => {
-        if (n !== clean.last) return;
-        git(fx.repo, ["update-ref", ...update.split(" ")]);
-        moved = true;
-      };
-      const { result } = observed(t, fx, fetch, fx.native);
-      assert.ok(moved);
-      assert.deepEqual(result, { status: "handled", ...oracle });
-      assert.equal(readFileSync(fx.receipt, "utf8"), STALE);
-    });
+        reset();
+        let moved = false;
+        const fetch = (n: number) => {
+          if (n !== clean.last) return;
+          git(fx.repo, ["update-ref", ...update.split(" ")]);
+          moved = true;
+        };
+        const { result } = observed(t, fx, fetch, fx.native);
+        assert.ok(moved);
+        assert.deepEqual(result, { status: "handled", ...oracle });
+        assert.equal(readFileSync(fx.receipt, "utf8"), STALE);
+      });
