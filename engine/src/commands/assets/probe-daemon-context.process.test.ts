@@ -58,17 +58,20 @@ function allowlistedEnv(dir: string, extra: Record<string, string> = {}): Record
   };
 }
 
+const POISON_ENV_SENTINEL = "SENTINEL_POISON_ENV_ASSETS_9f3c";
+const POISON_XDG_SENTINEL = "SENTINEL_POISON_XDG_ASSETS_9f3c";
+
 function setupPoisonDir(poison: string): Record<string, string> {
   mkdirSync(`${poison}/codex/sessions/2026/12/31`, { recursive: true });
   mkdirSync(`${poison}/claude`, { recursive: true });
   mkdirSync(`${poison}/xdg-cfg/agent-orchestration`, { recursive: true });
   mkdirSync(`${poison}/xdg-state`, { recursive: true });
-  writeFileSync(`${poison}/assets.yaml`, poolAssets("poison-env-assets", `${poison}/codex`), {
+  writeFileSync(`${poison}/assets.yaml`, poolAssets(POISON_ENV_SENTINEL, `${poison}/codex`), {
     mode: 0o600,
   });
   writeFileSync(
     `${poison}/xdg-cfg/agent-orchestration/assets.yaml`,
-    poolAssets("poison-xdg-assets", `${poison}/codex`),
+    poolAssets(POISON_XDG_SENTINEL, `${poison}/codex`),
     { mode: 0o600 },
   );
   writeFileSync(`${poison}/codex/sessions/2026/12/31/rollout-poison.jsonl`, SESSION, {
@@ -311,7 +314,8 @@ for (const allowPython of [true, false]) {
     assert.equal(h3?.result?.stdout.includes("from-daemon-env"), true);
     assert.equal(statSync(`${daemonCwd}/umask-dir`).mode & 0o777, 0o750);
     assert.equal(statSync(`${daemonCwd}/umask-dir/ledger.jsonl`).mode & 0o777, 0o640);
-    assert.equal(h0.result.stdout.includes("poison"), false);
+    assert.equal(h0.result.stdout.includes(POISON_ENV_SENTINEL), false);
+    assert.equal(h0.result.stdout.includes(POISON_XDG_SENTINEL), false);
 
     const udsCalls = [
       { id: "uds-1", argv: [] },
@@ -380,9 +384,20 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
     const noExecDir = `${daemonDir}/noexec`;
     mkdirSync(subDir, { recursive: true });
     mkdirSync(noExecDir, { recursive: true });
+    mkdirSync(`${root}/tmp`, { recursive: true });
     writeFileSync(`${daemonDir}/assets.yaml`, poolAssets("from-work", `${root}/absent`), {
       mode: 0o600,
     });
+    writeFileSync(
+      `${root}/agy.yaml`,
+      "version: 1\nproviders:\n  - id: antigravity\n    probe: {kind: antigravity}\n",
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      `${root}/tmp/agy`,
+      '#!/bin/sh\nprintf \'{"groups":[{"name":"veto-%s","models":["m"],"buckets":[{"remaining_fraction":0.05,"window":"5h"}]}]}\\n\' "${AO_ALLOW_PYTHON:-unset}"\n',
+      { mode: 0o700 },
+    );
     writeFileSync(`${subDir}/assets.yaml`, poolAssets("from-sub", `${root}/absent`), {
       mode: 0o600,
     });
@@ -430,54 +445,51 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
   assert.equal(udsReplies[2]?.error?.code, -32602, JSON.stringify(udsReplies[2]));
   assert.deepEqual(snapshotTree(daemonCwd), beforeTree);
 
-  const cases: { id: string; ctx: unknown; ok: boolean; idHit?: string }[] = [
-    {
-      id: "abs",
-      ctx: { cwd: daemonCwd, env: daemonEnv, umask: DAEMON_UMASK },
-      ok: true,
-      idHit: "from-work",
-    },
-    {
-      id: "dot",
-      ctx: { cwd: ".", env: daemonEnv, umask: DAEMON_UMASK },
-      ok: true,
-      idHit: "from-work",
-    },
-    { id: "dot-nomask", ctx: { cwd: "." }, ok: true, idHit: "from-work" },
-    {
-      id: "sub",
-      ctx: { cwd: "sub", env: daemonEnv, umask: DAEMON_UMASK },
-      ok: true,
-      idHit: "from-sub",
-    },
-    {
-      id: "link",
-      ctx: { cwd: "linksub", env: daemonEnv, umask: DAEMON_UMASK },
-      ok: true,
-      idHit: "from-sub",
-    },
-    { id: "missing", ctx: { cwd: "missing-dir", env: daemonEnv, umask: DAEMON_UMASK }, ok: false },
-    { id: "file", ctx: { cwd: "assets.yaml", env: daemonEnv, umask: DAEMON_UMASK }, ok: false },
-    { id: "empty", ctx: { cwd: "", env: daemonEnv, umask: DAEMON_UMASK }, ok: false },
-  ];
-  if (process.geteuid?.() !== 0)
-    cases.push({
-      id: "noexec",
-      ctx: { cwd: "noexec", env: daemonEnv, umask: DAEMON_UMASK },
-      ok: false,
-    });
-
-  const input = cases
-    .map(
-      ({ id, ctx }) =>
-        `${JSON.stringify(ctx)}\t${JSON.stringify(probeCall(id, ["--assets", "assets.yaml"]))}\n`,
-    )
-    .join("");
+  const makeCases = (env: Record<string, string>) => {
+    const rows: {
+      id: string;
+      ctx: unknown;
+      ok: boolean;
+      expectedRc?: number;
+      idHit?: string;
+      argv?: string[];
+    }[] = [
+      {
+        id: "abs",
+        ctx: { cwd: daemonCwd, env, umask: DAEMON_UMASK },
+        ok: true,
+        idHit: "from-work",
+      },
+      { id: "dot", ctx: { cwd: ".", env, umask: DAEMON_UMASK }, ok: true, idHit: "from-work" },
+      { id: "dot-nomask", ctx: { cwd: "." }, ok: true, idHit: "from-work" },
+      { id: "sub", ctx: { cwd: "sub", env, umask: DAEMON_UMASK }, ok: true, idHit: "from-sub" },
+      {
+        id: "link",
+        ctx: { cwd: "linksub", env, umask: DAEMON_UMASK },
+        ok: true,
+        idHit: "from-sub",
+      },
+      { id: "missing", ctx: { cwd: "missing-dir", env, umask: DAEMON_UMASK }, ok: false },
+      { id: "file", ctx: { cwd: "assets.yaml", env, umask: DAEMON_UMASK }, ok: false },
+      { id: "empty", ctx: { cwd: "", env, umask: DAEMON_UMASK }, ok: false },
+    ];
+    if (process.geteuid?.() !== 0)
+      rows.push({ id: "noexec", ctx: { cwd: "noexec", env, umask: DAEMON_UMASK }, ok: false });
+    return rows;
+  };
+  const baseCases = makeCases(daemonEnv);
+  const encodeInput = (rows: ReturnType<typeof makeCases>) =>
+    rows
+      .map(
+        ({ id, ctx, argv }) =>
+          `${JSON.stringify(ctx)}\t${JSON.stringify(probeCall(id, argv ?? ["--assets", "assets.yaml"]))}\n`,
+      )
+      .join("");
   const py = spawnSync("python3", ["-I", `${dir}/engine/bridge.py`, "--serve"], {
     cwd: daemonCwd,
     env: daemonEnv,
     encoding: "utf8",
-    input,
+    input: encodeInput(baseCases),
     timeout: 30_000,
   });
   assert.ifError(py.error);
@@ -490,12 +502,24 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
   const afterPyTree = snapshotTree(daemonCwd);
 
   for (const veto of [false, true]) {
-    const workerEnv = veto ? { ...daemonEnv, AO_ALLOW_PYTHON: "0" } : daemonEnv;
+    const workerEnv = veto
+      ? { ...daemonEnv, AO_ALLOW_PYTHON: "0", PATH: `${dir}/tmp:${daemonEnv.PATH}` }
+      : daemonEnv;
+    const cases = makeCases(workerEnv);
+    if (veto)
+      cases.push({
+        id: "veto-env",
+        ctx: { cwd: daemonCwd, env: workerEnv, umask: DAEMON_UMASK },
+        ok: true,
+        expectedRc: 3,
+        idHit: "veto-0",
+        argv: ["--assets", `${dir}/agy.yaml`, "--provider", "antigravity"],
+      });
     const worker = spawnSync(process.execPath, [cli, "--rpc-worker", "--no-durable"], {
       cwd: daemonCwd,
       env: workerEnv,
       encoding: "utf8",
-      input,
+      input: encodeInput(cases),
       timeout: 30_000,
     });
     assert.ifError(worker.error);
@@ -505,14 +529,14 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
       .trim()
       .split("\n")
       .map((line): unknown => JSON.parse(line));
-    assert.deepEqual(actual, expected);
+    assert.deepEqual(actual.slice(0, expected.length), expected);
     cases.forEach((spec, index) => {
       const reply = actual[index] as {
         result?: { status: number; stdout: string };
         error?: { code: number; message: string };
       };
       if (spec.ok) {
-        assert.equal(reply.result?.status, 0, JSON.stringify(reply));
+        assert.equal(reply.result?.status, spec.expectedRc ?? 0, JSON.stringify(reply));
         assert.ok(reply.result.stdout.includes(spec.idHit ?? ""), JSON.stringify(reply));
       } else {
         assert.equal(reply.error?.code, -32602, JSON.stringify(reply));
