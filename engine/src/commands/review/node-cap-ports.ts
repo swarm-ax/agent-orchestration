@@ -71,7 +71,13 @@ export function deferCapFlags(a: rev.Row, admitted = false): void {
     h.defer("--merge-from with --land is not ported");
 }
 
-function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, seen: rev.CapHistory, o: Opts): void {
+function precheckDecide(
+  t: rev.CapTurn,
+  seen: rev.CapHistory,
+  o: Opts,
+  aliases: st.CapIo["al"],
+  checks: Pick<rev.DecideHooks, "patchHold" | "pinRange">,
+): void {
   const ref = rev.recordedRef(seen.rounds, seen.decision, t.ref);
   if (typeof ref !== "string") return h.defer("the recorded ref is not a string");
   if (
@@ -85,13 +91,14 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, seen: rev.CapHistory, o:
   const { decision: d, final: f } = seen;
   if (f.cap_decision === "land" && h.isStr(t.a.head) && t.a.head !== f.head) {
     const b = rev.truthy(t.a.base) ? t.a.base : f.base;
-    if (st.patchHold(hc, ref, f, b, t.a.head) === undefined) h.defer("updated_range_action");
+    if (checks.patchHold(ref, f, b, t.a.head) === undefined)
+      st.checkQueryAuthors(t, ref, f, aliases, o.admission);
   }
   if (rev.correctionEnabled(t.options)) return;
   const pin = !rev.truthy(d) && t.options.on_cap === "final-review";
   const hasR = rev.truthy(t.a.base) || rev.truthy(t.a.head);
   if (pin || (d.decision === "final-review" && !rev.truthy(d.worker_run) && !rev.truthy(f) && hasR))
-    st.pinRange(t, ref, d, hc.env, o.admission);
+    checks.pinRange(ref, d);
 }
 
 const sameFn = (a?: h.Admission) => (a ? (r: rev.Row, ok: boolean) => a.isSame(r, ok) : undefined);
@@ -116,6 +123,11 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   const reportHistory = () => shadowLines.splice(0).forEach((l) => t.out.print(l));
   let pin: ReturnType<typeof st.pinRange> | undefined;
   let patch: { value: string | undefined } | undefined;
+  const checks: Pick<rev.DecideHooks, "patchHold" | "pinRange"> = {
+    patchHold: (ref, fin, b, hd) =>
+      (patch ??= { value: st.capQueryHold(hc, ref, fin, b, hd) }).value,
+    pinRange: (ref, dec) => (pin ??= st.pinRange(t, ref, dec, o.env, o.admission)),
+  };
   let staged: (() => void) | undefined;
   let closed: { row: rev.Row; rounds: readonly rev.Row[] } | undefined;
   return {
@@ -164,17 +176,16 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
         ((r: rev.Row, ok: boolean, rd: string) =>
           adm.shadowMatch(r, ok, rd, (l) => void shadowLines.push(l)));
       const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al, m);
-      precheckDecide(t, hc, seen, o);
+      precheckDecide(t, seen, o, io.al, checks);
       return seen;
     },
     correctionPolicy: correction.correctionPolicy,
     observeDecision: () => undefined,
-    patchHold: (ref, fin, b, hd) => (patch ??= { value: st.patchHold(hc, ref, fin, b, hd) }).value,
+    ...checks,
     updatedRangeAction: correction.updatedRangeAction,
     replayCycle: correction.replayCycle,
     projectCap: correction.projectCap,
     rangeImplementer: correction.rangeImplementer,
-    pinRange: (ref, dec) => (pin ??= st.pinRange(t, ref, dec, o.env, o.admission)),
     redesignRounds: (ref) => st.nodeCapHistory(t.path, t.repo, ref, io.al, same).rounds,
     cycleId: () => randomUUID().replaceAll("-", ""),
     append: (row, ready) => {
