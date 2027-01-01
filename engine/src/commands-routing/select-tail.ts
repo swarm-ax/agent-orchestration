@@ -24,6 +24,8 @@ export type SelectTailContext = {
   linkedIssues?: readonly string[] | undefined;
   hasCooldown?: boolean | undefined;
   attempt?: number | undefined;
+  /** Of the gate inputs, for a recording that may find a gate left pending under the lock. */
+  digest?: string | undefined;
 };
 export type SelectTailTarget = SelectTailContext & {
   repo: string;

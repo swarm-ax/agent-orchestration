@@ -3,7 +3,7 @@ import { appendPreflight } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { readRegularFile } from "../regular-file.ts";
+import { dispatchAssetsBytes } from "./dispatch-ledger.ts";
 import { unboundScope } from "./expected-scope.ts";
 import {
   action,
@@ -73,7 +73,7 @@ function prepare(args: Args, ref: string, rung: string, env: DispatchEnv) {
   };
   const write = reviewWriter(
     view.real,
-    { map: assets, text: readRegularFile(assetsPath, "utf8") },
+    { map: assets, text: dispatchAssetsBytes(scope.journal, assetsPath)?.toString("utf8") ?? "" },
     { env: vars, skillVersion: skillVersion() },
   );
   appendPreflight(view.real);

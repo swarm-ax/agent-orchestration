@@ -121,7 +121,7 @@ void test("ownership lets a complete without run_id end no named run", (t) => {
   writeLedger(fx, [{ ...open, run_id: "w" }, done]);
   assert.equal(run(fx).output.unclaimed, "unknown");
   writeLedger(fx, [open, done]);
-  assert.equal(run(fx).output.unclaimed, "clear");
+  assert.equal(run(fx).output.unclaimed, "unknown");
 });
 
 void test("ownership opens nothing for an unverified select and its check", (t) => {
@@ -158,10 +158,7 @@ void test("ownership omits an unlocated run aged exactly 24 h", (t) => {
     },
   ]);
   const config = { ok: true, assets: new Map() } as const;
-  assert.deepEqual(ledgerClaims(fx.env.AGENT_ORCHESTRATION_ASSETS, "/x/repo", config), {
-    claims: [],
-    recentUnlocated: 0,
-  });
+  assert.deepEqual(ledgerClaims(fx.env.AGENT_ORCHESTRATION_ASSETS, "/x/repo", config), []);
 });
 
 const threaded = (thread: string) =>

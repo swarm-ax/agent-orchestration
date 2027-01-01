@@ -1,10 +1,7 @@
-import { dirname, join } from "node:path";
-
 import type { YamlMap } from "../../core/yaml.ts";
-import type { Now } from "../../reviewer-selection/quota.ts";
-import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { handled, type CommandResult } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
-import { followupSummary, isExpired } from "./followups-read.ts";
+import type { ProbeFollowupSummary } from "./probe-inert.ts";
 import {
   formatProbeOutput,
   inferProbe,
@@ -17,13 +14,12 @@ import {
 import { environmentProbes, fastTierLines, type fastTierReport } from "./probe-live-defaults.ts";
 import { has, strOf } from "./probe-merge.ts";
 
+export { probeFollowups } from "./probe-inert.ts";
+
 type Scope = {
   p: ParsedLiveProbe;
   harness: string | undefined;
   providerIds: ReadonlySet<string> | undefined;
-  nowIso: string;
-  now: Now;
-  raw: string;
 };
 
 function discovered(a: YamlMap, offers: readonly string[]): Set<string> {
@@ -76,38 +72,12 @@ export function resolveTargets(
   return { ps, targets };
 }
 
-type Summary = { lines: string[]; holds: string[]; count: number };
-
-export function probeFollowups(a: YamlMap, st: Scope): Summary {
-  const offers = st.p.discovery.pairs;
-  const items = a.get("followups");
-  if (offers === undefined || offers.length === 0 || !Array.isArray(items) || !items.length)
-    return { lines: [], holds: [], count: 0 };
-  const active = items.filter(
-    (entry): entry is YamlMap =>
-      entry instanceof Map && !isExpired(entry, a, st.now.ms, st.harness),
-  );
-  try {
-    return followupSummary(a, active, st.now, {
-      args: {
-        vals: new Map([["--available", offers.join(",")]]),
-        flags: new Set(st.p.full ? ["--due", "--full"] : ["--due"]),
-      },
-      harness: st.harness,
-      available: offers,
-      assetsPath: st.raw,
-      catalog: st.p.catalog ?? "",
-      plans: join(dirname(st.raw), "plans"),
-      nowMs: st.now.ms,
-      nowIso: st.nowIso,
-    });
-  } catch {
-    deferNow("probe follow-ups need Python");
-  }
-}
-
 const TALLY = ["ok", "low", "exhausted", "unverified"] as const;
-function decision(tally: Record<string, number>, unsaved: boolean, summary: Summary): string {
+function decision(
+  tally: Record<string, number>,
+  unsaved: boolean,
+  summary: ProbeFollowupSummary,
+): string {
   const parts = TALLY.filter((k) => (tally[k] ?? 0) > 0).map((k) => `${String(tally[k])} ${k}`);
   const n = TALLY.reduce((acc, k) => acc + (tally[k] ?? 0), 0);
   const head =
@@ -126,7 +96,7 @@ export function renderProbe(
     fastTier,
   }: {
     worst: number;
-    summary: Summary;
+    summary: ProbeFollowupSummary;
     tally: Record<string, number>;
     fastTier: ReturnType<typeof fastTierReport>;
   },

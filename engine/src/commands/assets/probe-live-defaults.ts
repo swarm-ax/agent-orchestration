@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { loadCatalog } from "../../reviewer-selection/catalog.ts";
@@ -34,15 +34,7 @@ export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {
   return {
     dirExists: (path) => stat(path)?.isDirectory() === true,
     fileExists: (path) => stat(path)?.isFile() === true,
-    hasAgy: () =>
-      resolveAgy({ cwd, env, home: undefined }, (path) => {
-        try {
-          accessSync(path, constants.X_OK);
-          return statSync(path).isFile();
-        } catch {
-          return false;
-        }
-      }) !== undefined,
+    hasAgy: () => resolveAgy({ cwd, env, home: undefined }) !== undefined,
   };
 }
 

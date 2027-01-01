@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 
 import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
-import { LEDGER_LOCK } from "../commands/ledger/store.ts";
+import { AppendFailed, LEDGER_LOCK } from "../commands/ledger/store.ts";
 import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
+import { holdLockDb, retroLockPath } from "../commands/shared/lock-db.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import { sameIdentity } from "./verdict-subject.ts";
@@ -18,11 +19,28 @@ export { withDispatchLocks } from "./verdict-retro.ts";
 export type WriteEnv = DispatchEnv & { lockBudget: ReviewsLockBudget };
 const SERIAL_WAIT_MS = 5000;
 
-/** An optimistic final claim can restart after any of these locks has been taken. */
-export function requireClaimLocks(real: string, writesGate: boolean): void {
+/** An optimistic final claim, or a partial replay, can still defer after any of these locks has
+ * been taken: taking one that does not exist yet would leave a file behind. */
+export function requireClaimLocks(real: string, writesGate: boolean, retro = false): void {
   const locks = [reviewsLockPath(real), real + LEDGER_LOCK];
   if (writesGate) locks.push(gatesLockPath(`${real}.gates.json`));
+  if (retro) locks.push(retroLockPath(real));
   if (!locks.every(existsSync)) deferNow("final claim needs its permanent locks");
+}
+
+/** The writers' lock Python's deduplicated append takes even when its row is already there. */
+export function underWriteLock<T>(real: string, work: () => T): T {
+  let held: ReturnType<typeof holdLockDb>;
+  try {
+    held = holdLockDb(real + LEDGER_LOCK);
+  } catch {
+    throw new AppendFailed("the ledger lock is unusable or busy");
+  }
+  try {
+    return work();
+  } finally {
+    held.release();
+  }
 }
 
 export function sameTarget(first: ReadyAttempt, next: ReadyAttempt): boolean {

@@ -9,8 +9,8 @@ import { checkGateWrite } from "../commands-routing/defer-write-checks.ts";
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import { gateLabel, gateRepoLabel } from "../commands/ledger/gate-rows.ts";
 import type { Gate } from "../commands/ledger/gate-state.ts";
+import type { StorageAssets } from "../commands/review/review-storage.ts";
 import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
-import { readRegularFile } from "../regular-file.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import type { CheckedSettings } from "./settings-hold.ts";
 import type { ReadyAttempt } from "./verdict-write.ts";
@@ -59,14 +59,20 @@ export function prepareDispatchGate(
   };
 }
 
+/** A hold writes the gate: defer before any lock when it cannot. Call after the read-only refusals. */
+export function checkHeldGateWrite({ hold }: CheckedSettings["settings"], real: string): void {
+  if (hold !== undefined) checkGateWrite(real, `${real}.gates.json`);
+}
+
 /** Called with the reviews lock held. An existing index also takes the shared gate lock. */
 export function commitDispatchGate(
   { accepted, plan }: ReadyAttempt,
+  storage: StorageAssets,
   env: DispatchEnv & { lockBudget: ReviewsLockBudget },
   bind: () => boolean,
   beforeGateLock?: () => void,
 ): string[] | undefined {
-  const { assets, assetsPath, view } = accepted;
+  const { view } = accepted;
   const { repo, ref } = plan.subject;
   const { exists } = precheckDispatchGate(view.real, repo, ref);
   const { hold } = plan.settings;
@@ -80,7 +86,7 @@ export function commitDispatchGate(
   const notes: string[] = [];
   const ports = gatePorts(
     view.real,
-    { map: assets, text: readRegularFile(assetsPath, "utf8") },
+    storage,
     env.cwd,
     env.env ?? deferNow("no environment"),
     notes,

@@ -10,7 +10,7 @@ import { text, type Flags } from "./argv.ts";
 import { COSTS } from "./rank.ts";
 import { selectJournal, type SelectInputs } from "./select-journal.ts";
 export { requirePlainPath } from "./quiet-state.ts";
-import { deferNow } from "./types.ts";
+import { deferNow, type LockedInputs } from "./types.ts";
 
 const plainInteger = pythonRegex(String.raw`^-?(0|[1-9][0-9]*)\Z`);
 
@@ -52,7 +52,44 @@ export type QueryFiles = {
   catalog: models.Catalog | undefined;
   plansDir: string | undefined;
   inputs: SelectInputs;
+  /** The `--catalog` of a call that records: read with the other inputs the lock covers. */
+  recorded?: string;
+  locked?: LockedInputs;
 };
+
+/** The overlay beside the assets, which every catalog read merges. */
+export const localCatalog = (assets: string): string => join(dirname(assets), "catalog.local.yaml");
+
+export function requirePlainLocal(assets: string, inputs: SelectInputs): void {
+  const local = inputs.read(localCatalog(assets), 1 << 20);
+  if (local !== undefined) parseYaml(local, { number: requirePlainWhole });
+}
+
+const DIRECT = [
+  "--override",
+  "--reason",
+  "--surface-rule",
+  "--prefer-family",
+  "--base",
+  "--head",
+  "--final-review",
+];
+
+/** Python holds the reviews lock over the whole ranking only when it has both a ref and a run ID. */
+function recordingFiles(flags: Flags, cwd: string): QueryFiles {
+  const offers = text(flags, "--available");
+  if (
+    text(flags, "--ref").trim() === "" ||
+    text(flags, "--run-id") === "" ||
+    text(flags, "--role") === "orchestrator" ||
+    offers === "" ||
+    offers.startsWith("@") ||
+    ["--plan", "--plans-dir", ...DIRECT].some((key) => flags.has(key))
+  )
+    deferNow("recording with alternate select inputs");
+  const recorded = pathOf(cwd, text(flags, "--catalog"));
+  return { catalog: undefined, plansDir: undefined, inputs: selectJournal(), recorded };
+}
 
 function pathOf(cwd: string, given: string): string {
   const path = resolve(cwd, given);
@@ -64,7 +101,7 @@ function joinLiteral(cwd: string, given: string): string {
   return cwd.endsWith("/") ? cwd + given : cwd + "/" + given;
 }
 
-function readCatalog(path: string, assets: string, inputs: SelectInputs): models.Catalog {
+export function readCatalog(path: string, assets: string, inputs: SelectInputs): models.Catalog {
   const source = inputs.read(path, 1 << 20) ?? deferNow("missing catalog");
   const normalized = source.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   const catalog = parseYaml(normalized, { number: requirePlainWhole });
@@ -87,19 +124,8 @@ function readCatalog(path: string, assets: string, inputs: SelectInputs): models
 export function queryFiles(flags: Flags, cwd: string, assetsPath: string): QueryFiles | undefined {
   if (!flags.has("--catalog") && !flags.has("--plans-dir")) return undefined;
   if (["--ref", "--run-id", "--plan"].some((key) => flags.has(key)))
-    deferNow("recording with alternate select inputs");
-  if (
-    !flags.has("--available") ||
-    [
-      "--override",
-      "--reason",
-      "--surface-rule",
-      "--prefer-family",
-      "--base",
-      "--head",
-      "--final-review",
-    ].some((key) => flags.has(key))
-  )
+    return recordingFiles(flags, cwd);
+  if (!flags.has("--available") || DIRECT.some((key) => flags.has(key)))
     deferNow("alternate select inputs need a direct query");
   if (
     assetsPath.startsWith("~") ||
@@ -110,8 +136,7 @@ export function queryFiles(flags: Flags, cwd: string, assetsPath: string): Query
   try {
     const assets = resolve(cwd, assetsPath);
     const inputs = selectJournal();
-    const local = inputs.read(join(dirname(assets), "catalog.local.yaml"), 1 << 20);
-    if (local !== undefined) parseYaml(local, { number: requirePlainWhole });
+    requirePlainLocal(assets, inputs);
     const plansDir = flags.has("--plans-dir") ? pathOf(cwd, text(flags, "--plans-dir")) : undefined;
     if (plansDir !== undefined && !statSync(plansDir).isDirectory())
       deferNow("invalid plans directory");

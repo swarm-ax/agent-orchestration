@@ -1,6 +1,10 @@
 /** One `swarmready worktree` call and the shapes it answers with. */
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
+
 import type { Exec } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
+import { ownershipFailure, statusEnv, statusPrefix } from "./ownership-status.ts";
 import type { Located } from "./swarmready-bin.ts";
 
 export type RetireRequest = {
@@ -45,6 +49,7 @@ export type Run = {
   darwin: boolean;
   common: string[];
   retireArgs: string[];
+  scratch: string;
   /** A registration has a non-UTF-8 name: from git, or from any row before filtering. */
   nonUtf8: boolean;
   /** Each checked-out branch's path, read from git before any call. */
@@ -125,6 +130,8 @@ export function call(run: Run, command: "retire" | "inventory", args: string[]):
   const exec = run.request.exec ?? spawnTextExec;
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(run.env)) if (value !== undefined) env[key] = value;
+  const status = mkdtempSync(join(run.scratch, statusPrefix));
+  env[statusEnv] = status;
   const retireArgs = command === "retire" ? run.retireArgs : [];
   const outcome = exec({
     file: run.binary,
@@ -154,5 +161,10 @@ export function call(run: Run, command: "retire" | "inventory", args: string[]):
   const exited = `swarmready ${command} exited ${outcome.status}`;
   if (rows === undefined) throw new Error(failure ?? exited);
   const cause = failure ?? (invalid ? `${exited} with an invalid row` : exited);
-  return answered ? { rows, failure } : { rows, failure: cause, unanswered: true };
+  if (!answered) return { rows, failure: cause, unanswered: true };
+  const ownership = ownershipFailure(
+    status,
+    rows.some((row) => row.ownership === "unknown"),
+  );
+  return { rows, failure: failure ?? ownership };
 }

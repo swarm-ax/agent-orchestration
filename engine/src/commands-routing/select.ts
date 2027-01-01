@@ -114,7 +114,11 @@ function itemCall(
     excluded,
     plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
     available: pairs,
-    context: { ...context, actionAssets: text(flags, "--assets") || undefined },
+    context: {
+      ...context,
+      actionAssets: text(flags, "--assets") || undefined,
+      actionCatalog: text(flags, "--catalog") || undefined,
+    },
     discovery,
     inputs: inputs ?? deferNow("missing select inputs"),
     implementer: text(flags, "--implementer"),
