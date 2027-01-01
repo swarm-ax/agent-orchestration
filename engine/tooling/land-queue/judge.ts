@@ -1,4 +1,4 @@
-import { failedJobs, observeJobs, type Job, type Results } from "./actions.ts";
+import { failedJobs, jobConclusion, observeJobs, type Job, type Results } from "./actions.ts";
 import { classifyFailure } from "./classify.ts";
 import type { Deps, Input } from "./coordinator.ts";
 import { fetchBaseAndHeads } from "./git-ops.ts";
@@ -65,7 +65,13 @@ export async function judge(
   const blamed = failedJobs(blocked ? evidence : jobs);
   const failed = blamed.map((job, index) => {
     const link = index === 0 ? "" : ` (${job.html_url})`;
-    return `- ${job.name}: ${job.steps.map((step) => step.name).join(", ")}${link}`;
+    const detail =
+      job.steps.length > 0
+        ? job.steps.map((step) => step.name).join(", ")
+        : jobConclusion(job) === "timed_out"
+          ? "timed out"
+          : "";
+    return detail ? `- ${job.name}: ${detail}${link}` : `- ${job.name}${link}`;
   });
   return { decision, failed, jobUrl: blamed[0]?.html_url ?? "", nowMs, jobs: blamed };
 }

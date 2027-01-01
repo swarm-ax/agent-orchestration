@@ -144,7 +144,7 @@ export function createActions(slug: string, token: string, transport: Transport 
   };
 }
 
-function jobConclusion(job: Job): StepObservation["conclusion"] {
+export function jobConclusion(job: Job): StepObservation["conclusion"] {
   const timedOut =
     job.conclusion === "timed_out" ||
     job.notes.some((note) => /maximum execution time/u.test(note));
@@ -153,7 +153,7 @@ function jobConclusion(job: Job): StepObservation["conclusion"] {
 }
 
 export function failedJobs(jobs: readonly Job[]): Job[] {
-  const failures = jobs.filter((job) => jobConclusion(job) === "failure");
+  const failures = jobs.filter((job) => jobConclusion(job) !== "cancelled");
   const own = failures.filter((job) => !AGGREGATES.includes(job.name));
   return own.length > 0 ? own : failures;
 }

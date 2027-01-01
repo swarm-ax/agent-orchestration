@@ -207,3 +207,43 @@ void test("bisection uses the timed-out shard's failure rather than aggregate an
   assert.deepEqual(requests, [704]);
   assertBlameless(f);
 });
+
+void test("judge keeps a step-less timed-out shard ahead of a failed aggregate and drops cancelled siblings", async () => {
+  const { judge } = await import("./judge.ts");
+  const timedOut = job({
+    name: "typescript / ts-process (2/8)",
+    conclusion: "timed_out",
+    steps: [],
+    notes: [],
+    html_url: "https://github.test/job/902",
+  });
+  const verdict = await judge(
+    {
+      actions: {
+        run: () => Promise.resolve(undefined),
+        badJobs: () => Promise.resolve([cancelledShard, aggregate, timedOut]),
+      },
+      now: () => 0,
+    },
+    {
+      infraRetries: 0,
+      pulls: [{ number: 1, headSha: "b".repeat(40), originalBase: "main", retargeted: false }],
+    },
+    {
+      command: "finalize",
+      runId: 10,
+      runAttempt: 1,
+      batchId: "b10",
+      candidateSha: "a".repeat(40),
+      expectedBaseSha: "",
+      expectedProbeTree: "",
+      prNumbers: [],
+      lane: 0,
+      bisectDepth: 0,
+      results: RED,
+    },
+  );
+  assert.equal(verdict.jobUrl, timedOut.html_url);
+  assert.deepEqual(verdict.jobs, [timedOut]);
+  assert.deepEqual(verdict.failed, ["- typescript / ts-process (2/8): timed out"]);
+});
