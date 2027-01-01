@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { exitStatus, superviseCommand } from "../src/lifecycle-supervisor.ts";
 import { cgroupHeadroom, cgroupMemory, readText, sharedCpus, type CgroupMemory } from "./cgroup.ts";
+import { enterSlotQueue, OLDER_WAITER_GRACE_MS } from "./local-slot-queue.ts";
 import { refuse, tryLock } from "./scratch-dir.ts";
 import { slotHolderSuffix } from "./slot-holders.ts";
 
@@ -183,6 +184,7 @@ function reportWait(
   memory: CgroupMemory,
   short: boolean,
   block?: string,
+  waiting?: number,
 ): void {
   const wanted =
     kind === "verify"
@@ -204,9 +206,10 @@ function reportWait(
         : count > 1
           ? "AO_NATIVE_BUILD_SLOTS=N or "
           : "";
+  const waiters = waiting === undefined ? "" : `; ${waiting} waiting`;
   const holders = slotHolderSuffix({ directory, kind, count });
   process.stderr.write(
-    `[verify-slot] waiting for ${reason}; set ${override}AO_VERIFY_SLOT=0 to override${holders}\n`,
+    `[verify-slot] waiting for ${reason}; set ${override}AO_VERIFY_SLOT=0 to override${waiters}${holders}\n`,
   );
 }
 
@@ -224,26 +227,49 @@ function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
       : kind === "replay"
         ? [kind]
         : [];
+  const queue = enterSlotQueue(directory, kind);
   const started = host.now();
   let noticed = false;
-  for (;;) {
-    const memory = host.memory();
-    const short = memoryIsShort(memory);
-    for (const name of short ? [] : names.toSorted(() => Math.random() - 0.5)) {
-      const db = tryLock(join(directory, `${name}.lock.sqlite`));
-      if (db !== undefined) return db;
+  try {
+    for (;;) {
+      const memory = host.memory();
+      const short = memoryIsShort(memory);
+      const attempt = short ? {} : trySlot(kind, directory, names, count, host);
+      if (attempt.db !== undefined) {
+        // Give the older waiter one normal poll window. A stopped or ineligible waiter
+        // cannot keep this slot idle after the window, and keeps its original arrival time.
+        if (queue?.yieldToOlder() !== true) return attempt.db;
+        attempt.db.close();
+        host.sleep(OLDER_WAITER_GRACE_MS);
+        continue;
+      }
+      // A missed admission gives the oldest waiter priority at the next opening.
+      queue?.missedSlot();
+      if (!noticed && host.now() - started >= 5_000) {
+        noticed = true;
+        reportWait(directory, kind, count, memory, short, attempt.block, queue?.waiting());
+      }
+      host.sleep(150 + Math.random() * 200);
     }
-    const native =
-      !short && kind === "native-build"
-        ? tryNativeSlot(directory, count, host.headroom?.() ?? Infinity, host.readHostFile)
-        : undefined;
-    if (native?.db !== undefined) return native.db;
-    if (!noticed && host.now() - started >= 5_000) {
-      noticed = true;
-      reportWait(directory, kind, count, memory, short, native?.block);
-    }
-    host.sleep(150 + Math.random() * 200);
+  } finally {
+    queue?.leave();
   }
+}
+
+function trySlot(
+  kind: SlotKind,
+  directory: string,
+  names: string[],
+  count: number,
+  host: SlotHost,
+): { db?: DatabaseSync; block?: string } {
+  if (kind === "native-build")
+    return tryNativeSlot(directory, count, host.headroom?.() ?? Infinity, host.readHostFile);
+  for (const name of names.toSorted(() => Math.random() - 0.5)) {
+    const db = tryLock(join(directory, `${name}.lock.sqlite`));
+    if (db !== undefined) return { db };
+  }
+  return {};
 }
 
 /**

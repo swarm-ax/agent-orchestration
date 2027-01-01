@@ -1,5 +1,14 @@
 import type { Reply, Transport } from "./github.ts";
-import { adoptHead, endWatch, readRecords, readWatch, SHA, tidy, type Watch } from "./store.ts";
+import {
+  adoptHead,
+  endWatch,
+  readRecords,
+  readWatch,
+  SHA,
+  tidy,
+  type Notice,
+  type Watch,
+} from "./store.ts";
 
 const HOUR = 3_600_000;
 const PAGE = 100;
@@ -38,11 +47,24 @@ function isPull(value: unknown): value is Pull {
   );
 }
 
+export function isRequeued(pull: Pull, notice: Notice): boolean {
+  return (
+    notice.outcome === "dequeued" &&
+    pull.state === "open" &&
+    pull.head.sha === notice.head &&
+    hasQueueLabel(pull, notice.labels ?? [])
+  );
+}
+
+function hasQueueLabel(pull: Pull, labels: readonly string[]): boolean {
+  return pull.labels.some(({ name }) => labels.includes(name.toLowerCase()));
+}
+
 function outcome(pull: Pull, watch: Watch): string | undefined {
   if (pull.merged === true || typeof pull.merged_at === "string") return "merged";
   if (pull.state === "closed") return "closed";
   if (watch.head !== null && watch.head !== pull.head.sha) return "head-changed";
-  const queued = pull.labels.some(({ name }) => watch.labels.includes(name.toLowerCase()));
+  const queued = hasQueueLabel(pull, watch.labels);
   return watch.labels.length > 0 && !queued ? "dequeued" : undefined;
 }
 

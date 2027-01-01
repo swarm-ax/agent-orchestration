@@ -396,6 +396,7 @@ jobs:
               'engine/tooling/cross/'
               'engine/tooling/local-priority.ts'
               'engine/tooling/slot-holders.ts'
+              'engine/tooling/local-slot-queue.ts'
               'engine/tooling/native-build*'
               'engine/tooling/parity/scriptc-map-iter-guard.ts'
               'engine/tooling/scratch-dir.ts'
@@ -764,7 +765,8 @@ jobs:
             src/slice-router/wire-native.process.test.ts \
             src/commands/ledger/log-host.process.test.ts src/commands/plans/item-host.process.test.ts \
             src/commands/plans/item-routes.process.test.ts src/commands/retro/start.process.test.ts \
-            src/supervision/stop-hook-native.process.test.ts
+            src/supervision/stop-hook-native.process.test.ts \
+            src/reviewer-selection/approval-date-commands.process.test.ts
       - name: Verify an installed dispatch receipt without the build checkout
         working-directory: engine
         env:
