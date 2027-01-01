@@ -106,11 +106,20 @@ function oracle(f: Fixture, argv: string[], exitCode: number) {
   return result;
 }
 
-function compare(setup: () => Fixture, argv: string[], exitCode: number, useCli = false) {
+function compare(
+  setup: () => Fixture,
+  argv: string[],
+  exitCode: number,
+  useCli = false,
+  /** Runs after each probe, before the trees are read. */
+  settle: (f: Fixture) => void = () => {},
+) {
   const py = setup();
   const ts = setup();
   const expected = oracle(py, argv, exitCode);
+  settle(py);
   const actual = useCli ? cli(ts, argv) : native(ts, argv);
+  settle(ts);
   assert.equal(actual.status, "handled", JSON.stringify(actual));
   assert.deepEqual(
     [actual.exitCode, clean(actual.stdout, ts), clean(actual.stderr, ts)],
@@ -510,4 +519,43 @@ void test("oversized lexical settings defer before a raw account is sampled", (t
   });
   assert.equal(out.status, "defer");
   assert.deepEqual(tree(f), before);
+});
+
+void test("an unreadable account tier setting is skipped as Python skips it", async (t) => {
+  const config = "home/.codex/config.toml";
+  const states: [string, (f: Fixture) => void, (f: Fixture) => void][] = [
+    [
+      "config.toml with mode 000",
+      (f) => fs.chmodSync(join(f.root, config), 0),
+      (f) => fs.chmodSync(join(f.root, config), 0o600),
+    ],
+    [
+      "account home with mode 000",
+      (f) => fs.chmodSync(dirname(join(f.root, config)), 0),
+      (f) => fs.chmodSync(dirname(join(f.root, config)), 0o700),
+    ],
+    [
+      "account home as a symlink loop",
+      (f) => {
+        fs.rmSync(dirname(join(f.root, config)), { recursive: true });
+        fs.symlinkSync(".codex", dirname(join(f.root, config)));
+      },
+      () => {},
+    ],
+  ];
+  for (const [name, block, restore] of states) {
+    await t.test(name, (caseContext) => {
+      for (const useCli of [false, true]) {
+        const setup = () => {
+          const f = fixture(caseContext, {
+            "work/assets.yaml": CODEX,
+            [config]: 'service_tier = "fast"\n',
+          });
+          block(f);
+          return f;
+        };
+        compare(setup, ["--assets", "assets.yaml"], 0, useCli, restore);
+      }
+    });
+  }
 });

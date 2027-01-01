@@ -26,7 +26,7 @@ type Setting = { readonly field: string; readonly standard: string; readonly tie
 
 /** The tier one settings file sets, undefined where Python reads none. */
 function configured(path: string, backend: Source): Setting | undefined {
-  const bytes = opened(path, true);
+  const bytes = opened(path);
   if (bytes === undefined) return undefined;
   if (backend === "claude") {
     const fast = claudeFastMode(bytes) ?? deferNow("fast-tier");
