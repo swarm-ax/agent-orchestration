@@ -169,3 +169,58 @@ void test("R2-2 history --usage --last 1025 streams 230000 distinct standard sig
     assert.equal(actual.stdout.includes("note:"), false);
   });
 });
+
+for (const [caseName, count, rowFields, windows] of [
+  ["repeated standard thread", 300_000, () => ({ tier_thread: "t-1" }), [["--last", "300000"]]],
+  [
+    "distinct standard threads",
+    150_000,
+    (i: number) => ({ tier_thread: String(i).padEnd(36, "x") }),
+    [["--last", "150000"]],
+  ],
+  [
+    "distinct standard signatures",
+    230_000,
+    (i: number) => ({ source: "t3", provider: "p", model: `m${i}`, tier_thread: `t-${i}` }),
+    [[], ["--usage"]],
+  ],
+  [
+    "long standard threads",
+    200_000,
+    (i: number) => ({ tier_thread: String(i).padEnd(165, "x") }),
+    [[], ["--usage"]],
+  ],
+] as const) {
+  for (const window of windows) {
+    void test(`R1 history ${window.join(" ")} streams ${count} ${caseName} rows under 64 MB`, () => {
+      withBox({}, (box) => {
+        const file = join(box.cfg, "ledger.jsonl");
+        for (let start = 0; start < count; start += 10_000) {
+          let chunk = "";
+          for (let i = start; i < start + 10_000; i++) {
+            chunk +=
+              JSON.stringify({
+                event: "usage",
+                ref: "PR-1",
+                provider: "codex",
+                service_tier: "standard",
+                ...rowFields(i),
+              }) + "\n";
+          }
+          appendFileSync(file, chunk);
+        }
+        const actual = runCapped([...window], box.cwd, box.assets, box.env);
+        assert.equal(actual.status, "handled", JSON.stringify(actual));
+        assert.equal(actual.exitCode, 0);
+        const footer =
+          window[0] === "--usage"
+            ? `ok: ${count} usage row(s)\n`
+            : "ok: 0 ref(s); 0 pending follow-up(s)\n";
+        assert.ok(actual.stdout.endsWith(footer), actual.stdout);
+        assert.equal(actual.stderr, "");
+        assert.equal(actual.stdout.includes("note:"), false);
+        assert.equal(readdirSync(box.cfg).includes(LOCK_NAME), false);
+      });
+    });
+  }
+}

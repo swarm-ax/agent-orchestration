@@ -554,9 +554,11 @@ for (const args of [[], ["--usage"]] as string[][]) {
     });
   });
 
-  void test(`${label}: defers non-ASCII tier_thread`, () => {
-    assertDefers(args, {
-      "ledger.jsonl": usageRow({ provider: "codex", tier_thread: "t-ñ" }) + frictionRow(),
-    });
+  void test(`${label}: ignores an invalid non-ASCII tier_thread`, () => {
+    assertMatchesPython(
+      args,
+      { "ledger.jsonl": usageRow({ provider: "codex", tier_thread: "t-ñ" }) + frictionRow() },
+      { expectNoLock: true },
+    );
   });
 }
