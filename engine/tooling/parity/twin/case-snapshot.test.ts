@@ -84,3 +84,37 @@ void test("a deferral that restores the original bytes still fails on ctime", ()
     "deferral wrote file",
   );
 });
+
+void test("a declared difference requires exact replies and effects on both sides", () => {
+  const python = { ...clean, stdout: "dispatch\n", ledger: "floor\n" };
+  const candidate = { ...clean, exit: 3, stdout: "hold; run orch.py select --ref repaired\n" };
+  const oracle = { exit: 0, stdout: python.stdout, stderr: "", ledger: python.ledger, writes: [] };
+  const expected = {
+    difference: "D-3391-short-ref",
+    python: [oracle, oracle],
+    candidate: { stdout: candidate.stdout, ledger: undefined },
+  } as const;
+  const compare = (py: Snapshot, next: Snapshot) =>
+    compareRuns(expected, [py, py], [candidate, candidate], [next, next])[0];
+  assert.equal(compare(python, candidate)?.difference, expected.difference);
+  assert.equal(compare(python, candidate)?.failure, undefined);
+  const changed = new Map([["file", { ...entry, ctime: 2n }]]);
+  for (const altered of [
+    { ...python, exit: 2, stderr: "parse error\n" },
+    { ...python, exit: 3, stdout: "earlier hold\n" },
+    { ...python, ledger: "floor\nextra\n" },
+    { ...python, after: changed },
+  ]) {
+    assert.notEqual(compare(altered, candidate)?.failure, undefined);
+    assert.equal(compare(altered, candidate)?.difference, undefined);
+  }
+  for (const altered of [
+    { ...candidate, after: changed },
+    { ...candidate, forge: "unexpected call" },
+    { ...candidate, stdout: "hold\n" },
+    { ...candidate, stdout: candidate.stdout.replace("repaired", "wrong") },
+  ]) {
+    assert.notEqual(compare(python, altered)?.failure, undefined);
+    assert.equal(compare(python, altered)?.difference, undefined);
+  }
+});
