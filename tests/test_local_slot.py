@@ -3,13 +3,14 @@
 import contextlib
 import io
 import os
+import re
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools import local_slot
+from tools import local_slot, slot_holders
 
 
 def no_wait(_):
@@ -298,8 +299,27 @@ class LocalSlot(unittest.TestCase):
                     clock = Clock(self.lock(name), wakes)
                     with local_slot.verify_slot(kind, now=clock.now, sleep=clock.sleep, memory=lambda: (0, 0)) as waited:
                         self.assertEqual(waited, wakes)
-                    self.assertEqual(self.stderr.getvalue(), expected)
+                    self.assertEqual(re.sub(r"; holders: [^\n]+", "", self.stderr.getvalue()), expected)
                     self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
+
+    @unittest.skipUnless(hasattr(os, "major"), "requires device numbers")
+    def test_holder_details_fall_back_when_unavailable(self):
+        self.dir.mkdir()
+        proc = self.root / "proc"
+        proc.mkdir()
+        slot = self.dir / "slot-0.lock.sqlite"
+        slot.touch()
+        stat = slot.stat()
+        pid = 123
+        with self.subTest("non-Linux"), patch.object(slot_holders, "_holders") as discover:
+            self.assertEqual(slot_holders.slot_holder_suffix(self.dir, "verify", 1, platform="darwin"), "")
+            discover.assert_not_called()
+        self.assertEqual(slot_holders.slot_holder_suffix(self.dir, "verify", 1, platform="linux", proc=proc), "")
+        (proc / "locks").write_text(f"1: POSIX ADVISORY WRITE {pid} "
+                                    f"{os.major(stat.st_dev):x}:{os.minor(stat.st_dev):x}:{stat.st_ino} "
+                                    "1073741825 1073741825\n")
+        (proc / "uptime").write_text("55.0 0.0\n")
+        self.assertEqual(slot_holders.slot_holder_suffix(self.dir, "verify", 1, platform="linux", proc=proc), "")
 
     def test_short_memory_pauses_admission_until_it_drops(self):
         for short, enough, text in (((0.8, 0), (0.799, 0), "80% of its limit, full avg10=0"),
