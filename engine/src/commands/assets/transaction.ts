@@ -206,8 +206,8 @@ export function resolveAssetsTarget(
   let current = inputPath.startsWith("/") ? "/" : ops.realpathCwd();
   let hops = 0;
   const stepUp = () => {
-    const mode = requireOpenable === true ? safeLstat(current, ops.lstat)?.mode : undefined;
-    if (requireOpenable === true && (mode === undefined || (mode & 0o170000n) !== 0o040000n))
+    const stat = requireOpenable === true ? safeLstat(current, ops.lstat) : undefined;
+    if (requireOpenable === true && ((stat?.mode ?? 0n) & 0o170000n) !== 0o040000n)
       throw new AssetsTargetError(`Assets path has an unresolved parent: ${inputPath}`);
     return stepPath(current, "..");
   };

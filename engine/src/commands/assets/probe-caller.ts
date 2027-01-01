@@ -60,7 +60,7 @@ export function probeAssetsTarget(
   try {
     seen = statSync(path.raw, { bigint: true });
   } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
+    const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOTDIR" && flags.discovery.pairs !== undefined)
       finish(handled(1, ["action: restore read access to assets.yaml and rerun"]));
     if (code !== "ENOENT" && code !== "ENOTDIR") throw error;

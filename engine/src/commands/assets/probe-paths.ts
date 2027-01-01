@@ -54,7 +54,7 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
   const env: Env = { ...input };
   let identity: ProbeAccountIdentity | undefined;
   const accountHome = (user?: string): string | undefined => {
-    identity ??= { ...(typeof source === "function" ? source() : source) };
+    identity ??= Object.assign({}, typeof source === "function" ? source() : source);
     if (identity.kind === "unknown" || (user !== undefined && user !== identity.name)) return;
     return identity.home.startsWith("/") ? identity.home : undefined;
   };
