@@ -318,7 +318,7 @@ export function inputAdvisory(r: ResolvedScopeRef, argv: readonly string[]): str
   return `advisory: unresolved input; candidates: ${choices.join(", ") || `none (${note} to a verified item)`}; retry: ${cmds.join(" or ")}\n`;
 }
 
-export { strip };
+export { cleanRef, strip };
 
 /** Exact equality between a decoded JSON `Map` and a `ScopeIdentity` object. */
 export function sameIdentity(actual: unknown, expected: ScopeIdentity): boolean {
