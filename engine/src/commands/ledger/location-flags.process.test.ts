@@ -141,6 +141,18 @@ const cases: Case[] = [
       has: rx`"repo":"reporting"`,
     },
   ),
+  c(
+    "report resolves the Git common directory through a linked subdirectory",
+    [report("--repo", "link", "--now", NOW), report("--repo-dir", "link", "--now", NOW)],
+    {
+      work: { "proj/a/b/keep": "" },
+      setup: (box) => {
+        checkout({ ...box, work: join(box.work, "proj") });
+        symlinkSync("proj/a/b", join(box.work, "link"));
+      },
+      has: rx`"repo":"proj"`,
+    },
+  ),
   d("report defers an unresolved checkout for argparse recovery", [report("--repo", "missing")]),
   d(
     "report defers mixed checkout spellings to argparse",

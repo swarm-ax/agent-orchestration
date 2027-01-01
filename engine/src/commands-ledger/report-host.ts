@@ -1,12 +1,4 @@
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { logAssets } from "../commands/ledger/log-assets.ts";
@@ -14,7 +6,12 @@ import { ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { checkoutRoot, gitAnswer, selectedReportDirectory } from "./checkout.ts";
+import {
+  checkoutRoot,
+  gitAnswer,
+  reportCommonDirectory,
+  selectedReportDirectory,
+} from "./checkout.ts";
 import { reportOriginPath, reportRepoKey } from "./report-origin.ts";
 import { deferNow, refuse, type LedgerEnv } from "./types.ts";
 
@@ -100,17 +97,9 @@ function resolveReportRepo(
     const fromOrigin = resolveCandidate(reportOriginPath(url), alias);
     if (fromOrigin !== undefined) return fromOrigin;
   }
-  const common = gitAnswer(env, cwd, ["rev-parse", "--git-common-dir"]);
-  let path = cwd;
-  if (common !== undefined && common !== "") {
-    const joined = resolve(cwd, common);
-    try {
-      path = realpathSync.native(joined);
-    } catch {
-      path = joined;
-    }
-    if (basename(path).startsWith(".")) path = dirname(path);
-  }
+  const common = reportCommonDirectory(env, cwd);
+  const path =
+    common === undefined ? cwd : basename(common).startsWith(".") ? dirname(common) : common;
   return resolveCandidate(path, alias);
 }
 
