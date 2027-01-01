@@ -207,3 +207,21 @@ export function checkProbeGroups(ps: readonly YamlMap[], given: string): void {
       ]),
     );
 }
+
+export function groupsToRecheck(
+  visible: readonly YamlMap[],
+  previous: readonly YamlMap[],
+  observed: ReadonlySet<string>,
+): YamlMap[] {
+  // Already-published samples can contain a group name that our line editor
+  // writes as a number. An unrelated edit does not invalidate that sample.
+  const published = new Map(previous.map((p) => [p.get("id"), p.get("groups")]));
+  return visible.filter((p) => {
+    const id = p.get("id");
+    return (
+      typeof id !== "string" ||
+      !observed.has(id) ||
+      !isDeepStrictEqual(published.get(id), p.get("groups"))
+    );
+  });
+}

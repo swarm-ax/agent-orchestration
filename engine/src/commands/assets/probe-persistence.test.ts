@@ -30,6 +30,50 @@ function fixture(t: TestContext, text = pools) {
   return { path, argv, env, read: () => fs.readFileSync(path, "utf8") };
 }
 
+for (const changeGroup of [false, true]) {
+  void test("recheck only changed groups from prior reads, changed=" + changeGroup, (t) => {
+    const f = fixture(t);
+    let sampled = "";
+    const result = runProbeCommand([...f.argv, "--available=claude:m,antigravity:m,spare:m"], {
+      env: f.env,
+      samplers: {
+        claude() {
+          return {
+            ok: true,
+            result: {
+              groups: [
+                {
+                  name: "20",
+                  models: ["m"],
+                  used_percent: 10,
+                  window: "5h",
+                  resets_at: "2026-12-25T13:00:00Z",
+                },
+              ],
+            },
+          };
+        },
+        antigravity() {
+          const snapshot = f.read();
+          sampled = snapshot;
+          fs.writeFileSync(
+            f.path,
+            (changeGroup ? snapshot.replace("name: 20", "name: 21") : snapshot) +
+              "# concurrent edit\n",
+          );
+          return { ok: true, result: { used_percent: 20, window: "5h" } };
+        },
+      },
+    });
+    assert.ok(sampled.includes("name: 20"), sampled || "second sampler was not called");
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, changeGroup ? 1 : 0, result.stdout);
+    assert.ok(f.read().includes("# concurrent edit"));
+    assert.equal(f.read().includes("used_percent: 20"), !changeGroup);
+    assert.ok(f.read().includes(changeGroup ? "name: 21" : "name: 20"));
+  });
+}
+
 for (const report of [false, true]) {
   void test(
     "interrupted probe preserves expiry and verified exhaustion, capabilities=" + report,

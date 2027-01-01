@@ -153,7 +153,8 @@ function persistBatch(
         ...st,
         providerIds: doc.providerIds,
       });
-      checkDefer(doc.a, visible, st, doc.existed, st.refresh.fast);
+      const changedGroups = h.groupsToRecheck(visible, listP(previous.a), observed);
+      checkDefer(doc.a, changedGroups, st, doc.existed, st.refresh.fast);
       const r = prepareRefresh(doc.preText, doc.a, st, st.refresh.fast, [], []);
       if (st.refresh.grants.resets || r.grants.resets)
         h.checkResetInputs(previous, doc, observed, unchanged);
