@@ -2,7 +2,7 @@
 import { accessSync, constants, lstatSync, statSync, type BigIntStats } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { deferNow, finish, handled } from "../shared/result.ts";
+import { deferNow } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
 import { assetsLockPath } from "./lock.ts";
 import type { ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
@@ -54,23 +54,20 @@ function catalogPathFromCwd(cwd: string, path: string): string {
 export function probeAssetsTarget(
   path: ProbePath,
   ops: AssetsFileOps,
-  flags: Pick<ParsedLiveProbe, "init" | "discovery">,
+  flags: Pick<ParsedLiveProbe, "init">,
 ): { real: string; exists: boolean } | undefined {
+  const real = admitPath(path.raw, ops);
   let seen: BigIntStats | undefined;
   try {
     seen = statSync(path.raw, { bigint: true });
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOTDIR" && flags.discovery.pairs !== undefined)
-      finish(handled(1, ["action: restore read access to assets.yaml and rerun"]));
-    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") deferNow("assets");
   }
-  if (seen === undefined && !flags.init) return undefined;
-  if (seen !== undefined && !seen.isFile()) deferNow("assets target is not a regular file");
-  const real = admitPath(path.raw, ops);
   const actual = ops.lstat(real);
   if (actual?.dev !== seen?.dev || actual?.ino !== seen?.ino) deferNow("assets target changed");
-  return { real, exists: seen !== undefined };
+  if (seen === undefined) return flags.init ? { real, exists: false } : undefined;
+  if (!seen.isFile()) deferNow("assets target is not a regular file");
+  return { real, exists: true };
 }
 
 // The router supplies only the local Codex sampler. A missing account directory

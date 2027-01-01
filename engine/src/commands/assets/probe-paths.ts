@@ -16,11 +16,10 @@ export function localProbeAccount(): ProbeAccountIdentity {
     const { uid, username, homedir } = userInfo();
     if (uid === process.getuid?.()) return { kind: "known", name: username, home: homedir };
   } catch {
-    // An invocation may have no passwd entry.
+    return { kind: "unknown" };
   }
   return { kind: "unknown" };
 }
-
 function checkPath(value: string): void {
   if (value.includes("\0") || value.includes("\ufffd") || Buffer.from(value).toString() !== value)
     deferNow("probe path needs Python");
@@ -32,13 +31,11 @@ export function probePath(cwd: string, shown: string): ProbePath {
   checkPath(raw);
   return { shown, raw, lexical: pyNormpath(raw) };
 }
-
 export function probeAccountSetting(source: "codex" | "claude", value: unknown, env: Env): string {
   if (typeof value === "string" && value !== "") return value;
   const fromEnv = source === "codex" ? env.CODEX_HOME : env.CLAUDE_CONFIG_DIR;
   return fromEnv === undefined || fromEnv === "" ? `~/.${source}` : fromEnv;
 }
-
 export type ProbeCaller = {
   readonly cwd: string;
   readonly env: Env;
@@ -75,7 +72,6 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
   };
   return { cwd, env, home, userPath };
 }
-
 export function probeFiles(
   caller: ProbeCaller,
   args: Pick<ParsedLiveProbe, "assets" | "ledger" | "catalog">,
@@ -94,17 +90,17 @@ export const settingsFile = (home: ProbePath, file: string): string => pyJoin(ho
 export function admitPath(
   raw: string,
   ops?: AssetsFileOps,
-  followLeaf = true,
-  keepAccess = false,
+  options?: { followLeaf?: boolean; keepAccess?: boolean; allowDot?: boolean },
 ): string {
   try {
-    return resolveAssetsTarget(raw, ops, { requireOpenable: true, followLeaf });
+    return resolveAssetsTarget(raw, ops, { requireOpenable: true, ...options });
   } catch (error) {
+    if (!(error instanceof AssetsTargetError)) throw error;
     if (
-      error instanceof AssetsTargetError &&
-      (!keepAccess || (!error.message.includes("(EACCES)") && !error.message.includes("(EPERM)")))
+      options?.keepAccess === true &&
+      (error.message.includes("(EACCES)") || error.message.includes("(EPERM)"))
     )
-      deferNow("probe path needs Python");
-    throw error;
+      throw error;
+    deferNow("probe path needs Python");
   }
 }

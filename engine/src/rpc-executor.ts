@@ -63,7 +63,6 @@ type Caller = {
   cwd: string;
   env: NodeJS.ProcessEnv;
   probeBridge?: slices.RouteContext["probeBridge"];
-  relativeCwd?: boolean;
   permit?: Permit;
   pipe?: boolean;
 } & RpcOptions;
@@ -233,8 +232,6 @@ function commandAction(
 ): Action {
   const answer = parserReply(command, argv, id, caller, method, defer);
   if (answer !== undefined) return answer;
-  if (command === "probe" && caller.relativeCwd === true)
-    return refuse(paramsError(id, "Supply an absolute cwd for probe"));
   const index = argv.findIndex(
     (arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="),
   );
@@ -339,9 +336,7 @@ export function executeRpc(
   const caller = resolveCaller(context);
   if (!caller) return execute(request, undefined);
   const extra = typeof options === "function" ? { permit: options } : options;
-  const relativeCwd =
-    record(context) && typeof context.cwd === "string" && !context.cwd.startsWith("/");
   return withCallerProcessState(caller, (valid) =>
-    execute(request, valid ? { ...caller, pipe, ...extra, relativeCwd } : undefined),
+    execute(request, valid ? { ...caller, pipe, ...extra } : undefined),
   );
 }

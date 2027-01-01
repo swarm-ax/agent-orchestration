@@ -47,8 +47,8 @@ export function preflightQuotaHistory(
   const { ledger, cwd, iso, min } = input;
   if (!cwd.startsWith("/") || ledger === "") deferNow("ledger path needs Python");
   const path = probePath(cwd, ledger).raw;
-  const bindLedger = (keepAccessError = false) =>
-    admitPath(path, undefined, false, keepAccessError);
+  const bindLedger = (keepAccess = false) =>
+    admitPath(path, undefined, { followLeaf: false, keepAccess });
   const destination = bindLedger();
   const limit = rotation(input, destination);
   checkProbeMarkers(destination, input.splitPolicy ?? "refuse");

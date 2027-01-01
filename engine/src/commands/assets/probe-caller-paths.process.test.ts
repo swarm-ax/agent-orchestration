@@ -244,14 +244,12 @@ void test("init resolves a dangling assets link that will be openable after crea
 });
 
 void test("ordinary absence keeps the original spelling and leaves the lexical twin alone", (t) => {
-  for (const path of ["missing/../assets.yaml", "assets.yaml/"]) {
-    const { actual } = compare(
-      () => fixture(t, { "work/assets.yaml": MANUAL }),
-      ["--assets", path],
-      0,
-    );
-    assert.ok(actual.stdout.includes(`no assets file at ${path}:`));
-  }
+  const { actual } = compare(
+    () => fixture(t, { "work/absent.yaml": MANUAL }),
+    ["--assets", "jump/../absent.yaml"],
+    0,
+  );
+  assert.ok(actual.stdout.includes("no assets file at jump/../absent.yaml:"));
 });
 
 void test("retargeting a link after staging leaves both assets and quota history untouched", async (t) => {
@@ -403,30 +401,67 @@ void test("unresolved probe write targets and agy homes defer without marker or 
       await assertUnwrittenDeferral(f, argv);
     });
   }
-  for (const home of [
-    "nope/../h",
-    "a.yaml/h",
-    "sub/..",
-    "sub/.",
-    "sub/",
-    "~/",
-    ".",
-    "acct/.",
-    undefined,
-  ]) {
-    await t.test(`agy with ${home ?? "HOME ending in /."}`, async (caseContext) => {
-      const settings = home === undefined ? "" : `, home: ${JSON.stringify(home)}`;
+  for (const assets of ["nope/../x.yaml", "a.yaml/x.yaml"]) {
+    await t.test(`unresolvable assets ${assets} defers before agy (F1)`, async (caseContext) => {
+      const f = fixture(caseContext, {
+        "work/a.yaml": MANUAL,
+        "bin/agy": '#!/bin/sh\nprintf "called\\n" > "$PWD/agy-calls"\nprintf "{}\\n"\n',
+      });
+      fs.chmodSync(join(f.root, "bin/agy"), 0o700);
+      await assertUnwrittenDeferral(f, ["--assets", assets]);
+      const before = tree(f);
+      const noPy = cli(f, ["--assets", assets]);
+      assert.equal(noPy.exitCode, 1, noPy.stdout + noPy.stderr);
+      assert.equal(noPy.stdout, "");
+      assert.deepEqual(tree(f), before);
+    });
+  }
+  for (const home of ["nope/../h", "a.yaml/h", "sub/..", "sub/", "~/"]) {
+    await t.test(`agy with ${home}`, async (caseContext) => {
       const f = fixture(caseContext, {
         "work/a.yaml":
           `version: 1\nproviders:\n  - id: antigravity\n` +
-          `    probe: {kind: antigravity${settings}}\n`,
+          `    probe: {kind: antigravity, home: ${JSON.stringify(home)}}\n`,
         "bin/agy": '#!/bin/sh\nprintf "called\\n" > "$PWD/agy-calls"\n',
       });
       fs.chmodSync(join(f.root, "bin/agy"), 0o700);
       fs.mkdirSync(join(f.cwd, "sub"));
-      fs.mkdirSync(join(f.cwd, "acct"));
-      if (home === undefined) f.env.HOME = `${join(f.root, "home")}/.`;
       await assertUnwrittenDeferral(f, ["--assets", "a.yaml", "--provider", "antigravity"]);
+    });
+  }
+});
+
+void test("antigravity dot-directory homes match Python and base natively (row 3, F2)", async (t) => {
+  for (const [label, home, expectedHome] of [
+    ["sub/.", "sub/.", () => "sub/."],
+    ["HOME ending in /.", undefined, (f: Fixture) => `${join(f.root, "home")}/.`],
+    [".", ".", () => "."],
+    ["acct/.", "acct/.", () => "acct/."],
+  ] as const) {
+    await t.test(label, (caseContext) => {
+      for (const useCli of [false, true]) {
+        const settings = home === undefined ? "" : `, home: ${JSON.stringify(home)}`;
+        const setup = () => {
+          const f = fixture(caseContext, {
+            "work/a.yaml":
+              `version: 1\nproviders:\n  - id: antigravity\n` +
+              `    probe: {kind: antigravity${settings}}\n`,
+            "bin/agy": '#!/bin/sh\nprintf "%s\\n" "$HOME" >> "$PWD/agy-calls"\nprintf "{}\\n"\n',
+          });
+          fs.chmodSync(join(f.root, "bin/agy"), 0o700);
+          fs.mkdirSync(join(f.cwd, "sub"));
+          fs.mkdirSync(join(f.cwd, "acct"));
+          if (home === undefined) f.env.HOME = `${join(f.root, "home")}/.`;
+          return f;
+        };
+        const { ts } = compare(
+          setup,
+          ["--assets", "a.yaml", "--provider", "antigravity"],
+          0,
+          useCli,
+        );
+        assert.equal(fs.readFileSync(join(ts.cwd, "agy-calls"), "utf8"), `${expectedHome(ts)}\n`);
+      }
     });
   }
 });

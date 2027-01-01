@@ -21,7 +21,7 @@ function identity(kind: string, cfg: h.ProbeRecord, c: Context, account?: paths.
   if (dir !== undefined && typeof dir !== "string") deferNow("unknown probe account");
   if (cfg.group !== undefined && typeof cfg.group !== "string") deferNow("unknown probe identity");
   const path = account ?? c.caller.userPath(dir === "" ? "~" : (dir ?? "~"));
-  const real = paths.admitPath(path.raw, c.ops);
+  const real = paths.admitPath(path.raw, c.ops, { allowDot: true });
   const stat = c.ops.lstat(real);
   return JSON.stringify([kind, real, stat?.dev.toString(), stat?.ino.toString()]);
 }

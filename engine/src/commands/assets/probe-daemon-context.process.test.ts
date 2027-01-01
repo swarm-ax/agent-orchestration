@@ -243,8 +243,8 @@ await test("UDS daemon.hello without context answers probe using the daemon cwd,
   );
 });
 
-await test("probe refuses a supplied relative cwd on HTTP, UDS and rpc-worker (row 7)", async (t) => {
-  const { cli, runtime, meta, daemonCwd } = await startDaemon(t, (root) => {
+await test("HTTP and UDS refuse relative cwd while rpc-worker matches Python (row 7, F3)", async (t) => {
+  const { cli, dir, runtime, meta, daemonCwd } = await startDaemon(t, (root) => {
     const daemonDir = `${root}/daemon-work`;
     mkdirSync(daemonDir, { recursive: true });
     writeFileSync(`${daemonDir}/assets.yaml`, poolAssets("local", "~/absent"), {
@@ -280,17 +280,34 @@ await test("probe refuses a supplied relative cwd on HTTP, UDS and rpc-worker (r
   );
   const workerEnv = { ...process.env };
   const contexts = [{ cwd: ".", env: workerEnv, umask: 0o077 }, { cwd: "." }];
+  const input = contexts.map((ctx) => `${JSON.stringify(ctx)}\t${workerReq}\n`).join("");
+  const py = spawnSync("python3", ["-I", `${dir}/engine/bridge.py`, "--serve"], {
+    cwd: daemonCwd,
+    env: workerEnv,
+    encoding: "utf8",
+    input,
+    timeout: 15_000,
+  });
+  assert.ifError(py.error);
+  assert.equal(py.status, 0, py.stderr);
   const worker = spawnSync(process.execPath, [cli, "--rpc-worker", "--no-durable"], {
     cwd: daemonCwd,
     env: workerEnv,
     encoding: "utf8",
-    input: contexts.map((ctx) => `${JSON.stringify(ctx)}\t${workerReq}\n`).join(""),
+    input,
     timeout: 15_000,
   });
   assert.ifError(worker.error);
   assert.equal(worker.status, 0, worker.stderr);
-  for (const line of worker.stdout.trim().split("\n")) {
-    const reply = JSON.parse(line) as { error?: { code: number } };
-    assert.equal(reply.error?.code, -32602, line);
-  }
+  const expected = py.stdout
+    .trim()
+    .split("\n")
+    .map((line): unknown => JSON.parse(line));
+  const actual = worker.stdout
+    .trim()
+    .split("\n")
+    .map((line): unknown => JSON.parse(line));
+  assert.deepEqual(actual, expected);
+  for (const reply of actual as { result?: { status: number } }[])
+    assert.equal(reply.result?.status, 0, JSON.stringify(reply));
 });
