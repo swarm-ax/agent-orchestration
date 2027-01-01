@@ -30,8 +30,6 @@ import {
   loadCat,
   stopHold,
   foreignRows,
-  contributingScope,
-  type ScopeContext,
   observationOnly,
   deferredFields,
   type Catalog,
@@ -44,7 +42,7 @@ export { validatedOwners } from "./legacy-owners.ts";
 export { ledgerNames, legacyCheck } from "./legacy-checkout.ts";
 export { governanceSnapshot, ledgerRefKey, watchInputs } from "./governance.ts";
 export { planFollowups, planRetro } from "./entry-p8b.ts";
-export { checkRanges } from "./entry-p6b.ts";
+export { bindPlan, checkRanges } from "./entry-p6b.ts";
 export { transfersSet } from "../shared/standalone.ts";
 export { planRefusal } from "./plan-overlap.ts";
 export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
@@ -64,23 +62,6 @@ const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
-function matchRange(rc: RC, ctx: ScopeContext, rows: readonly Row[], allow: boolean) {
-  const [bArg, hArg, p] = [ld.optStr(rc.a, "base"), ld.optStr(rc.a, "head"), rc.pol.lp];
-  if (bArg === undefined || !rev.isCommitSha(bArg.toLowerCase())) return defer("non-full --base");
-  const [base, head] = [rev.reviewCommit(rc.git, bArg), rev.reviewCommit(rc.git, hArg ?? "HEAD")];
-  if (base === undefined || head === undefined) return defer("unresolvable range");
-  if (allow && rows.length === 0) return { reviews: [], head, lines: [], inheritedFindings: [] };
-  const badLeg = (r: Row) => r.ref === p.legacyItem?.ref && (r.base !== base || r.head !== head);
-  if (p.legacyItem && rows.some(badLeg))
-    throw new ld.LandingError("record a full independent review of the exact landing range");
-  contributingScope(rc, ctx, rows, { base, head });
-  if (rows.length) return p6b.fullRanges(rc, rows, base, head);
-  const fix = p9a.landingReviewFix(rc.a, rc.pre.repoDir, p.repo, p.ref, base, head);
-  const al = `ask the owner to decide whether to map that name to ${p.repo} in preferences.ledger.repo_aliases`;
-  const t = ` for ledger repository ${p.repo}; if already recorded under another name, ${al}`;
-  const m = `record a full review of ${base}..${head}${p.fixedRepo ? t : ""}`;
-  throw new p6b.LandingAdviceError(m, [fix]);
-}
 function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void {
   if (r.event === "review-cap" && sC && r.ref !== ref) defer("review-cap label");
   if (SCOPE.has(r.event)) defer("scope event");
@@ -202,6 +183,7 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
     (snapshot ??= rev.ledgerEntries(lp, { strict, validate }));
   if (p.legacyItem) pre.grants.set("association", ld.fingerprint(p.legacyItem));
   const auth = authorRuns(p, entries, em);
+  const planAuthors = rc.plan?.authors();
   const { repoDir, assetsPath: defaultAssets, clearing, prepared, assets, li } = pre;
   const h = { a, repoDir, defaultAssets, itemRef: prepared ? ld.forgeRef(prepared.item) : null };
   const i1 = { ...h, clearing, localTip: li.localTip, capRecovery: cr, prepared };
@@ -217,13 +199,13 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
           if (raw.get("event") === "review-round") observeClaim(em, p, raw, "review-round");
         return rows;
       },
-      authorRuns: (s, c) => auth(p.ref, s, c),
+      authorRuns: (s, c) => planAuthors?.runs ?? auth(p.ref, s, c),
       ...(legacyItem ? { authorRunsForRef: auth } : {}),
       disqualifiedRuns: (rows, cat) => rev.disqualifiedRuns(rows, cat as () => Catalog),
       classifyResolutions: (rows, au) => p6b.classifyRows(rc.git, rows, { ...opts }, au),
       loadCatalog: () => loadCat(pre),
       authorReceipts: () => {
-        const receipt = receiptFor(p, entries(), em);
+        const receipt = planAuthors?.authorFor ?? receiptFor(p, entries(), em);
         return (base, head) => {
           try {
             return receipt(base, head);
@@ -244,7 +226,8 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
             else if (planRef === undefined || raw.get("ref") !== planRef)
               check(rev.reviewRow(raw, { allowFloat: true }));
         }
-        return matchRange(rc, ctx, rows, allow);
+        const match = (found: readonly Row[]) => p6b.matchRange(rc, ctx, found, allow);
+        return planAuthors ? p6b.planRange(rows, match) : match(rows);
       },
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },
       findings: {
@@ -272,13 +255,14 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   const policy = { ...p, parsed, assets };
   const i1 = { a, replay, repoDir, clearing, item: prepared?.item ?? null, gateInputs };
   const entries = rc.entries ?? readLedger(rc.pol.ledgerPath);
+  const planAuthors = rc.plan?.authors();
   const io1 = {
     loadCatalog: () => loadCat(pre),
-    implementationReceipt: receiptFor(p, entries, em),
+    implementationReceipt: planAuthors?.authorFor ?? receiptFor(p, entries, em),
   };
   const io2: p7a.ApprovalPorts = {
     ...io1,
-    scopeRows: () => scopeRows(p, entries),
+    scopeRows: () => planAuthors?.selections ?? scopeRows(p, entries),
     ledgerAttempt: () => defer("live"),
     emit: em,
   };
@@ -387,7 +371,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
       );
       const f1 = { repo: c.repo, inputs: c.inputs as JO, evidence: c.evidence as JO };
       const f2 = { ...f1, action: c.action, attestation: c.adapterAttestation, admission };
-      return f.finishLanding(fp, c.a, pf, f2);
+      return f.finishLanding(rc.plan ? { ...fp, publish: rc.plan.publish } : fp, c.a, pf, f2);
     },
   });
   const s = res.stop;

@@ -1,6 +1,5 @@
 // What a plan landing decides on once its review ledger has changed: a pure reading of the new rows.
-// Nothing calls this yet. Only the protected receipt publication may turn these inputs into an
-// approval, so an empty list here is never permission to land.
+// Only the protected receipt publication may turn these inputs into an approval.
 import { cleanRef } from "../../projection/clean-ref.ts";
 import type { Catalog } from "../../reviewer-selection/entry.ts";
 import {
@@ -53,7 +52,11 @@ function planRows(entries: readonly Entry[], label: string, policy: LandingPolic
   return landingRows({ ...policy, ...mode, options, legacyItem: null, entries, planRef });
 }
 
-function matchBound(rows: readonly Row[], match: Context["matchRange"]) {
+/** Matches the rounds that have a range, and keeps the number each one has among all of them. */
+export function matchBound<M extends Matched>(
+  rows: readonly Row[],
+  match: (bound: readonly Row[]) => M,
+): { readonly found: M; readonly reviews: Numbered; readonly unbound: boolean } {
   const bound: (readonly [number, Row])[] = [];
   let unbound = 0;
   for (const [i, row] of rows.entries())
@@ -61,7 +64,7 @@ function matchBound(rows: readonly Row[], match: Context["matchRange"]) {
     else unbound = i + 1;
   const found = match(bound.map(([, row]) => row));
   const reviews = found.reviews.map(([n, row]) => [bound[n - 1]?.[0] ?? n, row] as const);
-  return { ...found, reviews, unbound: unbound > (reviews.at(-1)?.[0] ?? 0) };
+  return { found, reviews, unbound: unbound > (reviews.at(-1)?.[0] ?? 0) };
 }
 
 /** Throws `Defer` on evidence it does not model; a caller must treat that as "cannot decide". */
@@ -80,16 +83,19 @@ export function projectPlan(
   const rows = planRows(entries, binding.label, policy);
   const options = policy.options as unknown as ReviewOptions;
   const runs = new Set([...authors.runs, ...disqualifiedRuns(rows, ctx.loadCatalog)]);
-  const found = matchBound(classifyRows(git, rows, options, runs), ctx.matchRange);
-  const { accepted, blocked } = reviewDecisions(found.reviews, options);
+  const { found, reviews, unbound } = matchBound(
+    classifyRows(git, rows, options, runs),
+    ctx.matchRange,
+  );
+  const { accepted, blocked } = reviewDecisions(reviews, options);
   const independent = accepted.map(([, row]) => row);
-  const passing = found.reviews.map(([, row]) => row).filter((row) => !blocked.includes(row));
+  const passing = reviews.map(([, row]) => row).filter((row) => !blocked.includes(row));
   return {
     kind: "inputs",
     binding,
     cap,
     authors,
-    unbound: found.unbound,
+    unbound,
     findings: [...blocked, ...found.inheritedFindings],
     disqualified: passing.filter((row) => !independent.includes(row)),
     independent,

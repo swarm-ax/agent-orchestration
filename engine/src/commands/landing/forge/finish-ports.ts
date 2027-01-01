@@ -42,6 +42,7 @@ export interface FinishPorts {
   readonly closing?: ClosingPorts;
   readonly queue: QueuePorts;
   readonly git: LocalGitPorts;
+  readonly publish?: (path: string, receipt: string, validateEffect: () => void) => void;
   /** One-call landing's execution (`executeOneCall`). */
   readonly oneCall: OneCallPorts;
   /** `orch_landing.github_closing_issues(target, expected_head=..., expected_base_ref=...)`. */
