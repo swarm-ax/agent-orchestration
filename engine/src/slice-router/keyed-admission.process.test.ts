@@ -202,7 +202,7 @@ void test("a closed state directory keeps the refusal of a keyed operator-turn o
 });
 
 void test("without Python a first select its handler leaves names the reason and leaves no store", () => {
-  const args = keyed([...pick, "--catalog", "missing.yaml"]);
+  const args = keyed([...pick, "--plans-dir", "plans"]);
   const refused = call(false, args, { AO_ALLOW_PYTHON: "0" });
   assert.equal(refused.status, 1);
   const told = refused.stdout + refused.stderr;
