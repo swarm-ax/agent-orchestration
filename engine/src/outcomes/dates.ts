@@ -1,9 +1,14 @@
 import { floatRepr } from "../commands/landing/forge/py-json.ts";
-import { utcTime } from "../reviewer-selection/quota.ts";
+import { calendarText, utcInstant } from "../reviewer-selection/quota.ts";
+import { parseInstant } from "../supervision/text.ts";
 
 function textStamp(value: string): number | undefined {
-  const at = utcTime(value.replaceAll("Z", "+00:00"));
-  return at === undefined ? undefined : Math.round(at * 1000);
+  const text = value.replaceAll("Z", "+00:00");
+  const read = utcInstant(text);
+  // Where Python versions disagree, this reader keeps the reading it has always had.
+  return read === undefined || read.split === ""
+    ? read?.micros
+    : parseInstant(calendarText(text))?.micros;
 }
 
 /** `_ts` in microseconds, UTC for a date with no offset. */
