@@ -8,6 +8,8 @@ import {
   markAtomicWrite,
   markWrite,
   resetWrite,
+  savesNoCache,
+  withoutCache,
 } from "./wrote.ts";
 
 void test("a write counts as an effect unless its one system call failed", (t) => {
@@ -24,13 +26,18 @@ void test("a write counts as an effect unless its one system call failed", (t) =
   assert.equal(effectCount(), start + 2);
 });
 
-void test("the batch check ends with its work, also when that fails", () => {
-  assert.equal(beforeBatch(aheadOfBatch), true);
-  assert.equal(aheadOfBatch(), false);
-  assert.throws(() =>
-    beforeBatch(() => {
-      throw new Error("no answer");
-    }),
-  );
-  assert.equal(aheadOfBatch(), false);
+void test("the batch check and the cache bar end with their work, also when that fails", () => {
+  for (const [during, seen] of [
+    [beforeBatch, aheadOfBatch],
+    [withoutCache, savesNoCache],
+  ] as const) {
+    assert.equal(during(seen), true);
+    assert.equal(seen(), false);
+    assert.throws(() =>
+      during(() => {
+        throw new Error("no answer");
+      }),
+    );
+    assert.equal(seen(), false);
+  }
 });

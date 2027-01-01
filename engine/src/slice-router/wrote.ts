@@ -61,8 +61,17 @@ let barred = false;
 let rehearsed = false;
 let trips = 0;
 
-/** Whether `beforeEffects` or `rehearse` is running, so nothing may be written. */
-export const aheadOfEffects = (): boolean => barred || rehearsed;
+let uncached = false;
+/** Whether a cache may not be saved: ahead of admission, or in a batch that can still be handed on. */
+export const savesNoCache = (): boolean => barred || rehearsed || uncached;
+export function withoutCache<T>(work: () => T): T {
+  uncached = true;
+  try {
+    return work();
+  } finally {
+    uncached = false;
+  }
+}
 
 let batched = false;
 /** Whether a batch is being checked: then a writer must also hold after the other steps wrote. */

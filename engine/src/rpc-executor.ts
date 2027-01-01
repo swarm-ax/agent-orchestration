@@ -36,6 +36,7 @@ import {
   effectCount,
   resetWrite,
   vetoesPython,
+  withoutCache,
   withSyncMode,
   setReadOnlyQuery,
   writeGuard,
@@ -331,12 +332,15 @@ function execute(
     const blocked = mixed ? findBlockedStep(steps, defer) : steps.find((e) => e.action === defer);
     if (blocked !== undefined) return stop(blocked);
   }
+  // A row can still find its lock unusable, and that stops the batch: no query before it may save.
+  const run = (item: Step) =>
+    mixed && !held ? withoutCache(() => evalStep(item)) : evalStep(item);
   const replies: Reply[] = [];
   const start = effectCount();
 
   for (const item of steps) {
     const { action, notify, id, mutation, advise } = item;
-    let response = held && (mutation || action === defer) ? notRunReply(id) : evalStep(item);
+    let response = held && (mutation || action === defer) ? notRunReply(id) : run(item);
     if (response === defer) {
       const committed = mixed && effectCount() !== start;
       if (!held && !committed) return stop(item);

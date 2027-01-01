@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { LEDGER_LOCK } from "./commands/ledger/store.ts";
 import {
   assertBlocked,
   atSecondRow,
@@ -211,22 +212,28 @@ void test("a step that cannot answer in this state stops the batch before any ro
   ]);
 });
 
-void test("a row with a damaged ledger lock leaves the files as they were", (t) => {
+/** The same box with its ledger in a folder that gives the writers' lock a path of this many bytes. */
+function withLockPath(box: Box, bytes: number): Box {
+  const name = "ledger.jsonl";
+  const half = join(box.root, "home", "a".repeat(200));
+  const used = Buffer.byteLength(join(half, "/", name + LEDGER_LOCK));
+  const config = join(half, "b".repeat(bytes - used - 1));
+  const assets = join(config, "assets.yaml");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: assets };
+  return { ...box, config, ledger: join(config, name), env };
+}
+
+void test("a row whose ledger lock cannot be taken leaves the files as they were", (t) => {
   const box = makeBox(t);
-  reset(box, brokenLedgerLock);
-  const before = files(box.root);
-  const batch = [severity(1), log(2)];
-  const open = runTs(box, batch);
-  assert.deepEqual([open.stdout, open.files], [DEFER, before]);
+  assertBlocked(box, brokenLedgerLock, [log(1), log(2)], [1, 2]);
   // Either variable blocks Python: the one of the request, or the one of this process.
-  for (const veto of ["context", "process"] as const) {
-    const run = runTs(box, batch, { veto });
-    assert.deepEqual(run.files, before);
-    assert.deepEqual(codes(run), [
-      [1, REFUSED],
-      [2, REFUSED],
-    ]);
-  }
+  assertBlocked(box, brokenLedgerLock, [severity(1), log(2)], [1, 2], { veto: "process" });
+  // SQLite cannot open a longer lock, which would be made and left empty.
+  const longest = withLockPath(box, 504);
+  assert.equal(Buffer.byteLength(longest.ledger + LEDGER_LOCK), 504);
+  const batch = [severity(1), log(2)];
+  assertLikePython(longest, nothing, batch, "the longest lock path");
+  assertBlocked(withLockPath(box, 505), nothing, batch, [1, 2]);
 });
 
 void test("a change after the first row is answered like Python or never repeated", (t) => {
@@ -261,26 +268,51 @@ void test("a change after the first row is answered like Python or never repeate
   }
 });
 
-void test("a refused batch leaves no ledger cache behind", (t) => {
-  const box = makeBox(t);
-  const env = { ...box.env, XDG_CACHE_HOME: join(box.root, "cache") };
+void test("a batch with a row leaves no ledger cache behind", (t) => {
+  const bare = makeBox(t);
+  const cache = join(bare.root, "cache");
+  const box: Box = { ...bare, env: { ...bare.env, XDG_CACHE_HOME: cache } };
   // Past the cache's racy-stat window, so the archive's lines may be saved.
-  const node = nodeHook("const now = Date.now; Date.now = () => now() + 10_000;");
-  const prepare: Prepare = ({ root, ledger }) => {
+  const mode = { node: nodeHook("const now = Date.now; Date.now = () => now() + 10_000;") };
+  const archived: Prepare = ({ root, ledger }) => {
     fs.chmodSync(root, 0o700);
     fs.writeFileSync(ledger + ".archive-0000000000000001", '{"event":"friction","ref":"x"}\n');
     fs.writeFileSync(ledger, "");
   };
-  const now = "2026-12-31T10:00:00Z";
-  const backlog = mutate(1, "backlog", ["--repo", "orchard", "--now", now]);
-  const cached = (batch: unknown) => {
-    reset(box, prepare);
-    const run = runTs({ ...box, env }, batch, { veto: "context", node });
-    return [run.stdout.includes('"status":0'), fs.existsSync(env.XDG_CACHE_HOME)];
+  // The check ahead cannot see that this lock will not open: the row defers while it runs.
+  const damaged = all(archived, brokenLedgerLock);
+  const now = ["--now", "2026-12-31T10:00:00Z"];
+  const reads = {
+    calibration: query(1, "history", "--calibration", ...now),
+    backlog: mutate(1, "backlog", ["--repo", "orchard", ...now]),
   };
+  for (const [name, read] of Object.entries(reads)) {
+    t.diagnostic(name);
+    const batch = [read, log(2)];
+    for (const veto of ["context", "process"] as const)
+      assertBlocked(box, damaged, batch, [1, 2], { ...mode, veto });
+    reset(box, damaged);
+    assert.deepEqual(codes(runPython(box, batch)), [answered(1)[0], [2, REFUSED]], name);
+    // A batch that completes saves none either. Python keeps caches of its own beside the ledger.
+    reset(box, archived);
+    const python = runPython(box, batch);
+    const kept = python.files.filter((file) => !file.includes("-cache.json "));
+    reset(box, archived);
+    assert.deepEqual(runTs(box, batch, mode), { ...python, files: kept }, name);
+  }
   const absent = query(2, "history", "--ledger", "/dev/null");
-  assert.deepEqual(cached(backlog), [true, true]);
-  assert.deepEqual(cached([backlog, absent, log(3)]), [false, false]);
+  assertBlocked(box, archived, [reads.backlog, absent, log(3)], [1, 2, 3], mode);
+  // Negative controls: without a row, or held here for a refused ref, the same queries still save it.
+  const flat = log(2, "--ref", "https:-github.com-owner-repo-pull-42");
+  for (const request of [
+    reads.backlog,
+    [reads.calibration, severity(2)],
+    [reads.calibration, flat, log(3)],
+  ]) {
+    reset(box, archived);
+    assert.ok(runTs(box, request, mode).stdout.includes('"status":0'));
+    assert.ok(fs.existsSync(cache), JSON.stringify(request));
+  }
 });
 
 void test("the check ahead of a batch takes no row id from the run", (t) => {

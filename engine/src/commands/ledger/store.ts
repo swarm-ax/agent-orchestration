@@ -23,7 +23,7 @@ import {
   recordOutput,
   syncMode,
 } from "../../slice-router/wrote.ts";
-import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
+import { deferOnUnsafeLock, holdLockDb, lockPathTooLong } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
 import {
@@ -233,6 +233,7 @@ export function appendPreflight(real: string, rotateAt?: number): void {
 
 /** An earlier row of the batch may create the ledger or fill it, so this one may have to rotate it. */
 function requireBatchTarget(real: string): void {
+  if (lockPathTooLong(real + LEDGER_LOCK)) deferNow("ledger lock path too long");
   allow(dirname(real), constants.R_OK | constants.W_OK | constants.X_OK);
   const mask = process.umask(0o077);
   process.umask(mask);
