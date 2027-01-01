@@ -300,17 +300,21 @@ void test("retargeting a link after staging leaves both assets and quota history
 
 void test("the agy child sees the admitted caller home once", (t) => {
   const assets =
-    "version: 1\nproviders:\n  - id: antigravity\n    probe: {kind: antigravity, home: ~/provider}\n";
+    "version: 1\nproviders:\n  - id: antigravity\n    probe: {kind: antigravity, home: ~/step/../provider}\n";
   const setup = (body: string) => {
     const f = fixture(t, {
       "work/assets.yaml": body,
       "bin/agy": '#!/bin/sh\nprintf "%s\\n" "$HOME" >> "$PWD/agy-calls"\nprintf "{}\\n"\n',
     });
     fs.chmodSync(join(f.root, "bin/agy"), 0o700);
+    fs.mkdirSync(join(f.root, "home/step"));
     return f;
   };
   const { ts } = compare(() => setup(assets), ["--assets", "assets.yaml"], 0);
-  assert.equal(fs.readFileSync(join(ts.cwd, "agy-calls"), "utf8"), `${ts.env.HOME}/provider\n`);
+  assert.equal(
+    fs.readFileSync(join(ts.cwd, "agy-calls"), "utf8"),
+    `${ts.env.HOME}/step/../provider\n`,
+  );
 
   const unknown = setup(
     assets + "  - id: second\n    probe: {kind: antigravity, home: ~other/provider}\n",

@@ -23,18 +23,13 @@ function checkPath(value: string): void {
 }
 
 export function probePath(cwd: string, shown: string): ProbePath {
-  if (!cwd.startsWith("/")) deferNow("live probe cwd");
   const raw = pyJoin(cwd, shown);
   checkPath(raw);
   return { shown, raw, lexical: pyNormpath(raw) };
 }
 
-export function probeAccountSetting(
-  source: "codex" | "claude",
-  configured: unknown,
-  env: Env,
-): string {
-  if (typeof configured === "string" && configured !== "") return configured;
+export function probeAccountSetting(source: "codex" | "claude", value: unknown, env: Env): string {
+  if (typeof value === "string" && value !== "") return value;
   return source === "codex" ? env.CODEX_HOME || "~/.codex" : env.CLAUDE_CONFIG_DIR || "~/.claude";
 }
 
@@ -47,11 +42,8 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
   let identity: ProbeAccountIdentity | undefined;
   const accountHome = (user?: string): string | undefined => {
     identity ??= { ...(typeof source === "function" ? source() : source) };
-    return identity.kind === "known" &&
-      (user === undefined || identity.name === user) &&
-      identity.home.startsWith("/")
-      ? identity.home
-      : undefined;
+    if (identity.kind === "unknown" || (user !== undefined && user !== identity.name)) return;
+    return identity.home.startsWith("/") ? identity.home : undefined;
   };
   const expanded = new Map<string, ProbePath>();
   const userPath = (setting: string, admit = true): ProbePath => {
@@ -78,10 +70,6 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
       return env.HOME ?? accountHome();
     },
     userPath,
-    assets: (given: string | undefined) =>
-      given === undefined && !env[ASSETS_ENV]
-        ? userPath(`~/${DEFAULT_ASSETS}`)
-        : probePath(cwd, given ?? env[ASSETS_ENV] ?? ""),
   };
 }
 
@@ -89,7 +77,8 @@ export function probeFiles(
   caller: ProbeCaller,
   args: Pick<ParsedLiveProbe, "assets" | "ledger" | "catalog">,
 ) {
-  const assets = caller.assets(args.assets);
+  const raw = args.assets ?? caller.env[ASSETS_ENV];
+  const assets = raw ? probePath(caller.cwd, raw) : caller.userPath(`~/${DEFAULT_ASSETS}`);
   const sibling = dirname(assets.lexical);
   return {
     assets,

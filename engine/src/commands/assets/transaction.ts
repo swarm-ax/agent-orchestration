@@ -207,27 +207,35 @@ export function resolveAssetsTarget(
   const queue = inputPath.split("/").reverse();
   let current = inputPath.startsWith("/") ? "/" : ops.realpathCwd();
   let hops = 0;
+  const stepUp = () => {
+    const mode = requireOpenable ? safeLstat(current, ops.lstat)?.mode : undefined;
+    if (requireOpenable && (mode === undefined || (mode & 0o170000n) !== 0o040000n))
+      throw new AssetsTargetError(`Assets path has an unresolved parent: ${inputPath}`);
+    return stepPath(current, "..");
+  };
+  const linkAt = (path: string) => {
+    const info = safeLstat(path, ops.lstat);
+    if (!info?.isSymbolicLink || (!followLeaf && queue.length === 0)) return undefined;
+    if (++hops > 40) throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
+    const target = ops.readlink(path);
+    if (queue.length === 0 && directorySpelling(target)) throw nonRegular(inputPath);
+    return target;
+  };
   while (queue.length > 0) {
     const part = queue.pop();
     if (part === undefined || part === "" || part === ".") continue;
     if (part === "..") {
-      const mode = requireOpenable ? safeLstat(current, ops.lstat)?.mode : undefined;
-      if (requireOpenable && (mode === undefined || (mode & 0o170000n) !== 0o040000n))
-        throw new AssetsTargetError(`Assets path has an unresolved parent: ${inputPath}`);
-      current = stepPath(current, "..");
+      current = stepUp();
       continue;
     }
     const next = stepPath(current, part);
-    const info = safeLstat(next, ops.lstat);
-    if (info === undefined || !info.isSymbolicLink || (!followLeaf && queue.length === 0)) {
+    const target = linkAt(next);
+    if (target === undefined) {
       current = next;
       continue;
     }
-    if (++hops > 40) throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
-    const target = ops.readlink(next);
-    if (queue.length === 0 && directorySpelling(target)) throw nonRegular(inputPath);
     if (target.startsWith("/")) current = "/";
-    for (const seg of target.split("/").reverse()) queue.push(seg);
+    queue.push(...target.split("/").reverse());
   }
   if (current === "/" || current.includes("\ufffd")) throw nonRegular(inputPath);
   return current;

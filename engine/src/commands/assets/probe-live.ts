@@ -303,7 +303,7 @@ function loadPreflight(p: h.ParsedLiveProbe, caller: ProbeCaller, o?: LiveProbeO
     p.capabilities || p.init || p.provider !== undefined || p.discovery.pairs !== undefined;
   const clock = h.parseLiveProbeNow(p.now, env);
   const ops: tx.AssetsFileOps = { ...tx.nodeAssetsFileOps(), ...o?.ops };
-  const { assets, ledger, catalog, cacheDir } = probeFiles(caller, p);
+  const { assets, catalog, ...paths } = probeFiles(caller, p);
   const { raw, shown: given, lexical } = assets;
   const kind = p.capabilities ? p.discovery.kind : undefined;
   const target = h.probeAssetsTarget(assets, ops, p.init);
@@ -315,10 +315,11 @@ function loadPreflight(p: h.ParsedLiveProbe, caller: ProbeCaller, o?: LiveProbeO
   );
   if (loadedCatalog === undefined) res.deferNow("catalog");
   const doc = h.probeDocument(snapshot, harness);
-  const evidenceLedger = kind === undefined ? undefined : probeFileInRealParent(ledger);
+  const evidenceLedger = kind === undefined ? undefined : probeFileInRealParent(paths.ledger);
   if (evidenceLedger !== undefined)
     defaults.checkCapabilityConfiguration(kind, doc.a, caller, lexical, evidenceLedger);
   return {
+    ...paths,
     caller,
     env,
     cwd,
@@ -326,9 +327,7 @@ function loadPreflight(p: h.ParsedLiveProbe, caller: ProbeCaller, o?: LiveProbeO
     given,
     targeted,
     p: { ...p, catalog },
-    ledger,
     evidenceLedger,
-    cacheDir,
     catalog: loadedCatalog,
     clock,
     nowIso: clock.iso,

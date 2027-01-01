@@ -68,9 +68,12 @@ export function readFile(path: string): Uint8Array | undefined {
   }
 }
 
-export function knownAssetsPath(env: Env): string | undefined {
+export function knownAssetsPath(env: Env, probeCwd?: string): string | undefined {
   const home = env.HOME ?? "";
-  return home === "" && (env[ASSETS_ENV] ?? "") === "" ? undefined : assetsPath(env, home);
+  if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
+  const path = assetsPath(env, home);
+  if (probeCwd === undefined) return path;
+  return probeCwd.startsWith("/") ? pyJoin(probeCwd, path) : undefined;
 }
 
 export function wireAssets(
@@ -111,13 +114,10 @@ export function optedIn(
 ): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
   if (env.AO_ENGINE === "python") return undefined;
   if (probeCwd !== undefined && !probeCwd.startsWith("/")) return undefined;
-  const path = knownAssetsPath(env);
+  const path = knownAssetsPath(env, probeCwd);
   if (encodingProblem(argv, env) !== undefined || (path === undefined && probeCwd === undefined))
     return undefined;
-  const loaded = wireAssets(
-    path !== undefined && probeCwd !== undefined ? pyJoin(probeCwd, path) : path,
-    read,
-  );
+  const loaded = wireAssets(path, read);
   if ("error" in loaded) return undefined;
   const settings = runtimeSettings(loaded.assets, env, options);
   if (settings.error !== null || settings.engine === "python") return undefined;

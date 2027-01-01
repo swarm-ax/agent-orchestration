@@ -16,19 +16,22 @@ type Context = h.ProbeSamplerContext & {
   p: h.ParsedLiveProbe;
 };
 
-function identity(
-  kind: string,
-  cfg: h.ProbeRecord,
-  c: Context,
-  accountPath: ProbePath | undefined,
-): string {
+function identity(kind: string, cfg: h.ProbeRecord, c: Context, account?: ProbePath): string {
   const dir = kind === "claude" ? cfg.config_dir : cfg.home;
   if (dir !== undefined && typeof dir !== "string") deferNow("unknown probe account");
   if (cfg.group !== undefined && typeof cfg.group !== "string") deferNow("unknown probe identity");
-  const path = accountPath ?? c.caller.userPath(dir || "~");
+  const path = account ?? c.caller.userPath(dir || "~");
   const real = resolveAssetsTarget(path.raw, c.ops, { requireOpenable: true });
   const stat = c.ops.lstat(real);
   return JSON.stringify([kind, real, stat?.dev.toString(), stat?.ino.toString()]);
+}
+
+function sampleAccount(kind: string, cfg: h.ProbeRecord, caller: ProbeCaller) {
+  if (kind === "codex")
+    return caller.userPath(probeAccountSetting(kind, cfg.codex_home, caller.env));
+  if (kind === "claude")
+    return caller.userPath(probeAccountSetting(kind, cfg.config_dir, caller.env));
+  return undefined;
 }
 
 export function prepareTargets(
@@ -39,12 +42,8 @@ export function prepareTargets(
   local: h.ProbeSamplers,
 ): ProbeTarget[] {
   const accounts = new Set<string>();
-  const {
-    caller: { cwd, env, userPath },
-    cacheDir,
-    cacheTtl,
-    fresh,
-  } = c;
+  const { cwd, env, userPath } = c.caller;
+  const { cacheDir, cacheTtl, fresh } = c;
   const plans = targets.map((row): (() => ProbeTarget) => {
     const pid = h.strOf(row, "id");
     if (!h.has(pid)) deferNow("missing probe id");
@@ -53,12 +52,7 @@ export function prepareTargets(
     const kind = cfg["kind"];
     if (typeof kind !== "string") deferNow("invalid probe kind");
     const fn = Object.hasOwn(local, kind) ? local[kind] : undefined;
-    const accountPath =
-      kind === "codex" || kind === "claude"
-        ? userPath(
-            probeAccountSetting(kind, kind === "codex" ? cfg.codex_home : cfg.config_dir, env),
-          )
-        : undefined;
+    const accountPath = sampleAccount(kind, cfg, c.caller);
     const agy =
       kind === "antigravity" && supplied === undefined && !c.p.capabilities
         ? prepareAntigravity(cfg, { cwd, env, userPath, catalog: h.yamlToPlain(c.catalog) })
