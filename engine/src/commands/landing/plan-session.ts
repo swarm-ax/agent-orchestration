@@ -27,7 +27,7 @@ export type PlanSession = Readonly<{
   /** The live range of the decision; `prepareTarget` reads it again before the receipt. */
   watch: (ledger: string, prepareTarget: ReceiptRequest["prepareTarget"]) => void;
   bind: (project: (entries: readonly Entry[]) => Projection) => void;
-  /** The first decision keeps the exact admission. Only a later one reads the projection. */
+  /** The first decision also needs the exact admission; every decision reads the projection. */
   started: () => boolean;
   reloading: () => void;
   refresh: (entries: readonly Entry[]) => boolean;
@@ -102,7 +102,7 @@ export function planSession(a: LandArgs, ports: Ports): PlanSession | undefined 
     invalidated: () => invalidated,
     publish(target, bytes, validateEffect) {
       if (prepareTarget === undefined) throw new Defer(INPUTS_CHANGED);
-      if (found !== undefined && !approves(found)) throw new Defer("plan projection");
+      if (found === undefined || !approves(found)) throw new Defer("plan projection");
       const { stage, deadline, ...checks } = ports;
       const output = { target, bytes, stage };
       const request = { ...checks, deadline: deadline(), ledger, prepareTarget, validateEffect };

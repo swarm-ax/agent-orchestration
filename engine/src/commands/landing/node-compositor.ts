@@ -353,10 +353,11 @@ export function nodeCompositorPorts(
         checkNames,
         checkRanges: (rows, entries) => {
           const again = plan?.started() === true;
-          if (again && plan?.refresh(entries) !== true) return;
           const bound = again || !pol.binding || ld.planBinding(a, pol.lp, entries, pre.replay);
-          if (typeof bound === "string" || bound === undefined)
-            rh.defer("plan transfer ledger changed");
+          const read =
+            typeof bound === "string" || bound === undefined ? null : plan?.refresh(entries);
+          if (again && read !== true) return;
+          if (read === null || read === false) rh.defer("plan transfer ledger changed");
           const rc: nr.RC = { ...ctxOf(ctx), entries };
           if (!p8.checkCap(rc, alternate))
             nr.checkRanges(() => ({ ...rc, git: nf.rangeSnapshot(rc.git), catalog }), rows, a);

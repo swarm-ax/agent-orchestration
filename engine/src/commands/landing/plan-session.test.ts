@@ -46,6 +46,14 @@ for (const [name, found] of [
     assert.throws(() => session.publish("receipt", "", unused), Defer);
   });
 
+void test("a decision that never read the projection starts no publication", () => {
+  const session = planSession(args, ports);
+  assert.ok(session);
+  session.watch("ledger", unused);
+  session.bind(() => clear);
+  assert.throws(() => session.publish("receipt", "", unused), Defer);
+});
+
 void test("an approving projection reaches the publisher", () => {
   const session = planSession(args, ports);
   assert.ok(session);

@@ -157,6 +157,16 @@ print(open(${JSON.stringify(answer)}).read())`,
   };
 }
 
+/** A scope receipt and its review, both recorded by the real commands. */
+export function recorded(fx: Fixture, author: string, claimed: string, reviewer: string): string {
+  const { base, head } = fx.rows.implementation as Readonly<Record<"base" | "head", string>>;
+  const at = `--ref plan-x --base ${base} --head ${head} --ledger '${fx.ledger}' --assets '${fx.assets}'`;
+  const orch = `AO_ENGINE=python python3 '${SCRIPTS}/orch.py'`;
+  return `${orch} scope ${at} --repo '${fx.repo}' --author ${author} --author-role implementer &&
+    ${orch} review-round ${at} --repo-dir '${fx.repo}' --repo-name demo --run-id r1 --result clean \\
+      --reviewer ${reviewer} --implementer ${claimed} --evidence checked`;
+}
+
 /** A real Python writer, run to its end at a chosen read of the landing. */
 export const WRITERS = ["a blocking round", "a cap ask", "an author run"] as const;
 type Writer = (typeof WRITERS)[number];

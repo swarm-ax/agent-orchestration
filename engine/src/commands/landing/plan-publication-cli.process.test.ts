@@ -2,14 +2,15 @@
 // approval and the receipt. Set AO_TEST_LAND_CHECK_BINARY to run the same cases on a native build.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
 import {
   changeBeforeReceipt,
   fixture,
   POINTS,
+  recorded,
   SCRIPTS,
   STALE,
   WRITERS,
@@ -28,6 +29,14 @@ const SAYS = {
   "a cap ask": "review-round --cap",
   "an author run": "obtain an independent review",
 };
+
+/** The same model through another route: another id, the author's own family. */
+const ROUTED = `models:
+  - id: openrouter/gemini-4-neon
+    name: Gemini 4 Neon (routed)
+    family: google
+    cost: normal
+`;
 
 type More = Readonly<Record<string, string>>;
 function cli(fx: Fixture, command: readonly string[], words: readonly string[], more: More) {
@@ -87,6 +96,56 @@ for (const [engine, command] of ENGINES)
       assert.deepEqual(files, fx.files());
       assert.equal(calls, fx.forgeCalls().repeat(2));
     });
+
+    for (const [name, author, claimed, reviewer, code, text] of [
+      [
+        "a review by the author's own family holds",
+        "google:gemini-4-neon@high",
+        "anthropic:claude-opus-5-6@high",
+        "google:openrouter/gemini-4-neon@high",
+        3,
+        "run select --role reviewer --implementer gemini-4-neon",
+      ],
+      [
+        "a cross-family review writes the receipt Python accepts",
+        "google:gemini-4-neon@high",
+        "google:gemini-4-neon@high",
+        "anthropic:claude-opus-5-6@high",
+        0,
+        "review receipt: cross-family google -> anthropic",
+      ],
+    ] as const)
+      void test(`${engine}, ${adapter}: with no change, ${name}`, (t) => {
+        const fx = fixture(t, "plan-x", adapter !== "github");
+        writeFileSync(join(dirname(fx.assets), "catalog.local.yaml"), ROUTED);
+        fx.reset([], []);
+        const script = recorded(fx, author, claimed, reviewer);
+        const options = { cwd: fx.repo, encoding: "utf8", env: fx.env } as const;
+        const wrote = spawnSync("sh", ["-c", script], options);
+        assert.equal(wrote.status, 0, wrote.stdout + wrote.stderr);
+        const ledger = readFileSync(fx.ledger);
+        rmSync(fx.ledger + ".selection-cache.json", { force: true });
+        const oracle = fx.python();
+        assert.equal(oracle.exitCode, code, oracle.stdout + oracle.stderr);
+        assert.ok(oracle.stdout.includes(text), oracle.stdout);
+        const receipt = fx.receiptText();
+        const files = fx.files();
+        fx.reset([], []);
+        writeFileSync(fx.ledger, ledger);
+        assert.deepEqual(alone(fx, command), oracle);
+        assert.equal(fx.receiptText(), receipt);
+        assert.deepEqual(fx.files(), files);
+        if (code !== 0) return;
+        const at = fx.args.indexOf("--write-receipt");
+        const use = [...fx.args.slice(0, at), "--receipt", fx.args[at + 1] ?? ""];
+        const words = [...use, ...fx.args.slice(at + 2), "--operation", "merge"];
+        const orch = ["python3", join(SCRIPTS, "orch.py")];
+        const merged = cli(fx, orch, words, { AO_ENGINE: "python" });
+        // GitHub's own rule stops a direct merge after the receipt is accepted.
+        const end =
+          adapter === "github" ? "GitHub direct merge cannot condition" : "action: merged";
+        assert.ok(merged.stdout.includes(end), merged.stdout + merged.stderr);
+      });
 
     for (const [name, rows] of [
       [
