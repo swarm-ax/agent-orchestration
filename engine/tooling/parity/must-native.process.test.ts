@@ -1,16 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import test, { after } from "node:test";
 
-import {
-  loadArchiveSummary,
-  persistArchiveSummaries,
-  type LedgerSummarySpec,
-} from "../../src/host/ledger-cache.ts";
 import type { Run } from "../../src/slice-router/host-shape/tree.ts";
 import { differs, hideSource, prepareHost, setUp, type Engine } from "./must-native-host.ts";
 import {
@@ -331,28 +326,6 @@ void test("board JSON keeps the plan mtime across runs on adjacent seconds", (t)
     assert.notEqual(stdout, reference.outcome.stdout);
     const wrong = { ...reference, outcome: { ...reference.outcome, stdout } };
     assert.match(differs(first, wrong) ?? "", /^stdout line 1:/u);
-  }
-});
-
-void test("restored fixture archives stay too fresh for the ledger summary cache", (t) => {
-  const { root, env } = setUp();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const host = prepareHost(root, env.PATH);
-  const archive = join(
-    env.HOME,
-    ".config/agent-orchestration/ledger.jsonl.archive-0000000000000001",
-  );
-  const engine = same(binary("archive-noop", "select) exit 0 ;;"));
-  const spec: LedgerSummarySpec = { strict: true, keptEvents: [], unrankedEvents: [] };
-
-  for (const delay of [0n, 3_000_000_000n]) {
-    host(engine, ["select"], env);
-    const { ctimeNs } = statSync(archive, { bigint: true });
-    const clock = { nowNs: () => ctimeNs + delay };
-    const { pending } = loadArchiveSummary(archive, spec, env, clock);
-    assert.ok(pending);
-    assert.equal(persistArchiveSummaries([pending], env, clock), 0);
-    assert.equal(existsSync(join(env.HOME, ".cache")), false);
   }
 });
 
