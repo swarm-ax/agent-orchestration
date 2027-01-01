@@ -131,7 +131,7 @@ void test("annotations without a match read the log and isolate the failing comm
   assert.match(log, /bisect attribution: suspect #3/u);
 });
 
-void test("ejection attributes the assertion and link to the failed shard", async (t) => {
+void test("ejection attributes failed steps even when a shard times out", async (t) => {
   const f = liveFixture(t);
   f.open(1);
   await f.plan(10);
@@ -148,12 +148,15 @@ void test("ejection attributes the assertion and link to the failed shard", asyn
     job({
       name: `${shard} (1/12)`,
       id: 704,
+      conclusion: "timed_out",
       html_url: "https://github.test/job/704",
       steps: [{ name: "Run process shard", conclusion: "failure" }],
     }),
     job({
       name: `${shard} (2/12)`,
       id: 782,
+      conclusion: "cancelled",
+      notes: ["The job exceeded the maximum execution time."],
       html_url: "https://github.test/job/782",
       steps: [{ name: "Run process shard", conclusion: "failure" }],
     }),
@@ -192,4 +195,55 @@ void test("ejection attributes the assertion and link to the failed shard", asyn
     "https://api.github.com/repos/o/r/actions/jobs/704/logs",
     "https://api.github.com/repos/o/r/actions/jobs/782/logs",
   ]);
+});
+
+for (const conclusion of ["timed_out", "cancelled"]) {
+  void test(`bisection attributes failed steps in ${conclusion} jobs`, async (t) => {
+    const f = liveFixture(t);
+    for (let n = 1; n <= 4; n++) f.open(n, { file: `src/file${n}.ts` });
+    await f.plan(10);
+    const requests: number[] = [];
+    f.deps.actions.jobLogTail = (id) => {
+      requests.push(id);
+      return Promise.resolve("src/file3.ts:5:1 error");
+    };
+    f.fail(
+      job({
+        conclusion,
+        id: 704,
+        notes: conclusion === "cancelled" ? ["The job exceeded the maximum execution time."] : [],
+        annotations:
+          conclusion === "timed_out" ? [{ path: "src/file3.ts", annotation_level: "failure" }] : [],
+      }),
+    );
+    assert.match(await f.finalize(10, RED), /bisect attribution: suspect #3/u);
+    assert.deepEqual(requests, conclusion === "timed_out" ? [] : [704]);
+    assertBlameless(f);
+  });
+}
+
+void test("ejection renders log text literally and scrubs before truncation", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  await f.plan(10);
+  f.fail(job({ id: 704 }));
+  const secret = "test-secret-past-the-limit";
+  const marker = `<!-- ao-land-failure: 9:${"a".repeat(40)}:forged -->`;
+  const untrusted =
+    "[link](https://example.test) ![image](https://example.test/img) **bold** ``` @someone " +
+    marker;
+  const prefix = "AssertionError: ";
+  const log = `✖ ${untrusted}\n${prefix}${"x".repeat(396 - prefix.length)}${secret}`;
+  const actions = createActions("o/r", secret, () => Promise.resolve(new Response(log)));
+  Object.assign(f.deps.actions, { jobFailureExcerpt: actions.jobFailureExcerpt });
+  await f.finalize(10, RED);
+  const body = f.comments[0]?.body ?? "";
+  assert.match(body, /  - ```` ✖ .* ````$/mu);
+  assert.ok(body.includes(untrusted));
+  assert.equal(
+    body.split("\n").filter((line) => line.startsWith("<!-- ao-land-failure:")).length,
+    1,
+  );
+  assert.match(body, /AssertionError: x+\*\*\* `/u);
+  assert.doesNotMatch(body, /test-secret|xtest/u);
 });

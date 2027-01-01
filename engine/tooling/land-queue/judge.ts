@@ -82,13 +82,13 @@ async function failureDetails(
     decision.action === "eject" && job.id !== undefined && actions.jobFailureExcerpt
       ? await actions.jobFailureExcerpt(job.id).catch(() => [])
       : [];
-  return [
-    heading,
-    ...excerpt.map(
-      (line) =>
-        `  - <code>${line.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code>`,
-    ),
-  ];
+  return [heading, ...excerpt.map((line) => `  - ${codeSpan(line)}`)];
+}
+
+function codeSpan(line: string): string {
+  const runs = [...line.matchAll(/`+/gu)].map(([ticks]) => ticks.length);
+  const fence = "`".repeat(1 + Math.max(0, ...runs));
+  return `${fence} ${line} ${fence}`;
 }
 
 export async function wakeAfterBackoff(deps: Deps, input: Input, lines: string[]): Promise<void> {

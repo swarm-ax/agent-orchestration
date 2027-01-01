@@ -338,6 +338,7 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
   env["GIT_CONFIG_VALUE_0"] = `AUTHORIZATION: basic ${basic}`;
   const github = createGitHub({ repo: slug, token });
   const actionsToken = need("ACTIONS_TOKEN");
+  const clean = (text: string) => scrub(text, secrets);
   const deps: live.LiveDeps = {
     repo: process.cwd(),
     sealEnabled: env["LAND_QUEUE_SEAL"] === "true",
@@ -345,11 +346,11 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
     now: Date.now,
     steps: sharedSteps,
     github,
-    actions: createActions(slug, actionsToken),
+    actions: createActions(slug, actionsToken, fetch, clean),
     actionsStatus: createGitHub({ repo: slug, token: actionsToken }),
     runUrl: `https://github.com/${slug}/actions/runs/${runId}`,
     workflowSha: env["GITHUB_SHA"] ?? "",
-    clean: (text) => scrub(text, secrets),
+    clean,
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   };
   const plan = mode === "live" ? live.planLiveCycle : planShadowCycle;

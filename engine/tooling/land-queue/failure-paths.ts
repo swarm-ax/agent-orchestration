@@ -30,7 +30,10 @@ const TEST_FAILURE =
   /^(?:✖\s+(?!failing tests:)|not ok\s+\d+\s+-\s+|FAIL[: ]\s*|test file failed:\s+)/u;
 const ASSERTION = /^(?:AssertionError\b|(?:error|assertion):\s)/iu;
 
-export async function firstTestFailure(body: ReadableStream<Uint8Array>): Promise<string[]> {
+export async function firstTestFailure(
+  body: ReadableStream<Uint8Array>,
+  scrub: (text: string) => string,
+): Promise<string[]> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let partial = "";
@@ -44,8 +47,8 @@ export async function firstTestFailure(body: ReadableStream<Uint8Array>): Promis
       for (const raw of lines) {
         if (raw.length > MAX_LINE) continue;
         const line = clean(raw).replace(LOG_TIMESTAMP, "").trim();
-        if (test === "" && TEST_FAILURE.test(line)) test = line.slice(0, 400);
-        else if (test !== "" && ASSERTION.test(line)) return [test, line.slice(0, 400)];
+        if (test === "" && TEST_FAILURE.test(line)) test = scrub(line).slice(0, 400);
+        else if (test !== "" && ASSERTION.test(line)) return [test, scrub(line).slice(0, 400)];
       }
       if (done) return test === "" ? [] : [test];
     }

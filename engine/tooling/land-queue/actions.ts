@@ -42,7 +42,12 @@ export type Actions = {
 };
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
 
-export function createActions(slug: string, token: string, transport: Transport = fetch): Actions {
+export function createActions(
+  slug: string,
+  token: string,
+  transport: Transport = fetch,
+  cleanLog: (text: string) => string = (text) => scrub(text, [token]),
+): Actions {
   const headers = { accept: "application/vnd.github+json", authorization: `Bearer ${token}` };
   async function get<T>(url: string, retries = 3): Promise<{ body: T; link: string } | undefined> {
     let status: number | "network" = "network";
@@ -136,7 +141,7 @@ export function createActions(slug: string, token: string, transport: Transport 
   return {
     run: async (id) => (await get<Run>(`${repo}/actions/runs/${id}`))?.body,
     jobLogTail,
-    jobFailureExcerpt: async (id) => firstTestFailure(await jobLog(id)),
+    jobFailureExcerpt: async (id) => firstTestFailure(await jobLog(id), cleanLog),
     async badJobs(id) {
       const url = `${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`;
       const page = (await get<{ total_count: number; jobs: RawJob[] }>(url))?.body;
@@ -149,9 +154,17 @@ export function createActions(slug: string, token: string, transport: Transport 
   };
 }
 
+function jobTimedOut(job: Job): boolean {
+  return (
+    job.conclusion === "timed_out" || job.notes.some((note) => /maximum execution time/u.test(note))
+  );
+}
+
 export function failedLeafJobs(jobs: readonly Job[]): Job[] {
   return jobs.filter(
-    ({ conclusion, name }) => conclusion === "failure" && !AGGREGATES.includes(name),
+    (job) =>
+      !AGGREGATES.includes(job.name) &&
+      (job.conclusion === "failure" || (jobTimedOut(job) && job.steps.length > 0)),
   );
 }
 
@@ -159,7 +172,7 @@ function observeJob(suite: string, job: Job): StepObservation {
   const noted = (pattern: RegExp) => job.notes.some((note) => pattern.test(note));
   const unknown = job.annotationsUnavailable;
   const { steps } = job;
-  const timedOut = job.conclusion === "timed_out" || noted(/maximum execution time/u);
+  const timedOut = jobTimedOut(job);
   if (timedOut && steps.length === 0)
     return { suite, role: "suite", conclusion: "timed_out", infrastructure: unknown };
   if (!timedOut && job.conclusion !== "failure")
