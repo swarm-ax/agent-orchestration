@@ -410,7 +410,7 @@ await test("released scope answers on a Git repository without Python and respec
     symlinkSync(git, join(gitBin, "git"));
     const actual = viaCli(args, dir, { ...released, PATH: gitBin });
     assert.equal(actual.status, 0, actual.stderr);
-    assert.match(actual.stdout, /action: ok/);
+    assert.ok(actual.stdout.includes("action: ok"), actual.stdout);
     assert.equal(actual.stderr, "");
   } finally {
     dir.done();
