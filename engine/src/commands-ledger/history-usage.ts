@@ -18,8 +18,8 @@ const FIELDS = [
   "usd",
 ];
 
-// Sentinel stored in CompactField.value when a parsed numeric metric exceeds MAX_SAFE_INTEGER.
-// Negative numbers are dropped as undefined, so -1 cannot collide with any valid value.
+// Sentinel stored in Float64Array slots when a parsed numeric metric exceeds MAX_SAFE_INTEGER.
+// Missing/invalid/negative values are stored as NaN, so -1 cannot collide with any valid value.
 const LARGE_METRIC = -1;
 
 type FieldAcc = {
@@ -28,13 +28,25 @@ type FieldAcc = {
   known: number;
   total: number;
   fractional: boolean;
+  large: boolean;
 };
 
 type Prov = 0 | 1 | 2;
 type TierFlag = 0 | 1 | 2;
-type CompactField = { prov: Prov; value: number | undefined };
-type CompactUsage = { model: string; fields: CompactField[]; tier: TierFlag };
 type Group = { count: number; fields: FieldAcc[] };
+
+// Flat column-oriented ring buffer so --last allocates no objects per row.
+type UsageRing = {
+  limit: number;
+  width: number;
+  cap: number;
+  size: number;
+  head: number;
+  provs: Uint8Array;
+  vals: Float64Array;
+  tiers: Uint8Array;
+  models: string[] | undefined;
+};
 
 const emptyAcc = (): FieldAcc => ({
   observed: 0,
@@ -42,33 +54,63 @@ const emptyAcc = (): FieldAcc => ({
   known: 0,
   total: 0,
   fractional: false,
+  large: false,
 });
+
+const createRing = (limit: number, width: number, byModel: boolean): UsageRing => {
+  const cap = Math.min(limit, 64);
+  return {
+    limit,
+    width,
+    cap,
+    size: 0,
+    head: 0,
+    provs: new Uint8Array(cap * width),
+    vals: new Float64Array(cap * width),
+    tiers: new Uint8Array(cap),
+    models: byModel ? [] : undefined,
+  };
+};
+
+function growRing(ring: UsageRing): void {
+  const cap = Math.min(ring.limit, ring.cap * 2);
+  const provs = new Uint8Array(cap * ring.width);
+  provs.set(ring.provs);
+  const vals = new Float64Array(cap * ring.width);
+  vals.set(ring.vals);
+  const tiers = new Uint8Array(cap);
+  tiers.set(ring.tiers);
+  ring.cap = cap;
+  ring.provs = provs;
+  ring.vals = vals;
+  ring.tiers = tiers;
+}
 
 const mapping = (value: unknown): Row =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Row) : {};
 
-function parseAmount(raw: unknown, usd: boolean): number | undefined {
+function parseAmount(raw: unknown, usd: boolean): number {
   const value = usd ? (mapping(raw)["\0float"] ?? raw) : raw;
-  if (typeof value !== "number" || value < 0) return undefined;
+  if (typeof value !== "number" || value < 0) return Number.NaN;
   if (value > Number.MAX_SAFE_INTEGER) return LARGE_METRIC;
   return value;
 }
 
-function extractField(raw: unknown, usd: boolean): CompactField {
-  const field = mapping(raw);
-  const prov: Prov = field.provenance === "observed" ? 1 : field.provenance === "estimated" ? 2 : 0;
-  return { prov, value: parseAmount(field.value, usd) };
-}
+const provenance = (field: Row): Prov =>
+  field.provenance === "observed" ? 1 : field.provenance === "estimated" ? 2 : 0;
 
-function addMetric(acc: FieldAcc, field: CompactField, hide: boolean): void {
-  if (field.prov === 1) acc.observed++;
-  if (field.prov === 2) acc.estimated++;
-  if (field.value === undefined) return;
-  if (field.value === LARGE_METRIC) deferNow("large metric needs Python");
+function addMetric(acc: FieldAcc, prov: number, value: number, hide: boolean): void {
+  if (prov === 1) acc.observed++;
+  if (prov === 2) acc.estimated++;
+  if (Number.isNaN(value)) return;
+  if (value === LARGE_METRIC) {
+    acc.large = true;
+    return;
+  }
   acc.known++;
   if (!hide) {
-    acc.total += field.value;
-    acc.fractional ||= !Number.isInteger(field.value);
+    acc.total += value;
+    acc.fractional ||= !Number.isInteger(value);
   }
 }
 
@@ -89,8 +131,10 @@ function mean(total: number, count: number, fractional: boolean): string {
   return rendered;
 }
 
-const formatAcc = (acc: FieldAcc, hide: boolean): string =>
-  !hide && acc.known !== 0 ? `mean ${mean(acc.total, acc.known, acc.fractional)}` : "";
+function formatAcc(acc: FieldAcc, hide: boolean): string {
+  if (acc.large) deferNow("large metric needs Python");
+  return !hide && acc.known !== 0 ? `mean ${mean(acc.total, acc.known, acc.fractional)}` : "";
+}
 
 function formatByMetric(accs: readonly FieldAcc[], count: number, hide: boolean): string[] {
   return FIELDS.map((key, index) => {
@@ -154,7 +198,35 @@ function addRawFields(keys: readonly string[], usage: Row, fields: FieldAcc[], h
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i] ?? "";
     const acc = fields[i];
-    if (acc !== undefined) addMetric(acc, extractField(usage[key], key === "usd"), hide);
+    if (acc === undefined) continue;
+    const field = mapping(usage[key]);
+    addMetric(acc, provenance(field), parseAmount(field.value, key === "usd"), hide);
+  }
+}
+
+function pushRing(
+  ring: UsageRing,
+  keys: readonly string[],
+  usage: Row,
+  name: string,
+  tier: TierFlag,
+): void {
+  let slot: number;
+  if (ring.size < ring.limit) {
+    if (ring.size === ring.cap) growRing(ring);
+    slot = ring.size++;
+  } else {
+    slot = ring.head;
+    ring.head = (ring.head + 1) % ring.limit;
+  }
+  ring.tiers[slot] = tier;
+  if (ring.models !== undefined) ring.models[slot] = name;
+  const base = slot * ring.width;
+  for (let i = 0; i < ring.width; i++) {
+    const key = keys[i] ?? "";
+    const field = mapping(usage[key]);
+    ring.provs[base + i] = provenance(field);
+    ring.vals[base + i] = parseAmount(field.value, key === "usd");
   }
 }
 
@@ -164,8 +236,8 @@ function checkSurvivingTiers(maxTier: TierFlag, checkTiers: () => void): void {
   if (maxTier === 2) deferNow("service tier needs Python");
 }
 
-function applyOrdered(
-  ordered: readonly CompactUsage[],
+function applyRing(
+  ring: UsageRing,
   byModel: boolean,
   metricAccs: FieldAcc[],
   groups: Map<string, Group>,
@@ -173,16 +245,21 @@ function applyOrdered(
   checkTiers: () => void,
 ): void {
   let maxTier: TierFlag = 0;
-  for (const entry of ordered) {
-    if (entry.tier > maxTier) maxTier = entry.tier;
+  for (let i = 0; i < ring.size; i++) {
+    const tier = (ring.tiers[i] ?? 0) as TierFlag;
+    if (tier > maxTier) maxTier = tier;
   }
   checkSurvivingTiers(maxTier, checkTiers);
-  for (const entry of ordered) {
-    const fields = targetFields(byModel, metricAccs, groups, entry.model);
-    for (let i = 0; i < entry.fields.length; i++) {
-      const field = entry.fields[i];
+  const start = ring.size === ring.limit ? ring.head : 0;
+  for (let n = 0; n < ring.size; n++) {
+    const slot = (start + n) % ring.size;
+    const name = ring.models?.[slot] ?? "";
+    const fields = targetFields(byModel, metricAccs, groups, name);
+    const base = slot * ring.width;
+    for (let i = 0; i < ring.width; i++) {
       const acc = fields[i];
-      if (acc !== undefined && field !== undefined) addMetric(acc, field, hide);
+      if (acc !== undefined)
+        addMetric(acc, ring.provs[base + i] ?? 0, ring.vals[base + i] ?? Number.NaN, hide);
     }
   }
 }
@@ -199,8 +276,7 @@ function scanUsage(
   const keys = byModel ? MODELS : FIELDS;
   const metricAccs = byModel ? [] : FIELDS.map(() => emptyAcc());
   const groups = new Map<string, Group>();
-  const ring: CompactUsage[] = [];
-  let oldest = 0;
+  const ring = last === undefined ? undefined : createRing(last, keys.length, byModel);
   let count = 0;
   let maxTier: TierFlag = 0;
 
@@ -210,30 +286,18 @@ function scanUsage(
     const usage = mapping(row.usage);
     const name = byModel ? modelName(row) : "";
     const tier = rowTier(row);
-    if (last === undefined) {
+    if (ring === undefined) {
       count++;
       if (tier > maxTier) maxTier = tier;
       addRawFields(keys, usage, targetFields(byModel, metricAccs, groups, name), hide);
-      continue;
-    }
-    const compact: CompactUsage = {
-      model: name,
-      fields: keys.map((key) => extractField(usage[key], key === "usd")),
-      tier,
-    };
-    if (ring.length < last) ring.push(compact);
-    else {
-      ring[oldest] = compact;
-      oldest = (oldest + 1) % last;
-    }
+    } else pushRing(ring, keys, usage, name, tier);
   }
 
-  if (last === undefined) {
+  if (ring === undefined) {
     if (count > 0) checkSurvivingTiers(maxTier, checkTiers);
   } else {
-    const ordered = oldest === 0 ? ring : ring.slice(oldest).concat(ring.slice(0, oldest));
-    count = ordered.length;
-    if (count > 0) applyOrdered(ordered, byModel, metricAccs, groups, hide, checkTiers);
+    count = ring.size;
+    if (count > 0) applyRing(ring, byModel, metricAccs, groups, hide, checkTiers);
   }
 
   return { count, metricAccs, groups };
