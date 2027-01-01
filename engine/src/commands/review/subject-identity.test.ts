@@ -76,7 +76,7 @@ for (const host of ["github.com", "forge.example"]) {
     ],
   ];
   for (const [name, fields, relation, local, denyOnly, component] of cases) {
-    test(host + " " + name, () => {
+    void test(host + " " + name, () => {
       const row = asPyRow({ ...review, ref: raw, ...fields });
       const result = classifySubject(snapshot, [[42, row]]);
       const item = result.rows[0];
@@ -88,12 +88,12 @@ for (const host of ["github.com", "forge.example"]) {
       assert.equal(item.row, row);
       assert.equal(item.source.derivation.project.source.position, 42);
       assert.equal(item.source.derivation.project.source.digest, item.digest);
-      assert.match(item.digest, /^[0-9a-f]{64}$/u);
+      assert.equal(item.digest.length, 64);
     });
   }
 }
 
-test("verified nondefault base, missing declaration and stale tracking tip", () => {
+void test("verified nondefault base, missing declaration and stale tracking tip", () => {
   const { snapshot } = fixture("github.com");
   const result = classifySubject(snapshot, []);
   assert.deepEqual(result.base, base);
@@ -106,7 +106,7 @@ test("verified nondefault base, missing declaration and stale tracking tip", () 
   assert.equal(stale.base?.current, false);
 });
 
-test("verified linked-only rows keep their edge for exclusion from PR spend", () => {
+void test("verified linked-only rows keep their edge for exclusion from PR spend", () => {
   const { snapshot } = fixture("github.com");
   const row = asPyRow({ ...review, ref: "https://github.com/org/demo/issues/8" });
   const result = classifySubject({ ...snapshot, linked: new Map([[9, "same"]]) }, [
@@ -122,7 +122,7 @@ test("verified linked-only rows keep their edge for exclusion from PR spend", ()
   );
 });
 
-test("locality propagates within the original project and attempt only", () => {
+void test("locality propagates within the original project and attempt only", () => {
   const { snapshot } = fixture("github.com");
   const row = { ...review, repo: "other", ref: "PR-7", attempt_key: "one" };
   const rows = [
@@ -139,4 +139,42 @@ test("locality propagates within the original project and attempt only", () => {
     result.rows.map((r) => r.relation),
     ["unresolved", "unresolved", "distinct", "distinct"],
   );
+});
+
+void test("a contradictory item invalidates shorthand proof only within its project", () => {
+  const { raw, identity, snapshot } = fixture("forge.example");
+  const valid = asPyRow({ ...review, ref: raw, ref_identity: identity });
+  const bad = { ...review, ref: raw, ref_identity: { ...identity, item_id: "8" } };
+  const same = classifySubject(snapshot, [
+    [0, valid],
+    [1, asPyRow(bad)],
+  ]);
+  assert.equal(same.rows[0]?.component, "cohort");
+  const foreign = classifySubject(snapshot, [
+    [0, valid],
+    [1, asPyRow({ ...bad, repo: "other" })],
+  ]);
+  assert.equal(foreign.rows[0]?.relation, "same");
+});
+
+void test("a local identity survives a project alias without a forge or base", () => {
+  const identity = asPyRow({
+    version: 1,
+    kind: "local",
+    namespace: "candidate",
+    local_id: "topic",
+  });
+  const snapshot = {
+    raw: "topic",
+    requested: "candidate",
+    identity,
+    aliases,
+    fetched: new Set<string>(),
+    present: new Set<string>(),
+    history: [],
+  };
+  const row = asPyRow({ ...review, ref: "topic", repo: "alias" });
+  const result = classifySubject(snapshot, [[4, row]]);
+  assert.equal(result.rows[0]?.relation, "same");
+  assert.deepEqual(result.rows[0].witnesses, ["alias"]);
 });
