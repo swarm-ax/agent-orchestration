@@ -1,5 +1,5 @@
 // `_tier_context` and `_is_fast_tier` from orch_usage_tiers.py.
-import type { YamlMap } from "../../core/yaml.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { openCatalog } from "../../host/catalog.ts";
 import { providerQuirk, UNPROVEN } from "../../host/quirks.ts";
 import type { AssetsView } from "../../host/types.ts";
@@ -11,7 +11,7 @@ import { deferNow } from "../shared/result.ts";
 import type { TierSource } from "./history-assets.ts";
 
 const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
-const DEFAULT_STANDARD = ["default", "standard", "auto"];
+const DEFAULT_STANDARD: readonly YamlValue[] = ["default", "standard", "auto"];
 
 export type TierShape = {
   readonly tier: string;
