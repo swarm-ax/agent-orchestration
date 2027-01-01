@@ -2,4 +2,4 @@
 bump: patch
 ---
 
-- Warn that Codex children on T3 can lose background commands at turn end; await needed commands within the turn (part of #618).
+- Warn that Codex on T3 kills commands still running in the background at turn end; await needed commands within the turn or use a harness-tracked watch (part of #618).
