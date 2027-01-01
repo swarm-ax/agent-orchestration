@@ -9,7 +9,8 @@ import { parseInstant } from "../../supervision/text.ts";
 import { inferredFamily, quotaGroups } from "./followup-pools.ts";
 import { scalarText } from "./followups-render.ts";
 
-const hour24 = pythonRegex(String.raw`^[0-9]{4}-?[0-9]{2}-?[0-9]{2}[^0-9]24`);
+// A decimal point without digits, which Python 3.13 alone rejects.
+const barePoint = pythonRegex(String.raw`^[^.,]*[.,](?:Z|[+-].*)\Z`, "s");
 const duration = pythonRegex(String.raw`^([1-9][0-9]{0,5})([mhdw])\Z`);
 const seconds: Record<string, number> = { m: 60, h: 3600, d: 86400, w: 604800 };
 const aliases = new Map([
@@ -24,9 +25,10 @@ const percent = (v: YamlValue | undefined): v is number =>
 type PoolId = (id: string) => string;
 
 function fixedTime(raw: YamlValue | undefined): number | undefined {
-  if (typeof raw !== "string" || raw.startsWith("0000") || hour24.test(raw)) return undefined;
-  const stamp = parseInstant(raw);
-  return stamp?.offset === true ? stamp.micros / 1000 : undefined;
+  // Versions disagree on these texts: keep the spellings this reader has always taken.
+  if (typeof raw === "string" && barePoint.test(raw) && parseInstant(raw) === undefined)
+    return undefined;
+  return models.approvalExpiry(raw, false);
 }
 
 export function scopeSamples(scope: YamlMap): YamlMap[] {

@@ -10,9 +10,9 @@ const weekDate = pythonRegex(String.raw`^([0-9]{4})(-?)W([0-9]{2})`);
 const digitRun = pythonRegex(String.raw`^[0-9]+`);
 const dateOnly = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const clockTime = pythonRegex(
-  String.raw`^([0-9]{2})(?:(:?)([0-9]{2})(?:\2([0-9]{2})(?:[.,]([0-9]+))?)?)?\Z`,
+  String.raw`^([0-9]{2})(?:(:?)([0-9]{2})(?:\2([0-9]{2})(?:(?:[.,]|(?<=[0-9]{6})(?=[0-9]{2}))([0-9]+))?)?)?\Z`,
 );
-const clockWithSeparator = pythonRegex(String.raw`^[0-9:]*(?!Z)[\x00-\x7f]\Z`);
+const clockWithSeparator = pythonRegex(String.raw`^[0-9:]*(?![Z+-])[\x00-\x7f]\Z`);
 const offsetTail = pythonRegex(String.raw`([+-][0-9:.,]+)\Z`);
 const monthDayTime = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z`,
@@ -97,8 +97,9 @@ function zoneText(value: number): string {
 function parseClock(raw: string, hasZone: boolean): { hms: string; fraction: number } | undefined {
   // The time reader consumes one separator byte before finding the offset.
   const shorter = hasZone && clockWithSeparator.test(raw) ? raw.slice(0, -1) : "";
-  const match = clockTime.exec(raw) ?? clockTime.exec(shorter);
-  if (match === null) return undefined;
+  const whole = clockTime.exec(raw);
+  const match = whole ?? clockTime.exec(shorter);
+  if (match === null || (whole === null && match[5] !== undefined)) return undefined;
   const [, hour = "", , minute = "00", second = "00", fraction = ""] = match;
   const subsecond = micros(fraction);
   if (hour > "24" || minute > "59" || second > "59") return undefined;

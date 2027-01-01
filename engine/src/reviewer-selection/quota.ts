@@ -20,7 +20,9 @@ const WEEK = pythonRegex(
   String.raw`^([0-9]{4})(-?)W([0-9]{2})(?:\2([0-9])(?:(?![0-9])|(?<=W[0-9]{3})(?=[0-9](?:[0-9]{2})*(?![0-9]))))?`,
 );
 const CLOCK = String.raw`([0-9]{2})(?:(?<separator>:?)([0-9]{2})(?:\k<separator>([0-9]{2})(?:(?:[.,]|(?<=[0-9]{6})(?=[0-9]{2}))([0-9]+))?)?)?`;
-const TIME = pythonRegex(String.raw`^.${CLOCK}(?:((?![0-9+Z-]).)?([+-].+))?\Z`, "s");
+const TIME = pythonRegex(String.raw`^.${CLOCK}(?:([^+Z-]*)([+-].+))?\Z`, "s");
+const ONE_BYTE = pythonRegex(String.raw`^[\0-\x7f]?\Z`);
+const DIGIT = pythonRegex(String.raw`[0-9]`);
 const OFFSET = pythonRegex(String.raw`^([+-])${CLOCK}\Z`);
 function calendarStamp(year: number, month: number, day: number): number | undefined {
   if (year < 1 || year > 9999) return undefined;
@@ -72,12 +74,23 @@ function zoneOffset(zone: string): number | undefined {
   return (match[1] === "-" ? -1 : 1) * (seconds * 1000 + fraction(match[6]));
 }
 
-function timeOf(date: DatePart, offset: number | undefined): number | undefined {
+/**
+ * CPython ignores some text between the clock and the offset: one byte after a clock without a
+ * fraction, anything after six fraction digits and nothing after fewer.
+ */
+function ignored(rest: string, digits: string | undefined): boolean {
+  return digits === undefined ? ONE_BYTE.test(rest) : rest === "" || digits.length >= 6;
+}
+
+function timeOf(date: DatePart, offset: number | undefined, hour24: boolean): number | undefined {
   const time = TIME.exec(date.rest);
-  if (time === null || (time[6] !== undefined && (time[5]?.length ?? 6) < 6)) return undefined;
+  const rest = time?.[6] ?? "";
+  if (time === null || !ignored(rest, time[5])) return undefined;
   const [h, m, s] = [Number(time[1]), Number(time[3] ?? 0), Number(time[4] ?? 0)];
   const millis = fraction(time[5]);
   if (h > 24 || m > 59 || s > 59) return undefined;
+  // Only Python 3.14 accepts hour 24, so its rarer spellings stay rejected.
+  if (h === 24 && (!hour24 || DIGIT.test(rest) || !ONE_BYTE.test(rest))) return undefined;
   if (h === 24 && (m + s + millis > 0 || new Date(date.ms + DAY).getUTCFullYear() > 9999))
     return undefined;
   const tz = time[7];
@@ -85,12 +98,17 @@ function timeOf(date: DatePart, offset: number | undefined): number | undefined 
   return zone === undefined ? undefined : date.ms + (h * 3600 + m * 60 + s) * 1000 + millis - zone;
 }
 
-function isoTime(text: string, offset?: number): number | undefined {
+function isoTime(
+  text: string,
+  offset?: number,
+  hour24 = true,
+  endOfDay = DAY - 1000,
+): number | undefined {
   const normalized = text.endsWith("Z") ? `${text.slice(0, -1)}+00:00` : text;
   const date = datePart(normalized);
   if (date === undefined) return undefined;
-  if (date.rest !== "") return timeOf(date, offset);
-  return offset === undefined ? undefined : date.ms + (date.endOfDay ? DAY - 1000 : 0) - offset;
+  if (date.rest !== "") return timeOf(date, offset, hour24);
+  return offset === undefined ? undefined : date.ms + (date.endOfDay ? endOfDay : 0) - offset;
 }
 
 /** `parse_time(s, now)`: malformed text has no reset; an exhausted scope then stays exhausted. */
@@ -99,9 +117,19 @@ export function parseTime(value: YamlValue | undefined, now: Now): number | unde
   return isoTime(strip(yamlSpelling(value)), now.offsetMinutes * MINUTE);
 }
 
-/** Approval timestamps require an explicit offset and reject surrounding whitespace. */
-export function approvalExpiry(value: YamlValue | undefined): number | undefined {
-  return typeof value === "string" && strip(value) === value ? isoTime(value) : undefined;
+/**
+ * The one reader of approval dates. They need an explicit offset and no surrounding whitespace.
+ * Text no supported Python reads gives undefined, which must never grant.
+ */
+export function approvalExpiry(value: YamlValue | undefined, hour24 = true): number | undefined {
+  return typeof value === "string" && strip(value) === value
+    ? isoTime(value, undefined, hour24)
+    : undefined;
+}
+
+/** `_ts` of a text: UTC when it names no offset, and midnight for a bare date. */
+export function utcTime(text: string): number | undefined {
+  return isoTime(text, 0, true, 0);
 }
 
 /** `_sampled_windows(scope)`: the mapping entries of `scope.windows`. */
