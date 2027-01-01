@@ -16,7 +16,7 @@ import {
   type Receipt,
 } from "./scope-prior.ts";
 
-export interface RecordScopeOptions {
+interface RecordScopeOptions {
   readonly git?: Git | undefined;
   readonly full?: boolean | undefined;
   readonly canonRepo?: CanonRepo | undefined;
@@ -40,9 +40,7 @@ const RETRY_NEEDS_PARSER = pythonRegex(
   "i",
 );
 
-export function recordScope(...args: Parameters<typeof record>): CommandResult {
-  return pre.withArchiveMemo(() => record(...args));
-}
+export const recordScope: typeof record = (...args) => pre.withArchiveMemo(() => record(...args));
 
 function record(
   path: string,
