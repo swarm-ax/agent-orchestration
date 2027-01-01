@@ -1,3 +1,4 @@
+import { selectQuotaProjection } from "../commands/ops/check-data.ts";
 import { stamped } from "../commands/ops/check-followups.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { stampOf } from "../outcomes/dates.ts";
@@ -43,27 +44,23 @@ export function projectFollowups(assets: YamlMap): YamlMap {
   return checked;
 }
 
-function withoutUnparsed(scope: YamlMap): YamlMap {
-  if (typeof scope.get("unparsed") !== "boolean") return scope;
-  const checked = new Map(scope);
-  checked.delete("unparsed");
-  return checked;
+function checkQuota(value: YamlValue, group: boolean): YamlValue {
+  if (!(value instanceof Map)) return value;
+  const projected = selectQuotaProjection(value, group);
+  return projected ?? deferNow("assets shape");
 }
 
 function checkedProvider(provider: YamlValue): YamlValue {
   if (!(provider instanceof Map)) return provider;
-  const checked = withoutUnparsed(provider);
+  const checked = checkQuota(provider, false) as YamlMap;
   const groups = provider.get("groups");
   if (!Array.isArray(groups)) return checked;
-  const projected = groups.map((group) => (group instanceof Map ? withoutUnparsed(group) : group));
+  const projected = groups.map((group) => checkQuota(group, true));
   if (projected.every((group, index) => group === groups[index])) return checked;
   return new Map(checked).set("groups", projected);
 }
 
-/**
- * Python accepts this diagnostic marker without validating it. Ranking uses the original quota
- * readings, and reserveNotes still defers when Python may queue a short reset.
- */
+/** Validate the readings before projecting them into the check-only view. */
 export function projectSelectQuotaMetadata(assets: YamlMap): YamlMap {
   const providers = assets.get("providers");
   if (!Array.isArray(providers)) return assets;

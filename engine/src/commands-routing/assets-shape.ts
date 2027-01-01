@@ -2,6 +2,7 @@
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { selectQuotaRules } from "../commands/ops/check-data.ts";
 import {
   parseYaml,
   splitLines,
@@ -22,7 +23,6 @@ import { deferNow, type RoutingEnv } from "./types.ts";
 const unsupported = pythonRegex(String.raw`[\x00-\x1f\x7f]|[^\x00-\x7f\p{L}\p{M}\p{P}\p{S}]`);
 const printable = pythonRegex(String.raw`^[ -~]*\Z`);
 const poolId = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
-const instant = pythonRegex(String.raw`^20\d\d-[01]\d-[0-3]\dT[0-2]\d:[0-5]\d:[0-5]\d\+00:00\Z`);
 
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 
@@ -36,16 +36,10 @@ const oneOf =
 const prose: Check = (value) => typeof value === "string" && strip(value) !== "";
 const text: Check = (value) =>
   typeof value === "string" && printable.test(value) && strip(value) !== "";
-const stamp: Check = (value) => typeof value === "string" && instant.test(value);
 const listOf =
   (item: Check): Check =>
   (value) =>
     Array.isArray(value) && value.length > 0 && value.every(item);
-const mapOf =
-  (item: Check): Check =>
-  (value) =>
-    value instanceof Map && [...value].every(([key, v]) => printable.test(key) && item(v));
-
 function shaped(spec: ReadonlyMap<string, Check>, required: readonly string[] = []): Check {
   return (value) => {
     if (!(value instanceof Map) || required.some((key) => !value.has(key))) return false;
@@ -66,8 +60,7 @@ const closedGroup = shaped(
     ["models", listOf(text)],
     ["policy", policy],
     ["status", status],
-    ["exhausted_until", stamp],
-    ["exhausted_models", mapOf(stamp)],
+    ...selectQuotaRules(true),
   ]),
   ["name", "models"],
 );
@@ -83,7 +76,7 @@ const provider = shaped(
     ["pay_per_use", oneOf(true, false)],
     ["efforts", effortList],
     ["model_efforts", modelEfforts],
-    ["exhausted_until", stamp],
+    ...selectQuotaRules(false),
     ["groups", listOf(closedGroup)],
   ]),
   ["id", "status"],
@@ -152,10 +145,10 @@ export function requireClosedAssets(assets: YamlMap): void {
   if (!ASSETS(assets)) deferNow("assets shape");
 }
 
-function requireReading(item: YamlValue): void {
+function requireReading(item: YamlValue, selectParity: boolean): void {
   if (!(item instanceof Map)) return;
   const used = item.get("used_percent");
-  if (used !== undefined && (typeof used !== "number" || used < 0 || used > 100))
+  if (!selectParity && used !== undefined && (typeof used !== "number" || used < 0 || used > 100))
     deferNow("assets shape");
   if (item.has("observed_at") && typeof item.get("observed_at") !== "string")
     deferNow("assets shape");
@@ -239,13 +232,13 @@ function checkedPool(pool: YamlValue, harness: string, selectParity: boolean): Y
   return projected;
 }
 
-function requireGroup(item: YamlValue, utf8: boolean): void {
+function requireGroup(item: YamlValue, utf8: boolean, selectParity: boolean): void {
   if (!(item instanceof Map)) return;
-  requireReading(item);
+  requireReading(item, selectParity);
   const windows = item.get("windows");
-  if (Array.isArray(windows)) windows.forEach(requireReading);
+  if (Array.isArray(windows)) windows.forEach((window) => requireReading(window, selectParity));
   const until = item.get("exhausted_until");
-  if (typeof until === "string" && !until.includes("T")) deferNow("assets shape");
+  if (!selectParity && typeof until === "string" && !until.includes("T")) deferNow("assets shape");
   // With an explicit model list the group name is a display label, not a model lookup.
   const name = item.get("name") ?? null;
   if (item.has("name") && !text(name) && !(utf8 && item.has("models") && prose(name)))
@@ -283,7 +276,7 @@ export function requireRankScalars(
       if (!(item instanceof Map)) continue;
       const groups = item.get("groups");
       for (const group of [item, ...(Array.isArray(groups) ? groups : [])])
-        requireGroup(group, utf8);
+        requireGroup(group, utf8, selectParity);
     }
     checked.set(
       "providers",
