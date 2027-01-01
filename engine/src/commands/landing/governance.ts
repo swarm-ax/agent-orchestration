@@ -300,6 +300,9 @@ export function watchInputs(
   // The checkout veto belongs before effect validation. Recheck policy, assets and
   // forge-state after Git without vetoing a concurrent same-tip backend migration.
   return (final = false) => {
-    if (!journal.verify() || (!final && !checkout.verify())) defer(INPUTS_CHANGED);
+    if (journal.verify() && (final || checkout.verify())) return;
+    if (final)
+      throw new f.PyValueError("landing inputs changed before writing the landing receipt");
+    defer(INPUTS_CHANGED);
   };
 }

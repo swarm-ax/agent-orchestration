@@ -193,3 +193,32 @@ for (const [engine, command] of ENGINES)
         assert.deepEqual(landed, fx.python());
       });
   }
+
+for (const [engine, command] of ENGINES)
+  void test(`${engine} holds when policy changes inside the last Git read`, (t) => {
+    const fx = fixture(t);
+    fx.reset([]);
+    writeFileSync(
+      join(fx.bin, "git"),
+      `#!/bin/sh
+case "$*" in
+ *'refs/remotes/origin/main^{commit}')
+    if test -e '${fx.ledger}.write.lock.sqlite'; then
+      echo '- Land: manual' >> '${fx.repo}/AGENTS.md'
+      echo changed > '${fx.done}'
+    fi;;
+esac
+PATH="\${PATH#*:}" exec git "$@"
+`,
+      { mode: 0o755 },
+    );
+    const result = alone(fx, command);
+    assert.ok(existsSync(fx.done));
+    assert.equal(result.exitCode, 3, result.stdout + result.stderr);
+    assert.ok(
+      result.stdout.includes(
+        "landing inputs changed before writing the landing receipt; retry with",
+      ),
+    );
+    assert.equal(fx.receiptText(), STALE);
+  });
