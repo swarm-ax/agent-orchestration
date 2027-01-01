@@ -324,6 +324,26 @@ class HistoryPreparation(ReceiptFixture):
                 orch._append_ledger(self.path, dict(event="review-cap", repo="example", ref="PR-7",
                                                     decision="final-review"))
 
+    def test_a_projection_that_missed_the_active_file_is_not_extended(self):
+        self.review_limit(9)
+        real, raced = self.router.ensure_bundle, []
+
+        def absent(core, **kwargs):
+            if raced:
+                return real(core, **kwargs)
+            raced.append(True)
+            self.ledger.rename(self.archive)
+            state = self.router._state(orch._refs.current_change())
+            state.context.pop("shadow_rows", None)
+            bundle = real(core, **kwargs)
+            self.write({"event": "usage"})
+            return bundle
+
+        with mock.patch.object(self.router, "ensure_bundle", absent), redirect_stdout(io.StringIO()), \
+                self.command() as change, self.prepared(change):
+            self.read()
+        self.assertEqual(self.attempts, 2)
+
     def test_a_caller_filter_still_applies_to_cleared_rows(self):
         actual = self.run_prepared(mutate=lambda: self.write({"event": "usage"}), invalidates=lambda row: True)
         self.assertEqual(self.attempts, 2)
