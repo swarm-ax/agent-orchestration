@@ -186,6 +186,33 @@ await compare(
         ),
       ),
     ),
+    row(
+      "approval cap",
+      "… 1 more",
+      item,
+      sol,
+      plain +
+        "preferences:\n  approved_emergency:\n" +
+        Array.from(
+          { length: 11 },
+          (_, i) => "    - {target: gpt-6-2-sol, when: {min_headroom: " + String(i + 1) + "}}\n",
+        ).join(""),
+    ),
+    row("role mismatch", grant + "role", item, both, skip("role: [reviewer]")),
+    row(
+      "unknown usage",
+      grant + "min_headroom 20% requires known quota usage",
+      item,
+      both,
+      skip("min_headroom: 20"),
+    ),
+    row(
+      "known usage",
+      grant + "min_headroom 10%",
+      item,
+      both,
+      skip("min_headroom: 20", plain + "    used_percent: 90\n"),
+    ),
   ],
   [
     {
@@ -199,18 +226,6 @@ await compare(
       home: { "ledger.jsonl/blocked": "" },
     },
     { ...row("no assets detail", "[note] no assets file", ["--full"]), assets: null },
-    row(
-      "approval cap",
-      "… 1 more",
-      item,
-      sol,
-      plain +
-        "preferences:\n  approved_emergency:\n" +
-        Array.from(
-          { length: 11 },
-          (_, i) => "    - {target: gpt-6-2-sol, when: {min_headroom: " + String(i + 1) + "}}\n",
-        ).join(""),
-    ),
     row(
       "below-tier exhausted pass",
       grant,
@@ -382,21 +397,6 @@ await compare(
       "--reason",
       "workload",
     ]),
-    row("role mismatch", grant + "role", item, both, skip("role: [reviewer]")),
-    row(
-      "unknown usage",
-      grant + "min_headroom 20% requires known quota usage",
-      item,
-      both,
-      skip("min_headroom: 20"),
-    ),
-    row(
-      "known usage",
-      grant + "min_headroom 10%",
-      item,
-      both,
-      skip("min_headroom: 20", plain + "    used_percent: 90\n"),
-    ),
     row(
       "fast mismatch",
       "note: grant for codex skipped",

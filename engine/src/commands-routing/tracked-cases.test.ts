@@ -441,7 +441,7 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       name: "tracked pending",
       assets:
         assets + "preferences:\n  approved_emergency: [{target: gpt-6-2-sol, until: reset}]\n",
-      reason: "a pending grant",
+      reason: "ledger lines: a pending approval",
     },
     {
       ...base,

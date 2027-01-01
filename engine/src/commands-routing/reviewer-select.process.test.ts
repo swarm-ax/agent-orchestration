@@ -526,7 +526,7 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
   {
     name: "an approval until a reset",
     assets: granting("{target: claude-fable-5-2, until: next-reset}"),
-    reason: "a pending grant",
+    reason: "ledger lines: a pending approval",
   },
   {
     name: "board options of the repository",
