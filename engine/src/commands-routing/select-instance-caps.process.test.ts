@@ -240,6 +240,29 @@ const cases: Case[] = [
     says: `queue next ${QUEUED}`,
   },
   {
+    name: "queued item beside a cooldown",
+    args: [...PAIR, ...ITEM, ...task],
+    assets: pools(
+      ...CODEX,
+      "  - id: spare",
+      "    aliases: [second]",
+      "    groups:",
+      "      - name: premium",
+      `        models: [${SOL}]`,
+    ),
+    rows: [
+      busy(),
+      busy({
+        ref: null,
+        event: "capacity",
+        provider: "second",
+        model: SOL,
+        until: "2026-11-20T21:30:00+00:00",
+      }),
+    ],
+    says: `queue next ${QUEUED}`,
+  },
+  {
     name: "queued item without a run",
     args: [...LONE, ...ITEM.slice(0, -2), "--exclude-provider", "claude", ...task],
     rows: [busy()],
@@ -264,11 +287,11 @@ const cases: Case[] = [
     says: "dispatch reviewer spare/",
   },
   {
-    name: "orchestrator self-selection on an equivalent pool",
-    args: [...PAIR, ...LADDER, "--ref", "orchestrator-self-1", "--run-id", "run-1"],
-    rows: [busy()],
-    says: "launch the orchestrator on spare/",
-    mask: 1,
+    name: "an old receipt under another harness's alias",
+    args: [...LONE, ...task],
+    assets: pools(...CODEX, "    aliases: {other: [default]}"),
+    rows: [busy({ provider: "default" })],
+    says: `queue this step ${QUEUED}`,
   },
 ];
 
@@ -282,11 +305,16 @@ const deferred: (Omit<Case, "says"> & { reason: string })[] = [
     reason: limit === "1.0" ? "assets text form" : "assets shape",
   })),
   {
-    name: "an old receipt under another harness's alias",
-    args: [...LONE, ...task],
-    assets: pools(...CODEX, "    aliases: {other: [default]}"),
-    rows: [busy({ provider: "default" })],
-    reason: "an old receipt names an unknown provider",
+    name: "an alias two harnesses give to different pools",
+    args: [...LONE, ...ITEM, ...task],
+    assets: pools(
+      ...CODEX,
+      "    aliases: {other: [default]}",
+      "  - id: spare",
+      "    aliases: {next: [default]}",
+    ),
+    rows: [busy()],
+    reason: "the assets file needs the full check",
   },
   {
     name: "an override on a full instance",
@@ -299,6 +327,12 @@ const deferred: (Omit<Case, "says"> & { reason: string })[] = [
       "--reason",
       "trial",
     ],
+    rows: [busy()],
+    reason: "instance caps",
+  },
+  {
+    name: "orchestrator self-selection on an equivalent pool",
+    args: [...PAIR, ...LADDER, "--ref", "orchestrator-self-1", "--run-id", "run-1"],
     rows: [busy()],
     reason: "instance caps",
   },
@@ -383,3 +417,95 @@ void test("instance caps: a slot taken before the lock is read again", () => {
     assert.ok(answer.stdout.includes("dispatch spare/"), answer.stdout);
   });
 });
+
+// A row that lands before the lock may fill any limited instance, so whatever the retry would leave
+// to Python is left before the first lock.
+const SELF = [...LADDER, "--ref", "orchestrator-self-1", "--run-id", "run-1"];
+const OVERRIDE = [
+  ...ITEM.slice(0, 4),
+  ...task,
+  "--override",
+  `codex:${SOL}@high`,
+  "--reason",
+  "trial",
+];
+const SCOPED = "    aliases: {other: [default]}";
+const FLAT = "https:-github.com-acme-orchard-pull-42";
+const races: (Omit<Case, "says"> & { row?: Row; says?: string })[] = [
+  { name: "orchestrator self-selection", args: [...LONE, ...SELF] },
+  { name: "override", args: [...LONE, ...OVERRIDE] },
+  { name: "tracked implementer", args: [...LONE, ...ITEM, ...task], says: "queue next" },
+  {
+    name: "tracked reviewer",
+    args: [...LONE, ...REVIEW, ...ITEM.slice(2), ...task],
+    says: "queue next",
+  },
+  {
+    name: "every equivalent instance has a limit",
+    args: [...offers(`codex:${SOL}`, `spare:${SOL}`), ...SELF],
+    assets: pools(...CODEX, "  - id: spare", "    max_concurrent: 1"),
+  },
+  {
+    name: "an old receipt under another harness's alias",
+    args: [...LONE, ...ITEM, ...task],
+    assets: pools(...CODEX, SCOPED),
+    row: { provider: "default" },
+    says: "queue next",
+  },
+  {
+    name: "an old receipt of an unknown provider",
+    args: [...LONE, ...ITEM, ...task],
+    row: { provider: "gone" },
+    says: "dispatch codex/",
+  },
+  {
+    name: "the free pool cools down",
+    args: [...PAIR, ...ITEM, ...task],
+    rows: [busy()],
+    row: {
+      event: "capacity",
+      provider: "spare",
+      model: SOL,
+      ts: "2026-11-20T20:59:00+00:00",
+      until: "2026-11-20T21:30:00+00:00",
+    },
+    says: "queue next",
+  },
+  {
+    name: "a flattened occupant",
+    args: [...LONE, ...ITEM, ...task],
+    row: { ref: FLAT },
+    says: `--ref ${FLAT}`,
+  },
+];
+
+for (const spec of races)
+  void test(`instance caps race: ${spec.name}`, () => {
+    inBox(spec, (b, start) => {
+      const taking = JSON.stringify(busy(spec.row)) + "\n";
+      const locked: number[] = [];
+      const beforeLock = (attempt: number) => {
+        locked.push(attempt);
+        if (attempt === 0) appendFileSync(b.ledger, taking);
+      };
+      const native = runSelect(spec.args, { ...b.env, selectHooks: { beforeLock } });
+      if (spec.says === undefined) {
+        assert.deepEqual([native, locked], [{ kind: "defer", reason: "instance caps" }, []]);
+        assert.equal(readFileSync(b.ledger, "utf8"), start);
+        assert.deepEqual(readdirSync(dirname(b.ledger)).sort(), [
+          "assets.yaml",
+          "ledger.jsonl",
+          "plans",
+        ]);
+        return;
+      }
+      assert.equal(native.kind, "handled", JSON.stringify(native));
+      const { exitCode: exit, stdout, stderr } = native;
+      if (locked.length === 0) appendFileSync(b.ledger, taking);
+      const answer = outcome(b, start + taking, { exit, stdout, stderr });
+      const oracle = pythonSelect(b, spec.args);
+      const python = { exit: oracle.status, stdout: oracle.stdout, stderr: oracle.stderr };
+      assert.deepEqual(answer, outcome(b, start + taking, python));
+      assert.ok(answer.stdout.includes(spec.says), answer.stdout);
+    });
+  });

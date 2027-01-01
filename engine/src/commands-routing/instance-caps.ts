@@ -1,15 +1,15 @@
 // `orch_instance_limits.py`: the provider instances whose `max_concurrent` slots other items hold,
 // and what `select` answers when its pick is on one of them. Reads only.
-import { orchCommand } from "../commands/landing/command.ts";
+import { shellQuote } from "../commands-dispatch/pycompat.ts";
+import { commandRef } from "../commands/landing/command.ts";
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerRefKey } from "../commands/review/ledger-fields.ts";
-import { isFlatRef } from "../commands/shared/flat-ref.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import {
   activeSelections,
   inOrder,
-  instanceOf,
   itemKey,
+  legacyPoolId,
   type Occupant,
 } from "./instance-occupants.ts";
 import { repoNamer } from "./record-identity.ts";
@@ -17,16 +17,16 @@ import { viewed } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
 
-/** An instance with no free slot. */
-type Full = { limit: number; occupants: Occupant[] };
 export type InstanceCaps = {
-  /** Whether any pool sets a limit, so that a new `select` or `complete` row can change the answer. */
-  configured: boolean;
-  full: ReadonlyMap<string, Full>;
+  limits: ReadonlyMap<string, number>;
+  /** The instances with no free slot, and the items that hold them. */
+  full: ReadonlyMap<string, Occupant[]>;
   poolId: (provider: string) => string;
 };
 /** The item that asks, whose own slot never counts. A call with no ref owns none. */
 type Asking = { role: string; ref?: string | undefined; repo?: string | undefined };
+
+const providerOf = (pair: string): string => pair.slice(0, pair.indexOf(":"));
 
 function configuredCaps(assets: YamlMap): Map<string, number> {
   const caps = new Map<string, number>();
@@ -44,28 +44,31 @@ function configuredCaps(assets: YamlMap): Map<string, number> {
 
 /** `capped_instances`. */
 export function instanceCaps(host: SelectHost, asking: Asking, env: RoutingEnv): InstanceCaps {
-  const caps = configuredCaps(host.assets);
-  if (caps.size === 0) return { configured: false, full: new Map(), poolId: (id) => id };
+  const limits = configuredCaps(host.assets);
+  if (limits.size === 0) return { limits, full: new Map(), poolId: (id) => id };
   const { poolId } = viewed(host.assets, []);
+  const legacy = legacyPoolId(host, env);
   const active = activeSelections(host);
   if (asking.ref !== undefined && active.size > 0) {
     const repo = repoNamer(host.assets, { cwd: env.cwd, env: env.env })(asking.repo ?? "");
     active.delete(itemKey(repo, ledgerRefKey(asking.ref), asking.role));
   }
-  const held = new Map<string, Occupant[]>();
+  const full = new Map<string, Occupant[]>();
   for (const { row, occupant } of active.values()) {
-    const instance = instanceOf(row, host, poolId);
-    if (instance === undefined || !caps.has(instance)) continue;
-    held.set(instance, [...(held.get(instance) ?? []), occupant]);
+    const { provider_instance: named, provider } = row;
+    const instance =
+      typeof provider === "string" && typeof named !== "string" ? legacy(provider) : named;
+    if (typeof instance !== "string") continue;
+    full.set(instance, [...(full.get(instance) ?? []), occupant].sort(inOrder));
   }
-  const full = new Map<string, Full>();
-  for (const [instance, occupants] of Array.from(held)) {
-    const limit = caps.get(instance) ?? 0;
-    if (occupants.length >= limit)
-      full.set(instance, { limit, occupants: occupants.sort(inOrder) });
-  }
-  return { configured: true, full, poolId };
+  for (const [instance, { length }] of Array.from(full))
+    if (length < (limits.get(instance) ?? Infinity)) full.delete(instance);
+  return { limits, full, poolId };
 }
+
+/** Whether a row that lands before the lock could make the retry queue. */
+export const mayQueue = ({ limits, poolId }: InstanceCaps, pairs: readonly string[]): boolean =>
+  limits.size > 0 && pairs.some((pair) => limits.has(poolId(providerOf(pair))));
 
 /** For a form that answers only while every instance has a free slot. */
 export function requireFreeInstances(host: SelectHost, asking: Asking, env: RoutingEnv): true {
@@ -87,20 +90,17 @@ export type Capped<P> = {
 /** Ranks these offers; `onEmpty` takes over when none meets the tier. */
 type Rank<P> = (available: readonly string[], onEmpty?: () => void) => P;
 
-const providerOf = (pair: string): string => pair.slice(0, pair.indexOf(":"));
-
 /** The ranking of the offers on free instances; `undefined` when none of them meets the tier. */
 function rankFree<P>(rank: Rank<P>, free: readonly string[]): P | undefined {
-  const state = { empty: false };
+  const state: { pick?: P; empty: boolean } = { empty: false };
   try {
-    const pick = rank(free, () => {
+    state.pick = rank(free, () => {
       state.empty = true;
     });
-    return state.empty ? undefined : pick;
   } catch (error) {
-    if (state.empty) return undefined;
-    throw error;
+    if (!state.empty) throw error;
   }
+  return state.empty ? undefined : state.pick;
 }
 
 /** `_select_with_instance_caps`: the pick, else an equivalent one on a free instance, else a queue. */
@@ -113,9 +113,9 @@ export function withinCaps<P>(
   const all = rank(available);
   if (full.size === 0) return { pick: all, all, capped: 0 };
   const { rungs, stage } = listed(all);
-  const busy = new Set(rungs.map((rung) => poolId(providerOf(rung))).filter((id) => full.has(id)));
-  const capped = busy.size;
-  const instance = poolId(providerOf(rungs[0] ?? ""));
+  const pools = rungs.map((rung) => poolId(providerOf(rung)));
+  const capped = new Set(pools.filter((id) => full.has(id))).size;
+  const [instance = ""] = pools;
   if (!full.has(instance)) return { pick: all, all, capped };
   const free = available.filter((pair) => !full.has(poolId(providerOf(pair))));
   const other = free.length === 0 ? undefined : rankFree(rank, free);
@@ -125,39 +125,36 @@ export function withinCaps<P>(
 }
 
 /** `quota_reason_mask` with the count of full instances. */
-export function quotaMask(
-  excluded: ReadonlyMap<string, number>,
-  { capped }: { capped: number },
-): Map<string, PyJson> {
+export function quotaMask(from: ReadonlyMap<string, number>, capped: number): Map<string, PyJson> {
   const mask = new Map<string, PyJson>();
-  for (const [reason, count] of Array.from(excluded)) mask.set(reason, count);
+  for (const [reason, count] of Array.from(from)) mask.set(reason, count);
   if (capped > 0) mask.set("capped", capped);
   return mask;
 }
 
 /** `queue_action`. */
 export function queueAction(
-  { full }: InstanceCaps,
+  { limits, full }: InstanceCaps,
   instance: string,
   ref: string,
   context: SelectContext,
   env: RoutingEnv,
 ): string {
-  const { limit, occupants } = full.get(instance) ?? deferNow("instance caps");
-  const call = {
-    ref,
-    current_harness: context.actionHarness,
-    assets: context.actionAssets,
-    ledger: env.ledgerPath,
-  };
+  const occupants = full.get(instance) ?? [];
+  const { actionHarness: harness, actionAssets: assets } = context;
+  const paths = [
+    ...(assets === undefined ? [] : ["--assets", assets]),
+    ...(env.ledgerPath === undefined ? [] : ["--ledger", env.ledgerPath]),
+  ];
+  const command = ["orch.py", ...(harness ? ["--harness", harness] : []), "log"];
   const commands = occupants.map(({ repo, ref: held, role }) => {
-    if (isFlatRef(held)) deferNow("an occupant's flattened ref");
-    const item = ["--event", "complete", "--repo", repo, "--ref", held, "--role", role];
-    return orchCommand(call, "log", [...item, "--outcome", "failed"], ["assets", "ledger"]);
+    const item = ["--repo", repo, "--ref", commandRef({ ref }, held), "--role", role];
+    const words = [...command, "--event", "complete", ...item, "--outcome", "failed", ...paths];
+    return words.map(shellQuote).join(" ");
   });
   return (
     `queue ${ref || "this step"} for the next batch (instance ${instance} at cap ` +
-    `${occupants.length}/${limit}); for each stopped occupant run its command: ` +
+    `${occupants.length}/${limits.get(instance)}); for each stopped occupant run its command: ` +
     `${commands.join("; ")}; then rerun select with the original selection flags` +
     (ref === "" ? " and --ref <item>" : "")
   );

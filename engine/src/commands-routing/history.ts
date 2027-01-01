@@ -38,6 +38,22 @@ export const cooled = (
   now: models.Now,
 ): YamlMap => (rows.length === 0 ? assets : capacityOverlay(assets, rows, match, now));
 
+/** The assets file with the cooldowns laid over it, as Python digests it. The overlay reads no alias. */
+export function overlaid(
+  file: YamlMap,
+  host: { assets: YamlMap; rows: readonly LedgerRow[]; resolve: models.Resolve; now: models.Now },
+): YamlMap {
+  const given = file.get("providers") as YamlMap[];
+  const bare = given.map((pool) => new Map([...pool].filter(([key]) => key !== "aliases")));
+  const { rows } = models.viewed(host.assets, host.rows);
+  const view = cooled(new Map(file).set("providers", bare), rows, host.resolve, host.now);
+  (view.get("providers") as YamlMap[]).forEach((pool, at) => {
+    const aliases = given[at]?.get("aliases");
+    if (aliases !== undefined) pool.set("aliases", aliases);
+  });
+  return view;
+}
+
 export type Evidence = {
   rows: readonly LedgerRow[];
   assets: YamlMap;

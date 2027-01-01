@@ -1,8 +1,8 @@
+import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { text, type Flags } from "./argv.ts";
 import { badPairs, parseRung, type SelectInputs } from "./inputs.ts";
-import { instanceCaps, quotaMask } from "./instance-caps.ts";
-import { orchestratorPick, rankCappedLadder } from "./ladder-rank.ts";
+import { instanceCaps, mayQueue, orchestratorPick, rankLadder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { GATE_RECORD_WARNING, recordSelection } from "./record-selection.ts";
 import { REASONS } from "./reviewer-rank.ts";
@@ -31,10 +31,10 @@ const FLAGS = [
   "--current",
 ];
 
-function exclusionMask(excluded: ReadonlyMap<string, Set<string>>, capped: number) {
-  const mask = new Map<string, number>();
+function exclusionMask(excluded: ReadonlyMap<string, Set<string>>): Map<string, PyJson> {
+  const mask = new Map<string, PyJson>();
   for (const reason of REASONS) mask.set(reason, excluded.get(reason)?.size ?? 0);
-  return quotaMask(mask, { capped });
+  return mask;
 }
 
 type SelfOffers = {
@@ -96,22 +96,23 @@ function attemptSelection(
 ): RoutingResult {
   if (pairs.length === 0 || badPairs(pairs).length > 0) deferNow("--ref needs Python");
   const host = loadSelfHost(ref, inputs, env, harness, runId !== undefined);
-  const caps = instanceCaps(host, { role: "orchestrator", ref }, env);
-  const given = { coordination, risk: "", ignored: [], pairs, current };
-  const { pick: ladder, all, capped, queue } = rankCappedLadder(given, env, harness, host, caps);
-  if (queue !== undefined) deferNow("instance caps");
+  // The port writes no queue here, so it leaves the call to Python before the first lock.
+  if (mayQueue(instanceCaps(host, { role: "orchestrator", ref }, env), pairs))
+    deferNow("instance caps");
+  const ladder = rankLadder(
+    { coordination, risk: "", ignored: [], pairs, current, capsCounted: true },
+    env,
+    harness,
+    host,
+  );
   const notes = ledgerLines(host);
   const call = { orchestrator: true as const, ref, runId, complexity: "", risk: "" };
   const basePick = orchestratorPick(ladder, host.plansDir);
   const pick =
-    all.excluded.size > 0 || capped > 0
-      ? { ...basePick, quotaReasonMask: exclusionMask(all.excluded, capped) }
+    ladder.excluded.size > 0
+      ? { ...basePick, quotaReasonMask: exclusionMask(ladder.excluded) }
       : basePick;
-  const recorded = recordSelection(call, host, pick, env, {
-    attempt,
-    tip: host.tip,
-    capped: caps.configured,
-  });
+  const recorded = recordSelection(call, host, pick, env, { attempt, tip: host.tip });
   if (recorded.failed) return handled(1, [action(recorded.action)]);
   saveArchiveCache(host.pending, env.env);
   return handled(0, [

@@ -1,7 +1,7 @@
 // The tracked `select` of one item: Python's order of holds, refusals, ranking and record. Every
 // defer comes before the one write. On a relevant tail or host conflict under the reviews lock,
 // it releases the lock and re-reads, at most `ATTEMPTS` times in all, before deferring fail-closed.
-import { instanceCaps, queueAction, quotaMask, withinCaps } from "./instance-caps.ts";
+import { instanceCaps, mayQueue, queueAction, quotaMask, withinCaps } from "./instance-caps.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
 import {
@@ -25,7 +25,7 @@ import {
   type SelectInputs,
 } from "./select-early.ts";
 import { saveArchiveCache, withArchiveMemo } from "./select-ledger.ts";
-import { recordInstanceQueue, trackedQuotaHold } from "./select-quota-hold.ts";
+import { prepareQueue, trackedQuotaHold } from "./select-quota-hold.ts";
 import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
 import {
   action,
@@ -153,23 +153,15 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   const { ref, repo, override, context } = call;
   const role = call.trackedImplementer === true ? "implementer" : "reviewer";
   const caps = instanceCaps(host, { role, ref, repo }, env);
+  // Before anything locks: a retry may find the instance full.
+  const limited = mayQueue(caps, call.available);
+  const record = limited ? prepareQueue(call, host, env, held) : undefined;
   const rank = (available: readonly string[], empty?: () => void) => {
     const discovery = call.discovery ?? call.available;
     const { implementer, complexity, risk } = call;
     // One literal: natively a spread of a spread loses its type.
-    const within: RankCall = {
-      available,
-      discovery,
-      implementer,
-      complexity,
-      risk,
-      capsCounted: true,
-    };
-    // Python queues an override on a full instance, whatever else is free.
-    if (override !== undefined)
-      return caps.full.size > 0
-        ? deferNow("instance caps")
-        : rankOverride(within, override, host, context.harness);
+    const within = { available, discovery, implementer, complexity, risk, capsCounted: true };
+    if (override !== undefined) return rankOverride(within, override, host, context.harness);
     // Natively a union of the two function types loses its type.
     const ended: RankCall["onEmpty"] = (offers) => {
       if (empty === undefined) onEmpty(offers);
@@ -186,10 +178,10 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     rank,
     ({ rung, candidates, stage }) => ({ rungs: [rung, ...candidates], stage }),
   );
-  if (queue !== undefined) {
+  if (queue !== undefined && record !== undefined) {
     const lines = [...held.advisories, ...surfaceLines(call.surfaceRule), ...ledgerLines(host)];
     const next = action(queueAction(caps, queue, ref, context, env));
-    return handled(0, [...lines, ...recordInstanceQueue(call, host, env, held), next]);
+    return handled(0, [...lines, ...record(), next]);
   }
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call, env.env);
@@ -205,7 +197,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     candidates: pick.candidates,
     scoreBreakdown: scoreRow(pick.scoreBreakdown),
     provisional: pick.provisional,
-    quotaReasonMask: quotaMask(all.quotaReasonMask, { capped }),
+    quotaReasonMask: quotaMask(all.quotaReasonMask, capped),
     action: pick.action,
     followup: pick.followup,
     overrideMetadata: "overrideMetadata" in pick ? pick.overrideMetadata : undefined,
@@ -220,7 +212,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     linkedIssues: held.linkedIssues,
     hasCooldown: pick.hasCooldown,
     attempt,
-    capped: caps.configured,
+    capped: limited,
   });
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
   saveArchiveCache(host.pending, env.env);

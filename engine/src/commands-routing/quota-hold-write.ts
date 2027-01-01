@@ -5,7 +5,12 @@ import { editFollowups } from "../commands/assets/followups-edit.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
 import type { Gate } from "./defer-gate-ports.ts";
 import { prepareResumeFollowup } from "./defer-hold-io.ts";
-import { recordQuotaGate, withQuotaHoldLocks, type QuotaHoldTarget } from "./quota-hold-locks.ts";
+import {
+  precheckQuotaHold,
+  recordQuotaGate,
+  withQuotaHoldLocks,
+  type QuotaHoldTarget,
+} from "./quota-hold-locks.ts";
 import type { QuotaHold } from "./quota-hold.ts";
 import { precheckFollowupLock } from "./select-lock-preflight.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
@@ -47,13 +52,16 @@ function selectGate(
   };
 }
 
-export function writeInstanceQueue(target: QuotaHoldTarget, env: RoutingEnv): string[] {
+/** Runs every check that needs no lock, and returns the write of the gate. */
+export function prepareInstanceQueue(target: QuotaHoldTarget, env: RoutingEnv): () => string[] {
+  const { assets, capMarks } = target;
   const stamp = env.clock?.stamp ?? localStamp(new Date(target.nowMs));
-  return withQuotaHoldLocks(target, env, stamp, (real, now) => {
-    const gate = selectGate(target, now, null);
-    const hold = { reason: "queue_step", followups: [] };
-    return recordQuotaGate(real, target.assets, env, target.capMarks, gate, hold);
-  });
+  precheckQuotaHold(target, env, stamp);
+  const hold = { reason: "queue_step", followups: [] };
+  return () =>
+    withQuotaHoldLocks(target, env, stamp, (real, now) =>
+      recordQuotaGate(real, assets, env, capMarks, selectGate(target, now, null), hold),
+    );
 }
 
 export function writeQuotaHold(target: QuotaHoldTarget, hold: QuotaHold, env: RoutingEnv): Written {

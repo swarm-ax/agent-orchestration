@@ -96,6 +96,8 @@ export function rankCappedLadder(
   }));
 }
 
+export { instanceCaps, mayQueue } from "./instance-caps.ts";
+
 export function orchestratorPick(
   { act, rungs }: ReturnType<typeof rankLadder>,
   plansDir: string,

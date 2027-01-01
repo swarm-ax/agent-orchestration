@@ -3,7 +3,7 @@
 // instance is full, with the pending gate alone.
 import type { Offers } from "./exhausted-tier.ts";
 import { holdInputs } from "./quota-hold-inputs.ts";
-import { writeInstanceQueue, writeQuotaHold } from "./quota-hold-write.ts";
+import { prepareInstanceQueue, writeQuotaHold } from "./quota-hold-write.ts";
 import { FOLLOWUP, quotaHold } from "./quota-hold.ts";
 import { ledgerOf } from "./record-state.ts";
 import type { ReviewerCall } from "./reviewer-select.ts";
@@ -24,6 +24,7 @@ import {
 const unported = (call: ReviewerCall, held: SelectHold): boolean =>
   call.plan !== undefined ||
   call.range !== undefined ||
+  call.override !== undefined ||
   held.shadowed === true ||
   held.aliased === true;
 
@@ -52,18 +53,21 @@ function written<T>(write: () => T): T {
   }
 }
 
-/** `gate.hold("queue_step")`: the notes of the gate record, before the queue action. */
-export function recordInstanceQueue(
+/** `gate.hold("queue_step")`: returns its write. Whatever leaves it to Python does so here. */
+export function prepareQueue(
   call: ReviewerCall,
   host: SelectHost,
   env: RoutingEnv,
   held: SelectHold,
-): string[] {
+): () => string[] {
   if (host.queryOnly === true || unported(call, held)) deferNow("instance caps");
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
-  const notes = written(() => writeInstanceQueue(holdTarget(call, host, env, held), env));
-  saveArchiveCache(host.pending, env.env);
-  return notes;
+  const write = written(() => prepareInstanceQueue(holdTarget(call, host, env, held), env));
+  return () => {
+    const notes = written(write);
+    saveArchiveCache(host.pending, env.env);
+    return notes;
+  };
 }
 
 export function trackedQuotaHold(

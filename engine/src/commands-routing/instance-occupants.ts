@@ -2,9 +2,13 @@
 import { compareCodePoints } from "../commands-ledger/history-shared.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { entryRole, ledgerRefKey } from "../commands/review/ledger-fields.ts";
+import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { HARNESS_ID } from "../host/text.ts";
 import { stampOf } from "../outcomes/dates.ts";
+import { assetsOf } from "./quota-hold-inputs.ts";
+import { viewed } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
-import { deferNow } from "./types.ts";
+import { deferNow, type RoutingEnv } from "./types.ts";
 
 const DAY_MICROS = 24 * 3600 * 1e6;
 const ROLES: readonly unknown[] = ["implementer", "reviewer", "orchestrator"];
@@ -23,11 +27,8 @@ export function activeSelections(host: SelectHost): Map<string, Active> {
   for (const row of host.rows) {
     const { event, ref } = row;
     if (event !== "select" && event !== "complete" && event !== "instance-hold") continue;
-    const [repo, key, role] = [
-      aliasRepo(row.repo, aliases) ?? "",
-      ledgerRefKey(ref),
-      entryRole(row),
-    ];
+    const repo = aliasRepo(row.repo, aliases) ?? "";
+    const [key, role] = [ledgerRefKey(ref), entryRole(row)];
     const age = host.now.ms * 1000 - (stampOf(row.ts) ?? Number.NaN);
     if (repo === "" || key === null || key === "" || !ROLES.includes(role)) continue;
     if (!(age >= 0 && age < DAY_MICROS)) continue;
@@ -38,23 +39,35 @@ export function activeSelections(host: SelectHost): Map<string, Active> {
   return active;
 }
 
-/** The instance a receipt holds; one from before `provider_instance` names only its provider. */
-export function instanceOf(
-  { provider_instance: instance, provider }: Active["row"],
-  host: SelectHost,
-  poolId: (provider: string) => string,
-): string | undefined {
-  if (typeof instance === "string") return instance;
-  if (typeof provider !== "string") return undefined;
-  const id = poolId(provider);
-  const pools = host.assets.get("providers");
-  // Another harness may give this name to a pool, and the ranking view has dropped its aliases.
-  if (!Array.isArray(pools) || !pools.some((pool) => pool instanceof Map && pool.get("id") === id))
-    deferNow("an old receipt names an unknown provider");
-  return id;
+/** Resolves the provider of a receipt from before `provider_instance`, as no harness's caller. */
+export function legacyPoolId(host: SelectHost, env: RoutingEnv): (provider: string) => string {
+  // The ranking view has dropped the aliases of the other harnesses. Check refuses an ambiguous one.
+  const { map } = assetsOf(host, env);
+  flattenAliases(map);
+  return viewed(map, []).poolId;
 }
 
 export const inOrder = (a: Occupant, b: Occupant): number =>
   compareCodePoints(a.repo, b.repo) ||
   compareCodePoints(a.ref, b.ref) ||
   compareCodePoints(a.role, b.role);
+
+// Only direct pool names are admitted, so no harness has to be
+// inferred to resolve its private aliases. Check the union for ambiguous names.
+export function flattenAliases(assets: YamlMap): void {
+  const providers = assets.get("providers");
+  for (const pool of Array.isArray(providers) ? providers : []) {
+    if (!(pool instanceof Map)) continue;
+    const aliases = pool.get("aliases");
+    if (!(aliases instanceof Map)) continue;
+    const all: YamlValue[] = [];
+    aliases.forEach((group, name) => {
+      if (!HARNESS_ID.test(name) || !Array.isArray(group)) deferNow("provider aliases by harness");
+      for (const alias of group) {
+        if (typeof alias !== "string") deferNow("invalid provider alias");
+        all.push(alias);
+      }
+    });
+    pool.set("aliases", all);
+  }
+}
