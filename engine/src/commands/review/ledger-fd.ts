@@ -1,19 +1,42 @@
-// Reads of one open ledger descriptor: its stamp, its hashed prefix and the rows appended to it.
+// Reads of one open ledger descriptor: its stamp, its hashed prefix, symlink path pinning and tail rows.
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
+import { suffixesOf } from "../ledger/reader.ts";
 import {
   DEFAULT_TAIL_MAX_BYTES,
   parseDeltaRows,
   sameStamp,
+  type LedgerRevision as Rev,
   type SegmentStamp as Stamp,
   type TailInvalidates as Inv,
 } from "./tail-guard.ts";
 
 const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
+const MAX_SYMLINK_HOPS = 40;
+const RACY_NS = 2_000_000_000n;
 export const CHUNK = 64 * 1024;
 export const BIG: { readonly bigint: true } = { bigint: true };
+export const nowNs = (): bigint => BigInt(Date.now()) * 1_000_000n;
+export const isRacy = (st: Stamp, now: bigint): boolean =>
+  now - (BigInt(st[3]) > BigInt(st[4]) ? BigInt(st[3]) : BigInt(st[4])) <= RACY_NS;
+
+type LinkHop = readonly [
+  path: string,
+  stamp: Stamp,
+  target: string,
+  nextDir: string,
+  nextRealDir: string,
+];
+export type ArchiveAnchor = string | Buffer;
+export type LedgerLoc = readonly [
+  abs: string,
+  dir: string,
+  real: string,
+  hops: readonly LinkHop[] | null,
+];
 export const stampOf = (s: fs.BigIntStats): Stamp => [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs];
 export const sameInode = (a: Stamp, b: Stamp): boolean =>
   sameStamp(b, b) && BigInt(a[0]) === BigInt(b[0]) && BigInt(a[1]) === BigInt(b[1]);
@@ -22,6 +45,115 @@ export const sameOrGrown = (was: Stamp | null, now: Stamp | null): boolean =>
   was === null || now === null
     ? was === now
     : sameStamp(was, now) || (sameInode(was, now) && BigInt(now[2]) > BigInt(was[2]));
+
+const isForbiddenSuffix = (s: string): boolean =>
+  s.startsWith(".rollup") || s === ".order" || s === ".usage.jsonl";
+
+function hasForbiddenName(real: string): boolean {
+  const name = basename(real);
+  for (let i = name.indexOf("."); i >= 0; i = name.indexOf(".", i + 1)) {
+    if (isForbiddenSuffix(name.slice(i))) return true;
+  }
+  return false;
+}
+
+export function statOpt(path: string, follow: boolean): fs.BigIntStats | null | undefined {
+  try {
+    return follow ? fs.statSync(path, BIG) : fs.lstatSync(path, BIG);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : undefined;
+  }
+}
+
+export function realpathOpt(path: string): string | undefined {
+  try {
+    return fs.realpathSync.native(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function readlinkOpt(path: string): string | undefined {
+  try {
+    return fs.readlinkSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveSymlink(
+  abs: string,
+  realDir: string,
+): { readonly real: string; readonly hops: readonly LinkHop[] } | undefined {
+  const real = realpathOpt(abs);
+  if (real === undefined) return undefined;
+  const targetSt = statOpt(real, false);
+  if (targetSt === null || targetSt === undefined || !targetSt.isFile()) return undefined;
+  const hops: LinkHop[] = [];
+  const seen = new Set<string>();
+  let cur = join(realDir, basename(abs));
+  for (let i = 0; i < MAX_SYMLINK_HOPS; i++) {
+    if (seen.has(cur)) return undefined;
+    seen.add(cur);
+    const ls = statOpt(cur, false);
+    if (ls === null || ls === undefined) return undefined;
+    if (!ls.isSymbolicLink())
+      return cur === real && ls.isFile() && hops.length > 0 ? { real, hops } : undefined;
+    const target = readlinkOpt(cur);
+    if (target === undefined || target === "" || target.includes("\0")) return undefined;
+    const nextRaw = resolve(dirname(cur), target);
+    const nextDir = dirname(nextRaw);
+    const nextRealDir = realpathOpt(nextDir);
+    if (nextRealDir === undefined) return undefined;
+    hops.push([cur, stampOf(ls), target, nextDir, nextRealDir]);
+    cur = join(nextRealDir, basename(nextRaw));
+  }
+  return undefined;
+}
+
+export function resolveLedgerLoc(abs: string, realDir: string): LedgerLoc | undefined {
+  const ls = statOpt(abs, false);
+  if (ls === undefined) return undefined;
+  if (ls === null || ls.isFile()) return [abs, realDir, join(realDir, basename(abs)), null];
+  if (!ls.isSymbolicLink()) return undefined;
+  const linked = resolveSymlink(abs, realDir);
+  return linked === undefined ? undefined : [abs, realDir, linked.real, linked.hops];
+}
+
+function validHops(hops: readonly LinkHop[]): boolean {
+  for (const [hopPath, hopStamp, hopTarget, nextDir, nextRealDir] of hops) {
+    const ls = statOpt(hopPath, false);
+    if (
+      ls === null ||
+      ls === undefined ||
+      !ls.isSymbolicLink() ||
+      !sameStamp(stampOf(ls), hopStamp) ||
+      readlinkOpt(hopPath) !== hopTarget ||
+      realpathOpt(nextDir) !== nextRealDir
+    )
+      return false;
+  }
+  return true;
+}
+
+export function validPath(loc: LedgerLoc): boolean {
+  const [abs, dir, real, hops] = loc;
+  if (realpathOpt(dirname(abs)) !== dir) return false;
+  if (hops === null) {
+    const ls = statOpt(abs, false);
+    if (ls === undefined || (ls !== null && !ls.isFile())) return false;
+  } else {
+    if (hops.length === 0 || !validHops(hops) || realpathOpt(abs) !== real) return false;
+    const rt = statOpt(real, false);
+    if (rt === null || rt === undefined || !rt.isFile()) return false;
+  }
+  if (hasForbiddenName(real)) return false;
+  try {
+    return !suffixesOf(real).some(isForbiddenSuffix);
+  } catch {
+    return false;
+  }
+}
 
 export function hashFd(fd: number, len: bigint): string | undefined {
   if (len > BigInt(Number.MAX_SAFE_INTEGER)) return undefined;
@@ -110,4 +242,27 @@ function readAnchors(fd: number, len: bigint, now: Buffer): Buffer | undefined {
 
 export function prefixIntact(fd: number, { len, hash }: PrefixRead): boolean {
   return hashFd(fd, len) === hash;
+}
+
+export function sameSegs(
+  a: Rev,
+  b: Rev,
+  end: number,
+  racy?: ReadonlyMap<string, ArchiveAnchor>,
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < end; i++) {
+    const [l, r] = [a[i], b[i]];
+    if (l === undefined || r === undefined || l[0] !== r[0] || !sameStamp(l[1], r[1])) return false;
+    const expected = racy?.get(r[0]);
+    if (expected === undefined) continue;
+    const current = r[1] === null ? undefined : anchorArchive(r[0], r[1]);
+    if (
+      typeof expected === "string"
+        ? current !== expected
+        : !Buffer.isBuffer(current) || !current.equals(expected)
+    )
+      return false;
+  }
+  return true;
 }
