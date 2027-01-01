@@ -7,7 +7,6 @@
 import { resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
-import { isAbsent } from "../commands/shared/sandbox.ts";
 import { shellQuote } from "../supervision/text.ts";
 import {
   parseLocated,
@@ -19,7 +18,7 @@ import {
   unlocatedNow,
 } from "./location.ts";
 import { reportClock } from "./report-clock.ts";
-import { configuredReportContext, defaultReportContext, reportLanguage } from "./report-host.ts";
+import { reportContext, reportLanguage } from "./report-host.ts";
 import { scanReport, recordReport, reportLedger, type ReportMatches } from "./report-lock.ts";
 import { reportPlan, type PlanRefresh } from "./report-plan.ts";
 import {
@@ -58,27 +57,29 @@ function formatAction(
   silent: boolean,
   kind: string,
   language: string,
-  assets: string,
+  contextFlags: string,
   refresh: PlanRefresh | undefined,
 ): string {
   const actions: string[] = [];
   if (!seen && !refreshed && refresh !== undefined) {
     actions.push(
       "record the current state: fill <item-id> and <current-state>, then run " +
-        `orch.py item ${shellQuote(refresh.path)} '<item-id>' --state '<current-state>'${keptAssets(assets)}`,
+        `orch.py item ${shellQuote(refresh.path)} '<item-id>' --state '<current-state>'${contextFlags}`,
     );
   }
   if (!seen && !silent) {
     actions.push(`report once in ${language}`);
-    if (kind === "update") actions.push(BOARD_HINT + keptAssets(assets));
+    if (kind === "update") actions.push(BOARD_HINT + contextFlags);
   }
   return "action: " + (actions.join("; then ") || "none");
 }
 
 export function runReport(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    const unported = "--available --repo --repo-dir --item --state --full";
+    const unported = "--available --item --state --full";
     const { flags, env, given } = parseLocated(REPORT, argv, input, unported);
+    if (flags.has("--repo") && flags.has("--repo-dir")) deferNow("repeated checkout needs Python");
+    const checkout = text(flags, "--repo") || text(flags, "--repo-dir") || undefined;
     const assets = resolve(env.cwd, env.assetsPath);
     if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//"))
       deferNow("assets path needs Python");
@@ -95,9 +96,7 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
     const clock = reportClock(caller, wall);
     const now = text(flags, "--now");
     const ts = now === "" ? clock : flagStamp(now);
-    const ctx = isAbsent(assets)
-      ? defaultReportContext(env)
-      : configuredReportContext({ ...env, env: caller });
+    const ctx = reportContext({ ...env, env: caller }, checkout);
     const language = reportLanguage(ctx.language, text(flags, "--conversation-language"));
     if (ctx.repo === undefined)
       return handled(1, [
@@ -115,11 +114,13 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
             fixedClock: now !== "",
           });
     const ledger = reportLedger(text(flags, "--ledger"), assets, env.cwd);
+    const contextFlags =
+      keptAssets(given) + (checkout === undefined ? "" : ` --repo ${shellQuote(checkout)}`);
     if (unlocatedNow(flags, caller)) {
       const recorded = scanReport(ledger, ctx.repo, event, [SKIP_NOTE], refresh?.key);
       return handled(0, [
         SKIP_NOTE,
-        formatAction(recorded, silent, kind, language, given, refresh),
+        formatAction(recorded, silent, kind, language, contextFlags, refresh),
       ]);
     }
     const recorded = recordReport({
@@ -134,6 +135,6 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
       caller,
       skillVersion: env.skillVersion,
     });
-    return handled(0, [formatAction(recorded, silent, kind, language, given, refresh)]);
+    return handled(0, [formatAction(recorded, silent, kind, language, contextFlags, refresh)]);
   });
 }
