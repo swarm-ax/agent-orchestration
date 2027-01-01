@@ -66,16 +66,10 @@ export function updateCache(
   change: (latest: PyObject) => PyObject | undefined,
 ): boolean {
   check();
-  return holdingLockDb(`${path}.lock.sqlite`, () => replaceCache(path, change));
-}
-
-/** `updateCache` for a caller that already holds the lock. */
-export function replaceCache(
-  path: string,
-  change: (latest: PyObject) => PyObject | undefined,
-): boolean {
-  const latest = latestCache(path);
-  if (latest === undefined) return false;
-  const next = change(latest);
-  return next === undefined || writeAtomic(path, `${pyDumps(next)}\n`);
+  return holdingLockDb(`${path}.lock.sqlite`, () => {
+    const latest = latestCache(path);
+    if (latest === undefined) return false;
+    const next = change(latest);
+    return next === undefined || writeAtomic(path, `${pyDumps(next)}\n`);
+  });
 }

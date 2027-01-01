@@ -121,6 +121,7 @@ export const makeBoardReconcile = (
       opts,
       at: instant,
       pre,
+      wanted,
       observation,
       lagIdsByPlan: out.lagIdsByPlan,
       explicitRaw,
@@ -128,20 +129,27 @@ export const makeBoardReconcile = (
       flowRecs,
       assets: assetsRaw,
       ledger,
+      claims: flags.has("--nudge"),
     };
-    const { notes, flowLines, flowActions, proposal, commit, commitStates, release } =
-      prepareReconciliation(read, views, rank, statesOnly);
+    const prepared = prepareReconciliation(read, views, rank, statesOnly);
+    const notesOf = (notes: readonly string[]): string[] => [
+      ...(out.anyIncomplete ? [NOTE] : []),
+      ...cap(out.openNotes, full),
+      ...notes,
+    ];
     return {
       lagIdsByPlan: out.lagIdsByPlan,
       openDonePlans: out.openDonePlans,
       incompletePlans: out.incompletePlans,
-      notes: [...(out.anyIncomplete ? [NOTE] : []), ...cap(out.openNotes, full), ...notes],
-      flowLines,
-      flowActions,
-      proposal,
-      commit,
-      commitStates,
-      release,
+      notes: notesOf(prepared.notes),
+      flowLines: prepared.flowLines,
+      flowActions: prepared.flowActions,
+      proposal: prepared.proposal,
+      commitStates: prepared.commitStates,
+      save: () => {
+        const unsaved = prepared.save();
+        return unsaved === undefined ? undefined : { ...unsaved, notes: notesOf(unsaved.notes) };
+      },
     };
   };
 };

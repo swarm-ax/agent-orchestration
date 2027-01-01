@@ -14,7 +14,7 @@ import {
 } from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 import type { Exec } from "../../core/git-exec.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { openBoardCache } from "../board/board-reconcile-lock.ts";
+import { admitBoardCache, saveBoardCache } from "../board/board-reconcile-lock.ts";
 import { cachePath, type Instant } from "./forge-cache.ts";
 import { mergeIssueSignatures, readIssueSignatures } from "./forge-reconcile.ts";
 
@@ -27,17 +27,14 @@ const reconcileIssueSignatures = (
   oldest?: string,
 ) => {
   const { incomplete, seen } = readIssueSignatures(ctx, options, repos, oldest);
-  const reports = seen.length > 0;
-  const cache = openBoardCache(cachePath(ctx), reports, {
-    reports,
-    reused: false,
-    staged: reports,
-  });
-  cache.commit(
+  if (seen.length === 0) return incomplete;
+  admitBoardCache(cachePath(ctx), { reports: true, confirmed: () => true, staged: true });
+  const { unwritten } = saveBoardCache(
+    cachePath(ctx),
     (latest) => mergeIssueSignatures(latest, seen, now, oldest),
     seen.map(([repo]) => repo),
   );
-  cache.release();
+  for (const repo of unwritten) incomplete.add(`forge reconciliation incomplete for ${repo}`);
   return incomplete;
 };
 
@@ -152,6 +149,22 @@ void test("reconcile defers when the forge cache directory cannot be written", (
     );
     assert.equal(read(), '{"o/r": {}}');
     assert.equal(existsSync(path + ".lock.sqlite"), false);
+  } finally {
+    chmodSync(dirname(path), 0o700);
+  }
+});
+
+void test("reconcile reports each repository it could not write", (t) => {
+  const exec: Exec = () => reply({ data: { repository: { issues: page([]) } } });
+  const { ctx, path } = sandbox(t, exec, '{"o/r": {}}');
+  reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]);
+  if (process.getuid?.() === 0) return;
+  chmodSync(dirname(path), 0o500);
+  try {
+    assert.deepEqual(
+      [...reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r", "o/other"])],
+      ["forge reconciliation incomplete for o/r"],
+    );
   } finally {
     chmodSync(dirname(path), 0o700);
   }

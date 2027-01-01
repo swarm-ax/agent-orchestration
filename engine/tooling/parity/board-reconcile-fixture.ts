@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { type BoardCommandResult, runBoard } from "../../src/commands/board/entry.ts";
 import { tree } from "../../src/slice-router/host-shape/tree.ts";
+import { type Fault, PYTHON, withFault } from "./board-reconcile-faults.ts";
 import { guardDefer } from "./write-guard.ts";
 
 const orch = fileURLToPath(
@@ -61,6 +62,7 @@ export type Fixture = {
   env?: Record<string, string>;
   /** Last changes to the state directory, before either implementation runs. */
   prepare?: (home: string) => void;
+  fault?: Fault;
 };
 
 type Pair = {
@@ -128,15 +130,19 @@ export function runPair(args: string[], fixture: Fixture): Pair {
   try {
     const before = tree(tsBox.box);
     const tsRes = guardDefer(["board", ...args], () =>
-      runBoard(args, {
-        cwd: tsBox.work,
-        assetsPath: tsBox.assetsPath,
-        home: tsBox.home,
-        env: { ...tsBox.env, AO_ALLOW_PYTHON: "0" },
-      }),
+      withFault(tsBox.home, fixture.fault, () =>
+        runBoard(args, {
+          cwd: tsBox.work,
+          assetsPath: tsBox.assetsPath,
+          home: tsBox.home,
+          env: { ...tsBox.env, AO_ALLOW_PYTHON: "0" },
+        }),
+      ),
     );
-    if (tsRes.status === "defer") assert.deepEqual(tree(tsBox.box), before);
-    const pyRes = spawnSync("python3", ["-I", orch, "board", ...args], {
+    if (tsRes.status === "defer" && fixture.fault === undefined)
+      assert.deepEqual(tree(tsBox.box), before);
+    const oracle = fixture.fault === undefined ? [orch] : ["-c", PYTHON, fixture.fault, orch];
+    const pyRes = spawnSync("python3", ["-I", ...oracle, "board", ...args], {
       cwd: pyBox.work,
       encoding: "utf8",
       env: {

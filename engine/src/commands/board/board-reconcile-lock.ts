@@ -3,29 +3,22 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
-import type { LockDbHandle } from "../../index-store/locks.ts";
 import type { PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
-import { replaceCache, updateCache } from "../plans/forge-file.ts";
+import { updateCache } from "../plans/forge-file.ts";
 import { holdLockDb, unsafeLock } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 
 const reason = "forge cache lock needs Python";
 
-/** What the report owes to the cache, where a failed lock or write changes Python's answer. */
+/** What the report owes to the cache, where a lock that never opens changes Python's answer. */
 type Stake = {
   /** Python reports each signature repository it could not store. */
   reports: boolean;
-  /** A cached state answered; Python asks the forge when it cannot lock the cache. */
-  reused: boolean;
+  /** Whether the forge gives the states the board used: Python asks it when no lock opens. */
+  confirmed: () => boolean;
   /** Something is to be stored. */
   staged: boolean;
-};
-export type BoardCache = {
-  /** False when Python could not store anything either. */
-  writable: boolean;
-  commit: (merge: (latest: PyObject) => PyObject, rewriteRepos?: readonly string[]) => void;
-  release: () => void;
 };
 
 /** Whether the lock file exists and holds a permanent lock; an unsafe or foreign one defers. */
@@ -61,50 +54,53 @@ function directoryWritable(dir: string): boolean {
   }
 }
 
-function takeLock(path: string): LockDbHandle | undefined {
+function lockOpens(path: string): boolean {
   try {
-    return holdLockDb(path);
+    holdLockDb(path).release();
+    return true;
   } catch {
-    return undefined;
+    return false;
   }
 }
 
 /**
- * The cache as the report may rely on it, called after the forge reads and before the report. A
- * lock file that exists is held until `release`, so a busy one is known while the board can still
- * defer. An absent one is created by `commit`: a defer leaves no lock file behind.
+ * Called after the forge reads and before any effect, while the board can still defer. `locks` is
+ * false when Python could not lock the cache either, `writable` when it could not replace it.
  */
-export function openBoardCache(path: string, willLock: boolean, stake: Stake): BoardCache {
-  if (!willLock) return { writable: true, commit: () => undefined, release: () => undefined };
+export function admitBoardCache(path: string, stake: Stake): { locks: boolean; writable: boolean } {
   const lockPath = path + ".lock.sqlite";
   const stored = admitForgeLock(lockPath);
   const writable = directoryWritable(dirname(path));
-  const held = stored && stake.staged ? takeLock(lockPath) : undefined;
-  const locks = stake.staged && stored ? held !== undefined : stored || writable;
-  if (!(locks && writable)) {
-    held?.release();
-    if (stake.reports || (stake.reused && !locks))
-      deferNow(writable ? "lock is unusable or busy" : reason);
-    return { writable: false, commit: () => undefined, release: () => undefined };
-  }
-  return {
-    writable: true,
-    commit: (merge, rewriteRepos = []) => {
-      const change = (latest: PyObject): PyObject | undefined => {
+  const locks = stored ? !stake.staged || lockOpens(lockPath) : writable;
+  if (!locks && (stake.reports || !stake.confirmed()))
+    deferNow(writable ? "lock is unusable or busy" : reason);
+  return { locks, writable: locks && writable };
+}
+
+/**
+ * One locked write of the staged changes, which never defers. Whether the cache holds them, and the
+ * repositories of `repos` that Python would report as not stored.
+ */
+export function saveBoardCache(
+  path: string,
+  merge: (latest: PyObject) => PyObject,
+  repos: readonly string[] = [],
+): { stored: boolean; unwritten: readonly string[] } {
+  let unwritten = repos;
+  let stored = false;
+  try {
+    stored = updateCache(
+      path,
+      () => undefined,
+      (latest) => {
         const next = merge(latest);
-        return rewriteRepos.some((repo) => next.has(repo)) || !sameItem(next, latest)
-          ? next
-          : undefined;
-      };
-      try {
-        if (held === undefined) updateCache(path, () => undefined, change);
-        else replaceCache(path, change);
-      } catch (error) {
-        // Python treats cache I/O failures as best effort.
-        if (!(error instanceof Deferral) && !(error instanceof Error && "code" in error))
-          throw error;
-      }
-    },
-    release: () => held?.release(),
-  };
+        unwritten = repos.filter((repo) => next.has(repo));
+        return unwritten.length > 0 || !sameItem(next, latest) ? next : undefined;
+      },
+    );
+  } catch (error) {
+    // Python treats cache I/O failures as best effort.
+    if (!(error instanceof Deferral) && !(error instanceof Error && "code" in error)) throw error;
+  }
+  return { stored, unwritten: stored ? [] : unwritten };
 }

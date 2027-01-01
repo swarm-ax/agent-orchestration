@@ -16,9 +16,16 @@ import { deferNow } from "../shared/result.ts";
 
 type Entry = readonly [position: number, row: Row];
 type RankedItem = Finished<Item>;
+/** Copied out of `Decay` and `Item`: a compiled build takes a ranked item for no class instance. */
+type Evidence = {
+  windowCount: number;
+  lastSeen: number | null;
+  lastSeenSource: string;
+  closedRef: string;
+};
 type Recurring = {
   label: string;
-  evidence: Decay;
+  evidence: Evidence;
   score: number;
   stamp: number;
   signal: boolean;
@@ -76,14 +83,19 @@ function prepareEntries(entries: readonly Entry[], sources: BoardRankingInput["l
   });
 }
 
-function isoLastSeen(item: Decay): string {
+function isoLastSeen(item: Evidence): string {
   const instant = parseInstant(item.lastSeenSource);
   if (instant === undefined || instant.micros !== item.lastSeen)
     deferNow("board ranking timestamp needs Python");
   return instant.iso;
 }
 
-function recurringItem(label: string, evidence: Decay, score: number, signal: boolean): Recurring {
+function recurringItem(
+  label: string,
+  evidence: Evidence,
+  score: number,
+  signal: boolean,
+): Recurring {
   if (evidence.lastSeen === null || !Number.isFinite(score))
     deferNow("board recurrence score or timestamp needs Python");
   // Python sorts on datetime.timestamp(), a float in seconds.
@@ -103,12 +115,25 @@ function recurringItems(
       const label = item.qualified
         ? `https://github.com/${item.qualified}/issues/${n}`
         : `${repo ?? "None"}#${n}`;
-      return recurringItem(label, item, item.score, false);
+      return recurringItem(
+        label,
+        {
+          windowCount: item.windowCount,
+          lastSeen: item.lastSeen,
+          lastSeenSource: item.lastSeenSource,
+          closedRef: item.closedRef,
+        },
+        item.score,
+        false,
+      );
     });
   signals.forEach((signal, signature) => {
     if (signal.windowCount < (signal.closedRef ? 1 : Math.min(2, threshold))) return;
     const score = weightedEvidence(weights, signal.recurrence, 0, 0, 0);
-    result.push(recurringItem(signature, signal, score, true));
+    const { windowCount, lastSeen, lastSeenSource, closedRef } = signal;
+    result.push(
+      recurringItem(signature, { windowCount, lastSeen, lastSeenSource, closedRef }, score, true),
+    );
   });
   return result.sort(
     (a, b) =>

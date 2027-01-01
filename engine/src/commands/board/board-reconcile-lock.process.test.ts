@@ -11,8 +11,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 
+import { guard, LOCK } from "../../../tooling/parity/board-reconcile-faults.ts";
 import {
   ALPHA,
   assertCleanDefer,
@@ -30,7 +31,6 @@ import { runBoard } from "./entry.ts";
 
 const PLAIN = "version: 1\n";
 const CREATED = "2026-03-01T00:00:00Z";
-const LOCK = ".forge-states.json.lock.sqlite";
 const RUN = ["--reconcile", "--now", NOW];
 const FORGE = ["--reconcile", "--forge-repo", "acme/widgets", "--now", NOW];
 const FAILURE =
@@ -47,15 +47,6 @@ const rootRun = process.getuid?.() === 0;
 const readOnly = (home: string): void => {
   chmodSync(home, 0o555);
 };
-/** A permanent lock file as either writer leaves it. */
-function guard(home: string): DatabaseSync {
-  const path = join(home, LOCK);
-  writeFileSync(path, "", { mode: 0o600 });
-  const db = new DatabaseSync(path);
-  db.exec("CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1))");
-  db.exec("INSERT INTO guard VALUES(1); PRAGMA user_version=1");
-  return db;
-}
 const emptyJournal = (home: string): void => {
   for (const suffix of ["", "-journal"])
     writeFileSync(join(home, LOCK + suffix), "", { mode: 0o600 });
@@ -67,6 +58,10 @@ void test("a state directory that cannot be written still answers as Python does
     ["preference", { assets: PREFERENCE, plans: ALPHA }],
     ["ledger failure", { assets: PLAIN, ledger: FAILURE }],
     ["stale cached ref", { assets: PREFERENCE, plans: ALPHA, cache: stale }],
+    [
+      "fresh cached ref the forge confirms",
+      { assets: PREFERENCE, plans: ALPHA, cache: fresh, gh: forge(openStates(CREATED)) },
+    ],
     [
       "state seen but not stored",
       { assets: PREFERENCE, plans: ALPHA, gh: forge(openStates(CREATED)) },
@@ -103,29 +98,7 @@ void test("an empty lock with an empty journal keeps the reconciliation native",
     assertParity(RUN, { ...fixture, prepare: emptyJournal }, name);
 });
 
-/** Another connection's exclusive lock on the engine's copy, and a clock that soon runs out. */
-function heldRun(t: TestContext, args: string[], fixture: Fixture) {
-  const held: DatabaseSync[] = [];
-  const clock = performance.now.bind(performance);
-  let skipped = 0;
-  const now = t.mock.method(performance, "now", () => clock() + (skipped += 4_000));
-  try {
-    return runPair(args, {
-      ...fixture,
-      prepare: (home) => {
-        const db = guard(home);
-        // `runPair` prepares the engine's directory first; nothing holds the lock in Python's.
-        if (held.length === 0) db.exec("BEGIN EXCLUSIVE");
-        held.push(db);
-      },
-    });
-  } finally {
-    now.mock.restore();
-    for (const db of held) db.close();
-  }
-}
-
-void test("a forge lock held past the wait defers instead of dropping a note", (t) => {
+void test("a forge lock held throughout defers instead of dropping a note", () => {
   const cases: [string, string[], Fixture][] = [
     ["signature observations", FORGE, { plans: ALPHA, gh: noIssues }],
     ["fresh cached ref", RUN, { plans: ALPHA, cache: fresh }],
@@ -133,20 +106,65 @@ void test("a forge lock held past the wait defers instead of dropping a note", (
   for (const assets of [PLAIN, PREFERENCE])
     for (const [name, args, fixture] of cases)
       assert.deepEqual(
-        heldRun(t, args, { ...fixture, assets }).tsRes,
+        runPair(args, { ...fixture, assets, fault: "busy" }).tsRes,
         { status: "defer", reason: "lock is unusable or busy" },
         name,
       );
 });
 
-void test("a held forge lock with nothing to report leaves the answer and the cache alone", (t) => {
-  const res = heldRun(t, RUN, { assets: PREFERENCE, plans: ALPHA });
-  assert.equal(res.tsRes.status, "handled", JSON.stringify(res.tsRes));
-  assert.equal(
-    res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
-    res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
-  );
-  assert.equal(res.tsCache, undefined);
+const KNOWN = '{"acme/widgets": {}}';
+const lag = forge(openStates(CREATED).replace("OPEN", "CLOSED"));
+const present = (home: string): void => guard(home).close();
+/** What the cache could not keep, as Python reports it, for every way the save can fail. */
+void test("a cache that cannot be saved is reported as Python does", (t) => {
+  const base = { plans: ALPHA, gh: noIssues };
+  const note = "note: forge reconciliation incomplete for acme/widgets\n";
+  for (const assets of [PLAIN, PREFERENCE])
+    for (const prepare of [undefined, present]) {
+      const at = { ...base, assets, ...(prepare === undefined ? {} : { prepare }) };
+      const name = `${assets} ${prepare === undefined ? "absent" : "present"}`;
+      for (const args of [FORGE, [...FORGE, "--json"]]) {
+        const late = assertParity(args, { ...at, fault: "late" }, `late ${name}`);
+        const full = assertParity(
+          args,
+          { ...at, cache: KNOWN, fault: "replace" },
+          `replace ${name}`,
+        );
+        if (args === FORGE) for (const out of [late, full]) assert.ok(out.includes(note), out);
+      }
+    }
+  const claimed = {
+    plans: {
+      "a.md": ALPHA["a.md"].replace(
+        "## Current state\n",
+        "## Current state\n\n- Owner thread: t-1\n",
+      ),
+    },
+    assets: PREFERENCE,
+    gh: lag,
+  };
+  for (const fault of ["late", "replace"] as const) {
+    assertParity(["--nudge", "--now", NOW], { ...claimed, fault }, `claim ${fault}`);
+    assertParity(["--mine", "t-1", "--now", NOW], { ...claimed, fault }, `owner ${fault}`);
+    assertParity(
+      [...FORGE, "--publish", "out.json"],
+      { ...base, assets: PLAIN, cache: KNOWN, fault },
+      `publish ${fault}`,
+    );
+  }
+  if (rootRun) return t.skip("root writes to every directory");
+  const prepare = (home: string): void => {
+    present(home);
+    readOnly(home);
+  };
+  for (const assets of [PLAIN, PREFERENCE]) {
+    const out = assertParity(FORGE, { ...base, assets, cache: KNOWN, prepare }, "read-only");
+    assert.ok(out.includes(note), out);
+  }
+});
+
+void test("a held forge lock with nothing to report leaves the answer and the cache alone", () => {
+  assertParity(RUN, { assets: PREFERENCE, plans: ALPHA, fault: "busy" }, "held lock");
 });
 
 void test("board --reconcile saves the archive summary and frees the lock it held", (t) => {

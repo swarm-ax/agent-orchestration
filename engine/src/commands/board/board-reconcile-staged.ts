@@ -6,7 +6,7 @@ import { admitCache, instantOf, prepareForgeStates } from "../plans/forge-cache.
 import { mergeIssueSignatures, readIssueSignatures } from "../plans/forge-reconcile.ts";
 import * as rf from "./board-reconcile-flow.ts";
 import { ledgerReconcile, missingLedgerIssues } from "./board-reconcile-ledger.ts";
-import { openBoardCache } from "./board-reconcile-lock.ts";
+import { admitBoardCache, saveBoardCache } from "./board-reconcile-lock.ts";
 import type { BoardStatus, Rank, ReconcileResult } from "./board-view.ts";
 
 export type ReconcileRead = {
@@ -15,6 +15,7 @@ export type ReconcileRead = {
   opts: rf.ForgeOpts;
   at: ReturnType<typeof instantOf>;
   pre: PyObject;
+  wanted: ReadonlyMap<string, ReadonlySet<number>>;
   observation: ReturnType<typeof prepareForgeStates>;
   lagIdsByPlan: ReconcileResult["lagIdsByPlan"];
   explicitRaw: string | undefined;
@@ -22,33 +23,57 @@ export type ReconcileRead = {
   flowRecs: Parameters<typeof rf.planFlow>[2];
   assets: YamlMap | undefined;
   ledger: Parameters<typeof ledgerReconcile>[0];
+  /** The board claims nudges before it saves, so nothing may defer from then on. */
+  claims: boolean;
 };
+type Answer = Pick<ReconcileResult, "notes" | "flowLines" | "proposal">;
 
-const NO_STAKE = { reports: false, reused: false, staged: false };
+const NO_STAKE = { reports: false, confirmed: () => true, staged: false };
+
+/** Whether a lookup without the cache sees what `seen` holds, some of it from the cache. */
+function confirmedStates(
+  read: ReconcileRead,
+  wanted: ReadonlyMap<string, ReadonlySet<number>>,
+  seen: ReturnType<typeof prepareForgeStates>,
+): boolean {
+  if (!seen.reused) return true;
+  const { states } = prepareForgeStates(
+    read.ctx,
+    wanted,
+    { ...read.opts, ttlSeconds: 0 },
+    read.at,
+    read.pre,
+  );
+  return (
+    states.size === seen.states.size &&
+    [...seen.states].every(([ref, state]) => states.get(ref) === state)
+  );
+}
 
 export function prepareReconciliation(
   read: ReconcileRead,
   views: readonly BoardStatus[],
   rank: Rank,
   statesOnly: boolean,
-): Pick<ReconcileResult, "notes" | "flowActions" | "flowLines" | "proposal"> & {
-  commit: () => void;
+): Answer & {
+  flowActions: ReconcileResult["flowActions"];
   commitStates: () => void;
-  release: () => void;
+  /** Stores the observations; the answer Python gives instead when they could not be stored. */
+  save: () => Answer | undefined;
 } {
   const { ctx, path, opts, at, pre, observation, explicitRaw, explicitForge, flowRecs } = read;
   if (statesOnly) {
-    // The answer shows no state, so Python's failed write changes nothing in it.
-    const cache = openBoardCache(path, observation.lock, NO_STAKE);
-    const commitStates = () => cache.commit(observation.merge);
+    // The answer shows no state, so a failed write changes nothing in it.
+    if (observation.lock) admitBoardCache(path, NO_STAKE);
     return {
       notes: [],
       flowActions: [],
       flowLines: [],
       proposal: null,
-      commit: commitStates,
-      commitStates,
-      release: cache.release,
+      commitStates: () => {
+        if (observation.lock) saveBoardCache(path, observation.merge);
+      },
+      save: () => undefined,
     };
   }
 
@@ -72,45 +97,60 @@ export function prepareReconciliation(
   const merged = mergeRefs(pre);
   const willLock =
     observation.lock || issueStates.lock || signatures.seen.length > 0 || flow.entries.size > 0;
-  const cache = openBoardCache(path, willLock, {
-    reports: signatures.seen.length > 0,
-    reused: observation.reused || issueStates.reused,
-    staged:
-      signatures.seen.length > 0 ||
-      flow.entries.size > 0 ||
-      observation.changed ||
-      issueStates.changed,
-  });
-  let ranking: ReturnType<Rank>;
-  try {
-    ranking = rank(
+  const cache = willLock
+    ? admitBoardCache(path, {
+        reports: signatures.seen.length > 0,
+        confirmed: () =>
+          confirmedStates(read, read.wanted, observation) &&
+          confirmedStates(read, ledger.wanted, issueStates),
+        staged:
+          signatures.seen.length > 0 ||
+          flow.entries.size > 0 ||
+          observation.changed ||
+          issueStates.changed,
+      })
+    : { locks: false, writable: true };
+  const notesOf = (unwritten: readonly string[]): string[] => {
+    const incomplete = new Set(signatures.incomplete);
+    for (const repo of unwritten) incomplete.add(`forge reconciliation incomplete for ${repo}`);
+    return [...[...incomplete].sort(), ...missingLedgerIssues(ledger.wanted, issueStates.states)];
+  };
+  const answer = (source: typeof pre): Answer => {
+    const ranking = rank(
       views.map((view) => view.plan),
       at.iso,
-      // Python ranks over the stored file, which a failed write leaves as it was.
-      Buffer.from(pyDumps(cache.writable ? merged : pre)),
+      Buffer.from(pyDumps(source)),
       read.lagIdsByPlan,
       read.ledger,
     );
-  } catch (error) {
-    cache.release();
-    throw error;
-  }
+    return {
+      notes: notesOf([]),
+      flowLines: [...flow.rendered.lines, ...ranking.lines],
+      proposal: ranking.proposal,
+    };
+  };
+  // Python ranks over the stored file, which a failed write leaves as it was.
+  const first = answer(cache.writable ? merged : pre);
+  const repos = signatures.seen.map(([repo]) => repo);
+  const unsaved = read.claims && cache.locks ? answer(pre) : undefined;
   return {
-    notes: [
-      ...[...signatures.incomplete].sort(),
-      ...missingLedgerIssues(ledger.wanted, issueStates.states),
-    ],
+    notes: first.notes,
+    flowLines: first.flowLines,
+    proposal: first.proposal,
     flowActions: flow.rendered.actions,
-    flowLines: [...flow.rendered.lines, ...ranking.lines],
-    proposal: ranking.proposal,
     commitStates: () => {
-      if (observation.lock) cache.commit(observation.merge);
+      if (observation.lock && cache.locks) saveBoardCache(path, observation.merge);
     },
-    commit: () =>
-      cache.commit(
+    save: () => {
+      if (!cache.locks) return undefined;
+      const saved = saveBoardCache(
+        path,
         (latest) => rf.mergeFlow(mergeRefs(latest), flow.entries, at.micros),
-        signatures.seen.map(([repo]) => repo),
-      ),
-    release: cache.release,
+        repos,
+      );
+      if (saved.stored) return undefined;
+      const late = unsaved ?? answer(pre);
+      return { ...late, notes: notesOf(saved.unwritten) };
+    },
   };
 }

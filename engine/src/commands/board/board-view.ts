@@ -47,10 +47,9 @@ export type ReconcileResult = {
   flowLines: string[];
   flowActions: string[];
   proposal?: Proposal | null | undefined;
-  commit?: () => void;
   commitStates?: () => void;
-  /** Frees the forge cache lock, which a report that depends on the write holds. */
-  release?: () => void;
+  /** Stores the observations. When that fails, what Python reports instead. */
+  save?: () => Pick<ReconcileResult, "notes" | "flowLines" | "proposal"> | undefined;
 };
 type Reconcile = (
   views: readonly BoardStatus[],
@@ -627,35 +626,44 @@ function reportReconciled(
   }
   if (preference && !ctx.structured && owner !== undefined && ctx.parsed.flags.has("--nudge"))
     preflightClaimDelivery(ctx, pdir, all, views, owner);
-  try {
-    const early = runReconcileSection(ctx, env, pdir, all, views, reconcile, nudgeOpts);
-    if (early !== undefined) {
-      ctx.rec?.commitStates?.();
-      return early;
-    }
-    const result = report(
-      ctx,
-      pdir,
-      vars,
-      all,
-      views,
-      advisory,
-      owner,
-      {
-        lines: [...(ctx.rec?.flowLines ?? []), ...health.lines],
-        action: health.action,
-        proposal: ctx.rec?.proposal,
-      },
-      publish,
-      preVer,
-      alertRead,
-      alertHook,
-    );
-    if (result.kind !== "defer") ctx.rec?.commit?.();
-    return result;
-  } finally {
-    ctx.rec?.release?.();
+  const early = runReconcileSection(ctx, env, pdir, all, views, reconcile, nudgeOpts);
+  if (early !== undefined) {
+    ctx.rec?.commitStates?.();
+    return early;
   }
+  const section: ReportSection = {
+    lines: [...(ctx.rec?.flowLines ?? []), ...health.lines],
+    action: health.action,
+    proposal: ctx.rec?.proposal,
+  };
+  let settled = false;
+  const settle = (): void => {
+    if (settled) return;
+    settled = true;
+    const unsaved = ctx.rec?.save?.();
+    if (ctx.rec === undefined || unsaved === undefined) return;
+    ctx.rec = { ...ctx.rec, ...unsaved };
+    section.lines = [...unsaved.flowLines, ...health.lines];
+    section.proposal = unsaved.proposal;
+  };
+  const result = report(
+    ctx,
+    pdir,
+    vars,
+    all,
+    views,
+    advisory,
+    owner,
+    section,
+    publish,
+    preVer,
+    alertRead,
+    alertHook,
+    settle,
+  );
+  // A report that ended before its own effects, as a refusal does, still stores what it read.
+  if (result.kind !== "defer") settle();
+  return result;
 }
 
 function preflightReconcile(ctx: Ctx, all: readonly Plan[], views: readonly BoardStatus[]): void {
@@ -684,6 +692,14 @@ type Counts = {
   flowActions?: readonly string[] | undefined;
 };
 type Health = { lines: readonly string[]; action: string | null };
+/** One type for the writer and the reader: a compiled build copies an object between layouts. */
+type ReportSection = Health & {
+  proposal?: Proposal | null | undefined;
+  flowActions?: readonly string[] | undefined;
+  alertAction?: string | undefined;
+  stalledConversations?: readonly BoardAlert[] | undefined;
+  extraNotes?: readonly string[] | undefined;
+};
 /** The issue flow lines of the listed plans, `now` in seconds. */
 export type Flow = (plans: readonly Plan[], now: number) => { lines: string[]; actions: string[] };
 /** The ranking lines and filing proposal; `plans` are every plan of the board, `now` its clock. */
@@ -795,6 +811,10 @@ function prepareOwnerSection(
   };
 }
 
+type OwnerPreview = ReturnType<
+  Exclude<ReturnType<typeof prepareOwnerSection>, { exit: SelectionResult } | undefined>["outcome"]
+>;
+
 function ownerSection(
   ctx: Ctx,
   vars: NodeJS.ProcessEnv,
@@ -803,7 +823,8 @@ function ownerSection(
   tracked: boolean,
   needsOwner: readonly Line[],
   commands: ReadonlyMap<string, string>,
-  preVer?: ReturnType<typeof skillVersionNotes>,
+  preVer: ReturnType<typeof skillVersionNotes> | undefined,
+  beforeCommit: (preview: OwnerPreview) => void,
 ) {
   const prepared = prepareOwnerSection(
     ctx,
@@ -815,8 +836,12 @@ function ownerSection(
     commands,
     preVer,
   );
-  if (prepared === undefined) return undefined;
+  if (prepared === undefined) {
+    beforeCommit(undefined);
+    return undefined;
+  }
   if ("exit" in prepared) return { exit: prepared.exit };
+  beforeCommit(prepared.preview);
   const verStop = prepared.commitVersion();
   if (verStop !== undefined) return { exit: verStop };
   const delStop = prepared.commitDelivery();
@@ -1082,17 +1107,13 @@ function report(
   views: readonly BoardStatus[],
   advisory: string | undefined,
   owner: OwnerOpts | undefined,
-  health: Health & {
-    proposal?: Proposal | null | undefined;
-    flowActions?: readonly string[] | undefined;
-    alertAction?: string | undefined;
-    stalledConversations?: readonly BoardAlert[] | undefined;
-    extraNotes?: readonly string[] | undefined;
-  },
+  health: ReportSection,
   publish: PublishFn | undefined,
   preVer: ReturnType<typeof skillVersionNotes> | undefined,
   alertRead: ReturnType<typeof readAlertAction>,
   alertHook?: AlertHook,
+  /** Saves a reconciliation: after everything that can defer, before any other effect. */
+  settle?: () => void,
 ): SelectionResult {
   const rows = views.flatMap((view) =>
     view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
@@ -1107,7 +1128,6 @@ function report(
   );
   const nOwner = pending.length - commands.size;
   const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
-  const extraNotes = reportExtraNotes(ctx, advisory, alertRead.note);
   // Compute deferrable report text before emitting or publishing so no write precedes a deferral.
   const ageLines = prepareTextReport(ctx, views, rows);
   const runOwnerEarly = ctx.structured && owner?.ackVersion !== undefined;
@@ -1124,22 +1144,19 @@ function report(
     alertRead.action,
     ov,
   );
-  const projection = buildProjection(
-    ctx,
-    all,
-    views,
-    rows,
-    asked,
-    closing,
-    countsForProjection,
-    nOwner,
-    {
+  const project = () =>
+    buildProjection(ctx, all, views, rows, asked, closing, countsForProjection, nOwner, {
       ...health,
       alertAction: alertRead.action,
       stalledConversations: alertRead.alerts,
-      extraNotes,
-    },
-  );
+      extraNotes: reportExtraNotes(ctx, advisory, alertRead.note),
+    });
+  if (ctx.structured && settle !== undefined) {
+    // Building the page first raises every defer while nothing is written.
+    if (publish !== undefined) publish(project(), () => handled(0, []));
+    else ctx.page?.(project());
+    settle();
+  }
   const beforeWrite =
     preparedOwner === undefined
       ? undefined
@@ -1158,30 +1175,45 @@ function report(
           ov = preparedOwner.outcome();
           return undefined;
         };
-  const exported = emitPageOrPublish(ctx, projection, publish, beforeWrite, afterWrite);
+  const exported = emitPageOrPublish(ctx, project(), publish, beforeWrite, afterWrite);
   if (exported !== undefined && "kind" in exported) return deliveryError(exported, ov?.del.error);
+  const notes = ctx.contextNotes();
+  const render = (outcome: OwnerPreview): SelectionResult =>
+    renderReportOutput(
+      ctx,
+      views,
+      rows,
+      asked,
+      commands,
+      days,
+      closing,
+      ageLines,
+      nOwner,
+      advisory,
+      { ...health, lines: [...health.lines, ...notes] },
+      alertHook?.format(alertRead.alerts, ctx.now, ctx.full) ?? [],
+      alertRead.note,
+      exported?.notes ?? [],
+      buildReportCounts(nOwner, commands.size, owner, health, alertRead.action, outcome),
+      outcome,
+    );
   if (!ctx.structured) {
-    ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands, preVer);
+    ov = ownerSection(
+      ctx,
+      vars,
+      pdir,
+      owner,
+      views.length > 0,
+      needsOwner,
+      commands,
+      preVer,
+      (preview) => {
+        if (settle === undefined) return;
+        render(preview);
+        settle();
+      },
+    );
     if (ov !== undefined && "exit" in ov) return ov.exit;
   }
-  const finalCounts = buildReportCounts(nOwner, commands.size, owner, health, alertRead.action, ov);
-  const alertLines = alertHook?.format(alertRead.alerts, ctx.now, ctx.full) ?? [];
-  return renderReportOutput(
-    ctx,
-    views,
-    rows,
-    asked,
-    commands,
-    days,
-    closing,
-    ageLines,
-    nOwner,
-    advisory,
-    { ...health, lines: [...health.lines, ...ctx.contextNotes()] },
-    alertLines,
-    alertRead.note,
-    exported?.notes ?? [],
-    finalCounts,
-    ov,
-  );
+  return render(ov);
 }
