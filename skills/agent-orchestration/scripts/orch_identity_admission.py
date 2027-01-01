@@ -271,7 +271,7 @@ def _identity_file_stamp(name):
 
 
 def _asset_values(core, name, stamps):
-    """Return the assets values that scope preparation and its ledger write read.
+    """Return the assets values that scope preparation reads. The ledger write reads its storage settings live.
 
     Parse the file again only when its stamp changes. Preparation reports a read error, so None later means drift.
     """
@@ -282,13 +282,7 @@ def _asset_values(core, name, stamps):
             view = core._asset_view(raw)
             review = core._review_options(view, {})
             stamps[stamp] = (core._repo_aliases(view), review["max_rounds"], review["round_counting"],
-                             core._sibling_module("orch_identity_locality_io").read_base_repo_transfers(core, raw),
-                             core._preference(raw, "ledger.layout"),
-                             core._preference(raw, "ledger.rotate_bytes"),
-                             core._preference(raw, "ledger.usage_rotate_bytes"),
-                             core._preference(raw, "ledger.optimistic_attempts"),
-                             core._preference(raw, "ledger.retention_enabled"),
-                             core._preference(raw, "ledger.retention_days"))
+                             core._sibling_module("orch_identity_locality_io").read_base_repo_transfers(core, raw))
         except Exception:
             return None
     return stamps[stamp]
@@ -363,13 +357,24 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
                 return False
         return True
 
+    def attempt():
+        # Another writer can be between the two steps of a rotation. The projection must still read the archives.
+        change.ledger_present = bool(before[0][-1][1])
+        try:
+            return prepare()
+        finally:
+            vars(change).pop("ledger_present", None)
+
+    def files(streams):
+        return [(name, stamp and stamp[:2]) for stream in streams[:2] for name, stamp in stream]
+
     def guard():
         if change._scope_state is not state or state.bundle is not bundle or not current():
             raise ValueError(retry)
 
     before = manifest()
-    result = prepare()
-    stable = current()
+    result = attempt()
+    stable = files(manifest()) == files(before) and current()
     with core._reviews_lock(path) as hold:
         if hold is not None:
             raise ValueError(retry)
@@ -381,7 +386,7 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
             before = manifest()
             if not inputs() or (len(before[0]) > 1 and not before[0][-1][1]):
                 raise ValueError(retry)
-            result = prepare()
+            result = attempt()
             if not current():
                 raise ValueError(retry)
         state = change._scope_state

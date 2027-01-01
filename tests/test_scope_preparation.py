@@ -306,6 +306,124 @@ class ScopePreparation(ReceiptFixture):
             self.assertIn("rerun orch.py scope", self.author(rc=1))
         self.assertFalse(self.ledger.exists())
 
+    @contextmanager
+    def steps(self, plan, *, churn=False):
+        """Run each (phase, mutation) in order. With `churn`, the first pass is discarded and the plan runs in the locked pass."""
+        router = orch._sibling_module("orch_identity_shadow_router")
+        ensure, project, lock = router.ensure_bundle, self.io.project_ledger_scope, orch._reviews_lock
+        todo, active = list(plan), not churn
+
+        def hit(phase):
+            while active and todo and todo[0][0] == phase:
+                todo.pop(0)[1]()
+
+        def bundle(*args, **kwargs):
+            hit("before")
+            return ensure(*args, **kwargs)
+
+        def scan(*args, **kwargs):
+            hit("during")
+            result = project(*args, **kwargs)
+            hit("after")
+            return result
+
+        @contextmanager
+        def acquire(*args, **kwargs):
+            nonlocal active
+            hit("lock")
+            if churn:
+                with self.ledger.open("ab") as stream:
+                    stream.write(b'{"event":"review-round"}\n')
+            with lock(*args, **kwargs) as hold:
+                active = True
+                yield hold
+
+        with mock.patch.object(router, "ensure_bundle", bundle), mock.patch.object(
+                self.io, "project_ledger_scope", scan), mock.patch.object(orch, "_reviews_lock", acquire):
+            yield
+        self.assertFalse(todo)
+
+    def put(self, path, data):
+        staged = self.root / "staged"
+        staged.write_bytes(data)
+        staged.replace(path)
+
+    def reset_ledger(self, active, archive):
+        for path in self.root.glob("ledger.jsonl*"):
+            path.unlink()
+        if active is not None:
+            self.put(self.ledger, active)
+        if archive is not None:
+            self.put(self.archive, archive)
+
+    def assert_serial(self, recorded):
+        """A receipt present after the change rejects another author. Otherwise the new author is the only one."""
+        if recorded:
+            self.author("engine-z", 1)
+        else:
+            self.author("engine-z")
+        self.assertEqual({row["model"] for row in self.implementations()}, {"engine-a" if recorded else "engine-z"})
+
+    def test_ledger_changes_around_the_projection_match_a_serial_run(self):
+        # https://github.com/swarm-ax/agent-orchestration/issues/2018 holds the case table. #3561 owns archives without an active file.
+        self.author()
+        receipt, usage = self.ledger.read_bytes(), b'{"event":"usage"}\n'
+
+        def rotate():
+            self.ledger.rename(Path(str(self.ledger) + ".archive-0000000000000002"))
+            self.ledger.write_bytes(usage)
+
+        cases = {
+            "active rotated": (receipt, None, rotate, True),
+            "active deleted": (receipt, None, self.ledger.unlink, False),
+            "active emptied": (receipt, None, partial(self.ledger.write_bytes, b""), False),
+            "active replaced": (usage, None, partial(self.put, self.ledger, receipt), True),
+            "empty active filled": (b"", None, partial(self.ledger.write_bytes, receipt), True),
+            "absent active created": (None, None, partial(self.ledger.write_bytes, receipt), True),
+            "absent active with archive created": (None, receipt, partial(self.ledger.write_bytes, usage), True),
+            "archive added": (usage, None, partial(self.put, self.archive, receipt), True),
+            "archive removed": (usage, receipt, self.archive.unlink, False),
+            "archive replaced": (b"", usage, partial(self.put, self.archive, receipt), True),
+        }
+        for name, (active, archive, mutate, recorded) in cases.items():
+            for phase in ("before", "during", "after", "lock"):
+                with self.subTest(case=name, phase=phase):
+                    self.reset_ledger(active, archive)
+                    with self.steps([(phase, mutate)]):
+                        self.assert_serial(recorded)
+
+    def test_rotation_in_progress_does_not_hide_an_archived_receipt(self):
+        self.author()
+        receipt, usage = self.ledger.read_bytes(), b'{"event":"usage"}\n'
+        rename = partial(self.ledger.rename, Path(str(self.ledger) + ".archive-0000000000000002"))
+        create = partial(self.ledger.write_bytes, usage)
+        for first, second, churn in (
+            ("before", "during", False), ("before", "after", False), ("before", "lock", False),
+            ("during", "after", False), ("during", "lock", False), ("after", "lock", False),
+            ("before", "during", True), ("before", "after", True), ("during", "after", True),
+        ):
+            with self.subTest(rename=first, create=second, locked_pass=churn):
+                self.reset_ledger(receipt, None)
+                with self.steps([(first, rename), (second, create)], churn=churn):
+                    self.assert_serial(True)
+
+    def test_only_consulted_assets_fields_invalidate(self):
+        assets = Path(self.env["AGENT_ORCHESTRATION_ASSETS"])
+        for text, rc in (
+            ("ledger: {retention_days: 7}", 0), ("ledger: {optimistic_attempts: 3}", 0),
+            ("ledger: {usage_rotate_bytes: 4096}", 0), ("ledger: {rotate_bytes: 4096}", 0),
+            ("ledger: {layout: split}", 0),
+            ("surface: {delegate_high_risk: true}", 0), ("review: {max_rounds: 1}", 1),
+            ("review: {round_counting: review}", 1),
+        ):
+            for phase in ("wait", "write"):
+                with self.subTest(text=text, phase=phase):
+                    assets.unlink(missing_ok=True)
+                    self.ledger.unlink(missing_ok=True)
+                    with self.barrier(partial(assets.write_text, f"preferences: {{{text}}}\n"), phase=phase):
+                        self.author(rc=rc)
+                    self.assertEqual(self.ledger.exists(), not rc)
+
     def test_author_model_change_is_rejected(self):
         local = self.root / "catalog.local.yaml"
         with self.barrier(lambda: local.write_text("models: [{id: engine-a, family: changed}]\n"), phase="write"):

@@ -186,7 +186,7 @@ def ensure_bundle(
         shadow_rows = ctx.get("shadow_rows")
         if shadow_rows is not None:
             raw_rows = shadow_rows
-        elif not eff_ledger or not os.path.exists(eff_ledger):
+        elif not eff_ledger or not (getattr(change, "ledger_present", False) or os.path.exists(eff_ledger)):
             raw_rows = ()
         else:
             raw_rows = None
