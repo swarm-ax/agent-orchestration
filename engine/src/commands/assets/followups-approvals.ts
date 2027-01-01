@@ -1,5 +1,5 @@
 import { partitions, windowsOf } from "../../commands-routing/reviewer-pacing.ts";
-import { preference, pyRepr } from "../../core/entry.ts";
+import { isWholeDecimal, preference, pyRepr } from "../../core/entry.ts";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import type { GrantAccess } from "../../outcomes/need-offer.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -58,7 +58,12 @@ export function windowKey(raw: string): string | number {
 
 export function scopeKeys(pool: YamlMap, scope: YamlMap): string[] {
   const group = scope === pool ? undefined : scope.get("name");
-  const prefix = `(${pyRepr(scalarText(pool.get("id")))}, ${group === undefined || group === null ? "None" : pyRepr(scalarText(group))}, `;
+  const name =
+    typeof group === "string"
+      ? pyRepr(group)
+      : scalarText(group) +
+        (typeof group === "number" && isWholeDecimal(scope, "name") ? ".0" : "");
+  const prefix = `(${pyRepr(scalarText(pool.get("id")))}, ${name}, `;
   const raw = scopeSamples(scope).map((s) => windowLabel(s.get("window")));
   const keys = raw.map(windowKey);
   return keys.map((key, i) => {

@@ -194,7 +194,7 @@ function applyPlan(
   const needsView =
     fast.length > 0 || st.harness === undefined || st.p.discovery.pairs !== undefined;
   const updated =
-    body !== undefined && m.next !== next && needsView ? h.admitProbe(body, st.harness).a : assets;
+    body !== undefined && m.next !== next && needsView ? h.probeEditView(body, st.harness) : assets;
   return {
     bytes: body === undefined ? undefined : Buffer.from(bom + body, "utf8"),
     emits,

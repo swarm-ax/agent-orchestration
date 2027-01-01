@@ -11,6 +11,7 @@ import type { AssetsFileOps } from "./transaction.ts";
 export { detectHarness };
 export {
   admitProbe,
+  probeEditView,
   probeDocument,
   probeSaveRows,
   checkResetInputs,

@@ -1,7 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { preference } from "../../core/assets.ts";
-import { splitLines, strip, stripComment, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import { markDecimal, preference } from "../../core/entry.ts";
+import {
+  parseYaml,
+  splitLines,
+  strip,
+  stripComment,
+  type YamlMap,
+  type YamlValue,
+} from "../../core/yaml.ts";
 import { effectiveAssets } from "../../host/harness-view.ts";
 import { ASCII } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -67,6 +74,17 @@ export function admitProbe(text: string, harness: string | undefined): ProbeView
   if (a.has("providers") && !splitLines(text).some((line) => line.startsWith("providers:")))
     deferNow("providers layout error");
   return { a, providerIds, sourceRows, overlay };
+}
+
+export function probeEditAssets(text: string): YamlMap {
+  const source = parseYaml(text, { wholeDecimal: markDecimal });
+  if (!(source instanceof Map)) deferNow("invalid edited assets");
+  return source;
+}
+
+export function probeEditView(text: string, harness: string | undefined): YamlMap {
+  const view = effectiveAssets(probeEditAssets(text), harness);
+  return scopedProviders(view.assets, harness);
 }
 
 function indexRows(rows: YamlValue | undefined): Map<string, YamlMap> {

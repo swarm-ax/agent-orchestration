@@ -8,10 +8,8 @@ import {
   validPercent,
 } from "../ops/check-approval-scopes.ts";
 import { deferNow } from "../shared/result.ts";
-import { admitAssetsMapping, resolvePoolId } from "./admit.ts";
-import { writeApprovalLists } from "./approvals-edit.ts";
+import { applyApprovalLists } from "./approvals-edit.ts";
 import {
-  canonicalBoundScope,
   resetScope,
   scopeKeys,
   scopeSamples,
@@ -19,6 +17,7 @@ import {
   windowLabel,
 } from "./followups-approvals.ts";
 import { probeTime, type probeClock } from "./probe-clock.ts";
+import { probeEditAssets } from "./probe-document.ts";
 import { updateTopUpdated } from "./provider-edit.ts";
 
 type Clock = ReturnType<typeof probeClock>;
@@ -70,7 +69,7 @@ function readings(scopes: Scopes, observed: ReadonlySet<string>, clock: Clock): 
     const keys = scopeKeys(pool, scope);
     for (const [i, sample] of scopeSamples(scope).entries()) {
       const key = keys[i];
-      if (!canonicalBoundScope(key)) deferNow("unknown approval scope");
+      if (key === undefined) deferNow("missing approval scope");
       const row: YamlMap = new Map([["scope", key]]);
       const reset = probeTime(sample.get("resets_at"), clock.now.offsetMinutes);
       if (reset) row.set("resets_at", reset.iso);
@@ -79,14 +78,13 @@ function readings(scopes: Scopes, observed: ReadonlySet<string>, clock: Clock): 
       if (row.size > 1) rows.push(row);
     }
   }
-  if (rows.length && bindingError(rows) !== undefined) deferNow("ambiguous approval readings");
   return rows;
 }
 
 function reading(row: YamlValue): Reading {
   if (!(row instanceof Map)) deferNow("missing approval reading");
   const key = row.get("scope");
-  if (!canonicalBoundScope(key)) deferNow("unknown approval scope");
+  if (typeof key !== "string") deferNow("missing approval scope");
   const used = row.get("used_percent");
   return {
     key,
@@ -130,7 +128,7 @@ function bind(
   clock: Clock,
 ) {
   const { entry, target, model, until } = grant;
-  const id = resolvePoolId(assets, target.endsWith(":*") ? target.slice(0, -2) : target);
+  const id = target.endsWith(":*") ? target.slice(0, -2) : target;
   const match =
     model === undefined ? undefined : catalogModels(catalog).find((m) => m.get("id") === model);
   if (model !== undefined && !match) deferNow("unknown approval model");
@@ -164,7 +162,7 @@ export function bindResets(
   notices: { text: string; compact: boolean }[],
 ): string[] {
   if (!pending.size) return lines;
-  const assets = admitAssetsMapping(lines.join("\n"), undefined, { probe: true });
+  const assets = probeEditAssets(lines.join("\n"));
   const updates = new Map<string, YamlValue[]>();
   for (const [key, list] of Array.from(pending)) {
     const after: YamlValue[] = [];
@@ -184,5 +182,5 @@ export function bindResets(
         });
     }
   }
-  return updates.size ? updateTopUpdated(writeApprovalLists(lines, updates), clock.seconds) : lines;
+  return updates.size ? updateTopUpdated(applyApprovalLists(lines, updates), clock.seconds) : lines;
 }
