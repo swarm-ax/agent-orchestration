@@ -1,11 +1,10 @@
 import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import type { Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import * as deltas from "./delta-ranges.ts";
 import { byCodePoint } from "./forge/py-value.ts";
-import type { RC } from "./node-reviews.ts";
+import type { Catalog, RC } from "./node-review-context.ts";
 import { authorRuns } from "./review-authors.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 import { reviewDecisions } from "./review-rows-gate.ts";

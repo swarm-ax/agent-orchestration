@@ -12,6 +12,7 @@ const policy = '- Review-options: {"max_rounds":20,"chain_automatic_merges":fals
 for (const [kind, code] of [
   ["contained", 3],
   ["equivalent", 3],
+  ["grouped", 3],
   ["changed", 0],
   ["early", 0],
   ["blocked", 3],
@@ -38,6 +39,7 @@ for (const [kind, code] of [
       ...(kind === "blocked" ? findings : {}),
     };
     const rows = kind === "early" ? [bad, first, last] : [first, bad, last];
+    if (kind === "grouped") rows.splice(2, 0, { ...bad, run_id: "another" });
     const { actual, py, saved, expected } = fx.run(rows, up);
     assert.equal(py.exitCode, code, py.stdout);
     assert.equal(py.stdout.includes("review findings: bad"), code === 3, py.stdout);
