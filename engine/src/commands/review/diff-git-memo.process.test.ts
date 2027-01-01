@@ -7,7 +7,7 @@ import childProcess, {
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { test } from "node:test";
 
 const GLOBAL_NO_VALUE = new Set(["--no-replace-objects", "--no-optional-locks", "--no-pager"]);
@@ -250,11 +250,13 @@ function cwdOf(cwd: string | URL | undefined): string {
 }
 
 function nodeCacheKey(
+  executable: string,
   args: readonly string[],
   cwd: string,
   opts: SpawnSyncOptions | ExecFileSyncOptions | undefined,
 ): string {
   return JSON.stringify({
+    executable,
     args,
     cwd,
     encoding: opts?.encoding ?? null,
@@ -294,7 +296,7 @@ export function installImmutableGitMemo(repoRoot: string): GitMemoHandle {
       invalidate();
       return realSpawnSync(command, argList ?? [], opts);
     }
-    if (command !== "git" || argList === undefined) {
+    if (basename(command) !== "git" || argList === undefined) {
       return realSpawnSync(command, argList ?? [], opts);
     }
     const { readOnly, effectiveCwd, allowInput } = inspectGitCommand(argList, cwdOf(opts?.cwd));
@@ -304,7 +306,7 @@ export function installImmutableGitMemo(repoRoot: string): GitMemoHandle {
       return realSpawnSync(command, argList, opts);
     }
     if (!canCacheSpawnOptions(opts, allowInput)) return realSpawnSync(command, argList, opts);
-    const key = nodeCacheKey(argList, effectiveCwd, opts);
+    const key = nodeCacheKey(command, argList, effectiveCwd, opts);
     const hit = spawnCache.get(key);
     if (hit !== undefined) {
       stats.hits += 1;
@@ -327,7 +329,7 @@ export function installImmutableGitMemo(repoRoot: string): GitMemoHandle {
       invalidate();
       return realExecFileSync(file, argList ?? [], opts);
     }
-    if (file !== "git" || argList === undefined) {
+    if (basename(file) !== "git" || argList === undefined) {
       return realExecFileSync(file, argList ?? [], opts);
     }
     const { readOnly, effectiveCwd, allowInput } = inspectGitCommand(argList, cwdOf(opts?.cwd));
@@ -337,7 +339,7 @@ export function installImmutableGitMemo(repoRoot: string): GitMemoHandle {
       return realExecFileSync(file, argList, opts);
     }
     if (!canCacheExecOptions(opts, allowInput)) return realExecFileSync(file, argList, opts);
-    const key = nodeCacheKey(argList, effectiveCwd, opts);
+    const key = nodeCacheKey(file, argList, effectiveCwd, opts);
     const hit = execCache.get(key);
     if (hit !== undefined) {
       stats.hits += 1;

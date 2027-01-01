@@ -28,9 +28,10 @@ if (swap !== undefined) {
   };
   mock.method(childProcess, "spawnSync", (file: string, ...args: unknown[]) => {
     const result = Reflect.apply(spawn, childProcess, [file, ...args]) as unknown;
+    if (basename(file) !== "git") return result;
     // The dispatch watch reads the file before it lists the git configuration.
     if (Array.isArray(args[0]) && args[0].includes("config")) listed = true;
-    else if (listed && !done && file === "git") replace();
+    else if (listed && !done) replace();
     return result;
   });
   // An expected-rung check may start no git process between its reads: swap at its own read too.
