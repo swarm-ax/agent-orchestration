@@ -136,6 +136,13 @@ function publish(root: string): void {
   }
 }
 
+export function setReceiptWait(db: DatabaseSync, limit: Deadline, finished: boolean): void {
+  // Admission bounds the reservation. Once the effect ran, give readers at least the
+  // original five seconds to leave before giving up on recording its result.
+  const wait = Math.max(finished ? 5000 : 0, Math.floor(limit.end - performance.now()));
+  db.exec(`PRAGMA busy_timeout=${wait}`);
+}
+
 /** Called only while holding the common receipt lock, including during rollback. */
 export function openReceipts(root: string, limit: Deadline): DatabaseSync {
   const info = stat(root);
@@ -145,8 +152,8 @@ export function openReceipts(root: string, limit: Deadline): DatabaseSync {
   checkHeader(root);
   const db = new DatabaseSync(pathToFileURL(root).href + "?mode=rw");
   try {
-    const remaining = Math.max(0, Math.floor(limit.end - performance.now()));
-    db.exec(`PRAGMA busy_timeout=${remaining}; PRAGMA synchronous=EXTRA`);
+    setReceiptWait(db, limit, false);
+    db.exec("PRAGMA synchronous=EXTRA");
     validate(db);
     return db;
   } catch (error) {

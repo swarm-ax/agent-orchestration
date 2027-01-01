@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, test } from "node:test";
 
 import { sqliteReceipts } from "./idempotency-sqlite.ts";
+import { markWrite } from "./slice-router/wrote.ts";
 
 const home = fs.mkdtempSync(join(tmpdir(), "receipts-"));
 const root = join(home, ".idempotency");
@@ -165,4 +166,30 @@ void test("a private unrelated journal beside a marked store stays intact", () =
   assert.deepEqual(run(), { result });
   privateFile(journal);
   preserved();
+});
+
+void test("a long admission wait leaves the result its own reader wait", (t) => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => {
+    const now = clock;
+    clock = 19200;
+    return now;
+  });
+  const waits: unknown[] = [];
+  const prepare = Reflect.get<DatabaseSync, "prepare">(DatabaseSync.prototype, "prepare");
+  t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+    if (sql.startsWith("INSERT OR REPLACE INTO receipts"))
+      waits.push(prepare.call(this, "PRAGMA busy_timeout").get()?.timeout);
+    return prepare.call(this, sql);
+  });
+  const call = () =>
+    sqliteReceipts(root, "k", 1, { fingerprint: "same", ledger: join(home, "ledger") }, () => {
+      markWrite();
+      effects++;
+      return { result, streams: [], files: [] };
+    });
+  assert.deepEqual(call(), { result });
+  assert.deepEqual(call(), { result });
+  assert.equal(effects, 1);
+  assert.deepEqual(waits, [800, 5000]);
 });

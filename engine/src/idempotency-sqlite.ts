@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
-import { openReceipts } from "./idempotency-database.ts";
+import { openReceipts, setReceiptWait } from "./idempotency-database.ts";
 import {
   attempt,
   parseReceipt,
@@ -14,7 +14,7 @@ import {
   settle,
   type IdempotencyBackend,
 } from "./idempotency-receipt.ts";
-import { busy, deadline, locked } from "./index-store/locks.ts";
+import { busy, deadline, locked, type Deadline } from "./index-store/locks.ts";
 
 export const BACKEND_ENV = "AO_IDEMPOTENCY_BACKEND";
 // As long as file-flock waits. One lock serves every key, held until the mutation ends.
@@ -23,7 +23,7 @@ const LOCK_WAIT = { timeout: 20000, min: 5, max: 25 };
 type Progress = { step: "lock" | "store" | "stored result" | "write" | "deferral" };
 const wrote = ({ step }: Progress): boolean => step === "write";
 
-function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress) {
+function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress, limit: Deadline) {
   let writtenMs = 0;
   return {
     path,
@@ -44,6 +44,7 @@ function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress)
     written: () => writtenMs,
     write: (text: string, finished: boolean) => {
       reached.step = "write";
+      setReceiptWait(db, limit, finished);
       const insert = db.prepare(
         "INSERT OR REPLACE INTO receipts (name, body, finished, written_ms) VALUES (?, ?, ?, ?)",
       );
@@ -108,7 +109,7 @@ export const sqliteReceipts: IdempotencyBackend = (
         return output;
       };
       try {
-        const slot = slotOf(db, root, name, reached);
+        const slot = slotOf(db, root, name, reached, limit);
         const settled = settle(slot, expiry, reservation, run, options, state);
         if (settled !== undefined && "result" in settled) sweep(db, expiry);
         return settled;
