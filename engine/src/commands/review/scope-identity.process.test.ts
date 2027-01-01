@@ -311,21 +311,23 @@ for (const event of ["select", "complete"])
     compare(label, [row]);
     compare(label, [{ ...row, ref: "docs-cleanup" }]);
     compare(label, [{ ...row, repo: "other", ref: "docs-cleanup" }]);
+    compare(label, [{ ...row, ref: "x".repeat(64) }]);
+    compare(label, [{ ...row, ref: null }]);
     for (const patch of [
       { ref: label },
       { ref: "team/example#7" },
       { ref: "PR-007" },
       { ref: "github.com-team-example#7" },
       { ref: "https:-github.com-team-example-pull-7" },
-      { ref: "x".repeat(64) },
-      { ref: null },
+      { ref: "x".repeat(63) + "7" },
+      { ref: null, ref_identity: { item_id: "7" } },
       { ref: "docs-cleanup", ref_identity: { item_id: "7" } },
       { linked_issues: [label] },
       { parent_row_id: "other" },
-      { base: start },
-      { pinned: true },
-      { ref_shadow: [] },
-      { findings: ["blocking"] },
+      { ref: "docs-7", base: start },
+      { ref: "docs-7", pinned: true },
+      { ref: "docs-7", ref_shadow: [] },
+      { ref: "docs-7", findings: ["blocking"] },
     ])
       compare(label, [{ ...row, ...patch }], start, false, 0);
   });

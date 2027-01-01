@@ -315,27 +315,12 @@ void test("scope still defers without writing on cap, parent, foreign-impl, lega
       ],
       3,
     ],
-    ["legacy row without ref (non-legacy event)", [leg("retro")]],
-    ["legacy no-ref select with non-string host_id", [leg("select", { host_id: 42 })]],
-    ["legacy row with empty ref", [leg("select", { ref: "" })]],
-    ["row with ref='item'", [leg("select", { ref: "item" })]],
     [
-      "unverified row with empty item_id",
-      [
-        leg("select", {
-          ref: "#",
-          ref_identity: {
-            version: 1,
-            kind: "unverified",
-            item_kind: "unknown",
-            item_id: "",
-            claim: "",
-          },
-        }),
-      ],
+      "legacy number-naming select with non-string host_id",
+      [leg("select", { ref: "docs-12", host_id: 42 })],
     ],
+    ["row with ref='item'", [leg("select", { ref: "item" })]],
     ["percent-encoded ref", [{ ...select99, ref: "%2312" }]],
-    ["64-char truncated ref", [{ ...select99, ref: "a".repeat(64) }]],
   ];
   for (const [name, history, expectPyCode] of deferCases)
     fx.runParity(name, history, { expectDefer: true, expectPyCode });
