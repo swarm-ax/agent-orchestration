@@ -1,4 +1,4 @@
-"""`review-round` decides on a competitor's rows without rebuilding evidence under the reviews lock (#2018, PR D)."""
+"""`review-round` decides on a competitor's rows with at most one locked fallback (#2018, PR D)."""
 
 from contextlib import contextmanager
 import json
@@ -40,15 +40,15 @@ class ReviewRoundPreparation(ReceiptFixture):
             stream.write(data)
 
     @contextmanager
-    def competitor(self, mutate):
+    def competitor(self, mutate, *, fallback=False, cap=False):
         """Run `mutate` while the command waits, and collect full evidence work done under the lock."""
         lock, done, work = orch._reviews_lock, [], []
 
         @contextmanager
         def acquire(*args, **kwargs):
-            if not done:
-                done.append(True)
-                mutate()
+            self.assertFalse(done, "second acquisition")
+            done.append(True)
+            mutate()
             with lock(*args, **kwargs) as hold:
                 self.locked = hold is None
                 try:
@@ -65,14 +65,16 @@ class ReviewRoundPreparation(ReceiptFixture):
 
         with mock.patch.object(orch, "_reviews_lock", acquire), mock.patch.object(
                 self.scans, "project_ledger_scope", observed("projection", self.scans.project_ledger_scope)), mock.patch.object(
-                self.reader, "_ledger_read_result", observed("history", self.reader._ledger_read_result)):
+                self.reader, "_ledger_read_result", observed("history", self.reader._ledger_read_result)), mock.patch.object(
+                orch._repo_identity, "ref_rows", observed("checkout", orch._repo_identity.ref_rows)):
             yield
         self.assertTrue(done)
-        self.assertEqual(work, [], "evidence was rebuilt under the reviews lock")
+        expected = ["projection", "history"] if cap else ["projection", "checkout", "history"]
+        self.assertEqual(work, expected if fallback else [])
 
     def test_concurrent_row_is_preserved(self):
         row = self.snapshot_of_competitor(lambda: self.record("competitor", self.head, result="findings"))
-        with self.competitor(lambda: self.append(row)):
+        with self.competitor(lambda: self.append(row), fallback=True):
             self.record("mine", self.head)
         self.assertEqual(self.rounds(), ["competitor", "mine"])
 
@@ -82,7 +84,7 @@ class ReviewRoundPreparation(ReceiptFixture):
         self.advance("second")
         row = self.snapshot_of_competitor(lambda: self.record("competitor", self.head, result="findings"))
         self.advance("third")
-        with self.competitor(lambda: self.append(row)):
+        with self.competitor(lambda: self.append(row), fallback=True):
             out = self.record("mine", self.head, rc=1)
         self.assertIn("review-round --cap", out)
         self.assertEqual(self.rounds(), ["first", "competitor"])
@@ -95,7 +97,7 @@ class ReviewRoundPreparation(ReceiptFixture):
             self.ledger.touch()
 
         self.advance("second")
-        with self.competitor(rotate):
+        with self.competitor(rotate, fallback=True):
             self.record("mine", self.head)
         self.assertEqual(self.rounds(), ["first", "mine"])
 
@@ -105,7 +107,54 @@ class ReviewRoundPreparation(ReceiptFixture):
         cap = ("review-round", "--cap", "--close-and-redesign", "--repo-dir", str(self.checkout),
                "--ref", self.ref, *self.range)
         row = self.snapshot_of_competitor(lambda: self.cli(*cap))
-        with self.competitor(lambda: self.append(row)):
+        with self.competitor(lambda: self.append(row), fallback=True, cap=True):
             self.cli(*cap)
         decisions = [r for r in map(json.loads, self.ledger.read_text().splitlines()) if r["event"] == "review-cap"]
         self.assertEqual(len(decisions), 1)
+
+    def test_stable_round_replay_and_cap_prepare_once_outside(self):
+        self.review_limit(1)
+        for _ in range(2):
+            with self.competitor(lambda: None):
+                self.record("first", self.head, result="findings")
+        with self.competitor(lambda: None, cap=True):
+            self.cli("review-round", "--cap", "--close-and-redesign", "--repo-dir", str(self.checkout),
+                     "--ref", self.ref, *self.range)
+        self.assertEqual(self.rounds(), ["first"])
+
+    def test_numeric_local_round_with_another_number_keeps_preparation(self):
+        self.ref = "PR-8"
+        row = self.snapshot_of_competitor(lambda: self.record("other", self.head))
+        self.ref = "PR-7"
+        with self.competitor(lambda: self.append(row)):
+            self.record("mine", self.head)
+        self.assertEqual(self.rounds(), ["other", "mine"])
+
+    def test_policy_drift_does_not_retry_or_write(self):
+        with self.competitor(lambda: self.review_limit(1)):
+            out = self.record("mine", self.head, rc=1)
+        self.assertIn("rerun review-round", out)
+        self.assertEqual(self.rounds(), [])
+
+    def test_checkout_commit_disappears_before_use(self):
+        locality = orch._sibling_module("orch_identity_locality_io")
+        with self.competitor(lambda: self.enterContext(mock.patch.object(
+                locality, "batch_check_present_commits", return_value=frozenset()))):
+            out = self.record("mine", self.head, rc=1)
+        self.assertIn("rerun review-round", out)
+        self.assertEqual(self.rounds(), [])
+
+    def test_failed_write_guard_does_not_restart(self):
+        original = orch._append_ledger
+        calls = []
+
+        def write(path, row, *args, **kwargs):
+            calls.append(row["event"])
+            self.review_limit(1)
+            return original(path, row, *args, **kwargs)
+
+        with self.competitor(lambda: None), mock.patch.object(orch, "_append_ledger", write):
+            out = self.record("mine", self.head, rc=1)
+        self.assertIn("rerun review-round", out)
+        self.assertEqual(calls, ["review-round"])
+        self.assertEqual(self.rounds(), [])
