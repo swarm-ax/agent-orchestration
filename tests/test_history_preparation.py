@@ -367,6 +367,20 @@ class HistoryPreparation(ReceiptFixture):
             with self.subTest(name):
                 self.assertEqual(self.continuity(self.ledger.read_bytes(), mutate=mutate), 2)
 
+    def test_a_prefix_rewritten_far_from_the_end_is_not_reused(self):
+        """The whole consumed prefix is proven, not only the bytes beside the cut."""
+        self.review_limit(9)
+        self.write(*[{"event": "usage", "note": "x" * 100}] * 100)
+
+        def rewrite():
+            data = self.ledger.read_bytes()
+            self.assertLess(data.index(b'"r2"'), len(data) - 8192)
+            with open(self.ledger, "r+b") as stream:
+                stream.write(data.replace(b'"r2"', b'"rX"'))
+            self.write({"event": "usage"})
+
+        self.assertEqual(self.continuity(self.ledger.read_bytes(), mutate=rewrite), 2)
+
     def test_a_tip_change_and_a_ledger_change_share_one_repeat_in_either_order(self):
         self.review_limit(9)
         original = self.ledger.read_bytes()
