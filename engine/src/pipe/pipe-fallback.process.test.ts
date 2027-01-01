@@ -193,7 +193,12 @@ void test("F4: absent --state-db is not created when a step is refused", (t) => 
         "--state-db",
         badDb,
       ],
-      { cwd: fxMut.home, env: fxMut.env, encoding: "utf8", timeout: 15_000 },
+      {
+        cwd: fxMut.home,
+        env: { ...fxMut.env, AO_ALLOW_PYTHON: undefined },
+        encoding: "utf8",
+        timeout: 15_000,
+      },
     );
     assert.ifError(invalid.error);
     assert.equal(invalid.status, 2, badDb);

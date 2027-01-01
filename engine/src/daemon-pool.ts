@@ -6,6 +6,9 @@ import { bridgeArgs, hasBridge } from "./bridge-script.ts";
 import { record } from "./contracts.ts";
 import { scriptsRoot } from "./daemon-checkout.ts";
 import {
+  guardedRequest,
+  rpcAdvice,
+  vetoedFrame,
   batchError,
   extractRawId,
   frames,
@@ -286,9 +289,11 @@ export class LanePool {
   }
 
   private blockPython(line: string, req: unknown, check: boolean, guard?: PoolOpts["guard"]) {
+    const guarded = guardedRequest(req);
+    if (guarded && vetoedFrame(line)) return rpcErrorReply(req, line, -32000, rpcAdvice);
     const files = () => hasBridge() && existsSync(scriptsRoot + "/orch.py");
     if (this.opts.canUsePython?.() === false || (check && !files()))
-      return rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE);
+      return rpcErrorReply(req, line, -32000, guarded ? rpcAdvice : PYTHON_UNAVAILABLE);
     return guard?.();
   }
 

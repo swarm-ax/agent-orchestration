@@ -3,13 +3,14 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import process from "node:process";
 import { test } from "node:test";
 
 import { executeRpc } from "../rpc-executor.ts";
 import { executeBatch, executePipe } from "./executor.ts";
 import { cliEntry, pipeFixture as fixture } from "./pipe-parity-fixture.fixture.ts";
 
+const nativeWorker =
+  "--import=" + new URL("../../tooling/tests/native-keyed-worker.ts", import.meta.url).href;
 const INVALID_KEY =
   "action: pass a 1–128 character --idempotency-key using letters, digits, '.', '_', ':' or '-'\n";
 const CONFLICT =
@@ -153,6 +154,7 @@ void test("--json: counterexamples history --json, board --nudge --json and seve
 
 void test("generated key: stable per step and per for_each iteration, invalid key fails without mkdir or Python", (t) => {
   const { home, env, pySpawns, workerSpawns, resetTraces } = fixture(t, {
+    workerImport: nativeWorker,
     assetsYaml: "providers: {}\n",
   });
 
@@ -210,7 +212,7 @@ void test("generated key: stable per step and per for_each iteration, invalid ke
   assert.equal(workerSpawns(), 2);
 
   // Invalid generated key fails before mkdir/lock (Rule #3000) in a fresh home.
-  const fresh = fixture(t, { assetsYaml: "providers: {}\n" });
+  const fresh = fixture(t, { workerImport: nativeWorker, assetsYaml: "providers: {}\n" });
   const bad = executeBatch([{ ...logStep, idempotencyKey: "bad key" }], { env: fresh.env });
   assert.equal(bad.exitCode, 1);
   assert.equal(bad.results[0]?.status, "failed");
@@ -222,6 +224,7 @@ void test("generated key: stable per step and per for_each iteration, invalid ke
 
 void test("explicit key: conflict, interrupted, retention, severity invalid key and item --help all run in TS worker", (t) => {
   const { home, env, pySpawns, workerSpawns, resetTraces } = fixture(t, {
+    workerImport: nativeWorker,
     assetsYaml: "providers: {}\n",
   });
 
@@ -253,7 +256,7 @@ void test("explicit key: conflict, interrupted, retention, severity invalid key 
   assert.equal(workerSpawns(), 1);
 
   // Invalid retention (no new mkdir).
-  const fresh = fixture(t, { assetsYaml: "providers: {}\n" });
+  const fresh = fixture(t, { workerImport: nativeWorker, assetsYaml: "providers: {}\n" });
   const retention = executePipe(
     { steps: [{ ...logStep, args: { ...logStep.args, argv: ["--idempotency-key", "demo"] } }] },
     { env: { ...fresh.env, AO_IDEMPOTENCY_RETENTION_DAYS: "invalid" } },
@@ -496,7 +499,7 @@ void test("F1/R2-F1: known option after --idempotency-key returns exit 2; ambigu
       .split("\n")
       .map((line) => JSON.parse(line) as { id: string; status: string; stderr?: string });
     assert.equal(lines[0]?.status, "failed");
-    assert.ok((lines[0].stderr ?? "").startsWith("error: step deferred to Python\n"));
+    assert.ok((lines[0].stderr ?? "").includes("Do not reuse the pipe key"));
     assert.equal(lines[1]?.status, "skipped");
     assert.equal(pySpawns(), "");
   }
@@ -560,7 +563,7 @@ void test("F3: deferred keyed item leaves the whole tree unchanged without creat
   );
   assert.equal(res.exitCode, 1);
   assert.equal(res.steps[0]?.status, "failed");
-  assert.ok(res.steps[0].stderr.startsWith("error: step deferred to Python\n"));
+  assert.ok(res.steps[0].stderr.includes("Do not reuse the pipe key"));
   assert.deepEqual(snapshot(), before);
   assert.equal(existsSync(join(home, ".idempotency")), false);
   assert.equal(readFileSync(join(home, "plans", "harvest.md"), "utf8"), planBefore);

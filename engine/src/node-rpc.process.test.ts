@@ -149,22 +149,21 @@ void test("a completed mutation notification writes once, with the caller's rela
   );
 });
 
-void test("keyed log replay crosses the Node and Python direct routes", () => {
+void test("keyed log refuses without Python and replays through the bridge", () => {
   const input = JSON.stringify(log());
-  const ts = run(input, isolated);
-  if (!existsSync("/usr/bin/flock")) {
-    assert.deepEqual(ts, run(input, { PATH: home }));
-    assert.equal(effects(), 0);
-    assert.equal(existsSync(receipt()), false);
-    return;
-  }
+  const blocked = run(input, isolated);
+  assert.equal(blocked.status, 1);
+  assert.ok(blocked.stdout.includes("check history first"));
+  assert.equal(effects(), 0);
+  assert.equal(existsSync(receipt()), false);
+  const ts = run(input, { AO_ENGINE: "ts" });
   assert.equal(ts.status, 0, ts.stderr);
   assert.equal(effects(), 1);
   assert.deepEqual(run(input), ts);
   assert.equal(effects(), 1);
 });
 
-void test("a keyed item updates the plan once without Python or bridge", () => {
+void test("a keyed item needs Python and updates the plan once", () => {
   const plan = join(state, "plans", "harvest.md");
   unlinkSync(plan + ".dispatch.json");
   writeFileSync(join(home, "git"), "#!/bin/sh\nexit 128\n", { mode: 0o700 });
@@ -172,13 +171,12 @@ void test("a keyed item updates the plan once without Python or bridge", () => {
     request("item", ["harvest", "item-7", "--state", "in progress", "--note", "otoño"]),
   );
   const before = readFileSync(plan, "utf8");
-  const ts = run(input, isolated);
-  if (!existsSync("/usr/bin/flock")) {
-    assert.deepEqual(ts, run(input, { PATH: home }));
-    assert.equal(readFileSync(plan, "utf8"), before);
-    assert.equal(existsSync(receipt()), false);
-    return;
-  }
+  const blocked = run(input, isolated);
+  assert.equal(blocked.status, 1);
+  assert.ok(blocked.stdout.includes("check history first"));
+  assert.equal(readFileSync(plan, "utf8"), before);
+  assert.equal(existsSync(receipt()), false);
+  const ts = run(input, { AO_ENGINE: "ts" });
   assert.equal(ts.status, 0, ts.stderr);
   assert.ok(readFileSync(plan, "utf8").includes("in progress"));
   const inode = statSync(plan).ino;

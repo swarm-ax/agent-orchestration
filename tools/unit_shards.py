@@ -419,6 +419,7 @@ ENGINE_STANDALONE = {
         "lifecycle-supervisor",
         "rpc-batch",
         "rpc-executor",
+        "rpc-keyed-guard",
         "rpc-idempotency",
         "rpc-key-validation",
         "rpc-worker",

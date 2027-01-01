@@ -4,13 +4,20 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 
+import { nativeWorker } from "../../tooling/tests/native-keyed-worker.ts";
 import { makeRepoFixture } from "../commands/landing/node-compositor-fixture.test.ts";
 import { executeRpc } from "../rpc-executor.ts";
 
 const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n");
 after(() => rmSync(fx.dir, { recursive: true, force: true }));
 
-const env = { ...fx.env, LANG: "C.UTF-8", AO_ENGINE: "ts", AGENT_ORCHESTRATION_ASSETS: fx.assets };
+const env = {
+  ...fx.env,
+  NODE_OPTIONS: nativeWorker,
+  LANG: "C.UTF-8",
+  AO_ENGINE: "ts",
+  AGENT_ORCHESTRATION_ASSETS: fx.assets,
+};
 const frame = (command: string, argv: string[], key: string) =>
   JSON.stringify({
     jsonrpc: "2.0",

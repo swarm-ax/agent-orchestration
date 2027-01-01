@@ -8,7 +8,7 @@ import { bridgeArgs, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { selfEntry } from "../self-entry.ts";
-import { nodeRoute } from "../slice-router/rpc-gates.ts";
+import { nodeRoute, guardedArgs, unavailable, pipeAdvice } from "../slice-router/rpc-gates.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
@@ -136,6 +136,8 @@ function workerResult(
 ): RawStepOutput {
   if (child.status !== 0 || child.stdout !== '{"status":"defer"}\n')
     return workerOutput(child, env);
+  if (guardedArgs(argv) && unavailable(env))
+    return { exitCode: 1, stdout: "", stderr: pipeAdvice + "\n" };
   if (env.AO_ALLOW_PYTHON === "0") return pythonBlocked(command, "step deferred to Python");
   const left = timeoutMs === 0 ? 0 : Math.floor(deadline - performance.now());
   if (timeoutMs !== 0 && left <= 0)
@@ -162,6 +164,8 @@ export function preExecRefusal(
   if (argv.some(lossy) || lossyEnvironment())
     return { exitCode: 2, stdout: "", stderr: "action: use UTF-8 arguments without U+FFFD" };
   const [command, ...args] = argv;
+  if (guardedArgs(args) && unavailable(env))
+    return { exitCode: 1, stdout: "", stderr: pipeAdvice + "\n" };
   if (env.AO_ALLOW_PYTHON === "0" && !wantsTs(command, args, env, backend))
     return pythonBlocked(command, blockedReason(command, backend));
   return undefined;
@@ -177,6 +181,8 @@ export function defaultRunner(
     return { exitCode: 2, stdout: "", stderr: "action: use UTF-8 arguments without U+FFFD" };
   const [command, ...args] = argv;
   const ts = wantsTs(command, args, env, backend);
+  if (!ts && guardedArgs(args) && unavailable(env))
+    return { exitCode: 1, stdout: "", stderr: pipeAdvice + "\n" };
   if (!ts && env.AO_ALLOW_PYTHON === "0")
     return pythonBlocked(command, blockedReason(command, backend));
   const params = { command, argv: args };

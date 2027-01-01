@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { nativeWorker } from "../../tooling/tests/native-keyed-worker.ts";
 import { direct, send, transports } from "../../tooling/tests/rpc-gate-transports.ts";
 import {
   makeRepoFixture,
@@ -12,6 +13,8 @@ import {
 } from "../commands/landing/node-compositor-fixture.test.ts";
 import { executeRpc } from "../rpc-executor.ts";
 import { cases } from "./rpc-gate-inventory.test.ts";
+
+process.env.NODE_OPTIONS = nativeWorker;
 
 const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n");
 const original = process.cwd(),
@@ -73,6 +76,7 @@ function files(dir: string) {
 function call(command: string, args: string[], TZ: string | undefined, ap = fx.assets) {
   const env = {
     ...fx.env,
+    NODE_OPTIONS: nativeWorker,
     LANG: "C.UTF-8",
     AO_ENGINE: "ts",
     AGENT_ORCHESTRATION_ASSETS: ap,

@@ -21,7 +21,7 @@ import {
   request,
   result,
   state,
-} from "../tooling/tests/rpc-key-fixture.ts";
+} from "../tooling/tests/native-keyed-fixture.ts";
 import { runtimeNotes } from "./commands/ops/check-runtime.ts";
 import { LanePool } from "./daemon-pool.ts";
 import { workerProcess } from "./daemon-worker.ts";

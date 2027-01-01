@@ -1,11 +1,11 @@
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
-import process from "node:process";
 
 import { assets } from "./assets-path.ts";
 import { record } from "./contracts.ts";
 import type { Settings } from "./daemon-settings.ts";
 import { dispatch } from "./dispatcher.ts";
+import { guardedInput, pythonBlocked, rpcAdvice } from "./rpc-keyed-guard.ts";
 import { emitReply, engineDir, lossy, lossyEnvironment } from "./rpc-wire.ts";
 import { runtimeSettings } from "./slice-router/router.ts";
 import { readFile, wireAssets } from "./slice-router/wire-assets.ts";
@@ -131,7 +131,7 @@ export function checkRpcEngine(
   return undefined;
 }
 
-export async function settings(server = false): Promise<Settings> {
+export async function settings(server = false, cache = true): Promise<Settings> {
   const defaults: Settings = {
     enabled: false,
     idle: 1800,
@@ -158,7 +158,7 @@ export async function settings(server = false): Promise<Settings> {
     )
       return defaults;
     const { parsedSettings } = await import("./daemon-settings.ts");
-    return parsedSettings(input);
+    return parsedSettings(input, cache);
   } catch (error) {
     if (
       server &&
@@ -187,23 +187,28 @@ export function keyed(request: unknown): boolean {
   return record(request) && request.method === "mutate" && retryable(request);
 }
 
-export async function rpcDispatch(native?: boolean): Promise<number | undefined> {
+export async function rpcDispatch(
+  native?: boolean,
+  buffered?: Buffer,
+): Promise<number | undefined> {
   const noPython = process.env.AO_ALLOW_PYTHON === "0";
   if (lossyEnvironment()) return dispatch(["--rpc"], undefined, native);
   const engineProblem = checkRpcEngine(process.env);
   if (engineProblem !== undefined && (engineProblem.kind === "unknown" || noPython))
-    return refuseBytes(await readStdinBytes(), engineProblem.message);
-  if (!(await settings()).enabled) {
+    return refuseBytes(buffered ?? (await readStdinBytes()), engineProblem.message);
+  const input = buffered ?? (await readStdinBytes());
+  const guarded = guardedInput(input);
+  if (guarded && pythonBlocked(process.env)) return refuseBytes(input, rpcAdvice);
+  if (buffered === undefined && !(await settings(false, !guarded)).enabled) {
     if (noPython)
       return refuseBytes(
-        await readStdinBytes(),
+        input,
         native === true
           ? nativeRpcRefusal("daemon is disabled")
           : rpcPythonRefusal("daemon is disabled and Python fallback is blocked"),
       );
-    return dispatch(["--rpc"], undefined, native);
+    return dispatch(["--rpc"], input, native);
   }
-  const input = await readStdinBytes();
   const raw = input.toString("utf8");
   const blocked = (reason: string): number =>
     refuseBytes(input, native === true ? nativeRpcRefusal(reason) : rpcPythonRefusal(reason));

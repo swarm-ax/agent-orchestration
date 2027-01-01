@@ -5,6 +5,7 @@ import { buffer } from "node:stream/consumers";
 
 import { checkRpcEngine, refuseBytes, rpcDispatch, settings } from "./daemon-rpc.ts";
 import { dispatch } from "./dispatcher.ts";
+import { guardedInput, pythonBlocked, rpcAdvice } from "./rpc-keyed-guard.ts";
 import { emitReply, lossyEnvironment } from "./rpc-wire.ts";
 import { routeCommand, runtimeSettings } from "./slice-router/router.ts";
 import {
@@ -85,16 +86,16 @@ function nodePermits(
 }
 
 export async function nodeRpc(): Promise<number | undefined> {
-  if ((await settings()).enabled) return rpcDispatch();
   if (lossyEnvironment()) return dispatch(["--rpc"]);
+  const input = await buffer(process.stdin);
+  const guarded = guardedInput(input);
+  if ((await settings(false, !guarded)).enabled) return rpcDispatch(undefined, input);
   const engineProblem = checkRpcEngine(process.env);
   if (engineProblem !== undefined) {
-    const input = await buffer(process.stdin);
     if (engineProblem.kind === "unknown" || process.env.AO_ALLOW_PYTHON === "0")
       return refuseBytes(input, engineProblem.message);
     return dispatch(["--rpc"], input);
   }
-  const input = await buffer(process.stdin);
   const noPython = process.env.AO_ALLOW_PYTHON === "0";
   const state: { invalidEngine?: string } = {};
   const { executeRpc } = await import("./rpc-executor.ts");
@@ -107,6 +108,7 @@ export async function nodeRpc(): Promise<number | undefined> {
   });
   if (state.invalidEngine !== undefined) return refuseBytes(input, state.invalidEngine);
   if (reply === undefined) {
+    if (guarded && pythonBlocked(process.env)) return refuseBytes(input, rpcAdvice);
     if (noPython)
       return refuseBytes(
         input,

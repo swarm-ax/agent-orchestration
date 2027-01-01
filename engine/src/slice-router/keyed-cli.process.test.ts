@@ -42,7 +42,7 @@ import {
   root,
   run as rpc,
   state,
-} from "../../tooling/tests/rpc-key-fixture.ts";
+} from "../../tooling/tests/native-keyed-fixture.ts";
 import { tree } from "./host-shape/tree.ts";
 
 // A keyed CLI call on Node and on Python (#618 B2c): the same receipt, lock, output and exit code.

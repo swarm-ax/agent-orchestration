@@ -2,6 +2,8 @@ import { Buffer } from "node:buffer";
 import type { Readable } from "node:stream";
 
 import { record } from "./contracts.ts";
+import { guardedRequest } from "./rpc-keyed-guard.ts";
+export { guardedRequest, rpcAdvice, vetoedFrame } from "./rpc-keyed-guard.ts";
 
 export const maxRequest = 1024 * 1024;
 export const oversizeReply =
@@ -333,6 +335,12 @@ export async function dispatchBatch(
   }
   if (!forceSplit && !hasSpecial && !mixed)
     return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
+  if (guardedRequest(items))
+    return batchError(
+      line,
+      -32000,
+      "Cannot split a keyed batch; action: use one working directory and send the entire batch through Python",
+    );
   const rawItems = splitJsonArray(line);
   if (rawItems === undefined || rawItems.length !== items.length)
     return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);

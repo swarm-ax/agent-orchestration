@@ -5,6 +5,12 @@ import { optedIn, readFile } from "./wire-assets.ts";
 import type { Dispatch } from "./wire.ts";
 
 export { keyedGates };
+export {
+  keyedGuard,
+  guardedArgs,
+  pythonBlocked as unavailable,
+  pipeAdvice,
+} from "../rpc-keyed-guard.ts";
 export { takeKey } from "./keyed-cli.ts";
 const sliceA = new Set<string>(slices.SLICE_A_COMMANDS);
 export type Permit = (command: string, argv: readonly string[]) => boolean;

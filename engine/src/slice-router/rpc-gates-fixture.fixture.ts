@@ -4,10 +4,13 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { after, beforeEach } from "node:test";
 
+import { nativeWorker } from "../../tooling/tests/native-keyed-worker.ts";
 import { makeRepoFixture } from "../commands/landing/node-compositor-fixture.test.ts";
 import { workerProcess } from "../daemon-worker.ts";
 
 export const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n");
+process.env.NODE_OPTIONS = nativeWorker;
+
 const priorDirectory = process.cwd();
 process.chdir(fx.repo);
 after(() => {
@@ -34,6 +37,7 @@ beforeEach(() => {
 });
 export const env = {
   ...fx.env,
+  NODE_OPTIONS: nativeWorker,
   TZ: process.env.TZ,
   LANG: "C.UTF-8",
   AGENT_ORCHESTRATION_ASSETS: fx.assets,

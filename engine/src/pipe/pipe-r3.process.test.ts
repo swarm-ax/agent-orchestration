@@ -58,7 +58,7 @@ void test("R3-F1: busy --state-db fails before any mutation and leaves HOME byte
       [cliEntry, "pipe", "batch", "--state-db", dbPath, "--idempotency-key", "busy"],
       {
         cwd: fx.home,
-        env: fx.env,
+        env: { ...fx.env, AO_ALLOW_PYTHON: undefined, PATH: process.env.PATH },
         input: JSON.stringify(LOG_STEP) + "\n",
         encoding: "utf8",
         timeout: 15_000,
@@ -185,7 +185,7 @@ void test("R3-F3: state-db accepts base SQLite formats and creates absent DB on 
       [cliEntry, "pipe", "batch", "--state-db", dbPath, "--idempotency-key", `k-${mode}`],
       {
         cwd: fx.home,
-        env: fx.env,
+        env: { ...fx.env, AO_ALLOW_PYTHON: undefined, PATH: process.env.PATH },
         input: JSON.stringify(LOG_STEP) + "\n",
         encoding: "utf8",
         timeout: 15_000,
@@ -236,7 +236,7 @@ void test("R3-F3: state-db accepts base SQLite formats and creates absent DB on 
     const dbPath = join(fx.home, "fresh.sqlite");
     const res = spawnSync(process.execPath, [cliEntry, "pipe", "batch", "--state-db", dbPath], {
       cwd: fx.home,
-      env: fx.env,
+      env: { ...fx.env, AO_ALLOW_PYTHON: undefined, PATH: process.env.PATH },
       input: JSON.stringify(step) + "\n",
       encoding: "utf8",
       timeout: 15_000,
@@ -338,7 +338,7 @@ void test("R3-F4: preferences.runtime.engine: hybrid in assets runs TS with AO_A
   }
 });
 
-void test("R3-F5: non-pipe --rpc-worker preserves base lock behavior while --pipe stays effect-free", (t) => {
+void test("R3-F5: both RPC workers defer without a lock", (t) => {
   const payload =
     "null\t" +
     JSON.stringify({
@@ -352,7 +352,6 @@ void test("R3-F5: non-pipe --rpc-worker preserves base lock behavior while --pip
     }) +
     "\n";
 
-  // Plain --rpc-worker (no --pipe): preserves base lock creation before defer.
   const fxRpc = pipeFixture(t, { assetsYaml: "providers: {}\n" });
   const rpcRes = spawnSync(process.execPath, [cliEntry, "--rpc-worker"], {
     cwd: fxRpc.home,
@@ -365,11 +364,7 @@ void test("R3-F5: non-pipe --rpc-worker preserves base lock behavior while --pip
   assert.equal(rpcRes.status, 0);
   assert.equal(rpcRes.stdout, '{"status":"defer"}\n');
   const idempDir = join(fxRpc.home, ".idempotency");
-  assert.equal(existsSync(idempDir), true);
-  assert.ok(
-    readdirSync(idempDir).some((name) => name.startsWith("lock-")),
-    String(readdirSync(idempDir)),
-  );
+  assert.equal(existsSync(idempDir), false);
 
   // Pipe --rpc-worker --pipe: defers read-only with zero .idempotency/ side effects.
   const fxPipe = pipeFixture(t, { assetsYaml: "providers: {}\n" });

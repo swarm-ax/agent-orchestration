@@ -39,7 +39,7 @@ import {
   root,
   run,
   state,
-} from "../tooling/tests/rpc-key-fixture.ts";
+} from "../tooling/tests/native-keyed-fixture.ts";
 import { fileFlock } from "./idempotency-store.ts";
 import { tree } from "./slice-router/host-shape/tree.ts";
 import { markWrite, resetWrite } from "./slice-router/wrote.ts";

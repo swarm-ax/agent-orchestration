@@ -26,7 +26,7 @@ export type PipeFixture = {
 
 export function pipeFixture(
   t: TestContext,
-  opts?: { assetsYaml?: string; replyHook?: string; pythonScript?: string },
+  opts?: { workerImport?: string; assetsYaml?: string; replyHook?: string; pythonScript?: string },
 ): PipeFixture {
   const home = mkdtempSync(join(tmpdir(), "pipe-parity-"));
   const bin = join(home, "bin");
@@ -64,7 +64,8 @@ exit 99
     PATH: bin,
     AO_ALLOW_PYTHON: "0",
     WORKER_TRACE: workerTrace,
-    NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(hook),
+    NODE_OPTIONS:
+      (opts?.workerImport ?? "") + " --import=data:text/javascript," + encodeURIComponent(hook),
   };
   if (opts?.assetsYaml !== undefined) {
     const assets = join(home, "assets.yaml");
