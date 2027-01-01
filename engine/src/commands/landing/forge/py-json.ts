@@ -105,6 +105,9 @@ const DEPTH = 200;
 const DIGITS = 640;
 // Python 3.14 reads about 57,000 levels and 4,300 digits by default.
 const LENIENT = { depth: 50_000, digits: 4300 };
+
+export class JsonIntegerLimit extends Defer {}
+
 const isDigit = (char: string | undefined): boolean =>
   char !== undefined && char >= "0" && char <= "9";
 const unitIn = (unit: string | undefined, low: number, high: number): boolean => {
@@ -182,7 +185,7 @@ function readNumber(reader: Reader): PyJson {
   if (Number.isSafeInteger(value)) return value === 0 ? 0 : value;
   if (!reader.exact) throw new Defer("JSON integer beyond 2**53");
   if (text.replace("-", "").length > (reader.lenient ? LENIENT.digits : DIGITS))
-    throw new Defer("Python's int digit limit decides this");
+    throw new JsonIntegerLimit("Python's int digit limit decides this");
   return new PyInt(BigInt(text));
 }
 

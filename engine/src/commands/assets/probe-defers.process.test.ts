@@ -131,7 +131,7 @@ void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => 
     ["j-empty.json", "claude", "{}", false],
     ["j-false.json", "claude", '{"fastMode": false}', false],
     ["j-other.json", "claude", '{"theme": "dark"}', false],
-    ["j-invalid.json", "claude", "{not json", true],
+    ["j-invalid.json", "claude", "{not json", false],
     ["j-nan.json", "claude", '{"x": NaN, "fastMode": true}', true],
     ["j-fast.json", "claude", '{"fastMode": true}', true],
   ];
@@ -147,6 +147,9 @@ void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => 
 void test("probe --capabilities handles non-fast config.toml and settings.json with Python parity", (t) => {
   const configs: readonly [string, string | Buffer, string][] = [
     [".codex/config.toml", Buffer.from([0xff]), "invalid UTF-8"],
+    [".claude/settings.json", Buffer.from([0xff]), "invalid Claude UTF-8"],
+    [".claude/settings.json", Buffer.from('{"fastMode":false}', "utf16le"), "UTF16 standard"],
+    [".claude/settings.json", '{"fastMode":true}junk', "invalid Claude JSON"],
     [".codex/config.toml", 'prompt = """hi"""\n', "codex multiline TOML"],
     [".codex/config.toml", 'model = "gpt-5"\n', "codex model only"],
     [".codex/config.toml", 'service_tier = "default"\n', "codex default tier"],
