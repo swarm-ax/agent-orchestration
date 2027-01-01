@@ -56,7 +56,7 @@ function mismatch(when: YamlMap, call: Call, pool: () => YamlMap | undefined): s
   for (const field of FIELDS) {
     const listed = when.get(field);
     if (Array.isArray(listed) && !listed.includes(call[field]))
-      return `${field} ${call[field] || "unknown"} not in [${listed.map(String).join(", ")}]`;
+      return `${field} ${call[field] || "unknown"} not in [${listed.filter((one) => typeof one === "string").join(", ")}]`;
   }
   const minimum = when.get("min_headroom");
   if (typeof minimum !== "number") return undefined;
