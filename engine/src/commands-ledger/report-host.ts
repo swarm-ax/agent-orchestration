@@ -31,9 +31,16 @@ export type ReportContext = {
   rotateAt: number;
   language: string;
   acks: boolean;
+  assets: YamlMap;
+  boardPolicy: boolean;
 };
 
-type CheckoutPolicy = { repoName?: string; language?: string; acks?: boolean };
+type CheckoutPolicy = {
+  repoName?: string;
+  language?: string;
+  acks?: boolean;
+  boardPolicy?: boolean;
+};
 
 function readCheckoutPolicy(root: string): CheckoutPolicy {
   const read = (file: PolicyFile): Uint8Array | undefined => {
@@ -60,6 +67,7 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
   const rawLang = policy.fields.get("Owner-language");
   const rawAcks = policy.fields.get("Report-acks");
   return {
+    boardPolicy: policy.fields.has("Board"),
     ...(rawRepo !== undefined && DECLARED_REPO.test(rawRepo) && rawRepo !== "." && rawRepo !== ".."
       ? { repoName: rawRepo }
       : {}),
@@ -124,6 +132,8 @@ export function defaultReportContext(env: LedgerEnv): ReportContext {
     rotateAt: ROTATE_BYTES,
     language: policy.language ?? DEFAULT_LANGUAGE,
     acks: policy.acks ?? false,
+    assets: new Map(),
+    boardPolicy: policy.boardPolicy === true,
   };
 }
 
@@ -141,5 +151,7 @@ export function configuredReportContext(
     rotateAt,
     language: ownerLanguage(assets, policy.language),
     acks: reportAcks(assets, policy.acks),
+    assets,
+    boardPolicy: policy.boardPolicy === true,
   };
 }
