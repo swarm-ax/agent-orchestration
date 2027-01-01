@@ -383,3 +383,32 @@ void test("P20 compares reset jitter at the exact microsecond boundary", (t) => 
     });
   }
 });
+
+for (const target of ["w", "Work", "work"]) {
+  void test(`P20 resolves reset grants only against the raw provider id: ${target}`, (t) => {
+    const assets =
+      HEADER +
+      `  - id: work
+    aliases: [w]
+    window: 5h
+    used_percent: 40
+    resets_at: ${LATER}
+preferences:
+  approved_emergency: [{target: "${target}:*", until: reset}]
+  approved_fast: [{target: ${target}, until: next-reset}]
+`;
+    parity(t, assets, ["--provider", "work"], {}, (text) => {
+      if (target === "work") assert.ok(text.includes("('work', None, 18000)"));
+      else assert.equal(text, assets);
+    });
+  });
+  void test(`P20 checks bound grants against the raw provider id: ${target}`, (t) => {
+    const assets = BOUND.replace("id: work", "id: work\n    aliases: [w]")
+      .replace("target: work", `target: ${target}`)
+      .replace("used_percent: 80", "used_percent: 60");
+    parity(t, assets, ["--provider", "work"], {}, (text, stdout) => {
+      if (target === "work") assert.equal(text, assets);
+      else assert.ok(stdout.includes(`grant ${target} ended at observed reset`));
+    });
+  });
+}

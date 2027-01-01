@@ -451,3 +451,31 @@ for (const [name, scripts, count, reason] of [
     assert.deepEqual(tree(f), reason === undefined ? expected : before);
   });
 }
+
+for (const [label, names] of [
+  ["same window", ["Fast"]],
+  ["same group", ["Fast", "Fast"]],
+  ["unnamed", [undefined, undefined]],
+  ["unicode", ["Gémini 🌿"]],
+  ["numeric", ["3.0"]],
+] as const) {
+  void test(`P20 binds sampled group readings without retry: ${label}`, async (t) => {
+    const groups = names.map((name, i) => ({
+      name,
+      models: [`model-${i}`],
+      buckets: label === "same window" ? [bucket(0.8), bucket(0.7)] : [bucket(0.8 - i * 0.1)],
+    }));
+    const f = box(t, {
+      rows: A + "preferences:\n  approved_fast: [{target: antigravity, until: next-reset}]\n",
+      args: TARGET,
+      agy: `cat <<'EOF'\n${JSON.stringify({ groups })}\nEOF`,
+    });
+    const py = oracle(f);
+    assert.equal(py.status, 0, py.stdout + py.stderr);
+    assert.equal(calls(f).length, 1);
+    const expected = tree(f);
+    f.seed();
+    assert.deepEqual(await native(f), py);
+    assert.deepEqual(tree(f), expected);
+  });
+}
