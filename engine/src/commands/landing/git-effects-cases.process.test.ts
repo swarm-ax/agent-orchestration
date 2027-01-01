@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { spawnUtf8Exec } from "../../core/entry.ts";
+import { reviewGit } from "../review/refs.ts";
 import {
   detectDiffEffects,
   detectMergeCommitEffects,
@@ -174,21 +176,21 @@ void test("diff drivers, textconv, and GIT_EXTERNAL_DIFF respect includeDiffDriv
     if (mode === "textconv") fx.git("config", "diff.fx.textconv", quote(script));
     if (mode === "external") fx.git("config", "diff.external", quote(script));
     const env = mode === "env" ? { ...fx.env, GIT_EXTERNAL_DIFF: script } : fx.env;
+    const git = effectsGit({ cwd: fx.repo, env });
 
-    const withDiff = detectReplayEffects(fx.check(), { mergeBase: base, ours, theirs, env });
+    const withDiff = detectReplayEffects(git, { mergeBase: base, ours, theirs });
     assert.equal(withDiff.isolated, false, mode);
     assert.ok(withDiff.kinds.includes("diff-driver"), mode);
 
-    const noDiff = detectReplayEffects(fx.check(), {
+    const noDiff = detectReplayEffects(git, {
       mergeBase: base,
       ours,
       theirs,
       includeDiffDrivers: false,
-      env,
     });
     assert.equal(noDiff.isolated, true, `${mode}: ${JSON.stringify(noDiff)}`);
 
-    const diffOnly = detectDiffEffects(fx.check(), { from: base, to: ours, env });
+    const diffOnly = detectDiffEffects(git, { from: base, to: ours });
     assert.equal(diffOnly.isolated, false, `${mode} diffOnly`);
     assert.ok(diffOnly.kinds.includes("diff-driver"), `${mode} diffOnly`);
     assert.deepEqual(fx.calls(), [], `${mode}: diff driver must not run`);
@@ -326,4 +328,248 @@ void test("submodule gitlinks (mode 160000) do not false-positive as missing pro
   assert.equal(report.isolated, true, JSON.stringify(report));
   assert.equal(report.promisor, true);
   assert.ok(base.length === 40);
+});
+
+void test("R1-1: remote.<name>.partialclonefilter alone is recognised as promisor without fetch", (t) => {
+  const fx = makeRepo(t);
+  const base = fx.commitFiles({ "README.md": "base\n" });
+  const theirs = fx.commitFiles({ "README.md": "theirs\n" });
+  fx.git("checkout", "-q", "--detach", base);
+  const ours = fx.commitFiles({ "upstream.txt": "up\n" });
+  const remote = join(fx.dir, "remote.git");
+  execFileSync("git", ["clone", "-q", "--bare", "--no-hardlinks", fx.repo, remote], {
+    env: fx.env,
+    timeout: 5000,
+  });
+  const blob = fx.git("rev-parse", `${base}:README.md`);
+  rmSync(join(fx.repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+  // Only partialclonefilter (no extensions.partialClone, no remote.*.promisor).
+  fx.git("config", "remote.lazy.url", "file://" + remote + ".offline");
+  fx.git("config", "remote.lazy.partialclonefilter", "blob:none");
+  const report = detectReplayEffects(fx.check(), { mergeBase: base, ours, theirs });
+  assert.equal(report.promisor, true, JSON.stringify(report));
+  assert.equal(report.isolated, false, JSON.stringify(report));
+  assert.ok(report.kinds.includes("partial-object"), JSON.stringify(report));
+  assert.ok(
+    report.findings.some((f) => f.oid === blob),
+    JSON.stringify(report),
+  );
+});
+
+void test("R1-2: check-attr ambiguous names set, unset, unspecified refuse when configured", (t) => {
+  for (const name of ["set", "unset", "unspecified"] as const) {
+    // Merge driver named set/unset/unspecified.
+    const fm = makeRepo(t);
+    const hm = overlappingHistory(fm, `f.txt merge=${name}`);
+    const drv = fm.script(`mdrv-${name}`, 'exec git merge-file --union "$1" "$2" "$3"');
+    fm.git("config", `merge.${name}.driver`, quote(drv) + " %A %O %B");
+    const rm = detectReplayEffects(fm.check(), {
+      mergeBase: hm.base,
+      ours: hm.ours,
+      theirs: hm.theirs,
+      includeDiffDrivers: false,
+    });
+    assert.equal(rm.isolated, false, `merge=${name}: ${JSON.stringify(rm)}`);
+    assert.ok(rm.kinds.includes("merge-driver"), `merge=${name}: ${JSON.stringify(rm)}`);
+    assert.deepEqual(fm.calls(), [], `merge=${name} must not run`);
+
+    // Filter named set/unset/unspecified.
+    const ff = makeRepo(t);
+    const hf = overlappingHistory(ff, `f.txt filter=${name}`);
+    const flt = ff.script(`flt-${name}`, "exec cat");
+    const fkey = name === "set" ? "clean" : name === "unset" ? "smudge" : "process";
+    ff.git("config", `filter.${name}.${fkey}`, quote(flt));
+    const rf = detectReplayEffects(ff.check(), {
+      mergeBase: hf.base,
+      ours: hf.ours,
+      theirs: hf.theirs,
+      includeDiffDrivers: false,
+    });
+    assert.equal(rf.isolated, false, `filter=${name}: ${JSON.stringify(rf)}`);
+    assert.ok(rf.kinds.includes("filter"), `filter=${name}: ${JSON.stringify(rf)}`);
+    assert.deepEqual(ff.calls(), [], `filter=${name} must not run`);
+
+    // Diff driver named set/unset/unspecified.
+    const fd = makeRepo(t);
+    const hd = overlappingHistory(fd, `f.txt diff=${name}`);
+    const dcmd = fd.script(`diff-${name}`, "exit 0");
+    const dkey = name === "unset" ? "textconv" : "command";
+    fd.git("config", `diff.${name}.${dkey}`, quote(dcmd));
+    const rd = detectDiffEffects(fd.check(), { from: hd.base, to: hd.ours });
+    assert.equal(rd.isolated, false, `diff=${name}: ${JSON.stringify(rd)}`);
+    assert.ok(rd.kinds.includes("diff-driver"), `diff=${name}: ${JSON.stringify(rd)}`);
+    assert.deepEqual(fd.calls(), [], `diff=${name} must not run`);
+  }
+});
+
+void test("R1-3: GIT_CONFIG and sibling config/attr/diff-opts env divergences refuse", (t) => {
+  const fx = makeRepo(t);
+  const { base, ours, theirs } = overlappingHistory(fx);
+  const drv = fx.script("drv", 'exec git merge-file --union "$1" "$2" "$3"');
+  fx.git("config", "merge.default", "fx");
+  fx.git("config", "merge.fx.driver", quote(drv) + " %A %O %B");
+  const emptyCfg = join(fx.dir, "empty.cfg");
+  writeFileSync(emptyCfg, "");
+
+  // Via effectsGit with GIT_CONFIG pointing at an empty file.
+  const envEmpty = { ...fx.env, GIT_CONFIG: emptyCfg };
+  const r1 = detectReplayEffects(effectsGit({ cwd: fx.repo, env: envEmpty }), {
+    mergeBase: base,
+    ours,
+    theirs,
+    includeDiffDrivers: false,
+  });
+  assert.equal(r1.isolated, false, JSON.stringify(r1));
+  assert.deepEqual(r1.kinds, ["unreadable"]);
+
+  // Via raw reviewGit (no bound env) with GIT_CONFIG pointing at empty file or .git/config.
+  for (const cfgPath of [emptyCfg, join(fx.repo, ".git", "config")]) {
+    const raw = reviewGit(spawnUtf8Exec, {
+      cwd: fx.repo,
+      env: { ...fx.env, GIT_CONFIG: cfgPath },
+      keepEnv: Object.keys(fx.env).concat("GIT_CONFIG"),
+    });
+    const r = detectReplayEffects(raw, {
+      mergeBase: base,
+      ours,
+      theirs,
+      includeDiffDrivers: false,
+    });
+    assert.equal(r.isolated, false, `raw GIT_CONFIG=${cfgPath}: ${JSON.stringify(r)}`);
+    assert.deepEqual(r.kinds, ["unreadable"]);
+  }
+
+  // Sibling: GIT_ATTR_SOURCE and GIT_DIFF_OPTS refuse.
+  const attrEnv = { ...fx.env, GIT_ATTR_SOURCE: base };
+  const rAttr = detectReplayEffects(effectsGit({ cwd: fx.repo, env: attrEnv }), {
+    mergeBase: base,
+    ours,
+    theirs,
+    includeDiffDrivers: false,
+  });
+  assert.equal(rAttr.isolated, false);
+  assert.deepEqual(rAttr.kinds, ["unreadable"]);
+
+  const diffOptsEnv = { ...fx.env, GIT_DIFF_OPTS: "--ext-diff" };
+  const rOpts = detectDiffEffects(effectsGit({ cwd: fx.repo, env: diffOptsEnv }), {
+    from: base,
+    to: ours,
+  });
+  assert.equal(rOpts.isolated, false);
+  assert.deepEqual(rOpts.kinds, ["unreadable"]);
+  assert.deepEqual(fx.calls(), []);
+});
+
+void test("R1-4: CR in path is preserved via stdoutBytes and queries the real path", (t) => {
+  const fx = makeRepo(t);
+  const crDir = "dir\r1";
+  const crPath = `${crDir}/f.txt`;
+  // Only `dir\r1/.gitattributes` exists (not `dir\n1/.gitattributes`), so CR->LF mangling misses it.
+  const base = fx.commitFiles({
+    [crPath]: "base\n",
+    [`${crDir}/.gitattributes`]: "f.txt merge=fx\n",
+  });
+  const theirs = fx.commitFiles({ [crPath]: "theirs\n" });
+  fx.git("checkout", "-q", "--detach", base);
+  const ours = fx.commitFiles({ [crPath]: "ours\n" });
+  const drv = fx.script("drv", 'exec git merge-file --union "$1" "$2" "$3"');
+  fx.git("config", "merge.fx.driver", quote(drv) + " %A %O %B");
+
+  const r = detectReplayEffects(fx.check(), {
+    mergeBase: base,
+    ours,
+    theirs,
+    includeDiffDrivers: false,
+  });
+  assert.equal(r.isolated, false, JSON.stringify(r));
+  assert.ok(r.kinds.includes("merge-driver"), JSON.stringify(r));
+  assert.ok(
+    r.findings.some((f) => f.path === crPath),
+    JSON.stringify(r),
+  );
+  assert.deepEqual(fx.calls(), []);
+
+  // Ordinary repo with CR path and no driver stays isolated cleanly.
+  const clean = makeRepo(t);
+  const cb = clean.commitFiles({ "a\rb": "base\n" });
+  const ct = clean.commitFiles({ "a\rb": "theirs\n" });
+  clean.git("checkout", "-q", "--detach", cb);
+  const co = clean.commitFiles({ "other.txt": "ours\n" });
+  const rc = detectReplayEffects(clean.check(), {
+    mergeBase: cb,
+    ours: co,
+    theirs: ct,
+    includeDiffDrivers: false,
+  });
+  assert.equal(rc.isolated, true, JSON.stringify(rc));
+});
+
+void test("R1-3 sibling: GIT_GLOB_PATHSPECS=1 does not hide missing .gitattributes in [dir]", (t) => {
+  const fx = makeRepo(t);
+  const base = fx.commitFiles({ "[dir]/.gitattributes": "f.txt merge=fx\n", "[dir]/f.txt": "b\n" });
+  const theirs = fx.commitFiles({ "[dir]/f.txt": "t\n" });
+  fx.git("checkout", "-q", "--detach", base);
+  const ours = fx.commitFiles({ "[dir]/f.txt": "o\n" });
+  const attrBlob = fx.git("rev-parse", `${base}:[dir]/.gitattributes`);
+  rmSync(join(fx.repo, ".git", "objects", attrBlob.slice(0, 2), attrBlob.slice(2)));
+  fx.git("config", "remote.lazy.partialclonefilter", "blob:none");
+  const globEnv = { ...fx.env, GIT_GLOB_PATHSPECS: "1" };
+  const r = detectReplayEffects(effectsGit({ cwd: fx.repo, env: globEnv }), {
+    mergeBase: base,
+    ours,
+    theirs,
+    includeDiffDrivers: false,
+  });
+  assert.equal(r.isolated, false, JSON.stringify(r));
+  assert.ok(r.kinds.includes("partial-object"), JSON.stringify(r));
+});
+
+void test("R1-5: inherited GIT_TRACE* and config trace2.*Target write zero trace files", (t) => {
+  const fx = makeRepo(t);
+  const { base, ours, theirs } = overlappingHistory(fx);
+  const tEnv = join(fx.dir, "trace-env.log");
+  const tPerf = join(fx.dir, "trace-perf.log");
+  const tEvent = join(fx.dir, "trace-event.jsonl");
+  const tCfg = join(fx.dir, "trace-cfg.jsonl");
+  fx.git("config", "trace2.eventTarget", tCfg);
+  fx.git("config", "trace2.normalTarget", tCfg);
+  fx.git("config", "trace2.perfTarget", tCfg);
+
+  const traceEnv = {
+    ...fx.env,
+    GIT_TRACE: tEnv,
+    GIT_TRACE_PERFORMANCE: tPerf,
+    GIT_TRACE2_EVENT: tEvent,
+  };
+  const r = detectReplayEffects(effectsGit({ cwd: fx.repo, env: traceEnv }), {
+    mergeBase: base,
+    ours,
+    theirs,
+  });
+  assert.equal(r.isolated, true, JSON.stringify(r));
+  for (const file of [tEnv, tPerf, tEvent, tCfg])
+    assert.equal(existsSync(file), false, `detector must not write trace file ${file}`);
+});
+
+void test("R1-6: effectsGit binds env so GIT_EXTERNAL_DIFF is detected without re-passing env", (t) => {
+  const fx = makeRepo(t);
+  const { base, ours, theirs } = overlappingHistory(fx);
+  const ext = fx.script("extdiff", "exit 0");
+  const envWithExt = { ...fx.env, GIT_EXTERNAL_DIFF: ext };
+  const git = effectsGit({ cwd: fx.repo, env: envWithExt });
+
+  // Neither detectDiffEffects nor detectReplayEffects passes opts.env here.
+  const d = detectDiffEffects(git, { from: base, to: ours });
+  assert.equal(d.isolated, false, JSON.stringify(d));
+  assert.ok(d.kinds.includes("diff-driver"), JSON.stringify(d));
+
+  const r = detectReplayEffects(git, { mergeBase: base, ours, theirs });
+  assert.equal(r.isolated, false, JSON.stringify(r));
+  assert.ok(r.kinds.includes("diff-driver"), JSON.stringify(r));
+
+  // Divergent opts.env vs bound effectsGit env refuses.
+  const div = detectDiffEffects(git, { from: base, to: ours, env: fx.env });
+  assert.equal(div.isolated, false, JSON.stringify(div));
+  assert.deepEqual(div.kinds, ["unreadable"]);
+  assert.deepEqual(fx.calls(), []);
 });

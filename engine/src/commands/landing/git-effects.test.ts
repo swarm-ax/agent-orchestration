@@ -10,10 +10,15 @@ const SHA_B = "2".repeat(40);
 const SHA_C = "3".repeat(40);
 const BLOB_1 = "a".repeat(40);
 const BLOB_2 = "b".repeat(40);
+const BASE_CFG = "local\0core.repositoryformatversion\n0\0command\0core.fsmonitor\nfalse\0";
 
-function res(code: number, stdout = "", stderr = ""): GitResult {
-  const bytes = new TextEncoder().encode(stdout);
+function res(code: number, stdout = "", stderr = "", rawBytes?: Uint8Array): GitResult {
+  const bytes = rawBytes ?? new TextEncoder().encode(stdout);
   return { code, stdoutBytes: bytes, stdout, stderr, text: code === 0 ? stdout : stdout + stderr };
+}
+
+function cfgOut(...entries: string[]): GitResult {
+  return res(0, BASE_CFG + entries.map((e) => `local\0${e}\0`).join(""));
 }
 
 void test("rejects invalid commit SHAs with unreadable", () => {
@@ -25,34 +30,63 @@ void test("rejects invalid commit SHAs with unreadable", () => {
   assert.deepEqual(r.kinds, ["unreadable"]);
 });
 
-void test("fails closed when git config cannot be read or contains invalid UTF-8 in relevant key", () => {
+void test("fails closed when git config cannot be read, lacks repo scopes, or has invalid UTF-8 bytes", () => {
   const failGit: Git = () => res(128, "", "fatal: bad config");
-  const r1 = detectReplayEffects(failGit, { mergeBase: SHA_A, ours: SHA_B, theirs: SHA_C });
+  const r1 = detectReplayEffects(failGit, {
+    mergeBase: SHA_A,
+    ours: SHA_B,
+    theirs: SHA_C,
+    includeDiffDrivers: false,
+  });
   assert.equal(r1.isolated, false);
   assert.deepEqual(r1.kinds, ["unreadable"]);
 
-  const badUtf8: Git = (args) => {
-    if (args.includes("config")) return res(0, "merge.default\n\uFFFD\0");
-    return res(0, "");
-  };
-  const r2 = detectReplayEffects(badUtf8, { mergeBase: SHA_A, ours: SHA_B, theirs: SHA_C });
+  // Empty config (e.g. GIT_CONFIG=/dev/null): missing local & command scopes -> refuses.
+  const hiddenCfg: Git = (args) => (args.includes("config") ? res(0, "") : res(0, ""));
+  const rHidden = detectReplayEffects(hiddenCfg, {
+    mergeBase: SHA_A,
+    ours: SHA_B,
+    theirs: SHA_C,
+    includeDiffDrivers: false,
+  });
+  assert.equal(rHidden.isolated, false);
+  assert.deepEqual(rHidden.kinds, ["unreadable"]);
+
+  // Invalid UTF-8 byte 0xff in relevant config entry.
+  const badBytes = new Uint8Array([
+    ...new TextEncoder().encode(BASE_CFG + "local\0merge.default\n"),
+    0xff,
+    0x00,
+  ]);
+  const badUtf8: Git = (args) => (args.includes("config") ? res(0, "", "", badBytes) : res(0, ""));
+  const r2 = detectReplayEffects(badUtf8, {
+    mergeBase: SHA_A,
+    ours: SHA_B,
+    theirs: SHA_C,
+    includeDiffDrivers: false,
+  });
   assert.equal(r2.isolated, false);
   assert.deepEqual(r2.kinds, ["unreadable"]);
 });
 
 void test("handles Git <2.41 lacking --no-lazy-fetch: fail-closed on promisor, fallback on non-promisor", () => {
   const promisorOldGit: Git = (args) => {
-    if (args.includes("config")) return res(0, "extensions.partialclone\nlazy\0");
+    if (args.includes("config")) return cfgOut("extensions.partialclone\nlazy");
     if (args.includes("--no-lazy-fetch")) return res(129, "", "unknown option: --no-lazy-fetch");
     throw new Error("must not run without --no-lazy-fetch when promisor is configured");
   };
-  const r1 = detectReplayEffects(promisorOldGit, { mergeBase: SHA_A, ours: SHA_B, theirs: SHA_C });
+  const r1 = detectReplayEffects(promisorOldGit, {
+    mergeBase: SHA_A,
+    ours: SHA_B,
+    theirs: SHA_C,
+    includeDiffDrivers: false,
+  });
   assert.equal(r1.isolated, false);
   assert.equal(r1.promisor, true);
   assert.deepEqual(r1.kinds, ["partial-object"]);
 
   const nonPromisorOldGit: Git = (args) => {
-    if (args.includes("config")) return res(0, "core.bare\nfalse\0");
+    if (args.includes("config")) return cfgOut("core.bare\nfalse");
     if (args.includes("--no-lazy-fetch")) return res(129, "", "unknown option: --no-lazy-fetch");
     if (args.includes("diff-tree")) return res(0, "");
     return res(0, "");
@@ -61,14 +95,16 @@ void test("handles Git <2.41 lacking --no-lazy-fetch: fail-closed on promisor, f
     mergeBase: SHA_A,
     ours: SHA_B,
     theirs: SHA_C,
+    includeDiffDrivers: false,
   });
   assert.equal(r2.isolated, true);
   assert.equal(r2.promisor, false);
 });
 
-void test("parses bare boolean config keys (no newline) for merge.renormalize and remote.*.promisor", () => {
+void test("parses bare boolean config keys and remote.*.partialclonefilter", () => {
   const bareBoolGit: Git = (args) => {
-    if (args.includes("config")) return res(0, "merge.renormalize\0remote.origin.promisor\0");
+    if (args.includes("config"))
+      return cfgOut("merge.renormalize", "remote.origin.partialclonefilter\nblob:none");
     if (args.includes("diff-tree")) return res(0, `:100644 100644 ${BLOB_1} ${BLOB_2} M\0f.txt\0`);
     if (args.includes("ls-tree")) return res(0, "");
     if (args.includes("cat-file"))
@@ -85,30 +121,76 @@ void test("parses bare boolean config keys (no newline) for merge.renormalize an
     }
     return res(0, "");
   };
-  const r = detectReplayEffects(bareBoolGit, { mergeBase: SHA_A, ours: SHA_B, theirs: SHA_C });
+  const r = detectReplayEffects(bareBoolGit, {
+    mergeBase: SHA_A,
+    ours: SHA_B,
+    theirs: SHA_C,
+    includeDiffDrivers: false,
+  });
   assert.equal(r.promisor, true);
   assert.equal(r.renormalize, true);
   assert.equal(r.isolated, false);
   assert.deepEqual(r.kinds, ["renormalize"]);
 });
 
-void test("fails closed on non-UTF-8 diff-tree path or octopus merge commit", () => {
-  const nonUtf8Diff: Git = (args) => {
-    if (args.includes("config")) return res(0, "");
+void test("decodes stdoutBytes directly: preserves CR in paths and rejects invalid UTF-8 bytes", () => {
+  const seenStdin: string[] = [];
+  const crBytes = new TextEncoder().encode(`:100644 100644 ${BLOB_1} ${BLOB_2} M\0a\rb\0`);
+  const crGit: Git = (args, input) => {
+    if (args.includes("config")) return cfgOut("merge.fx.driver\necho");
     if (args.includes("diff-tree"))
-      return res(0, `:100644 100644 ${BLOB_1} ${BLOB_2} M\0bad\uFFFD.txt\0`);
+      // Simulate runGit's CR->LF mangling in res.stdout while stdoutBytes retains \r.
+      return res(0, `:100644 100644 ${BLOB_1} ${BLOB_2} M\0a\nb\0`, "", crBytes);
+    if (args.includes("check-attr")) {
+      const sent = new TextDecoder().decode(input ?? new Uint8Array());
+      seenStdin.push(sent);
+      const attrs = ["merge", "diff", "filter", "text", "eol", "ident", "working-tree-encoding"];
+      const out = attrs
+        .map((a) => `a\rb\0${a}\0${a === "merge" ? "fx" : "unspecified"}\0`)
+        .join("");
+      return res(0, out.replaceAll("\r", "\n"), "", new TextEncoder().encode(out));
+    }
     return res(0, "");
   };
-  const r1 = detectDiffEffects(nonUtf8Diff, { from: SHA_A, to: SHA_B });
-  assert.equal(r1.isolated, false);
-  assert.deepEqual(r1.kinds, ["unreadable"]);
+  const rCr = detectReplayEffects(crGit, {
+    mergeBase: SHA_A,
+    ours: SHA_B,
+    theirs: SHA_C,
+    includeDiffDrivers: false,
+  });
+  assert.equal(rCr.isolated, false);
+  assert.ok(rCr.kinds.includes("merge-driver"));
+  assert.ok(seenStdin.every((s) => s === "a\rb\0"));
 
+  // Raw invalid UTF-8 byte 0xff in diff-tree stdoutBytes fails closed.
+  const badDiffBytes = new Uint8Array([
+    ...new TextEncoder().encode(`:100644 100644 ${BLOB_1} ${BLOB_2} M\0bad`),
+    0xff,
+    0x00,
+  ]);
+  const badDiff: Git = (args) =>
+    args.includes("config") ? cfgOut() : res(0, "", "", badDiffBytes);
+  const rBad = detectDiffEffects(badDiff, { from: SHA_A, to: SHA_B, env: {} });
+  assert.equal(rBad.isolated, false);
+  assert.deepEqual(rBad.kinds, ["unreadable"]);
+});
+
+void test("fails closed on octopus merge commit or unbound Git with includeDiffDrivers=true", () => {
   const octopus: Git = (args) => {
-    if (args.includes("config")) return res(0, "");
+    if (args.includes("config")) return cfgOut();
     if (args.includes("rev-list")) return res(0, `${SHA_A} ${SHA_B} ${SHA_C} ${BLOB_1}\n`);
     return res(0, "");
   };
-  const r2 = detectMergeCommitEffects(octopus, { commits: [SHA_A] });
-  assert.equal(r2.isolated, false);
-  assert.deepEqual(r2.kinds, ["unreadable"]);
+  const rOct = detectMergeCommitEffects(octopus, {
+    commits: [SHA_A],
+    includeDiffDrivers: false,
+  });
+  assert.equal(rOct.isolated, false);
+  assert.deepEqual(rOct.kinds, ["unreadable"]);
+
+  // Unbound raw Git with includeDiffDrivers=true (default) cannot verify GIT_EXTERNAL_DIFF.
+  const plain: Git = (args) => (args.includes("config") ? cfgOut() : res(0, ""));
+  const rUnbound = detectDiffEffects(plain, { from: SHA_A, to: SHA_B });
+  assert.equal(rUnbound.isolated, false);
+  assert.deepEqual(rUnbound.kinds, ["unreadable"]);
 });

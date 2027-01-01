@@ -1,6 +1,6 @@
 // Pure, read-only detection of Git attributes, drivers, filters, renormalization, and partial
 // (promisor) objects without executing any driver, filter, hook, fsmonitor, or lazy fetch.
-import { GIT_TIMEOUT_CODE, runGit, spawnUtf8Exec } from "../../core/entry.ts";
+import { GIT_TIMEOUT_CODE, isGitStateEnv, runGit, spawnUtf8Exec } from "../../core/entry.ts";
 import type { Exec, GitResult } from "../../core/entry.ts";
 import { isCommitSha, type Git } from "../review/refs.ts";
 
@@ -17,13 +17,13 @@ type Field = "path" | "attribute" | "driver" | "oid";
 export type GitEffectFinding = Readonly<
   { kind: EffectKind; detail: string } & Partial<Record<Field, string>>
 >;
-export type GitEffectsReport = Readonly<
-  {
-    isolated: boolean;
-    kinds: readonly EffectKind[];
-    findings: readonly GitEffectFinding[];
-  } & Record<"promisor" | "renormalize", boolean>
->;
+export type GitEffectsReport = Readonly<{
+  isolated: boolean;
+  kinds: readonly EffectKind[];
+  findings: readonly GitEffectFinding[];
+  promisor: boolean;
+  renormalize: boolean;
+}>;
 export type EffectsGitContext = Readonly<{
   cwd: string;
   env: Env;
@@ -37,24 +37,32 @@ export type MergeCommitEffectsInput = Opts & Readonly<{ commits: readonly string
 export type DiffEffectsInput = Opts & Readonly<{ from: string; to: string }>;
 
 const SAFE_ENV = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0" };
-const FLAGS = "--no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null".split(" ");
-const DIFF = [
-  ..."diff-tree -r --no-commit-id --no-renames --raw --no-abbrev".split(" "),
-  "--ignore-submodules=none",
-  "-z",
-];
+const SCRUB_A = "GIT_REDIRECT_STDOUT GIT_REDIRECT_STDERR GIT_SSH GIT_SSH_COMMAND";
+const SCRUB_ENV = new Set(`${SCRUB_A} GIT_PROXY_COMMAND GIT_EXTERNAL_DIFF`.split(" "));
+const EXTRA_ENV = new Set("GIT_EXTERNAL_DIFF GIT_ATTR_SOURCE GIT_DIFF_OPTS".split(" "));
+const FLAGS_A = "--no-replace-objects --literal-pathspecs -c core.fsmonitor=false";
+const FLAGS_B = "-c core.hooksPath=/dev/null -c trace2.normalTarget= -c trace2.perfTarget=";
+const FLAGS = `${FLAGS_A} ${FLAGS_B} -c trace2.eventTarget=`.split(" ");
+const DIFF_A = "diff-tree -r --no-commit-id --no-renames --raw --no-abbrev";
+const DIFF = `${DIFF_A} --ignore-submodules=none -z`.split(" ");
 const ATTRS = "merge diff filter text eol ident working-tree-encoding".split(" ");
 const MERGE_ATTRS = ATTRS.filter((a) => a !== "diff");
 const SECTIONS = new Set("merge diff filter remote core extensions".split(" "));
-const STATES = new Set(["unspecified", "set", "unset"]);
 const ENC = new TextEncoder();
+const DEC = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const BOUND_ENV = new WeakMap<Git, Env>();
 
 export function effectsGit(ctx: EffectsGitContext): Git {
-  const env = { ...ctx.env, ...SAFE_ENV };
+  const scrubbed: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(ctx.env))
+    if (!k.startsWith("GIT_TRACE") && !SCRUB_ENV.has(k)) scrubbed[k] = v;
+  const env = { ...scrubbed, ...SAFE_ENV };
   const base = { cwd: ctx.cwd, env, keepEnv: Object.keys(env) };
   const opts = ctx.timeoutMs !== undefined ? { ...base, timeoutMs: ctx.timeoutMs } : base;
-  return (a, input) =>
+  const git: Git = (a, input) =>
     runGit(ctx.exec ?? spawnUtf8Exec, [...FLAGS, ...a], input ? { ...opts, input } : opts);
+  BOUND_ENV.set(git, ctx.env);
+  return git;
 }
 
 type F = GitEffectFinding;
@@ -67,7 +75,23 @@ type Ctx = { read: Reader; cfg: Cfg; diffDrv: boolean; env: Env | undefined };
 const mk = (kind: EffectKind, detail: string, ex?: Partial<F>): F => ({ kind, detail, ...ex });
 const errK = (c: Cfg): EffectKind => (c.promisor ? "partial-object" : "unreadable");
 const has = (c: Cfg, k: string) => (c.raw.get(k) ?? "") !== "";
-const named = (v: string) => !STATES.has(v);
+const utf8 = (b: Uint8Array) => {
+  try {
+    return DEC.decode(b);
+  } catch {
+    return undefined;
+  }
+};
+
+function splitNul(bytes: Uint8Array): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  for (let start = 0, i = 0; i < bytes.length; i++)
+    if (bytes[i] === 0) {
+      out.push(bytes.subarray(start, i));
+      start = i + 1;
+    }
+  return out;
+}
 
 function parseBool(v: string | undefined): boolean | undefined {
   const low = (v ?? "true").trim().toLowerCase();
@@ -82,32 +106,63 @@ function makeReport(list: readonly F[], promisor: boolean, renormalize: boolean)
     const k = [f.kind, f.path ?? "", f.attribute ?? "", f.driver ?? "", f.oid ?? ""].join("\0");
     return seen.has(k) ? false : (seen.add(k), true);
   });
-  return {
-    isolated: findings.length === 0,
-    kinds: [...new Set(findings.map((f) => f.kind))].sort(),
-    findings,
-    promisor,
-    renormalize,
-  };
+  const kinds = [...new Set(findings.map((f) => f.kind))].sort();
+  return { isolated: findings.length === 0, kinds, findings, promisor, renormalize };
+}
+
+function checkEnv(git: Git, opts: Opts): { env: Env | undefined } | F {
+  const [bound, diffDrv] = [BOUND_ENV.get(git), opts.includeDiffDrivers ?? true];
+  if (bound !== undefined && opts.env !== undefined)
+    for (const k of new Set([...Object.keys(bound), ...Object.keys(opts.env)]))
+      if ((isGitStateEnv(k) || EXTRA_ENV.has(k)) && bound[k] !== opts.env[k])
+        return mk("unreadable", `env.${k} diverges from bound effectsGit`);
+  const env = opts.env ?? bound;
+  if (env?.["GIT_CONFIG"] !== undefined) return mk("unreadable", "GIT_CONFIG hides repo config");
+  if ((env?.["GIT_ATTR_SOURCE"] ?? "") !== "") return mk("unreadable", "GIT_ATTR_SOURCE set");
+  if (diffDrv && (env?.["GIT_DIFF_OPTS"] ?? "") !== "")
+    return mk("unreadable", "GIT_DIFF_OPTS set");
+  if (diffDrv && env === undefined) return mk("unreadable", "unbound env for diff-driver check");
+  return { env };
+}
+
+function parseConfig(bytes: Uint8Array): { raw: Raw; ok: boolean } | F {
+  if (bytes.length > 0 && bytes[bytes.length - 1] !== 0)
+    return mk("unreadable", "unterminated config");
+  const fields = splitNul(bytes);
+  if (fields.length % 2 !== 0) return mk("unreadable", "malformed git config");
+  const raw: Raw = new Map();
+  let [seenLocal, seenGuard] = [false, false];
+  for (let i = 0; i < fields.length; i += 2) {
+    const [scope, entry] = [utf8(fields[i] ?? new Uint8Array()), fields[i + 1] ?? new Uint8Array()];
+    if (scope === undefined) return mk("unreadable", "non-utf8 config scope");
+    if (scope === "local") seenLocal = true;
+    const nl = entry.indexOf(10);
+    const key = utf8(nl === -1 ? entry : entry.subarray(0, nl));
+    if (key === undefined) return mk("unreadable", "non-utf8 config key");
+    if (scope === "command" && key === "core.fsmonitor") seenGuard = true;
+    if (!SECTIONS.has(key.slice(0, Math.max(0, key.indexOf("."))))) continue;
+    const val = nl === -1 ? undefined : utf8(entry.subarray(nl + 1));
+    if (nl !== -1 && val === undefined) return mk("unreadable", `non-utf8 config ${key}`);
+    raw.set(key, val);
+  }
+  return { raw, ok: seenLocal && seenGuard };
 }
 
 function readConfig(git: Git): Cfg | F {
-  const res = git([...FLAGS, "config", "--list", "-z"]);
+  const res = git([...FLAGS, "config", "--list", "--show-scope", "-z"]);
   if (res.code !== 0) return mk("unreadable", `git config failed (${res.code})`);
-  const raw: Raw = new Map();
-  for (const e of res.stdout.split("\0")) {
-    const nl = e.indexOf("\n");
-    const [k, v] = nl === -1 ? [e, undefined] : [e.slice(0, nl), e.slice(nl + 1)];
-    if (!SECTIONS.has(k.slice(0, Math.max(0, k.indexOf("."))))) continue;
-    if (e.includes("\uFFFD")) return mk("unreadable", `non-utf8 config ${k}`);
-    raw.set(k, v);
-  }
+  const parsed = parseConfig(res.stdoutBytes);
+  if ("kind" in parsed) return parsed;
+  if (!parsed.ok) return mk("unreadable", "git config did not read repository scopes");
+  const { raw } = parsed;
   const low = (k: string) => (raw.get(k) ?? "").trim().toLowerCase();
   const ren = raw.has("merge.renormalize") ? parseBool(raw.get("merge.renormalize")) : false;
   if (ren === undefined) return mk("unreadable", "invalid merge.renormalize");
-  const isP = ([k, v]: [string, string | undefined]) =>
-    k.startsWith("remote.") && k.endsWith(".promisor") && parseBool(v) !== false;
-  const promisor = low("extensions.partialclone") !== "" || [...raw].some(isP);
+  const isProm = ([k, v]: [string, string | undefined]) =>
+    k.startsWith("remote.") &&
+    ((k.endsWith(".promisor") && parseBool(v) !== false) ||
+      (k.endsWith(".partialclonefilter") && (v ?? "") !== ""));
+  const promisor = low("extensions.partialclone") !== "" || [...raw].some(isProm);
   const ac = raw.has("core.autocrlf") && parseBool(raw.get("core.autocrlf")) === true;
   const rk = raw.has("merge.renames") ? "merge.renames" : "diff.renames";
   const renOn =
@@ -136,19 +191,19 @@ function makeReader(git: Git, promisor: boolean): Reader {
   };
 }
 
-function runOk(ctx: Ctx, args: readonly string[], label: string, input?: Uint8Array, utf8 = false) {
+function runText(ctx: Ctx, args: readonly string[], label: string, input?: Uint8Array): string | F {
   const res = ctx.read(args, input);
   if ("kind" in res) return res;
   if (res.code !== 0) return mk(errK(ctx.cfg), `${label} failed (${res.code})`);
-  return utf8 && res.stdout.includes("\uFFFD") ? mk("unreadable", `non-utf8 ${label}`) : res;
+  return utf8(res.stdoutBytes) ?? mk("unreadable", `non-utf8 ${label}`);
 }
 
 const keepBlob = (m: string, o: string) => m !== "000000" && m !== "160000" && isCommitSha(o);
 
 function readDiff(ctx: Ctx, a: string, b: string, oids: Set<string>) {
-  const res = runOk(ctx, [...DIFF, a, b, "--"], "diff-tree", undefined, true);
-  if ("kind" in res) return res;
-  const fields = res.stdout === "" ? [] : res.stdout.split("\0");
+  const text = runText(ctx, [...DIFF, a, b, "--"], "diff-tree");
+  if (typeof text !== "string") return text;
+  const fields = text === "" ? [] : text.split("\0");
   if ((fields.length > 0 && fields.pop() !== "") || fields.length % 2 !== 0)
     return mk("unreadable", "malformed diff-tree");
   const out = new Map<string, string>();
@@ -172,23 +227,19 @@ function checkPromisor(ctx: Ctx, revs: readonly string[], oids: Set<string>, pat
   const check = new Set(oids);
   for (const rev of revs.filter(isCommitSha)) {
     check.add(rev);
-    const ls = runOk(ctx, ["ls-tree", "-z", rev, "--", ...attrs], "ls-tree");
-    if ("kind" in ls) return [ls];
-    for (const row of ls.stdout.split("\0")) {
+    const ls = runText(ctx, ["ls-tree", "-z", rev, "--", ...attrs], "ls-tree");
+    if (typeof ls !== "string") return [ls];
+    for (const row of ls.split("\0")) {
       const [, type = "", oid = ""] = row.slice(0, Math.max(0, row.indexOf("\t"))).split(" ");
       if (type === "blob" && isCommitSha(oid)) check.add(oid);
     }
   }
   const list = [...check];
   if (list.length === 0) return [];
-  const res = runOk(
-    ctx,
-    ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
-    "cat-file",
-    ENC.encode(list.join("\n") + "\n"),
-  );
-  if ("kind" in res) return [res];
-  const lines = (res.stdout.endsWith("\n") ? res.stdout.slice(0, -1) : res.stdout).split("\n");
+  const batch = ["cat-file", "--batch-check=%(objectname) %(objecttype)"];
+  const out = runText(ctx, batch, "cat-file", ENC.encode(list.join("\n") + "\n"));
+  if (typeof out !== "string") return [out];
+  const lines = (out.endsWith("\n") ? out.slice(0, -1) : out).split("\n");
   if (lines.length !== list.length) return [mk("partial-object", "truncated cat-file")];
   return list.flatMap((oid, i) =>
     (lines[i] ?? "") === "" || (lines[i] ?? "").endsWith(" missing")
@@ -199,17 +250,21 @@ function checkPromisor(ctx: Ctx, revs: readonly string[], oids: Set<string>, pat
 
 function readAttrs(ctx: Ctx, src: string, paths: string[]) {
   const args = ["check-attr", ...(src ? [`--source=${src}`] : []), "-z", "--stdin", ...ATTRS];
-  const res = runOk(ctx, args, "check-attr", ENC.encode(paths.join("\0") + "\0"), true);
-  if ("kind" in res) return res;
-  const fields = res.stdout.split("\0");
+  const out = runText(ctx, args, "check-attr", ENC.encode(paths.join("\0") + "\0"));
+  if (typeof out !== "string") return out;
+  const fields = out.split("\0");
   if (fields.pop() !== "" || fields.length !== paths.length * ATTRS.length * 3)
     return mk("unreadable", "malformed check-attr");
   const map = new Map<string, Rec>();
-  for (let i = 0; i < fields.length; i += 3) {
-    const [p = "", a = "", v = ""] = [fields[i], fields[i + 1], fields[i + 2]];
-    const rec = map.get(p) ?? {};
-    rec[a] = v;
-    map.set(p, rec);
+  for (let pi = 0; pi < paths.length; pi++) {
+    const rec: Rec = {};
+    for (let ai = 0; ai < ATTRS.length; ai++) {
+      const idx = (pi * ATTRS.length + ai) * 3;
+      if (fields[idx] !== paths[pi] || fields[idx + 1] !== ATTRS[ai])
+        return mk("unreadable", "check-attr path mismatch");
+      rec[ATTRS[ai] ?? ""] = fields[idx + 2] ?? "";
+    }
+    map.set(paths[pi] ?? "", rec);
   }
   return map;
 }
@@ -220,16 +275,14 @@ const hasFlt = (c: Cfg, f: string) =>
 
 const hasConv = (c: Cfg, r: Rec, flt: boolean) => {
   const t = r["text"] ?? "unspecified";
-  const a = [
-    flt,
-    t === "set",
-    t === "auto",
-    r["ident"] === "set",
-    named(r["eol"] ?? "unspecified"),
-  ];
+  const sv = (k: string) => !["unspecified", "unset"].includes(r[k] ?? "unspecified");
   return (
-    a.some(Boolean) ||
-    named(r["working-tree-encoding"] ?? "unspecified") ||
+    flt ||
+    t === "set" ||
+    t === "auto" ||
+    r["ident"] === "set" ||
+    sv("eol") ||
+    sv("working-tree-encoding") ||
     (c.autocrlf && t !== "unset")
   );
 };
@@ -242,18 +295,18 @@ function evalRec(ctx: Ctx, path: string, r: Rec, merge: boolean, out: F[]) {
     r["filter"] ?? "unspecified",
   ];
   const add = (k: EffectKind, det: string, ex?: Partial<F>) => out.push(mk(k, det, ex));
-  if (merge && m !== "set" && m !== "unset") {
-    const drv = m === "unspecified" ? (cfg.raw.get("merge.default") ?? "") : m;
-    if (drv !== "" && has(cfg, `merge.${drv}.driver`))
-      add("merge-driver", `${path}: merge ${drv}`, { path, attribute: "merge", driver: drv });
+  if (merge) {
+    const defDrv = m === "unspecified" ? (cfg.raw.get("merge.default") ?? "") : "";
+    for (const drv of new Set([m, defDrv]))
+      if (drv !== "" && has(cfg, `merge.${drv}.driver`))
+        add("merge-driver", `${path}: merge ${drv}`, { path, attribute: "merge", driver: drv });
   }
-  const flt = named(f) && hasFlt(cfg, f);
+  const flt = hasFlt(cfg, f);
   if (flt) add("filter", `${path}: filter ${f}`, { path, attribute: "filter", driver: f });
   if (merge && cfg.renormalize && hasConv(cfg, r, flt))
     add("renormalize", `${path}: renormalize`, { path });
-  const isD =
-    diffDrv && named(d) && (has(cfg, `diff.${d}.command`) || has(cfg, `diff.${d}.textconv`));
-  if (isD) add("diff-driver", `${path}: diff ${d}`, { path, attribute: "diff", driver: d });
+  if (diffDrv && (has(cfg, `diff.${d}.command`) || has(cfg, `diff.${d}.textconv`)))
+    add("diff-driver", `${path}: diff ${d}`, { path, attribute: "diff", driver: d });
 }
 
 function evalAll(
@@ -313,15 +366,16 @@ function analyzeReplay(ctx: Ctx, mb: string, ours: string, theirs: string, targe
 function runWith(git: Git, revs: readonly string[], opts: Opts, fn: (c: Ctx) => F[]) {
   if (revs.some((s) => !isCommitSha(s)))
     return makeReport([mk("unreadable", "invalid SHA")], false, false);
+  const envCheck = checkEnv(git, opts);
+  if ("kind" in envCheck) return makeReport([envCheck], false, false);
   const cfg = readConfig(git);
   if ("kind" in cfg) return makeReport([cfg], false, false);
-  const ctx: Ctx = {
-    read: makeReader(git, cfg.promisor),
-    cfg,
-    diffDrv: opts.includeDiffDrivers ?? true,
-    env: opts.env,
-  };
-  return makeReport(fn(ctx), cfg.promisor, cfg.renormalize);
+  const read = makeReader(git, cfg.promisor);
+  return makeReport(
+    fn({ read, cfg, diffDrv: opts.includeDiffDrivers ?? true, env: envCheck.env }),
+    cfg.promisor,
+    cfg.renormalize,
+  );
 }
 
 export function detectReplayEffects(git: Git, input: ReplayEffectsInput): GitEffectsReport {
@@ -336,16 +390,18 @@ export function detectMergeCommitEffects(
 ): GitEffectsReport {
   return runWith(git, input.commits, input, (ctx) =>
     input.commits.flatMap((sha) => {
-      const rev = runOk(ctx, ["rev-list", "--parents", "-n", "1", sha], "rev-list");
-      if ("kind" in rev) return [rev];
-      const parents = rev.text.trim().split(" ").slice(1).filter(Boolean);
+      const rev = runText(ctx, ["rev-list", "--parents", "-n", "1", sha], "rev-list");
+      if (typeof rev !== "string") return [rev];
+      const parents = rev.trim().split(" ").slice(1).filter(Boolean);
       if (parents.length !== 2) return [mk("unreadable", `expected 2-parent merge ${sha}`)];
       const [p1 = "", p2 = ""] = parents;
       const mb = ctx.read(["merge-base", "--all", p1, p2]);
       if ("kind" in mb) return [mb];
       if (mb.code !== 0 && mb.code !== 1)
         return [mk(errK(ctx.cfg), `merge-base failed for ${sha}`)];
-      const bases = mb.code === 0 ? mb.text.trim().split("\n").filter(isCommitSha) : [];
+      const mbText = mb.code === 0 ? utf8(mb.stdoutBytes) : "";
+      if (mbText === undefined) return [mk("unreadable", `non-utf8 merge-base for ${sha}`)];
+      const bases = mb.code === 0 ? mbText.trim().split("\n").filter(isCommitSha) : [];
       return bases.length === 1 && bases[0] !== undefined
         ? analyzeReplay(ctx, bases[0], p1, p2, sha)
         : evalDiff(ctx, p1, p2, [...bases, p1, p2, sha], true);
