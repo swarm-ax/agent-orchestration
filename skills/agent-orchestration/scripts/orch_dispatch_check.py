@@ -3,6 +3,8 @@
 import json
 import os
 import sys
+from contextlib import nullcontext
+from copy import copy
 
 
 _DISPATCH_FIELDS = ("provider", "model", "effort", "service_tier")
@@ -475,28 +477,69 @@ def _check_receipt_dispatch(core, *, a, ap, assets, now, path, ref, harness, wor
     return check, receipt
 
 
-def dispatch_check_cmd(core, a):
-    reporting = core._sibling_module("orch_projection_reporting")
-    core._begin(a)
-    root = os.path.expanduser(core._opt_str(a, "repo_dir") or core._default_repo_dir())
-    if hold := core._sibling_module("orch_policy").report_compatibility(core, root, gate=True):
-        return reporting.stop(core, f"hold dispatch; {hold}")
-    ap = a.assets or core.def_assets()
-    if hold := core.work_hold(a, ap, ref=a.ref):
-        return reporting.stop(core, hold, 0)
-    assets, now = core._assets_at(ap), core.get_now(a.now)
-    receipts = core._sibling_module("orch_selection_receipts")
-    path = os.path.expanduser(a.ledger or core.def_ledger(ap))
+def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, original):
+    if a.selection is None:
+        return nullcontext()
+    admission = core._sibling_module("orch_identity_admission")
+    router = core._sibling_module("orch_identity_shadow_router")
+    locality = core._sibling_module("orch_identity_locality_io")
+    change = core._refs.current_change()
+    commits = present = frozenset()
+    request = copy(a)
+    observed = os.path.expanduser(a.observed) if a.observed and a.observed != "-" else None
+    stamp = admission._identity_file_stamp(observed) if observed else None
+    retry = "identity evidence changed; rerun " + core._orch_command(
+        a, "dispatch-check", preserve=("repo_dir", "repo_name", "ref", "selection", "worker_run",
+                                      "observed", "base", "head", "assets", "catalog", "ledger"))
+
+    def inputs():
+        return (vars(a) == vars(request) and admission.checkout_revision(core, request, root, ap) == original
+                and (not observed or admission._identity_file_stamp(observed) == stamp)
+                and locality.batch_check_present_commits(root, commits) == present)
+
+    def prepare():
+        nonlocal commits, present
+        state = router._state(change)
+        if project := core._refs.project_name(core, a):
+            if not router.ensure_bundle(core, repo=project, path=path, reader="dispatch"):
+                state.context["prepared_failure"] = True
+                return None
+        try:
+            loaded = receipts.lookup(core, a.selection, assets, path, now)
+        except (ValueError, OSError) as exc:
+            return exc.with_traceback(None)
+        receipt = loaded[0]
+        if receipt["role"] in cap.WORKERS or a.final_review or receipt.get("base"):
+            cap.prepare_history(core, path, receipt["repo"], a.ref, assets)
+        if bundle := state.bundle:
+            commits = frozenset(sha for item in bundle.snapshot.items for sha in item.entry.commits)
+            present = bundle.present_commits & commits
+        return loaded
+
+    def reset():
+        nonlocal commits, present
+        commits = present = frozenset()
+        vars(change).clear()
+        vars(change).update(vars(core._refs.Change(core, a)))
+
+    def invalidates(row):
+        return change.prepared_history is None or core._runs.same(row.get("run_id"), a.selection)
+
+    return admission.prepared_lock(core, path, inputs=inputs, prepare=prepare, reset=reset, retry=retry,
+                                   invalidates=invalidates)
+
+
+def _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reporting, original):
+    cap = core._sibling_module("orch_review_cap")
     receipt = None
-    try:
-        if not a.ref.strip() or not a.ref.isprintable():
-            raise ValueError("pass a single-line item label with --ref")
+    with _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, original) as loaded:
         if a.selection is not None and (project := core._refs.project_name(core, a)):
             router = core._sibling_module("orch_identity_shadow_router")
             if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
                 return reporting.stop(core, hold)
-        loaded = receipts.lookup(core, a.selection, assets, path, now) if a.selection is not None else None
-        cap = core._sibling_module("orch_review_cap")
+        if isinstance(loaded, Exception):
+            raise loaded
+        a = copy(a)
         role, repo = cap.dispatch_context(a, loaded)
         if a.final_review and (not loaded or (loaded[0].get("base"), loaded[0].get("head")) != (a.base, a.head)):
             core._sibling_module("orch_review_inputs").resolve_dispatch_base(core, a)
@@ -532,19 +575,39 @@ def dispatch_check_cmd(core, a):
                 elif companion:
                     core._append_ledger(path, companion)
 
-            if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo, run=run, now=now, bind=bind):
+            if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo, run=run, now=now, bind=bind, locked=bool(loaded)):
                 return reporting.stop(core, hold)
         elif receipt:
-            with core._reviews_lock(path):
-                if cap.refresh_locked_scope(core) and role == "orchestrator":
-                    if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
-                        return reporting.stop(core, hold)
-                if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo):
-                    return reporting.stop(core, hold)
-                core._sibling_module("orch_retro_reservations").bind_retro_dispatch(
-                    core, a, assets, path, receipt, a.ref, now, check,
-                    lambda companion: receipts.bind(core, path, receipt, a.ref, now, check, companion=companion),
-                )
+            if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo):
+                return reporting.stop(core, hold)
+            core._sibling_module("orch_retro_reservations").bind_retro_dispatch(
+                core, a, assets, path, receipt, a.ref, now, check,
+                lambda companion: receipts.bind(core, path, receipt, a.ref, now, check, companion=companion),
+            )
+        return a, receipt, check, projection
+
+
+def dispatch_check_cmd(core, a):
+    reporting = core._sibling_module("orch_projection_reporting")
+    core._begin(a)
+    root = os.path.expanduser(core._opt_str(a, "repo_dir") or core._default_repo_dir())
+    ap = a.assets or core.def_assets()
+    original = (core._sibling_module("orch_identity_admission").checkout_revision(core, a, root, ap)
+                if a.selection is not None else None)
+    if hold := core._sibling_module("orch_policy").report_compatibility(core, root, gate=True):
+        return reporting.stop(core, f"hold dispatch; {hold}")
+    if hold := core.work_hold(a, ap, ref=a.ref):
+        return reporting.stop(core, hold, 0)
+    assets, now = core._assets_at(ap), core.get_now(a.now)
+    receipts = core._sibling_module("orch_selection_receipts")
+    path = os.path.expanduser(a.ledger or core.def_ledger(ap))
+    try:
+        if not a.ref.strip() or not a.ref.isprintable():
+            raise ValueError("pass a single-line item label with --ref")
+        result = _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reporting, original)
+        if isinstance(result, int):
+            return result
+        a, receipt, check, projection = result
     except core._harness_config().ProviderConfigurationError:
         raise
     except core._sibling_module("orch_policy_version").SkillVersionHold as exc:

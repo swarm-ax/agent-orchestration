@@ -187,7 +187,7 @@ def refresh_locked_scope(core, invalidates=None):
     return False
 
 
-def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=None, entries=None, verifying=False, bind=None):
+def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=None, entries=None, verifying=False, bind=None, locked=False):
     final_flag = core._opt_bool(a, "final_review")
     if not ref or (role not in WORKERS and not final_flag):
         return None
@@ -258,7 +258,7 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
         checkout = root if core._opt_str(a, "repo_dir") else None
         return cap_action(core, a, canonical, repo, options, checkout, decision.get("decision"))
 
-    if final_flag and now is not None:
+    if final_flag and now is not None and not locked:
         with core._reviews_lock(path):
             refresh_locked_scope(core)
             hold = check()
