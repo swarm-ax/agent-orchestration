@@ -64,6 +64,12 @@ export function mergeActs(
   return { next, tally, worst };
 }
 
+type Edit = {
+  next: string[];
+  notes: h.ProbeEmit[];
+  tally?: Record<string, number>;
+  worst?: number;
+};
 type Document = ReturnType<typeof h.probeDocument>;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -111,12 +117,12 @@ export function probeWriter(
     durability: st.existed && preference(st.a, "daemon.durability") === "on",
     ops: st.ops,
   };
-  return function publish<T>(
+  return function publish(
     protectedIds: readonly string[],
     observed: ReadonlySet<string>,
-    edit: (doc: Document) => { next: string[]; value: T },
-  ): { doc: Document; value: T } {
-    let accepted: { doc: Document; value: T } | undefined;
+    edit: (doc: Document) => Edit,
+  ): { doc: Document; value: Edit } {
+    let accepted: { doc: Document; value: Edit } | undefined;
     try {
       editAssetsTransaction(
         st.real,
@@ -125,10 +131,10 @@ export function probeWriter(
             res.deferNow("assets target changed");
           const base = exists ? decoder.decode(bytes) : undefined;
           const doc = base === previous.snapshot ? previous : h.probeDocument(base, st.harness);
-          if (doc !== previous)
+          if (base !== previous.snapshot)
             recheck(doc, previous, observed, validate(st, previous, doc, protectedIds));
-          const { next, value } = edit(doc);
-          const body = pe.finalizeAssetsText(splitLines(doc.preText ?? ""), next);
+          const value = edit(doc);
+          const body = pe.finalizeAssetsText(splitLines(doc.preText ?? ""), value.next);
           const snapshot = body === undefined ? undefined : doc.bom + body;
           // Our own serialized samples may include group names outside caller admission.
           // A different snapshot always goes through full admission on the next locked read.
@@ -214,13 +220,13 @@ export function sampleBatch(
         { ...st, ...one },
         notes,
       );
-      return { next: merged.next, value: { ...merged, notes } };
+      return { ...merged, notes };
     });
 
     observed.add(sample.pid);
     emits.push(...value.notes);
-    worst = Math.max(worst, value.worst);
-    for (const [k, v] of Object.entries(value.tally)) tally[k] = (tally[k] ?? 0) + v;
+    worst = Math.max(worst, value.worst ?? 0);
+    for (const [k, v] of Object.entries(value.tally ?? {})) tally[k] = (tally[k] ?? 0) + v;
   }
   mark("saving assets");
 

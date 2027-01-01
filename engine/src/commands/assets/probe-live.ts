@@ -170,7 +170,7 @@ function persistBatch(
     const visible = discovery.visible(doc.a, listP(doc.a), { ...st, providerIds: doc.providerIds });
     const fast = checkDefer(doc.a, visible, st, doc.existed, st.refresh.fast);
     const r =
-      doc === st
+      doc.snapshot === st.snapshot
         ? st.refresh
         : prepareRefresh(
             doc.preText,
@@ -180,9 +180,9 @@ function persistBatch(
             visible,
             visible.filter((p) => pending.has(h.strOf(p, "id") ?? "")),
           );
-    return { next: r.expiry, value: r };
+    return { next: r.expiry, notes: [...r.approvals, ...r.expired].map(compactEmit) };
   });
-  const emits = [...first.approvals, ...first.expired].map(compactEmit);
+  const emits = first.notes;
   const { worst, tally, rows, observed } = sampleBatch(st, plans, publish, baseline, emits, mark);
   if (!defaults.flushSamples({ history: st.history, rows }, emits))
     return res.handled(1, [
@@ -190,13 +190,13 @@ function persistBatch(
     ]);
   const noTargets: string[] = [];
   const bound = publish(noTargets, observed, (doc) => {
-    const grants = approvalPlan(doc.a, st, first.fast);
+    const grants = approvalPlan(doc.a, st, st.refresh.fast);
     const notes = grants.notices.map(compactEmit);
     const current = splitLines(doc.preText ?? "");
     const next = notes.length ? grants.apply(current) : current;
-    return { next: grants.bind(next, observed, notes), value: notes };
+    return { next: grants.bind(next, observed, notes), notes };
   });
-  emits.push(...bound.value);
+  emits.push(...bound.value.notes);
   const lines = evidence?.(true) ?? [];
   const { doc } =
     bound.doc.preText === undefined || !h.checkFollowups(bound.doc.a).length
@@ -205,10 +205,10 @@ function persistBatch(
           next: splitLines(
             h.stampUndated(current.preText ?? "", h.checkFollowups(current.a), st.clock.seconds),
           ),
-          value: undefined,
+          notes: [],
         }));
   const summary = discovery.probeFollowups(doc.a, st, rerun);
-  const fastTier = defaults.fastTierReport(first.fast, doc.a, st.now.ms);
+  const fastTier = defaults.fastTierReport(st.refresh.fast, doc.a, st.now.ms);
   return discovery.renderProbe({ summary, fastTier, worst, tally }, emits, lines, {
     full: st.p.full,
     given: st.given,
