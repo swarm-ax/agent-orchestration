@@ -110,7 +110,7 @@ class LandQueueWorkflow(unittest.TestCase):
                 dependencies += ("engine-build",)
             self.assertIn(f"    needs: [{', '.join(dependencies)}]\n", self.jobs[name])
         for suite in SUITES:
-            self.assertIn("${{ needs.%s.result }}" % suite, self.jobs["finalize"])
+            self.assertIn("needs.%s.result" % suite, self.jobs["finalize"])
         self.assertIn("        env: &verdict\n", self.jobs["finalize"])
         self.assertIn("        env: *verdict\n", self.jobs["certify-and-land"])
 

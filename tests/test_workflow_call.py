@@ -119,6 +119,23 @@ class Contract(unittest.TestCase):
                     self.assertIn("        required: true\n        type: string", body)
                     self.assertNotIn("default:", body)
 
+    def test_land_queue_requires_positive_behaviour_proof_for_successful_validation(self):
+        validate = text("validate")
+        self.assertIn("value: ${{ jobs.require-behaviour.outputs.verified }}", validate)
+        finalizer = text("land-queue").split("        env: &verdict\n", 1)[1]
+        value = re.search(r"(?m)^          VALIDATE_RESULT: (.+)$", finalizer)[1]
+        for result, proof, expected in (
+            ("success", "true", "success"),
+            ("success", "", "failure"),
+            ("success", "false", "failure"),
+            ("failure", "", "failure"),
+            ("skipped", "", "skipped"),
+            ("cancelled", "", "cancelled"),
+        ):
+            with self.subTest(result=result, proof=proof):
+                env = {"needs.validate.result": result, "needs.validate.outputs.behaviour_verified": proof}
+                self.assertEqual(expression(value, env), expected)
+
     def test_every_checkout_uses_the_candidate_and_keeps_the_default_ref_otherwise(self):
         for name, count in (("validate", 1), ("typescript", 4), ("native-engine", 4)):
             refs = [re.search(r"\bref: \"?(\$\{\{ .+? \}\})", step) for step in checkouts(name)]
@@ -510,7 +527,7 @@ class CheckoutStallGuard(unittest.TestCase):
 
     def test_every_network_git_step_and_no_other_scope_sets_the_guard(self):
         guard = ['GIT_HTTP_LOW_SPEED_LIMIT: "1000"', 'GIT_HTTP_LOW_SPEED_TIME: "30"']
-        for name, checkout_count, fetch_count in (("validate", 1, 0), ("typescript", 8, 0), ("native-engine", 6, 2)):
+        for name, checkout_count, fetch_count in (("validate", 2, 0), ("typescript", 8, 0), ("native-engine", 6, 2)):
             with self.subTest(workflow=name):
                 steps = expanded_steps(name)
                 checkout = [step for step in steps if "uses: actions/checkout@" in step]

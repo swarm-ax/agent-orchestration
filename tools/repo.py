@@ -375,7 +375,9 @@ def build_parser():
     fuzz.add_argument("--base", required=True, help="base Git ref")
     fuzz.add_argument("--output", metavar="FILE", type=Path, help="write the counterexample to a new file (default: stdout)")
     e = add("behaviour", "check the skill's observable actions", "behaviour")
-    e.add_argument("--live", action="store_true", help="opt into paired model runs (default: offline replay)")
+    mode = e.add_mutually_exclusive_group()
+    mode.add_argument("--select-base", metavar="REF", help="print run or skip for the CI replay diff (empty ref runs all)")
+    mode.add_argument("--live", action="store_true", help="opt into paired model runs (default: offline replay)")
     e.add_argument("--adapter", metavar="FILE", help="executable harness adapter")
     e.add_argument("--baseline-skill", metavar="DIR", help="path to baseline agent-orchestration skill directory")
     e.add_argument("--harness", help="pinned harness name")
@@ -467,7 +469,7 @@ def cmd_lint(root, base=None, *, update=False, json_output=False, full=False, ou
 BEHAVIOUR_INPUT_PREFIXES = ("tools/", "skills/", "tests/fixtures/", ".github/swarmready/ci-recovery/")
 
 
-def local_check_plan(root, base):
+def local_check_plan(root, base, *, ci=False):
     try:
         start = git_output(root, sh, "merge-base", "--", base, "HEAD").strip()
         committed = changed_paths(root, start, "HEAD", sh)
@@ -476,11 +478,11 @@ def local_check_plan(root, base):
         paths.update(git_output(root, sh, "ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     except ValueError:
         return True, True, False
-    return (
-        any(path.startswith("tools/") for path in paths),
-        any(path.startswith(BEHAVIOUR_INPUT_PREFIXES) or path == "engine/npm/packages.json" for path in paths),
-        any(map(engine_input, committed)),
-    )
+    behaviour = any(path.startswith(BEHAVIOUR_INPUT_PREFIXES) or path == "engine/npm/packages.json" for path in paths)
+    if ci:
+        # CI prepares the source engine for the pinned-engine scenarios.
+        behaviour |= any(map(engine_input, paths)) or bool(paths & {".github/workflows/validate.yml", "scripts/worktree-setup.sh"})
+    return any(path.startswith("tools/") for path in paths), behaviour, any(map(engine_input, committed))
 
 
 def run_local_checks(args, root, parser):
@@ -537,6 +539,10 @@ def main(argv=None):
 
     parser = build_parser()
     a = parser.parse_args(argv)
+    if a.cmd == "behaviour" and a.select_base is not None:
+        replay = not a.select_base or local_check_plan(os.path.abspath(a.root), a.select_base, ci=True)[1]
+        print("run" if replay else "skip")
+        return 0
     heavy = needs_slot(a)
     if heavy:
         lower_priority_locally()

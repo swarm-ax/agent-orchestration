@@ -17,6 +17,11 @@ on:
         required: true
         type: string
 
+    outputs:
+      behaviour_verified:
+        description: The replay job completed successfully, including intentional no-op diffs
+        value: ${{ jobs.require-behaviour.outputs.verified }}
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.head_sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -35,7 +40,8 @@ jobs:
     steps:
       # A stalled HTTP transfer (under 1000 B/s for 30 s) fails the git command, so actions/checkout retries it
       # (3 attempts, 10-20 s apart) instead of hanging until the job timeout.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env:
           GIT_HTTP_LOW_SPEED_LIMIT: "1000"
           GIT_HTTP_LOW_SPEED_TIME: "30"
@@ -44,7 +50,8 @@ jobs:
           fetch-depth: 0 # tools/ci_diff_base.py, tools/repo.py check --base, and gate-fuzz need merge-base history
           persist-credentials: false
       # The workflow_ref clause also catches a call whose inputs are both empty, which would validate the caller's commit.
-      - name: Verify the batch candidate
+      - &verify-candidate
+        name: Verify the batch candidate
         if: inputs.base_sha != '' || inputs.head_sha != '' || !contains(github.workflow_ref, '/.github/workflows/validate.yml@')
         env:
           BATCH_BASE: ${{ inputs.base_sha }}
@@ -64,13 +71,15 @@ jobs:
             echo "::error::The checkout is not the batch candidate $BATCH_HEAD."
             exit 1
           fi
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - name: Find the diff base
+      - &diff-base
+        name: Find the diff base
         id: diff-base
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.base_sha != ''
         env:
@@ -383,3 +392,65 @@ jobs:
       - name: Python 3.10 compatibility
         if: github.event_name != 'pull_request' && steps.selection.outputs.run_python_floor == 'true'
         run: python3 -m compileall -q skills/agent-orchestration/scripts
+
+  behaviour:
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - *checkout
+      - *verify-candidate
+      - *python
+      - *diff-base
+      - name: Select behaviour replays
+        id: behaviour-selection
+        env:
+          DIFF_BASE: ${{ steps.diff-base.outputs.sha }}
+        run: |
+          selection=$(python3 -I tools/repo.py behaviour --select-base "$DIFF_BASE")
+          printf 'selection=%s\n' "$selection" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.behaviour-selection.outputs.selection == 'run'
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.behaviour-selection.outputs.selection == 'run'
+        with:
+          package_json_file: engine/package.json
+      - name: Prepare the pinned replay engine
+        if: steps.behaviour-selection.outputs.selection == 'run'
+        run: |
+          bash scripts/worktree-setup.sh
+          engine/node_modules/.bin/node --version
+      - name: Replay behaviour
+        env:
+          SELECTION: ${{ steps.behaviour-selection.outputs.selection }}
+        run: |
+          case "$SELECTION" in
+            run) python3 -I tools/repo.py behaviour ;;
+            skip) echo 'No behaviour replay inputs changed.' ;;
+            *) echo '::error::Missing or invalid behaviour selection. Rerun the workflow and check Select behaviour replays.'; exit 1 ;;
+          esac
+
+  require-behaviour:
+    # A skipped job may count as green in GitHub. The reusable workflow must
+    # fail unless the replay job ran to completion and made its own selection.
+    needs: behaviour
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+    steps:
+      - name: Require the behaviour job to succeed
+        id: verify
+        env:
+          BEHAVIOUR_RESULT: ${{ needs.behaviour.result }}
+        run: |
+          if [ "$BEHAVIOUR_RESULT" != success ]; then
+            printf '::error::Behaviour job result is %s. Inspect that job and rerun validation.\n' "${BEHAVIOUR_RESULT:-missing}"
+            exit 1
+          fi
+          echo 'verified=true' >> "$GITHUB_OUTPUT"
