@@ -388,3 +388,15 @@ for (const [name, script, stop, status] of [
     await exited(child);
     assert.equal(child.exitCode, status);
   });
+
+void test("the wait report's helper does not outlive its command", () => {
+  const source = new URL("../slot-wait-report.ts", import.meta.url).href;
+  const script = `const { queueWaitNotice } = await import(${JSON.stringify(source)});
+    queueWaitNotice({ directory: ".", kind: "verify", count: 1, line: "late notice" });`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+  });
+  // spawnSync reads stderr to its end: a surviving helper would write the notice there.
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stderr, /late notice/u);
+});

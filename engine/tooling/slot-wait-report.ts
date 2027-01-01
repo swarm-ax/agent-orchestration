@@ -13,6 +13,10 @@ export function queueWaitNotice(notice: Notice): void {
   });
   child.on("error", () => undefined);
   child.unref();
+  // The helper shares stderr: it must not keep a caller's pipe open after the command ends.
+  const stop = () => child.kill("SIGKILL");
+  process.once("exit", stop);
+  child.once("exit", () => process.off("exit", stop));
 }
 
 async function lockFiles({ directory, kind, count }: Notice): Promise<Set<string>> {
