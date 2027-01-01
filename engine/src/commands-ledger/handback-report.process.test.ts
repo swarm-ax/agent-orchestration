@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   closeSync,
+  existsSync,
   mkdirSync,
-  openSync,
   mkdtempSync,
-  readdirSync,
+  openSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -718,12 +719,21 @@ await test("F3: concurrent receipt writers append at most one ledger row", async
         child.on("close", (code) => resolvePromise({ code, stderr }));
       });
     const results = await Promise.all([run(), run()]);
-    for (const r of results) assert.equal(r.code, 0, r.stderr);
-    const lines = readFileSync(join(box.home, "ledger.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean);
-    assert.equal(lines.length, 1, lines.join("\n"));
+    // The writer that loses the race may hand the call to Python; that deferral must write nothing.
+    const yielded = ["handback ledger changed", "ledger lock is unusable or busy"].map((reason) =>
+      JSON.stringify({ status: "defer", reason }),
+    );
+    for (const r of results)
+      if (r.code !== 0) {
+        assert.equal(r.code, 2, r.stderr);
+        assert.ok(yielded.includes(r.stderr.trim()), r.stderr);
+      }
+    const ledger = join(box.home, "ledger.jsonl");
+    const lines = existsSync(ledger)
+      ? readFileSync(ledger, "utf8").trim().split("\n").filter(Boolean)
+      : [];
+    const recorded = results.some((r) => r.code === 0) ? 1 : 0;
+    assert.equal(lines.length, recorded, lines.join("\n"));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
