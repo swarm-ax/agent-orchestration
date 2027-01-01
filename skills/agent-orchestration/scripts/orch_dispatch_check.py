@@ -484,7 +484,24 @@ def _check_receipt_dispatch(core, *, a, ap, assets, now, path, ref, harness, wor
     return check, receipt
 
 
-def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, original):
+def _dispatch_inputs(core, a, root, ap):
+    """Return a sampler of the live checkout and policy that authorize this dispatch. None means they are unreadable."""
+    admission = core._sibling_module("orch_identity_admission")
+    request, stamps, policies = copy(a), {}, {}
+
+    def sample():
+        stamp = admission._identity_file_stamp(ap)
+        try:
+            if stamp not in policies:
+                policies[stamp] = admission.policy_revision(core._read_assets(ap))
+            return policies[stamp], admission.checkout_revision(core, request, root, ap, stamps)
+        except (OSError, ValueError):
+            return None
+
+    return sample
+
+
+def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, sample, original):
     if a.selection is None:
         return nullcontext()
     admission = core._sibling_module("orch_identity_admission")
@@ -494,7 +511,6 @@ def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, origina
     commits = present = frozenset()
     tail = None
     reservations = core._sibling_module("orch_retro_reservations")
-    request = copy(a)
     retry = "identity evidence changed; rerun " + core._orch_command(
         a, "dispatch-check",
         *("--" + flag.replace("_", "-") for flag in ("final_review", "resumed", "pay_per_use_approved")
@@ -503,7 +519,7 @@ def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, origina
                   "role", "complexity", "risk", "base", "head", "assets", "catalog", "ledger"))
 
     def inputs():
-        return (admission.checkout_revision(core, request, root, ap) == original
+        return (sample() == original
                 and locality.batch_check_present_commits(root, commits) == present)
 
     def prepare():
@@ -527,9 +543,8 @@ def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, origina
         if receipt["role"] in cap.WORKERS or a.final_review or receipt.get("base"):
             cap.prepare_history(core, path, receipt["repo"], a.ref, assets)
         if bundle := state.bundle:
-            commits = frozenset(sha for item in bundle.snapshot.items for sha in item.entry.commits)
+            commits, tail = router.prepared_evidence(core, change, core._repo_aliases(assets))
             present = bundle.present_commits & commits
-            tail = core._sibling_module("orch_scope")._scope_tail(core, change, bundle.snapshot, core._repo_aliases(assets))
         return loaded
 
     def reset():
@@ -545,14 +560,16 @@ def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, origina
                                    invalidates=invalidates)
 
 
-def _keep_cleared_rows(core):
-    """Without a binding, the later gate row must not project again the rows that the guard already cleared."""
+def _keep_cleared_inputs(core):
+    """The gate row follows the lock. It must not project again the changes that the guard already cleared."""
     change = core._refs.current_change()
     state = change._scope_state
     if not (guard := getattr(change, "prepared_guard", None)) or not state or not state.bundle:
         return
-    path, root, assets, _ = state.effects["revision"]
+    path, root, assets, known = state.effects["revision"]
     current = core._sibling_module("orch_identity_admission").revision(core, path, root, assets)
+    if current == known:
+        return
     try:
         guard()
     except ValueError:
@@ -560,10 +577,10 @@ def _keep_cleared_rows(core):
     state.effects["revision"] = path, root, assets, current
 
 
-def _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reporting, original):
+def _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reporting, sample, original):
     cap = core._sibling_module("orch_review_cap")
     receipt = None
-    with _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, original) as loaded:
+    with _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, sample, original) as loaded:
         if a.selection is not None and (project := core._refs.project_name(core, a)):
             router = core._sibling_module("orch_identity_shadow_router")
             if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
@@ -596,8 +613,8 @@ def _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reportin
         core._sibling_module("orch_identity_shadow_router").observe_decision(
             core, "dispatch", active_allow=projection.permission, path=path, repo=repo, ref=a.ref,
         )
-        if receipt and not projection.permission:
-            _keep_cleared_rows(core)
+        if receipt:
+            _keep_cleared_inputs(core)
         if a.final_review and projection.permission:
             run = projection.attempt
             if run is not None:
@@ -627,8 +644,8 @@ def dispatch_check_cmd(core, a):
     core._begin(a)
     root = os.path.expanduser(core._opt_str(a, "repo_dir") or core._default_repo_dir())
     ap = a.assets or core.def_assets()
-    original = (core._sibling_module("orch_identity_admission").checkout_revision(core, a, root, ap)
-                if a.selection is not None else None)
+    sample = _dispatch_inputs(core, a, root, ap)
+    original = sample() if a.selection is not None else None
     if hold := core._sibling_module("orch_policy").report_compatibility(core, root, gate=True):
         return reporting.stop(core, f"hold dispatch; {hold}")
     if hold := core.work_hold(a, ap, ref=a.ref):
@@ -639,7 +656,7 @@ def dispatch_check_cmd(core, a):
     try:
         if not a.ref.strip() or not a.ref.isprintable():
             raise ValueError("pass a single-line item label with --ref")
-        result = _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reporting, original)
+        result = _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reporting, sample, original)
         if isinstance(result, int):
             return result
         receipt, check, projection = result

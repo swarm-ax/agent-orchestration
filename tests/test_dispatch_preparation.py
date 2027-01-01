@@ -301,3 +301,21 @@ class DispatchPreparation(ReceiptFixture, unittest.TestCase):
             prepare.assert_called_once()
             self.assertFalse([c for c in configure.call_args_list if c.kwargs.get("force_refresh")])
         self.assertEqual([r["worker_run"] for r in self.rows("select")], ["worker"])
+
+    def test_changed_policy_holds_and_a_new_date_does_not(self):
+        assets = Path(self.env["AGENT_ORCHESTRATION_ASSETS"])
+        text = assets.read_text(encoding="utf-8")
+        self.select()
+        with self.barrier(lambda: assets.write_text(text + "providers: []\n", encoding="utf-8")):
+            self.assertIn("rerun", self.dispatch(rc=1))
+        self.assertFalse(self.rows("select"))
+        assets.write_text(text, encoding="utf-8")
+        with self.barrier(lambda: assets.write_text("updated: 2026-11-20\n" + text, encoding="utf-8")):
+            self.dispatch()
+        self.assertEqual(len(self.rows("select")), 1)
+
+    def test_unrelated_ref_changes_while_waiting_do_not_hold(self):
+        self.select()
+        with self.barrier(lambda: (self.git("branch", "other"), self.git("pack-refs", "--all"))):
+            self.dispatch()
+        self.assertEqual(len(self.rows("dispatch-check")), 1)
