@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
+import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
+import { landCheckCmd } from "./entry-p9b.ts";
 import { findings, ref, setup } from "./full-range-fixture.process.test.ts";
 import { cleanRow } from "./node-compositor-fixture.test.ts";
 
@@ -108,3 +110,287 @@ for (const [kind, held] of [
     assert.deepEqual(actual, { status: "handled", ...py });
     assert.deepEqual(saved, expected);
   });
+
+function rebasedGraph(t: TestContext, merge = false) {
+  const fx = setup(t, policy);
+  const { git, base, head, commit } = fx;
+  const old = commit("old");
+  git("checkout", "-q", "--detach", base);
+  let up = commit("up");
+  if (merge) {
+    git("checkout", "-q", "--detach", base);
+    const side = commit("side");
+    git("checkout", "-q", "--detach", up);
+    git("merge", "-q", "--no-ff", side, "-m", "m");
+    up = git("rev-parse", "HEAD");
+  }
+  git("cherry-pick", head, old);
+  const prior = git("rev-parse", "HEAD");
+  const inner = commit("inner");
+  const tip = commit("tip");
+  return { fx, old, up, prior, inner, tip, base, head };
+}
+
+// F1: a clean delta superseded by a later full review does not drag predecessor findings,
+// while clean predecessors and deltas after the cutoff still do, and `first` stays unchanged.
+for (const [kind, code] of [
+  ["superseded pass", 0],
+  ["superseded blocked tip", 3],
+  ["clean start control", 3],
+  ["delta after cutoff control", 3],
+] as const)
+  void test("predecessor cutoff " + kind, (t) => {
+    const { fx, old, up, prior, inner, tip, base } = rebasedGraph(t);
+    const p0 = {
+      ...cleanRow(ref, up, prior, "start"),
+      ...(kind === "clean start control" ? {} : findings),
+    };
+    const delta = {
+      ...cleanRow(ref, up, kind === "delta after cutoff control" ? inner : tip, "delta"),
+      delta_from: prior,
+    };
+    const full = cleanRow(ref, up, tip, "full");
+    const late = { ...cleanRow(ref, base, old, "late"), ...findings };
+    const rows =
+      kind === "superseded blocked tip"
+        ? [
+            p0,
+            delta,
+            full,
+            late,
+            { ...cleanRow(ref, up, tip, "again"), ...findings, delta_from: inner },
+          ]
+        : kind === "delta after cutoff control"
+          ? [p0, delta, full, { ...cleanRow(ref, up, tip, "after"), delta_from: inner }, late]
+          : [p0, delta, full, late];
+    const { actual, py, saved, expected } = fx.run(rows, up);
+    assert.equal(py.exitCode, code, py.stdout);
+    assert.equal(
+      py.stdout.includes("review findings: late"),
+      kind === "clean start control" || kind === "delta after cutoff control",
+      py.stdout,
+    );
+    assert.deepEqual(actual, { status: "handled", ...py });
+    assert.deepEqual(saved, expected);
+  });
+
+void test("predecessor cutoff keeps earliest linked review for containment", (t) => {
+  const { fx, up, prior, inner, tip } = rebasedGraph(t);
+  const path = fx.repo + "/../catalog.yaml";
+  writeFileSync(
+    path,
+    "models:\n  - { id: alpha, family: a, provider: pool-a, rating: 30 }\n  - { id: beta, family: b, provider: pool-b, rating: 52 }\n",
+  );
+  fx.args.push("--catalog", path);
+  const scope = {
+    event: "implementation",
+    repo: "demo",
+    ref,
+    base: up,
+    head: tip,
+    role: "implementer",
+    model: "alpha",
+    family: "a",
+    effort: "high",
+    provider: "pool-a",
+  };
+  const reviewer = {
+    role: "reviewer",
+    model: "beta",
+    provider: "pool-b",
+    effort: "high",
+    family: "b",
+    implementer: "alpha",
+    author_family: "a",
+  };
+  const rows = [
+    scope,
+    { ...cleanRow(ref, up, prior, "start"), ...findings },
+    { ...cleanRow(ref, prior, inner, "contained"), ...findings },
+    { ...cleanRow(ref, up, tip, "delta"), ...reviewer, delta_from: prior },
+    cleanRow(ref, up, tip, "unqualified-full"),
+  ];
+  const { actual, py, saved, expected } = fx.run(rows, up);
+  assert.equal(py.exitCode, 3, py.stdout);
+  assert.ok(py.stdout.includes("review findings: contained"), py.stdout);
+  assert.deepEqual(actual, { status: "handled", ...py });
+  assert.deepEqual(saved, expected);
+});
+
+// F2: an upstream merge defers inherited merge recovery before any replay,
+// while histories that cannot defer there stay native.
+for (const order of ["first-then-bad", "bad-then-first"] as const)
+  void test("upstream merge defers before replay: " + order, (t) => {
+    const { fx, old, up, prior, tip, base } = rebasedGraph(t, true);
+    const first = cleanRow(ref, up, prior, "start");
+    const bad = { ...cleanRow(ref, base, old, "bad"), ...findings };
+    const last = { ...cleanRow(ref, up, tip, "last"), delta_from: prior };
+    const rows = order === "first-then-bad" ? [first, bad, last] : [bad, first, last];
+    const { actual } = fx.native(rows, up);
+    assert.deepEqual(actual, { status: "defer", reason: "inherited merge recovery" });
+  });
+
+for (const kind of ["blocked tip", "superseded by cutoff", "non-matching patch"] as const)
+  void test("upstream merge stays native when recovery cannot defer: " + kind, (t) => {
+    const { fx, old, up, prior, tip, base } = rebasedGraph(t, true);
+    const first = cleanRow(ref, up, prior, "start");
+    const other = kind === "non-matching patch" ? base : base;
+    const badHead = kind === "non-matching patch" ? fx.head : old;
+    const bad = { ...cleanRow(ref, other, badHead, "bad"), ...findings };
+    const last = {
+      ...cleanRow(ref, up, tip, "last"),
+      delta_from: prior,
+      ...(kind === "blocked tip" ? findings : {}),
+    };
+    const rows =
+      kind === "superseded by cutoff"
+        ? [first, bad, last, cleanRow(ref, up, tip, "full")]
+        : [first, bad, last];
+    const { actual, py, saved, expected } = fx.run(rows, up);
+    assert.equal(py.exitCode, kind === "blocked tip" ? 3 : 0, py.stdout);
+    assert.deepEqual(actual, { status: "handled", ...py });
+    assert.deepEqual(saved, expected);
+  });
+
+function traceGit(fx: ReturnType<typeof setup>, rows: Record<string, unknown>[], base = fx.base) {
+  fx.native(rows, base);
+  const calls: string[] = [];
+  const exec: Exec = (request) => {
+    if (request.file === "git") calls.push(request.args.join(" "));
+    return spawnUtf8Exec(request);
+  };
+  const actual = landCheckCmd(fx.args, { exec, cwd: fx.repo, env: fx.env });
+  return { actual, calls };
+}
+
+// F3: Git-free exclusions run before checkRecoveryHistory touches Git, and cached
+// merges are reused.
+for (const kind of ["conflict", "same-family", "required-catalog"] as const)
+  void test("git-free recovery exclusion avoids recovery git reads: " + kind, (t) => {
+    const fx = setup(
+      t,
+      '- Review-options: {"max_rounds":20,"chain_automatic_merges":false,"block_followups_before_cap":true}\n',
+    );
+    const { base, head, commit } = fx;
+    const mid = commit("mid");
+    const tip = commit("tip");
+    const path = fx.repo + "/../catalog.yaml";
+    writeFileSync(
+      path,
+      "models:\n  - { id: alpha, family: a, provider: pool-a, rating: 30 }\n  - { id: alpha2, family: a, provider: pool-a, rating: 30 }\n  - { id: beta, family: b, provider: pool-b, rating: 52 }\n",
+    );
+    fx.args.push("--catalog", path);
+    const impl = (h: string, extra: Record<string, unknown> = {}) => ({
+      event: "implementation",
+      repo: "demo",
+      ref,
+      base,
+      head: h,
+      role: "implementer",
+      model: "alpha",
+      family: "a",
+      effort: "high",
+      provider: "pool-a",
+      ...extra,
+    });
+    const rows =
+      kind === "conflict"
+        ? [
+            impl(mid),
+            impl(mid, { role: "orchestrator" }),
+            impl(tip),
+            { ...cleanRow(ref, base, tip, "full0"), finding_classes: { "follow-up": 1 } },
+            { ...cleanRow(ref, base, mid, "full1"), role: "reviewer" },
+            { ...cleanRow(ref, base, head, "bad"), ...findings },
+            {
+              ...cleanRow(ref, base, tip, "delta"),
+              delta_from: mid,
+              result: "findings",
+              finding_classes: { "follow-up": 1 },
+              role: "reviewer",
+              model: "beta",
+              provider: "pool-b",
+              effort: "high",
+              family: "b",
+              implementer: "alpha",
+              author_family: "a",
+              relation: "cross-family",
+            },
+          ]
+        : kind === "same-family"
+          ? [
+              impl(tip),
+              cleanRow(ref, base, tip, "full0"),
+              {
+                ...cleanRow(ref, base, mid, "full1"),
+                role: "reviewer",
+                model: "alpha2",
+                provider: "pool-a",
+                effort: "high",
+                family: "a",
+                implementer: "alpha",
+                author_family: "a",
+                relation: "same-family",
+              },
+              { ...cleanRow(ref, base, head, "bad"), ...findings },
+              { ...cleanRow(ref, base, tip, "delta"), delta_from: mid },
+            ]
+          : [
+              impl(tip),
+              { ...cleanRow(ref, base, mid, "prior"), finding_classes: { "follow-up": 1 } },
+              { ...cleanRow(ref, base, tip, "full0"), role: "reviewer" },
+              { ...cleanRow(ref, base, tip, "delta"), delta_from: mid },
+            ];
+    const { actual, calls } = traceGit(fx, rows);
+    const expectedReason =
+      kind === "conflict"
+        ? "conflicting scope on a contributing range"
+        : "scoped predecessor qualification";
+    assert.deepEqual(actual, { status: "defer", reason: expectedReason });
+    // Only preflight's two `merge-base --is-ancestor` calls and recoveryRoute's single
+    // `--merges mid..tip` call run; checkRecoveryHistory adds zero Git reads.
+    assert.equal(calls.filter((c) => c.includes("merge-base --is-ancestor")).length, 2);
+    assert.equal(calls.filter((c) => c.includes("--merges")).length, 1);
+  });
+
+void test("cached delta merge is reused without extra recovery git reads", (t) => {
+  const fx = setup(t, policy);
+  const { git, base, head, commit } = fx;
+  git("checkout", "-q", "--detach", base);
+  const side = commit("side");
+  git("checkout", "-q", "--detach", head);
+  git("merge", "-q", "--no-ff", side, "-m", "m");
+  const tip = commit("tip");
+  const rows = [
+    cleanRow(ref, base, head, "start"),
+    { ...cleanRow(ref, head, tip, "bad"), ...findings },
+    { ...cleanRow(ref, base, tip, "last"), delta_from: head },
+  ];
+  const { actual, calls } = traceGit(fx, rows);
+  assert.deepEqual(actual, { status: "defer", reason: "cross-base delta" });
+  // Only recoveryRoute's single `--merges head..tip` call ran; checkRecoveryHistory added none.
+  // Preflight runs 2 `merge-base --is-ancestor` calls and fullRanges's matcher runs 1.
+  assert.equal(calls.filter((c) => c.includes("--merges")).length, 1);
+  assert.equal(calls.filter((c) => c.includes("merge-base --is-ancestor")).length, 3);
+});
+
+void test("merge inside target before delta_from uses at most one merge check", (t) => {
+  const fx = setup(t, policy);
+  const { git, base, head, commit } = fx;
+  git("checkout", "-q", "--detach", base);
+  const side = commit("side");
+  git("checkout", "-q", "--detach", head);
+  git("merge", "-q", "--no-ff", side, "-m", "m");
+  const mid = commit("mid");
+  const tip = commit("tip");
+  const rows = [
+    cleanRow(ref, base, mid, "start"),
+    { ...cleanRow(ref, mid, tip, "bad"), ...findings },
+    { ...cleanRow(ref, base, tip, "last"), delta_from: mid },
+  ];
+  const { actual, calls } = traceGit(fx, rows);
+  assert.deepEqual(actual, { status: "defer", reason: "cross-base delta" });
+  // recoveryRoute checks mid..tip once; checkRecoveryHistory checks base..tip once and stops.
+  assert.equal(calls.filter((c) => c.includes("--merges")).length, 2);
+  assert.equal(calls.filter((c) => c.includes("merge-base --is-ancestor")).length, 3);
+});
