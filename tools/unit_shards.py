@@ -414,6 +414,7 @@ ENGINE_STANDALONE = {
         "idempotency-admission",
         "idempotency-database",
         "idempotency-durable",
+        "idempotency-migrate",
         "idempotency-receipt",
         "idempotency-sqlite",
         "idempotency-store",

@@ -17,7 +17,7 @@ const FOREIGN = "not a receipt store of this version";
 
 const stat = (path: string) => fs.lstatSync(path, { throwIfNoEntry: false });
 
-function requirePrivate(info: fs.Stats): void {
+export function requirePrivate(info: fs.Stats): void {
   if (
     !info.isFile() ||
     info.nlink !== 1 ||
@@ -27,7 +27,7 @@ function requirePrivate(info: fs.Stats): void {
     throw new Error(FOREIGN);
 }
 
-function checkSidecars(path: string, existing: boolean): void {
+export function checkSidecars(path: string, existing: boolean): void {
   if (stat(path + "-wal") || stat(path + "-shm")) throw new Error(FOREIGN);
   const journal = stat(path + "-journal");
   if (journal) {
@@ -94,7 +94,7 @@ function validate(db: DatabaseSync): void {
     throw new Error(FOREIGN);
 }
 
-function sync(path: string): void {
+export function sync(path: string): void {
   const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
     fs.fsyncSync(fd);
