@@ -270,26 +270,50 @@ def _identity_file_stamp(name):
         return None
 
 
-def checkout_revision(core, a, root, assets):
-    """Sample live inputs independently of the command's memoized Git reads."""
+def _asset_values(core, name, stamps):
+    """Return the assets values that scope preparation and its ledger write read. Parse the file again only when its stamp changes."""
+    stamp = _identity_file_stamp(name)
+    if stamp not in stamps:
+        try:
+            raw = core._read_assets(name)
+            view = core._asset_view(raw)
+            review = core._review_options(view, {})
+            stamps[stamp] = (core._repo_aliases(view), review["max_rounds"], review["round_counting"],
+                             core._sibling_module("orch_identity_locality_io").read_base_repo_transfers(core, raw),
+                             core._map(core._map(raw).get("preferences")).get("ledger"))
+        except Exception:  # preparation reports the read error; after that, None is drift
+            return None
+    return stamps[stamp]
+
+
+def checkout_revision(core, a, root, assets, stamps):
+    """Sample the values that preparation reads, independently of the command's memoized Git reads.
+
+    Worktrees share the Git config, refs and packed refs, so file stamps would report unrelated writes as drift.
+    """
     core._landing_base._clear_git_cache(core)
-    catalog = core._opt_str(a, "catalog") or core.DEF_CATALOG
+    values = _asset_values(core, assets, stamps)
     try:
-        remotes = tuple(core._forge.fetch_repositories(core, root))
+        remotes = frozenset(repo for _, repo in core._forge.fetch_repositories(core, root))
     except (OSError, ValueError):
-        remotes = ()
+        remotes = frozenset()
+    try:
+        declared = core._project_options(root).get("Repo-name")
+    except core._policy_module.PolicyReadError:
+        declared = None
+    project = core._log_repo(None, values[0] if values else {}, root)
 
     def resolve(name):
         return (core._git(root, "symbolic-ref", "--quiet", "--", name),
                 core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}"))
 
-    names = ["HEAD", core._opt_str(a, "base"), core._opt_str(a, "head"), "refs/remotes/origin/HEAD"]
-    if not (core._opt_str(a, "base") or core._opt_str(a, "head")):
+    names = ["HEAD", core._opt_str(a, "base"), core._opt_str(a, "head")]
+    if not (names[1] or names[2]):
+        names.append("refs/remotes/origin/HEAD")
         rc, refs = core._git(root, "for-each-ref", "--format=%(refname)", "refs/remotes")
         if not rc:
             names.extend(ref for ref in refs.splitlines() if ref.endswith("/HEAD"))
-    return (os.path.realpath(root), os.path.realpath(assets), _identity_file_stamp(catalog),
-            tuple((name, resolve(name)) for name in names if name), remotes, _checkout_stamps(root, assets, resolved=True))
+    return values, remotes, declared, project, tuple((name, resolve(name)) for name in names if name)
 
 
 @contextmanager
@@ -364,7 +388,7 @@ def revision(core, path, root, assets):
     return core._ledger.backend(path).stream_revision(path), _checkout_stamps(root, assets)
 
 
-def _checkout_stamps(root, assets, *, resolved=False):
+def _checkout_stamps(root, assets):
     paths = [assets]
     if root:
         from pathlib import Path
@@ -379,10 +403,7 @@ def _checkout_stamps(root, assets, *, resolved=False):
         if (gitdir / "commondir").is_file():
             paths.append(gitdir / "commondir")
             common = gitdir / (gitdir / "commondir").read_text().strip()
-        paths.extend((gitdir / "HEAD", gitdir / "config.worktree", common / "config"))
-        if resolved:
-            return tuple(_identity_file_stamp(p) for p in paths)
-        paths.append(common / "packed-refs")
+        paths.extend((gitdir / "HEAD", gitdir / "config.worktree", common / "config", common / "packed-refs"))
         for ref in (gitdir / "HEAD", common / "refs/remotes/origin/HEAD"):
             paths.append(ref)
             if ref.is_file():

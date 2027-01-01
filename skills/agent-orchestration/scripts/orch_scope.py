@@ -149,26 +149,55 @@ def _scope_tail(core, change, snapshot, aliases):
     return invalidates
 
 
+def _consulted_commits(core, snapshot, aliases):
+    """Commits whose presence can change a decision. Without a shared witness, a row matters only as a local plan."""
+    plan = core._sibling_module("orch_gate_identity_plan_edges")
+    contract = core._sibling_module("orch_gate_contract")
+    forge = plan._plan_is_forge_shaped(contract, snapshot.request.row)
+
+    def consulted(item):
+        entry = item.entry
+        return item.outcome.value != "no_candidate" or (
+            forge and entry.event in ("implementation", "review-round") and entry.base and entry.head
+            and plan._plan_local_identity(contract, entry.row, aliases))
+
+    return frozenset(sha for item in snapshot.items if consulted(item) for sha in item.entry.commits)
+
+
+def _effective_author(core, a, ap):
+    catalog = core.load_catalog_with_local(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap)
+    effective = core._parse_pme(a.author, allow_slash=True)
+    model = core.resolve_implementer(catalog, effective[1]) if effective else None
+    return effective, model and (model["id"], core.review_family(model))
+
+
 def _scope_author(core, a, root, base, head):
     ap = core._opt_str(a, "assets") or core.def_assets()
     admission = core._sibling_module("orch_identity_admission")
     router = core._sibling_module("orch_identity_shadow_router")
     change = core._refs.current_change()
-    original = admission.checkout_revision(core, a, root, ap)
-    catalog = core.load_catalog_with_local(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap)
+    asset_stamps = {}
+    original = admission.checkout_revision(core, a, root, ap, asset_stamps)
+    catalogs = (core._opt_str(a, "catalog") or core.DEF_CATALOG,
+                os.path.join(os.path.dirname(os.path.abspath(ap)), "catalog.local.yaml"))
+
+    def catalog_stamps():
+        return tuple(map(admission._identity_file_stamp, catalogs))
+
+    catalog_original = catalog_stamps()
+    author = effective, model = _effective_author(core, a, ap)
     aliases = core._repo_aliases(core._assets_at(ap))
     repo = core._log_repo(None, aliases, root)
-    effective = core._parse_pme(a.author, allow_slash=True)
-    model = core.resolve_implementer(catalog, effective[1]) if effective else None
     if not model or not repo or not a.ref or not a.author_role or not head:
         raise ValueError("pass --ref, --author P:M@E and --author-role from the effective author of the committed range")
-    if not core.review_family(model):
-        raise ValueError(f"set a non-empty family for {model['id']} in the catalog and rerun scope")
+    model_id, family = model
+    if not family:
+        raise ValueError(f"set a non-empty family for {model_id} in the catalog and rerun scope")
     ref = core._review_checkout_ref(root, a.ref)
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
     row = {"event": "implementation", "repo": repo, "ref": ref, "base": base, "head": head,
-           "role": a.author_role, "provider": effective[0], "model": model["id"],
-           "effort": effective[2], "family": core.review_family(model)}
+           "role": a.author_role, "provider": effective[0], "model": model_id,
+           "effort": effective[2], "family": family}
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 
     retry = "identity evidence changed; rerun " + core._orch_command(
@@ -178,7 +207,8 @@ def _scope_author(core, a, root, base, head):
     commits = present = frozenset()
 
     def inputs():
-        return (vars(a) == request and admission.checkout_revision(core, a, root, ap) == original
+        return (vars(a) == request and admission.checkout_revision(core, a, root, ap, asset_stamps) == original
+                and (catalog_stamps() == catalog_original or _effective_author(core, a, ap) == author)
                 and locality.batch_check_present_commits(root, commits) == present
                 and core._review_commit(root, core._opt_str(a, "head") or "HEAD") == head
                 and core._git(root, "--no-replace-objects", "merge-base", "--", a.base, head) == (0, base + "\n")
@@ -193,7 +223,7 @@ def _scope_author(core, a, root, base, head):
             router._state(change).context["prepared_failure"] = True
             return None
         bundle = router._state(change).bundle
-        commits = frozenset(sha for item in bundle.snapshot.items for sha in item.entry.commits)
+        commits = _consulted_commits(core, bundle.snapshot, aliases)
         present = bundle.present_commits & commits
         tail = _scope_tail(core, change, bundle.snapshot, aliases)
         output = io.StringIO()
