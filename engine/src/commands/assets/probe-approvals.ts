@@ -54,7 +54,6 @@ export function validFields(entry: YamlMap, fast: boolean): boolean {
   return true;
 }
 
-/** A dated `until`, undefined where Python rejects it. Rarer ISO forms defer. */
 export function approvalDeadline(
   until: YamlValue | undefined,
 ): { ms: number; iso: string } | undefined {
@@ -88,6 +87,12 @@ export function planProbeApprovals(
   const pending = new Map<string, (PendingGrant | YamlValue)[]>();
   const notices: string[] = [];
   let emergency: ReturnType<typeof emergencyTarget> | undefined;
+  function validTarget(target: YamlValue | undefined, fast: boolean): target is string {
+    if (typeof target !== "string") return false;
+    if (fast) return POOL_ID.test(target);
+    emergency ??= emergencyTarget(catalog);
+    return emergency.valid(target);
+  }
   for (const key of LISTS) {
     const list = preference(assets, key);
     if (!Array.isArray(list)) continue;
@@ -100,12 +105,7 @@ export function planProbeApprovals(
       const reset = typeof until === "string" && APPROVAL_RESET.test(until);
       if (!reset && (deadline === undefined || deadline.ms > clock.now.ms)) return true;
       const target = entry.get("target");
-      if (!fast) emergency ??= emergencyTarget(catalog);
-      if (
-        !validFields(entry, fast) ||
-        typeof target !== "string" ||
-        (fast ? !POOL_ID.test(target) : emergency?.valid(target) !== true)
-      ) {
+      if (!validFields(entry, fast) || !validTarget(target, fast)) {
         if (reset) deferNow("unsupported reset approval");
         return true;
       }
@@ -138,8 +138,13 @@ export function planProbeApprovals(
   return {
     notices,
     resets: pending.size > 0,
-    apply: (lines: string[]): string[] =>
-      updates.size ? updateTopUpdated(writeApprovalLists(lines, updates), clock.seconds) : lines,
+    apply: (lines: string[]): string[] => {
+      if (pending.size)
+        writeApprovalLists(lines, new Map([...pending.keys()].map((key) => [key, []])));
+      return updates.size
+        ? updateTopUpdated(writeApprovalLists(lines, updates), clock.seconds)
+        : lines;
+    },
     bind: (lines, observed, notes): string[] =>
       bindResets(pending, lines, catalog, observed, clock, notes),
   };

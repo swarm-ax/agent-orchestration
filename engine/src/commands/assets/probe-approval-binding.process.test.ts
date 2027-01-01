@@ -9,13 +9,6 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { runProbeCommand } from "./probe.ts";
 import { nodeAssetsFileOps } from "./transaction.ts";
 
-// Route                      Answers                             Defers unchanged                 Never
-// Dated deadlines            Prune or preserve before sampling   Unrepresentable date             Drop a preserved fast grant
-// Manual reset/reset:window  Exact earliest matching reset      Unobserved candidate wins        Bind to a different pool
-// Verified next-reset        Compare/bind current scope keys    Unsupported grant or identity    Use a stale reading
-// Failed or omitted pool     Leave next-reset pending            Unsafe absolute reset candidate   Write an old quota reading
-// Assets save                One edit for quota and grants       Conflicting in-lock state         Stage half a plan or sample again
-
 const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const NOW = "2026-12-25T12:00:00+00:00";
 const SOON = "2026-12-25T08:00:00.123456-05:00";
@@ -358,5 +351,35 @@ void test("P20 rechecks grant inputs before staging a sampled result", (t) => {
       assert.ok(saved(f).includes("# writer"));
       assert.ok(saved(f).includes("('codex', None, 18000)"));
     }
+  }
+});
+
+void test("P20 fast defaults see a fresh next-reset grant and ignore an unbound one", (t) => {
+  const assets =
+    HEADER + "  - id: codex\npreferences:\n  approved_fast: [{target: codex, until: next-reset}]\n";
+  const config = { ".codex/config.toml": 'service_tier = "priority"\n' };
+  parity(
+    t,
+    assets,
+    ["--provider", "codex"],
+    { ...config, [rollout]: codex(LATER, 21) },
+    (_, stdout) => {
+      assert.ok(stdout.includes("sets priority globally"));
+    },
+  );
+  parity(t, assets, ["--provider", "codex"], config, (_, stdout) => {
+    assert.ok(stdout.includes("unapproved fast tier"));
+  });
+});
+
+void test("P20 compares reset jitter at the exact microsecond boundary", (t) => {
+  for (const fraction of ["000000", "000001"]) {
+    const assets = BOUND.replace("used_percent: 80", 'resets_at: "2026-12-25T15:59:00Z"').replace(
+      LATER,
+      `2026-12-25T16:00:00.${fraction}Z`,
+    );
+    parity(t, assets, ["--provider", "work"], {}, (text) => {
+      assert.equal(text.includes("approved_fast: []"), fraction === "000001");
+    });
   }
 });
