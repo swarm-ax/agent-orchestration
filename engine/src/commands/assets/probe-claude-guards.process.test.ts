@@ -301,6 +301,10 @@ void test("Claude keeps the numeric spelling of a cache in its note and its rewr
     ...["-1e-7", "-0.0000006", "-1.5", "-60", "253402300799.99997"].map((stamp) =>
       result("2", '"5h"').replace(":1}", `:${stamp}}`),
     ),
+    // The fraction of a stamp before 1970 is negative. Just past the tie it reaches 23:59.
+    ...["-0.00000050000000001", "-0.0000005"].map((stamp) =>
+      result("2", '"5h"').replace(":1}", `:${stamp}}`),
+    ),
     `{"result":null,"fetched_at":${at}}`,
     `{"result":{"windows":[{"used_percent":1.0,"window":"5h"}]},"fetched_at":${at}.0}`,
     `{"fetched_at":true,"backoff_until":1,"schema":2.0}`,
