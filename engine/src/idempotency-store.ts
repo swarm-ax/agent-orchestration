@@ -237,7 +237,6 @@ export const fileFlock: IdempotencyBackend = (
 
 /**
  * The receipt store `AO_IDEMPOTENCY_BACKEND` names. Python writes only `file-flock`, the default.
- * rpc-idempotency.ts still calls `fileFlock`, so the setting takes effect once it calls this.
  * @public
  */
 export function receiptBackend(env: NodeJS.ProcessEnv): IdempotencyBackend {

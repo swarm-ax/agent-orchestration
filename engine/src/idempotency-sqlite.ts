@@ -1,7 +1,7 @@
 // Idempotency receipts in SQLite, for when no Python writes them. The database is a file at
-// `.idempotency`, the path where Python and `file-flock` need a directory. One path cannot be both,
-// so whichever store comes first owns it and the other one fails before its mutation: Python's
-// `os.makedirs` raises FileExistsError, and this store refuses a directory.
+// `.idempotency`, the path where Python and `file-flock` need a directory. One path cannot be both:
+// once SQLite owns `.idempotency`, Python's `os.makedirs` raises FileExistsError, and a clean
+// legacy directory migrates recoverably to SQLite via `idempotency-migrate.ts`.
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";

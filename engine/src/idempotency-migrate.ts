@@ -2,10 +2,12 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 import { parseReceipt } from "./idempotency-receipt.ts";
 import { ensurePrivateFile } from "./index-store/locks.ts";
 import { pythonRegex } from "./parity/regex.ts";
+import { sqliteCode } from "./projection/sqlite.ts";
 import { readRegularFile } from "./regular-file.ts";
 
 export const SCHEMA_VERSION = 1;
@@ -65,6 +67,8 @@ export function transitionStore(
 
 const statOf = (p: string) => fs.lstatSync(p, { throwIfNoEntry: false });
 const hasSidecars = (p: string) => SIDECARS.some((s) => statOf(p + s) !== undefined);
+const hasStaging = (p: string) =>
+  ["", ...SIDECARS].some((s) => statOf(p + STAGING + s) !== undefined);
 const isPlain = (s: fs.Stats | undefined): s is fs.Stats =>
   s !== undefined && !s.isSymbolicLink() && s.isFile();
 const isPrivate = (s: fs.Stats | undefined): s is fs.Stats =>
@@ -87,12 +91,8 @@ const fsyncDir = (p: string) => {
 
 export function checkSqliteHeader(path: string, allowEmpty: boolean): boolean {
   const j = statOf(path + "-journal");
-  if (
-    !isPrivate(statOf(path)) ||
-    statOf(path + "-wal") ||
-    statOf(path + "-shm") ||
-    (j && !isPrivate(j))
-  )
+  const journalOk = j === undefined || (j.isFile() && j.nlink === 0) || isPrivate(j);
+  if (!isPrivate(statOf(path)) || statOf(path + "-wal") || statOf(path + "-shm") || !journalOk)
     return false;
   let fd = -1;
   try {
@@ -115,10 +115,11 @@ export function hasOwnSchema(db: DatabaseSync): boolean {
   return ver === SCHEMA_VERSION && objs.length === 2 && objs[0]?.sql === RECEIPTS_TABLE;
 }
 
-function readOnlyDb(path: string, check: (db: DatabaseSync) => boolean): boolean {
+function immutableDb(path: string, check: (db: DatabaseSync) => boolean): boolean {
   let db: DatabaseSync | undefined;
   try {
-    return ((db = new DatabaseSync(path, { readOnly: true })), hasOwnSchema(db) && check(db));
+    db = new DatabaseSync(pathToFileURL(path).href + "?mode=ro&immutable=1", { readOnly: true });
+    return hasOwnSchema(db) && check(db);
   } catch {
     return false;
   } finally {
@@ -126,9 +127,23 @@ function readOnlyDb(path: string, check: (db: DatabaseSync) => boolean): boolean
   }
 }
 
-const isRecognized = (p: string) =>
-  checkSqliteHeader(p, false) &&
-  (statOf(p + "-journal") !== undefined || readOnlyDb(p, () => true));
+function readOnlyDb(path: string, check: (db: DatabaseSync) => boolean): boolean {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    db.exec("PRAGMA busy_timeout=5000");
+    return hasOwnSchema(db) && check(db);
+  } catch (error) {
+    const code = sqliteCode(error);
+    if (code === 5 || code === 6 || statOf(path + "-journal") !== undefined)
+      return immutableDb(path, check);
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
+const isRecognized = (p: string) => checkSqliteHeader(p, false) && readOnlyDb(p, () => true);
 export const isCommonStorePresent = (root: string): boolean =>
   statOf(root + MIGRATING_SUFFIX) !== undefined || isRecognized(root);
 
@@ -217,19 +232,20 @@ function classifyMigrating(root: string, migrating: string): Found {
 export function classifyStore(root: string): Found {
   const migrating = root + MIGRATING_SUFFIX;
   if (statOf(migrating) !== undefined) return classifyMigrating(root, migrating);
-  if (statOf(root + STAGING) !== undefined) return { state: "damaged" };
+  if (hasStaging(root)) return { state: "damaged" };
   const info = statOf(root);
   if (!info) return { state: hasSidecars(root) ? "damaged" : "absent" };
   if (info.isSymbolicLink()) return { state: "damaged" };
   if (info.isDirectory()) {
-    if (!allows(dirname(root), W_OK | X_OK)) return { state: "damaged" };
+    if (hasSidecars(root) || !allows(dirname(root), W_OK | X_OK)) return { state: "damaged" };
     const dir = inspectDir(root);
     return dir.status !== "ok"
       ? dirFail(dir.status)
       : { state: dir.rows.length === 0 ? "legacy-empty" : "legacy-populated", rows: dir.rows };
   }
   const ok =
-    info.isFile() && (info.size === 0 ? checkSqliteHeader(root, true) : isRecognized(root));
+    info.isFile() &&
+    (info.size === 0 ? !hasSidecars(root) && checkSqliteHeader(root, true) : isRecognized(root));
   return { state: ok ? "sqlite-ready" : "damaged" };
 }
 
@@ -241,7 +257,7 @@ function cleanStaging(staging: string): void {
   }
 }
 
-function writeStaged(root: string, rows: readonly Row[]): void {
+function writeStaged(root: string, rows: readonly Row[]): boolean {
   const staging = root + STAGING;
   cleanStaging(staging);
   ensurePrivateFile(staging);
@@ -254,8 +270,13 @@ function writeStaged(root: string, rows: readonly Row[]): void {
   } finally {
     db.close();
   }
+  if (hasSidecars(root)) {
+    cleanStaging(staging);
+    return false;
+  }
   fs.renameSync(staging, root);
   fsyncDir(dirname(root));
+  return true;
 }
 
 function rollback(root: string, migrating: string): boolean {
@@ -285,12 +306,15 @@ function executeTransition(root: string, event: "migrate" | "recover", found: Fo
       }
     }
     const recheck = inspectDir(migrating);
-    if (recheck.status !== "ok") {
+    if (recheck.status !== "ok" || hasSidecars(root)) {
       if (event === "migrate" && !rollback(root, migrating))
         return { ok: false, reason: "damaged" };
       return { ok: false, reason: recheck.status === "busy" ? "busy" : "damaged" };
     }
-    writeStaged(root, recheck.rows);
+    if (!writeStaged(root, recheck.rows)) {
+      if (event === "migrate") rollback(root, migrating);
+      return { ok: false, reason: "damaged" };
+    }
   }
   fs.rmSync(migrating, { recursive: true, force: true });
   fsyncDir(parent);

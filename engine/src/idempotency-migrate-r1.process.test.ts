@@ -124,11 +124,18 @@ function makeHost() {
   };
 }
 
-function writeHotJournal(target: string, setupSql: string, txSql: string): void {
+function writeHotJournal(
+  target: string,
+  setup: (db: DatabaseSync) => void,
+  tx: (db: DatabaseSync) => void,
+): void {
   const src = `${target}.src`;
   const db = new DatabaseSync(src);
   try {
-    db.exec(`${setupSql}; BEGIN IMMEDIATE; ${txSql};`);
+    db.exec("PRAGMA cache_size=1;");
+    setup(db);
+    db.exec("BEGIN IMMEDIATE;");
+    tx(db);
     copyFileSync(src, target);
     copyFileSync(`${src}-journal`, `${target}-journal`);
   } finally {
@@ -138,6 +145,7 @@ function writeHotJournal(target: string, setupSql: string, txSql: string): void 
   rmSync(`${src}-journal`, { force: true });
   chmodSync(target, 0o600);
   chmodSync(`${target}-journal`, 0o600);
+  assert.ok(statSync(`${target}-journal`).size > 0);
 }
 
 void test("F1: legacy directory with hot -journal or stale -wal stops migration untouched", () => {
@@ -221,8 +229,11 @@ void test("F3: foreign v1 DB with garbage or hot -journal is refused untouched, 
   const foreignHot = makeHost();
   writeHotJournal(
     foreignHot.root,
-    "CREATE TABLE other(a); PRAGMA user_version=1",
-    "INSERT INTO other VALUES (1)",
+    (fdb) => fdb.exec("CREATE TABLE other(a TEXT); PRAGMA user_version=1;"),
+    (fdb) => {
+      const ins = fdb.prepare("INSERT INTO other VALUES (?)");
+      for (let i = 0; i < 20; i += 1) ins.run("x".repeat(1000));
+    },
   );
   const fMainBefore = readFileSync(foreignHot.root);
   const fJBefore = readFileSync(`${foreignHot.root}-journal`);
@@ -251,13 +262,27 @@ void test("F3: foreign v1 DB with garbage or hot -journal is refused untouched, 
   rmSync(ownHot.root, { force: true });
   writeHotJournal(
     ownHot.root,
-    `${RECEIPTS_TABLE}; PRAGMA user_version=1; INSERT INTO receipts VALUES (${JSON.stringify(row.name)}, ${JSON.stringify(row.body)}, ${row.finished}, ${row.written_ms})`,
-    "INSERT INTO receipts VALUES ('uncommitted', '{}', 0, 1)",
+    (odb) => {
+      odb.exec(`${RECEIPTS_TABLE}; PRAGMA user_version=1;`);
+      odb
+        .prepare("INSERT INTO receipts VALUES (?, ?, ?, ?)")
+        .run(row.name, row.body, row.finished, row.written_ms);
+    },
+    (odb) => {
+      const ins = odb.prepare("INSERT INTO receipts VALUES (?, ?, 0, 1)");
+      for (let i = 0; i < 20; i += 1) ins.run(`u${i}`, "x".repeat(1000));
+    },
   );
   const recovered = ownHot.runCli(ownHot.friction("k1"));
   assert.deepEqual(recovered, first);
   assert.equal(existsSync(`${ownHot.root}-journal`), false);
   assert.equal(ownHot.ledgerRows(), 1);
+  const checkDb = new DatabaseSync(ownHot.root, { readOnly: true });
+  try {
+    assert.equal(checkDb.prepare("SELECT COUNT(*) AS n FROM receipts").get()?.n, 1);
+  } finally {
+    checkDb.close();
+  }
 });
 
 void test("F4: lone stray .sqlite.staging-wal beside a legacy directory stops migration untouched", () => {
