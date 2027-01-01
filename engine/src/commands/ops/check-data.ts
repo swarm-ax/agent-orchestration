@@ -14,7 +14,7 @@ import {
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { withoutPython } from "../shared/standalone.ts";
 import { plainFollowups } from "./check-followups.ts";
-import { oneOf, plainPreferences, type Rule } from "./check-prefs.ts";
+import { approvalList, oneOf, plainPreferences, type Rule } from "./check-prefs.ts";
 
 const scalar: Rule = (value) => !(value instanceof Map) && !Array.isArray(value);
 const text: Rule = (value) => typeof value === "string" && value.trim() !== "";
@@ -101,12 +101,13 @@ const CHECK_GROUP: Record<string, Rule> = {
   exhausted_models: locks,
   unprobed: bool,
 };
+const serviceTier = oneOf("default fast fast-when-approved");
 const CHECK_PROVIDER: Record<string, Rule> = {
   ...PROVIDER,
   ...WINDOWED,
   aliases: list((value) => typeof value === "string" && PROVIDER_ID.test(value)),
   effort_key: text,
-  service_tier: oneOf("default fast fast-when-approved"),
+  service_tier: serviceTier,
   model_efforts: (value) => value instanceof Map && [...value.values()].every(efforts),
   groups: (value) => Array.isArray(value) && value.every((group) => shaped(group, CHECK_GROUP)),
   probe: (value) => {
@@ -116,6 +117,19 @@ const CHECK_PROVIDER: Record<string, Rule> = {
     return probe(rest) && text(value.get("home") ?? null);
   },
 };
+
+/** Shared provider service-tier rule for the closed assets reader (matches `CHECK_PROVIDER`). */
+export function selectApprovalProviderRules(): [string, Rule][] {
+  return [["service_tier", serviceTier]];
+}
+
+/** Shared approval list rules for the closed assets reader (matches `check-prefs.ts`). */
+export function selectApprovalPreferenceRules(): [string, Rule][] {
+  return [
+    ["approved_emergency", approvalList],
+    ["approved_fast", approvalList],
+  ];
+}
 
 /** A provider Python has no diagnostic for; a key outside the list is not proven silent. */
 export const plainPool = (value: YamlValue): boolean => shaped(value, PROVIDER);
