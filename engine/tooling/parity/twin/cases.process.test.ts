@@ -8,7 +8,6 @@ import test from "node:test";
 
 import { bwrapWorks } from "./box.ts";
 import { runCases, type TwinCase } from "./case-runner.ts";
-import { cases as shortRefCases } from "./rows/select-short-ref.ts";
 
 const CONFIG = "home/.config/agent-orchestration";
 const FIXTURE = `import os, pathlib, subprocess, sys
@@ -248,28 +247,4 @@ void test("the bridge file is vetoed independently of the Python executable", ()
   } finally {
     rmSync(source, { recursive: true, force: true });
   }
-});
-
-void test("the short-ref declaration leaves ordinary disagreements visible", () => {
-  if (!bwrapWorks()) return;
-  const { results } = runCases(shortRefCases, "HEAD");
-  assert.deepEqual(
-    results.map(({ name, phases }) => [
-      name,
-      phases.map(({ failure, difference }) => failure ?? difference),
-    ]),
-    [
-      ["unverified reviewer ref", ["D-3391-short-ref", "D-3391-short-ref"]],
-      ["verified repair", ["ledger bytes differ", "ledger bytes differ"]],
-      ["Python records a quota follow-up", ["exit 3, Python exit 4", "exit 3, Python exit 4"]],
-      [
-        "parse error",
-        [
-          "candidate deferred (invalid arguments for orch select)",
-          "candidate deferred (invalid arguments for orch select)",
-        ],
-      ],
-      ["unrelated earlier hold", ["stdout differs", "stdout differs"]],
-    ],
-  );
 });

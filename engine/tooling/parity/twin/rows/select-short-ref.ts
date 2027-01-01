@@ -25,7 +25,7 @@ const review = (item: string, risk: string, available: string) => [
 ];
 const available = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
 const argv = review(ref, "low", available);
-const repair = review(full, "low", available);
+export const repair = review(full, "low", available);
 
 const fixture = {
   git: true,
@@ -39,22 +39,23 @@ const fixture = {
 } as const;
 
 // Only the generated event ID can vary. The row and the number of appends are pinned.
-const floor = RegExp.escape(
-  JSON.stringify({
-    event: "select-floor",
-    ts: now,
-    repo: "fixture",
-    ref,
-    role: "reviewer",
-    complexity: "standard",
-    risk: "low",
-    ref_identity: { version: 1, kind: "unverified", item_kind: "unknown", item_id: "7", claim: "" },
-    host_id: "case-fixture",
-    idempotency_key: "MINTED",
-    skill_version: plugin.version,
-  }) + "\n",
-).replace("MINTED", "[0-9a-f]{32}");
-const dispatch = {
+export const floorPattern = (label: string, identity: object): string =>
+  RegExp.escape(
+    JSON.stringify({
+      event: "select-floor",
+      ts: now,
+      repo: "fixture",
+      ref: label,
+      role: "reviewer",
+      complexity: "standard",
+      risk: "low",
+      ref_identity: identity,
+      host_id: "case-fixture",
+      idempotency_key: "MINTED",
+      skill_version: plugin.version,
+    }) + "\n",
+  ).replace("MINTED", "[0-9a-f]{32}");
+export const dispatch = {
   exit: 0,
   stdout: [
     "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
@@ -68,48 +69,31 @@ const dispatch = {
   writes: [ledger],
 };
 
-export const cases = [
-  {
-    ...fixture,
-    name: "unverified reviewer ref",
-    argv,
-    expected: {
-      difference: "D-3391-short-ref",
-      python: [
-        { ...dispatch, ledger: new RegExp(floor, "u") },
-        { ...dispatch, ledger: new RegExp(floor.repeat(2), "u") },
-      ],
-      candidate: {
-        stdout:
-          "action: hold selection; '#7' names no verified repository, so no later command could match its review rows; nothing was written; " +
-          `use ${full} in dispatch-check, review-round and land-check too; run orch.py ${repair.map(shellQuote).join(" ")}\n`,
-        ledger: "",
-      },
+const floor = floorPattern(ref, {
+  version: 1,
+  kind: "unverified",
+  item_kind: "unknown",
+  item_id: "7",
+  claim: "",
+});
+
+export const shortRefCase = {
+  ...fixture,
+  name: "unverified reviewer ref",
+  argv,
+  expected: {
+    difference: "D-3391-short-ref",
+    python: [
+      { ...dispatch, ledger: new RegExp(floor, "u") },
+      { ...dispatch, ledger: new RegExp(floor.repeat(2), "u") },
+    ],
+    candidate: {
+      stdout:
+        "action: hold selection; '#7' names no verified repository, so no later command could match its review rows; nothing was written; " +
+        `use ${full} in dispatch-check, review-round and land-check too; run orch.py ${repair.map(shellQuote).join(" ")}\n`,
+      ledger: "",
     },
   },
-  // The printed repair dispatches; independently minted ledger IDs still differ here.
-  { ...fixture, name: "verified repair", argv: repair, expected: "answer" },
-  {
-    ...fixture,
-    name: "Python records a quota follow-up",
-    argv: review(ref, "high", "codex:gpt-6-2-sol"),
-    files: {
-      ...fixture.files,
-      "home/.config/agent-orchestration/assets.yaml": [
-        "version: 1",
-        "providers:",
-        "  - {id: claude, status: ok}",
-        "  - {id: codex, status: exhausted, exhausted_until: 2026-01-01T03:00:00+00:00}",
-        "",
-      ].join("\n"),
-    },
-    expected: "answer",
-  },
-  { ...fixture, name: "parse error", argv: [...argv, "--not-a-real-option"], expected: "answer" },
-  {
-    ...fixture,
-    name: "unrelated earlier hold",
-    argv: [...argv, "--final-review"],
-    expected: "answer",
-  },
-] satisfies TwinCase[];
+} satisfies TwinCase;
+
+export const cases = [shortRefCase];

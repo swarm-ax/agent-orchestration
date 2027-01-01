@@ -86,35 +86,66 @@ void test("a deferral that restores the original bytes still fails on ctime", ()
 });
 
 void test("a declared difference requires exact replies and effects on both sides", () => {
-  const python = { ...clean, stdout: "dispatch\n", ledger: "floor\n" };
-  const candidate = { ...clean, exit: 3, stdout: "hold; run orch.py select --ref repaired\n" };
-  const oracle = { exit: 0, stdout: python.stdout, stderr: "", ledger: python.ledger, writes: [] };
+  const updated = { ...entry, digest: "updated", ctime: 2n };
+  const after = (value: Entry) => new Map([["file", value]]);
+  const python = { ...clean, stdout: "dispatch\n", ledger: "floor\n", after: after(updated) };
+  const candidate = {
+    ...clean,
+    exit: 3,
+    stdout: "hold; run orch.py select --ref repaired\n",
+    ledger: "",
+  };
+  const oracle = {
+    exit: 0,
+    stdout: python.stdout,
+    stderr: "",
+    ledger: /floor\n/u,
+    writes: ["file"],
+  };
   const expected = {
     difference: "D-3391-short-ref",
     python: [oracle, oracle],
-    candidate: { stdout: candidate.stdout, ledger: undefined },
+    candidate: { stdout: candidate.stdout, ledger: "" },
   } as const;
   const compare = (py: Snapshot, next: Snapshot) =>
     compareRuns(expected, [py, py], [candidate, candidate], [next, next])[0];
   assert.equal(compare(python, candidate)?.difference, expected.difference);
   assert.equal(compare(python, candidate)?.failure, undefined);
-  const changed = new Map([["file", { ...entry, ctime: 2n }]]);
-  for (const altered of [
-    { ...python, exit: 2, stderr: "parse error\n" },
-    { ...python, exit: 3, stdout: "earlier hold\n" },
-    { ...python, ledger: "floor\nextra\n" },
-    { ...python, after: changed },
-  ]) {
-    assert.notEqual(compare(altered, candidate)?.failure, undefined);
-    assert.equal(compare(altered, candidate)?.difference, undefined);
+
+  for (const [patch, failure] of [
+    [{ exit: 2 }, "exit 2, expected 0"],
+    [{ stderr: "warning: x\n" }, "stderr differs from the declared reply"],
+    [{ stdout: "earlier hold\n" }, "stdout differs from the declared reply"],
+    [{ ledger: "extra\nfloor\n" }, "ledger bytes differ from the declared reply"],
+    [{ ledger: "floor\nextra\n" }, "ledger bytes differ from the declared reply"],
+    [{ forge: "unexpected call" }, "called the forge"],
+    [{ after: after({ ...updated, mode: 0o666 }) }, "file file changed kind or mode"],
+    [{ after: after({ ...updated, kind: "link" }) }, "file file changed kind or mode"],
+  ] as const) {
+    const result = compare({ ...python, ...patch }, candidate);
+    assert.equal(result?.failure, `Python: ${failure}`);
+    assert.equal(result.difference, undefined);
   }
-  for (const altered of [
-    { ...candidate, after: changed },
-    { ...candidate, forge: "unexpected call" },
-    { ...candidate, stdout: "hold\n" },
-    { ...candidate, stdout: candidate.stdout.replace("repaired", "wrong") },
-  ]) {
-    assert.notEqual(compare(python, altered)?.failure, undefined);
-    assert.equal(compare(python, altered)?.difference, undefined);
+
+  for (const [patch, failure] of [
+    [{ exit: 0 }, "exit 0, expected 3"],
+    [{ stderr: "warning: x\n" }, "stderr differs from the declared reply"],
+    [{ ledger: "extra\n" }, "ledger bytes differ from the declared reply"],
+    [{ bridge: true }, "invoked the Python bridge"],
+    [{ overflowed: true }, "process output exceeded the capture limit"],
+    [
+      { after: after({ ...entry, ctime: 2n }) },
+      "written paths differ from the declared reply (got file)",
+    ],
+    [{ forge: "unexpected call" }, "called the forge"],
+    [{ stdout: "hold\n" }, "stdout differs from the declared reply"],
+    [
+      { stdout: candidate.stdout.replace("repaired", "wrong") },
+      "stdout differs from the declared reply",
+    ],
+  ] as const) {
+    const result = compare(python, { ...candidate, ...patch });
+    assert.equal(result?.failure, failure);
+    assert.equal(result.difference, undefined);
   }
 });

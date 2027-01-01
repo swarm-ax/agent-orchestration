@@ -107,7 +107,7 @@ export interface PhaseResult {
   readonly difference?: DeliberateDifference["difference"];
 }
 
-function exactReply(want: Reply, run: Snapshot): string | undefined {
+export function exactReply(want: Reply, run: Snapshot): string | undefined {
   if (run.exit !== want.exit) return `exit ${run.exit}, expected ${want.exit}`;
   if (run.stdout !== want.stdout) return "stdout differs from the declared reply";
   if (run.stderr !== want.stderr) return "stderr differs from the declared reply";
