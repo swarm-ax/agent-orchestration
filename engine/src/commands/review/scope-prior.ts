@@ -2,11 +2,9 @@
 
 import { plainLocal } from "../../host/other-identity.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { cleanRef } from "../../projection/clean-ref.ts";
 import { pyShown } from "../assets/probe-text.ts";
 import { parseForgeItem } from "../landing/forge-item.ts";
 import { pyEq } from "../landing/forge/py-value.ts";
-import { repository } from "../ledger/forge-ref.ts";
 import { isCleanScopeRefUrl } from "../shared/scope-url.ts";
 import { reviewEntries, type Entry } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
@@ -58,7 +56,7 @@ const addPr = (s: Scan, pos: number, e: PyObject): void => {
 };
 const ID_REPO: CanonRepo = (raw) => (typeof raw === "string" ? raw : null);
 const names = (name: unknown, raw: string, key: string): boolean =>
-  h.isStr(name) && (name === raw || cleanRef(name) === key);
+  h.isStr(name) && (name === raw || sr.cleanRef(name) === key);
 const sameShort = (name: unknown, itemId: string): boolean => {
   const m = h.isStr(name) && itemId !== "" ? SHORT_NUM.exec(name) : null;
   return m !== null && sr.normItem(m[1] ?? "") === sr.normItem(itemId);
@@ -96,7 +94,7 @@ const isAltVerified = (entry: PyObject, id: unknown, c: Ctx): boolean => {
     h.isStr(label) &&
     short !== "" &&
     h.isStr(auth) &&
-    [f(`${auth}/${short}`), short, cleanRef(short)].includes(f(label))
+    [f(`${auth}/${short}`), short, sr.cleanRef(short)].includes(f(label))
   );
 };
 
@@ -138,7 +136,9 @@ function unrelatedLegacy(entry: PyObject, c: Ctx): boolean {
     return false;
   if (!entry.has("ref")) return true;
   const label = entry.get("ref");
-  return h.isStr(label) && plainLocal(label) && cleanRef(label) === label && !UNPROVEN.test(label);
+  return (
+    h.isStr(label) && plainLocal(label) && sr.cleanRef(label) === label && !UNPROVEN.test(label)
+  );
 }
 
 function mayCollide(entry: PyObject, c: Ctx): boolean {
@@ -163,7 +163,7 @@ function otherAuthority(entry: PyObject, id: unknown, c: Ctx): boolean {
   const item = parseForgeItem(label);
   if (
     !item ||
-    repository(item.repo) !== item.repo ||
+    sr.repository(item.repo) !== item.repo ||
     !sr.POS_INT.test(item.itemId) ||
     entry.get("repo") !== c.row.repo
   )

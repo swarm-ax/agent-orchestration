@@ -309,6 +309,18 @@ const DEFER_CASES: readonly DeferCase[] = [
   ["route word in path", ["--ref", "https://github.com/issues/widget/pull/42"]],
   ["leading zero item", ["--ref", "https://github.com/acme/widget/pull/042"]],
   ["uppercase route", ["--ref", "https://github.com/acme/widget/PULL/42"]],
+  ["ipv4 numeric host", ["--ref", "https://127.0.0.1/acme/widget/pull/42"], true],
+  ["dotted numeric host", ["--ref", "https://999.999.999.999/acme/widget/pull/42"]],
+  ["numeric tld", ["--ref", "https://forge.123/acme/widget/pull/42"]],
+  ["64-char dns label", ["--ref", `https://${"a".repeat(64)}.com/acme/widget/pull/42`]],
+  ["65-char dns label", ["--ref", `https://${"a".repeat(65)}.com/acme/widget/pull/42`], true],
+  [
+    "254-char hostname",
+    [
+      "--ref",
+      `https://${"a".repeat(62)}.${"b".repeat(62)}.${"c".repeat(62)}.${"d".repeat(61)}.com/acme/widget/pull/42`,
+    ],
+  ],
   [
     "repeat query",
     ["--ref", "https://github.com/acme/widget/pull/1?w=1", "--ref", PR_URL],
@@ -492,8 +504,18 @@ void test("plan-overlap, cross-spelling, unverified repeat, and truncated route-
 });
 
 void test("other commands and RPC admission keep clean boundaries", () => {
+  const maxLabel = `https://${"a".repeat(63)}.com/acme/widget/pull/42`;
+  const maxHost = `https://${"a".repeat(62)}.${"b".repeat(62)}.${"c".repeat(62)}.${"d".repeat(60)}.com/acme/widget/pull/42`;
   assert.equal(
     parseScope(["scope", "--base", "main", "--ref", PR_URL], { cwd: gh.dir, home }).status,
+    "ok",
+  );
+  assert.equal(
+    parseScope(["scope", "--base", "main", "--ref", maxLabel], { cwd: gh.dir, home }).status,
+    "ok",
+  );
+  assert.equal(
+    parseScope(["scope", "--base", "main", "--ref", maxHost], { cwd: gh.dir, home }).status,
     "ok",
   );
   assert.equal(
