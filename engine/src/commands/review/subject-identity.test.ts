@@ -302,3 +302,37 @@ for (const [raw, alternate] of [
     });
   }
 }
+
+for (const clean of [false, true]) {
+  for (const stored of [false, true]) {
+    void test(`live PR proof conflicts with issue evidence, clean=${clean}, stored=${stored}`, () => {
+      const { raw, identity, snapshot } = fixture("ghe.corp.example");
+      const live = { ...identity, kind: "pr", proof: { adapter: "github", target: raw } };
+      const issue = { ...identity, kind: "issue", proof: { ...identity.proof, route: "issues" } };
+      const rows = classify(
+        snapshot,
+        { ref: raw, ref_identity: identity },
+        { ref: clean ? raw.replaceAll("/", "-") : raw, ref_identity: live },
+        stored
+          ? { ref: raw, ref_identity: issue }
+          : { ref: "https://ghe.corp.example/org/demo/issues/7" },
+      );
+      assert.deepEqual(
+        rows.map((r) => [r.relation, r.component]),
+        Array(3).fill(["unresolved", "cohort"]),
+      );
+    });
+  }
+}
+
+void test("a route-free live PR in a different project cannot taint shorthand", () => {
+  const { raw, identity, snapshot } = fixture("ghe.corp.example");
+  const live = { ...identity, kind: "pr", proof: { adapter: "github", target: raw } };
+  const rows = classify(
+    snapshot,
+    { ref: raw, ref_identity: identity },
+    { repo: "other", ref: raw, ref_identity: live },
+    { ref: "https://ghe.corp.example/org/demo/issues/7" },
+  );
+  assert.equal(rows[0]?.relation, "same");
+});
