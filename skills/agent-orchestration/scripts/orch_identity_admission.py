@@ -271,7 +271,10 @@ def _identity_file_stamp(name):
 
 
 def _asset_values(core, name, stamps):
-    """Return the assets values that scope preparation and its ledger write read. Parse the file again only when its stamp changes."""
+    """Return the assets values that scope preparation and its ledger write read.
+
+    Parse the file again only when its stamp changes. Preparation reports a read error, so None later means drift.
+    """
     stamp = _identity_file_stamp(name)
     if stamp not in stamps:
         try:
@@ -280,8 +283,13 @@ def _asset_values(core, name, stamps):
             review = core._review_options(view, {})
             stamps[stamp] = (core._repo_aliases(view), review["max_rounds"], review["round_counting"],
                              core._sibling_module("orch_identity_locality_io").read_base_repo_transfers(core, raw),
-                             core._map(core._map(raw).get("preferences")).get("ledger"))
-        except Exception:  # preparation reports the read error; after that, None is drift
+                             core._preference(raw, "ledger.layout"),
+                             core._preference(raw, "ledger.rotate_bytes"),
+                             core._preference(raw, "ledger.usage_rotate_bytes"),
+                             core._preference(raw, "ledger.optimistic_attempts"),
+                             core._preference(raw, "ledger.retention_enabled"),
+                             core._preference(raw, "ledger.retention_days"))
+        except Exception:
             return None
     return stamps[stamp]
 
@@ -300,8 +308,8 @@ def checkout_revision(core, a, root, assets, stamps, *, tips=True):
         remotes = frozenset()
     try:
         declared = core._project_options(root).get("Repo-name")
-    except core._policy_module.PolicyReadError:
-        declared = None
+    except core._policy_module.PolicyReadError as error:
+        declared = type(error)
     project = core._log_repo(None, values[0] if values else {}, root)
 
     def resolve(name):

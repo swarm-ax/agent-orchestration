@@ -1,6 +1,7 @@
 """Race barriers for command-local author evidence."""
 
 from contextlib import contextmanager
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -240,7 +241,7 @@ class ScopePreparation(ReceiptFixture):
         for count, (kind, mutate) in enumerate(self.unrelated_activity()):
             for phase in ("wait", "write"):
                 if phase == "write" and kind in ("track", "worktree"):
-                    continue  # these mutations run once
+                    continue
                 with self.subTest(kind=kind, phase=phase):
                     self.ref = f"EX-{count}-{phase}"
                     with self.barrier(mutate, phase=phase) as scans:
@@ -263,7 +264,7 @@ class ScopePreparation(ReceiptFixture):
                 head = self.git("-C", str(clone / ref), "rev-parse", "HEAD")
                 self.ledger.write_text(json.dumps(
                     dict(event="review-round", repo="another", ref=ref, base=head, head=head)) + "\n")
-                with self.barrier(lambda: self.git("fetch", "-q", str(clone / ref), "HEAD"), phase="write"):
+                with self.barrier(partial(self.git, "fetch", "-q", str(clone / ref), "HEAD"), phase="write"):
                     self.author(rc=rc)
                 self.assertEqual(len(self.implementations()), 1 - rc)
 
@@ -298,6 +299,12 @@ class ScopePreparation(ReceiptFixture):
                     if rc:
                         self.assertIn("rerun orch.py scope", out)
                     self.assertEqual(self.ledger.exists(), not rc)
+
+    def test_policy_that_becomes_unreadable_is_rejected(self):
+        self.policy.write_text("- High risk: index.txt\n")
+        with self.barrier(lambda: self.policy.write_bytes(b"") or self.policy.chmod(0), phase="write"):
+            self.assertIn("rerun orch.py scope", self.author(rc=1))
+        self.assertFalse(self.ledger.exists())
 
     def test_author_model_change_is_rejected(self):
         local = self.root / "catalog.local.yaml"

@@ -111,59 +111,6 @@ def _implementation_receipts(core, path, repo, ref, aliases, *, legacy=False, re
     return author_for
 
 
-def _scope_tail(core, change, snapshot, aliases):
-    """A new witness, plan, correction or parent can reclassify existing rows."""
-    scope = core._sibling_module("orch_gate_identity_scope")
-    io = core._sibling_module("orch_identity_scope_io")
-    modules = io.load_scope_modules(core)
-    request = snapshot.request.row
-    parents = {item.entry.parent_row_id for item in snapshot.items if item.entry.parent_row_id}
-    tokens = set(scope._extract_keys(request)[0])
-    for item in snapshot.candidates:
-        tokens.update(scope._direct_spelling_witness(request, item.entry.row)[2])
-    forge = modules.plan_edges._plan_is_forge_shaped(modules.contract, request)
-
-    def invalidates(row):
-        event = row.get("event")
-        if event in ("usage", "gate", "quota-sample"):
-            return False
-        if (not isinstance(event, str) or event == "identity-correction" or not isinstance(row.get("ref"), str)
-                or not row["ref"] or row.get("linked_issues") or row.get("parent_conflict")
-                or row.get("component") == core._ledger.SKILL_COMPONENT):
-            return True
-        entry = io.build_scope_entry(core, 0, row, aliases=aliases)
-        if (entry.parent_row_id or entry.digest in parents or entry.digest in snapshot.by_digest
-                or tokens.intersection(scope._extract_keys(entry.row)[0])
-                or scope._direct_spelling_witness(request, entry.row)[0]):
-            return True
-        if event in ("implementation", "review-round") and forge and entry.base and entry.head:
-            if modules.plan_edges._plan_local_identity(modules.contract, entry.row, aliases):
-                return True
-        if event == "implementation":
-            prior = core._refs._decode(core, row)
-            target, number = change.target(snapshot.request.project)
-            relation = core._refs._compare_refs(core, prior, target, aliases)
-            return relation == "same" or (relation == "unresolved" and number and number == core._refs._candidate_number(core, row))
-        return False
-
-    return invalidates
-
-
-def _consulted_commits(core, snapshot, aliases):
-    """Commits whose presence can change a decision. Without a shared witness, a row matters only as a local plan."""
-    plan = core._sibling_module("orch_gate_identity_plan_edges")
-    contract = core._sibling_module("orch_gate_contract")
-    forge = plan._plan_is_forge_shaped(contract, snapshot.request.row)
-
-    def consulted(item):
-        entry = item.entry
-        return item.outcome.value != "no_candidate" or (
-            forge and entry.event in ("implementation", "review-round") and entry.base and entry.head
-            and plan._plan_local_identity(contract, entry.row, aliases))
-
-    return frozenset(sha for item in snapshot.items if consulted(item) for sha in item.entry.commits)
-
-
 def _effective_author(core, a, ap):
     catalog = core.load_catalog_with_local(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap)
     effective = core._parse_pme(a.author, allow_slash=True)
@@ -223,9 +170,8 @@ def _scope_author(core, a, root, base, head):
             router._state(change).context["prepared_failure"] = True
             return None
         bundle = router._state(change).bundle
-        commits = _consulted_commits(core, bundle.snapshot, aliases)
+        commits, tail = router.prepared_evidence(core, change, aliases)
         present = bundle.present_commits & commits
-        tail = _scope_tail(core, change, bundle.snapshot, aliases)
         output = io.StringIO()
         with core._refs.change_input(core, a), redirect_stdout(output):
             lookup = core._refs.current_change()
