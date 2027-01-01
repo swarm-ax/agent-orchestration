@@ -284,6 +284,7 @@ export function nodeCompositorPorts(
         return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
       }
       Object.assign(pre.gate, { repo: res.repo });
+      if (plan) pre.gate.pinPlanRepo(res.repo);
       const router = plan?.route(facts.router) ?? facts.router;
       const identity = { repo: res.repo, fixedRepo: res.fixedRepo, router };
       const result: NodePol = { assets, ledgerPath, lp: res, parsed: policy, ...identity };
