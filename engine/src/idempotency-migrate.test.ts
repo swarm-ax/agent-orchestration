@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
@@ -218,4 +226,45 @@ void test("classifyStore stops on damaged, unrecognised, symlinked and ambiguous
   } finally {
     chmodSync(readOnlyDir, 0o700);
   }
+});
+
+void test("classifyStore stops on F1 dir sidecars, F3 foreign v1+journal, and F4 staging sidecar", () => {
+  const dirWithJournal = freshRoot();
+  mkdirSync(dirWithJournal, { mode: 0o700 });
+  writeFileSync(`${dirWithJournal}-journal`, "hot", { mode: 0o600 });
+  assert.equal(classifyStore(dirWithJournal).state, "damaged");
+
+  const dirWithWal = freshRoot();
+  mkdirSync(dirWithWal, { mode: 0o700 });
+  writeFileSync(`${dirWithWal}-wal`, "stale-wal", { mode: 0o600 });
+  assert.equal(classifyStore(dirWithWal).state, "damaged");
+
+  const foreignGarbage = freshRoot();
+  const fdb = new DatabaseSync(foreignGarbage);
+  fdb.exec("CREATE TABLE other(a); PRAGMA user_version=1;");
+  fdb.close();
+  chmodSync(foreignGarbage, 0o600);
+  writeFileSync(`${foreignGarbage}-journal`, "garbage-journal", { mode: 0o600 });
+  assert.equal(classifyStore(foreignGarbage).state, "damaged");
+
+  const foreignHot = freshRoot();
+  const src = `${foreignHot}.src`;
+  const hotDb = new DatabaseSync(src);
+  try {
+    hotDb.exec(
+      "CREATE TABLE other(a); PRAGMA user_version=1; BEGIN IMMEDIATE; INSERT INTO other VALUES (1);",
+    );
+    copyFileSync(src, foreignHot);
+    copyFileSync(`${src}-journal`, `${foreignHot}-journal`);
+  } finally {
+    hotDb.close();
+  }
+  chmodSync(foreignHot, 0o600);
+  chmodSync(`${foreignHot}-journal`, 0o600);
+  assert.equal(classifyStore(foreignHot).state, "damaged");
+
+  const dirWithStagingWal = freshRoot();
+  mkdirSync(dirWithStagingWal, { mode: 0o700 });
+  writeFileSync(`${dirWithStagingWal}.sqlite.staging-wal`, "stray-wal", { mode: 0o600 });
+  assert.equal(classifyStore(dirWithStagingWal).state, "damaged");
 });
