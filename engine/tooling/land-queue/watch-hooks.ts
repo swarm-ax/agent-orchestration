@@ -70,7 +70,8 @@ export async function changeAroundWake<T>(
   pr: number,
   route: Routes,
   wake: () => Promise<T>,
-): Promise<T> {
+): Promise<{ result: T; delivering: boolean }> {
+  let recorded = false;
   let retry: (() => Promise<void>) | undefined;
   const withdraw = route.kind === "withdraw";
   const action = withdraw
@@ -86,15 +87,16 @@ export async function changeAroundWake<T>(
         : { kind: route.kind, wanted: register(repo, pr, route.head, thread) };
       const revision = store.hookRevision(store.recordPath(dir, repo, pr));
       const apply = () => {
-        if (store.applyQueueHook(dir, change, Date.now(), revision) !== null && problem !== "")
-          warning(pr, problem);
+        const registered = store.applyQueueHook(dir, change, Date.now(), revision) !== null;
+        if (registered && problem !== "") warning(pr, problem);
+        return registered;
       };
       try {
-        apply();
+        recorded = apply();
       } catch (error) {
         if (!(error instanceof store.StateBusy)) throw error;
         retry = async () => {
-          if ((await session(caller, withdraw)) !== undefined) apply();
+          if ((await session(caller, withdraw)) !== undefined) recorded = apply();
         };
       }
     }
@@ -107,7 +109,20 @@ export async function changeAroundWake<T>(
   } catch {
     warning(pr, "could not update watch state after wake", action);
   }
-  return result;
+  return { result, delivering: !withdraw && recorded && (await healthyDelivery(caller.env)) };
+}
+
+async function healthyDelivery(env: Env): Promise<boolean> {
+  const dir = stateDir(env);
+  if (dir === undefined) return false;
+  try {
+    const { inspectService } = await import("../../src/queue-watch/health.ts");
+    if (inspectService(dir, Date.now()).delivery !== true) return false;
+    const { callerDeliveryEnabled } = await import("../../src/queue-watch/delivery-preference.ts");
+    return callerDeliveryEnabled(env);
+  } catch {
+    return false;
+  }
 }
 
 export function watchedWait(

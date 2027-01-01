@@ -1,5 +1,7 @@
 // reviewed_range in orch_review_inputs.py. Leave forge discovery, staged trees, and
 // git operations whose result depends on non-hermetic checkout state to Python.
+import { lstatSync } from "node:fs";
+
 import { pyRepr } from "../../core/entry.ts";
 import { lstrip, strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -124,17 +126,54 @@ function promisor(git: Git): boolean {
 
 /**
  * Why the checkout's git may read another status than Python's plain `git status`, which follows
- * replace refs, asks a configured fsmonitor and runs each submodule's own git; the checkout's does
- * none of these.
+ * replace refs, asks a configured fsmonitor; the checkout's does neither.
  */
 function unlikePython(git: Git): string | undefined {
   const replaced = git(["replace", "-l"]);
   if (replaced.code !== 0 || strip(replaced.stdout) !== "") return "replace refs";
   const monitors = git(["config", "--get-all", "core.fsmonitor"]).stdout.split("\n");
   if (monitors.some((value) => !OFF.has(value.trim().toLowerCase()))) return "an fsmonitor";
-  const modules = git(["submodule", "status"]);
-  if (modules.code !== 0 || strip(modules.stdout) !== "") return "a submodule";
   return undefined;
+}
+
+const UTF8_PATH = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// A mapped or unmapped gitlink without its own .git cannot run a nested status. Confirm this from
+// the index, since submodule status reports an error for unmapped paths. Decline before status if
+// the clone can fetch, a configured filter could run, or Git's default gitlink policy was changed.
+function uninitializedGitlinks(git: Git): boolean {
+  if (promisor(git)) return false;
+  const config = git([
+    "config",
+    "--get-regexp",
+    String.raw`^(filter\..*\.(clean|process)|diff\.ignoresubmodules|submodule\..*\.ignore)$`,
+  ]);
+  if (config.code !== 1) return false;
+  const prefix = git(["rev-parse", "--show-prefix"]);
+  if (prefix.code !== 0 || prefix.text !== "\n") return false;
+  const top = git(["rev-parse", "--show-toplevel"]);
+  const index = git(["ls-files", "--stage", "--full-name", "-z"]);
+  if (top.code !== 0 || index.code !== 0) return false;
+  try {
+    const topPath = UTF8_PATH.decode(top.stdoutBytes).slice(0, -1);
+    const root = topPath === "/" ? "" : topPath;
+    const records = UTF8_PATH.decode(index.stdoutBytes).split("\0");
+    const links = records.filter((line) => line.startsWith("160000 "));
+    return (
+      links.length > 0 &&
+      links.every((line) => {
+        const tab = line.indexOf("\t");
+        const path = line.slice(tab + 1);
+        return (
+          tab >= 0 &&
+          !path.split("/").some((part) => part === "" || part === "." || part === "..") &&
+          lstatSync(`${root}/${path}/.git`, { throwIfNoEntry: false }) === undefined
+        );
+      })
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** The recorded dirty state: `--dirty`, else the status of a checkout at the reviewed head. */
@@ -142,6 +181,10 @@ function dirtyState(git: Git, a: Row, head: string): boolean {
   if (truthy(a.dirty) || reviewCommit(git, "HEAD") !== head) return a.dirty === true;
   const unlike = unlikePython(git);
   if (unlike !== undefined) throw new Defer(`${unlike} change what Python's git status reads`);
+  const modules = git(["submodule", "status"]);
+  const hasModules = modules.code !== 0 || strip(modules.stdout) !== "";
+  if (hasModules && !uninitializedGitlinks(git))
+    throw new Defer("a submodule change what Python's git status reads");
   const status = git(["status", "--porcelain=v1", "--untracked-files=no"]);
   if (status.code === 0) return strip(status.text) !== "";
   if (promisor(git)) throw new Defer("Python's git status fetches from the promisor remote");

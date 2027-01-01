@@ -22,6 +22,6 @@ else if (command === "queue-watch" && args[0] === "serve")
   await exitQueueWatchService(args.slice(1), process.env);
 else if (command === "queue-watch") process.exitCode = runQueueWatch(args, process.env);
 else if (command === "worktrees" && args[0] === "ownership")
-  process.exitCode = runOwnership(args.slice(1));
+  process.exitCode = await runOwnership(args.slice(1));
 else if (command === "worktrees") process.exitCode = await runWorktrees(args);
 else process.exitCode = await main(runNativePorted, true);

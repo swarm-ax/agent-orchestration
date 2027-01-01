@@ -175,9 +175,11 @@ void test("pinned sessions and retirement preview agree on local, external and u
   ];
   // 1–2. Closed checkout alone and alongside a closed coordinator.
   sessions.add("w", "local", w, true, "topic");
-  (await check("clear", clear))(w, "eligible");
+  const idle = await check("unknown", clear);
+  idle(w, "eligible");
+  idle(shell, unknown);
   sessions.add("idle", "local", null, true);
-  (await check("clear", clear))(w, "eligible");
+  (await check("unknown", clear))(w, "eligible");
   // 3–5. Both kinds of live thread protect shell work, including branch reuse.
   sessions.reset();
   sessions.add("live", "local", null);
@@ -211,14 +213,14 @@ void test("pinned sessions and retirement preview agree on local, external and u
   // 9. An external closed thread adds no activity of its own.
   sessions.reset();
   sessions.add("external", "other", null, true);
-  (await check("clear", []))(shell, "eligible");
+  (await check("unknown", []))(shell, unknown);
   sessions.add("live", "local", null);
   (await check("unknown", []))(shell, unknown);
   // 10. An unresolvable plan overrides even an explicit clear.
   sessions.reset();
   sessions.add("w", "local", w, true);
   plan("missing");
-  const failed = await check("clear", clear, false);
+  const failed = await check("unknown", clear, false);
   failed(w, unknown);
   failed(shell, unknown);
 });
