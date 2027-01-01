@@ -138,10 +138,19 @@ const deadlines: Case[] = [
   ...[
     "20261225T120000+0000",
     "2026-12-25T12:00:00+00",
-    "2026-12-25T12:00:00+00:00:30",
+    "2026-12-25T12:00:00+0000",
     "2026-12-25T12:00:00,0Z",
-    "2026-12-25X12:00:00Z",
+    "2026-12-25T11:00:00.1Z",
+    "2026-12-25X11:00:00.1Z",
+    "2026-12-25T12:00:00.1+00:00:30",
+    "0001-01-01T12:00:00.1Z",
   ].map((until): Case => ({
+    name: `version-dependent deadline ${until}`,
+    fields: { until },
+    outcome: "expired",
+    defer: NEEDS_PYTHON,
+  })),
+  ...["2026-12-25T12:00:00+00:00:30", "2026-12-25X12:00:00Z"].map((until): Case => ({
     name: `alternate ISO spelling ${until}`,
     fields: { until },
     outcome: "expired",
@@ -174,6 +183,17 @@ const resets: Case[] = [
     name: "next-reset with an alternate offset backstop at now",
     fields: { until: "next-reset", bound, backstop: "20261225T120000+0000" },
     outcome: "backstop",
+    defer: NEEDS_PYTHON,
+  },
+  {
+    name: "version-dependent bound reset defers even before a reached backstop",
+    fields: {
+      until: "next-reset",
+      bound: [{ ...bound[0], resets_at: "2026-12-25T12:00:00.1Z" }],
+      backstop: NOW,
+    },
+    outcome: "backstop",
+    defer: NEEDS_PYTHON,
   },
   {
     name: "next-reset with a naive backstop",

@@ -168,8 +168,8 @@ void test("quirks resolve by provider, backend and family, folding case", (t) =>
 void test("approved_fast grants match while active, once expired and when invalid", (t) => {
   const dated = (until: string) => (id: string) => [`{target: ${id}, until: ${until}}`];
   const cases: readonly [string, (id: string) => string[], string][] = [
-    ["compact offset", dated('"2026-12-20T00:00:00+0000"'), "expired at"],
-    ["hour offset", dated('"2026-12-20T00:00:00+00"'), "expired at"],
+    ["seconds offset", dated('"2026-12-20T00:00:00+00:00:30"'), "expired at"],
+    ["X separator", dated('"2026-12-20X00:00:00Z"'), "expired at"],
     ["first year", dated('"0001-01-01T00:00:00Z"'), "expired at 0001"],
     ["last year", dated('"9999-01-01T00:00:00Z"'), "expires 9999"],
     ["empty bound", dated("next-reset, bound: []"), "unapproved"],
@@ -352,6 +352,8 @@ void test("reset grants and fractional deadlines match Python while rarer ISO fo
   for (const until of ["reset", "reset:5h", "next-reset", "2026-12-20T00:00:00.123456Z"])
     same(t, until, { files: codex(PRIORITY, grants([`{target: codex, until: "${until}"}`])) });
   for (const until of [
+    "2026-12-20T00:00:00+0000",
+    "2026-12-20T00:00:00+00",
     "2026-12-20T00+00:00",
     "2026-12-20T000000+00:00",
     "2026-W51-7T00:00:00+00:00",

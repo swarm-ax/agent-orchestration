@@ -18,11 +18,10 @@ const APPROVAL_RESET = pythonRegex(
 const ISO_START = pythonRegex(String.raw`^[0-9]{4}`);
 const DATE = String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}`;
 const HOUR = String.raw`(?:[01][0-9]|2[0-3])`;
-const CLOCK = String.raw`[TX ]${HOUR}:[0-5][0-9](?::[0-5][0-9](?:[.,][0-9]+)?)?`;
+const CLOCK = String.raw`[TX ]${HOUR}:[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{3}(?:[0-9]{3})?)?)?`;
 const NAIVE = pythonRegex(String.raw`^${DATE}(?:${CLOCK})?\Z`);
-const ZONE = String.raw`(?:Z|[+-]${HOUR}(?:[0-5][0-9]|:[0-5][0-9](?::[0-5][0-9])?)?)`;
-const BASIC = String.raw`[0-9]{8}T${HOUR}[0-5][0-9][0-5][0-9]`;
-const OFFSET = pythonRegex(String.raw`^(?:${DATE}${CLOCK}|${BASIC})${ZONE}\Z`);
+const ZONE = String.raw`(?:Z|[+-]${HOUR}:[0-5][0-9](?::[0-5][0-9])?)`;
+const OFFSET = pythonRegex(String.raw`^${DATE}${CLOCK}${ZONE}\Z`);
 const CONDITION_VALUES = new Map([
   ["complexity", ["trivial", "standard", "hard", "frontier"]],
   ["risk", ["low", "medium", "high"]],
@@ -57,27 +56,29 @@ export function validFields(entry: YamlMap, fast: boolean): boolean {
   return true;
 }
 
+function portableDeadline(value: YamlValue | undefined): value is string {
+  if (typeof value !== "string" || NAIVE.test(value)) return false;
+  if (OFFSET.test(value)) return true;
+  if (ISO_START.test(value)) deferNow("approval deadline needs Python");
+  return false;
+}
+
 export function invalidReset(entry: YamlMap): boolean {
   if (entry.get("until") !== "next-reset") return false;
   const bound = entry.get("bound");
   const backstop = entry.get("backstop");
-  return (
-    (Array.isArray(bound) && bound.length === 0) ||
-    (typeof backstop === "string" && NAIVE.test(backstop))
-  );
+  portableDeadline(backstop);
+  if (Array.isArray(bound)) {
+    for (const row of bound) if (row instanceof Map) portableDeadline(row.get("resets_at"));
+    if (!bound.length) return true;
+  }
+  return typeof backstop === "string" && NAIVE.test(backstop);
 }
 
 export function approvalDeadline(
   until: YamlValue | undefined,
 ): { micros: bigint; iso: string } | undefined {
-  // Python's approval parser requires an offset. Naive dates and non-string values are invalid.
-  if (typeof until !== "string" || NAIVE.test(until)) return undefined;
-  if (!OFFSET.test(until)) {
-    // Every other text Python reads as a timestamp starts with a four-digit year.
-    if (ISO_START.test(until)) deferNow("approval deadline needs Python");
-    return undefined;
-  }
-  return approvalStamp(until);
+  return portableDeadline(until) ? approvalStamp(until) : undefined;
 }
 
 type ApprovalPlan = {
