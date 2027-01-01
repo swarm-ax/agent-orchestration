@@ -80,6 +80,17 @@ const withCheckout: Prepare = ({ cwd }) => {
 const brokenLedgerLock: Prepare = ({ ledger }) =>
   fs.writeFileSync(ledger + ".write.lock.sqlite", "bad".repeat(300), { mode: 0o600 });
 const ledgerDirectory: Prepare = ({ ledger }) => fs.mkdirSync(ledger);
+/** A ledger that already holds a row, in a folder of this mode. */
+const folder =
+  (mode: number): Prepare =>
+  (box) => {
+    assert.ok(runPython(box, log(1)).stdout.includes('"status":0'));
+    fs.chmodSync(box.config, mode);
+  };
+const without =
+  (path: string): Prepare =>
+  ({ root }) =>
+    fs.rmSync(join(root, "home", path), { recursive: true });
 const all =
   (...steps: Prepare[]): Prepare =>
   (box) => {
@@ -151,21 +162,11 @@ void test("queries and then plain rows match Python in replies and written files
   const box: Box = makeBox(t);
   const rows = [log(1), log(2), severity(3)];
   const reads = [severity(1), query(2, "history", "--last", "1"), log(3), log(4)];
-  const folder =
-    (mode: number): Prepare =>
-    (at) => {
-      assert.ok(runPython(at, log(1)).stdout.includes('"status":0'));
-      fs.chmodSync(at.config, mode);
-    };
   const rotates: Prepare = ({ config }) =>
     fs.appendFileSync(join(config, "assets.yaml"), "  ledger:\n    rotate_bytes: 1\n");
   assertLikePython(box, nothing, rows, "new ledger");
   assertLikePython({ ...box, umask: 0o027 }, nothing, rows, "another umask");
   // The first row makes what the second then finds: the host id, or every folder.
-  const without =
-    (path: string): Prepare =>
-    ({ root }) =>
-      fs.rmSync(join(root, "home", path), { recursive: true });
   assertLikePython(box, without(".local"), rows, "no host id");
   assertLikePython(box, without(".config"), rows, "no ledger folder");
   assertLikePython(box, folder(0o700), rows, "old ledger");
@@ -181,6 +182,15 @@ void test("queries and then plain rows match Python in replies and written files
   assertBlocked(box, folder(0o500), rows, [1, 2, 3]);
   // The first row would make a ledger that the second cannot open.
   assertBlocked({ ...box, umask: 0o277 }, nothing, rows, [1, 2, 3]);
+  // Without the search bit, no file can be made in the folder that the first row creates.
+  const closed = { ...box, umask: 0o177 };
+  assertBlocked(closed, without(".config"), rows, [1, 2, 3]);
+  reset(closed, without(".config"));
+  // Python makes the folder, answers that the rows failed, and writes none.
+  const python = runPython(closed, rows);
+  assert.deepEqual(codes(python), [[1, REFUSED], ...answered(2, 3)]);
+  assert.ok(python.files.includes("/home/.config 600 directory"), python.files.join("\n"));
+  assert.ok(!python.files.join().includes("ledger"));
 });
 
 void test("a step that cannot answer in this state stops the batch before any row", (t) => {
@@ -303,6 +313,14 @@ void test("a single request and a batch of queries keep their route", (t) => {
   const box = makeBox(t);
   assertLikePython(box, nothing, log(1), "one row");
   assertLikePython(box, nothing, [log(1)], "a batch of one row");
+  // Only a row in a batch must leave room for the next one: these do not create a file.
+  const written = '"status":0';
+  const closed = assertLikePython(box, folder(0o500), log(1), "one row, read-only folder");
+  assert.ok(closed.stdout.includes(written), closed.stdout);
+  const masked = { ...box, umask: 0o277 };
+  const old = (at: Box) => folder(0o700)({ ...at, umask: 0o077 });
+  const hidden = assertLikePython(masked, old, log(1), "one row, closed umask");
+  assert.ok(hidden.stdout.includes(written), hidden.stdout);
   assertLikePython(box, nothing, [snapshot(1)], "a batch of one snapshot");
   assertLikePython(box, nothing, [severity(1), query(2, "history", "--last", "1")], "queries");
   // These still answer that they defer, also under the veto: the caller refuses them.
