@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,30 +16,36 @@ import {
   fixture,
   type Fixture,
   MANUAL,
-  MKDIR,
   native,
   NOW,
   oracle,
   P_AGY,
   P_CAP,
   P_CODEX,
+  PYTHON_SYS,
   sessionLine,
+  systemBin,
   tree,
 } from "../../../tooling/process-fixtures/probe-caller-paths.fixture.ts";
 import { dispatchSliceC, routeCommand } from "../../slice-router/entry.ts";
 import { runProbeCommand } from "./probe.ts";
 
-void test("poisoned parent account env variables are ignored by allowlisted fixture env", (t) => {
+void test("poisoned parent account env variables and PATH are ignored by allowlisted fixture env", (t) => {
   const savedEnv = { ...process.env };
   const poisonBox = fixture(t, {
     "work/poison.yaml": "version: 1\nproviders:\n  - id: poison-parent\n",
     "home/.codex/sessions/2026/12/31/rollout-poison.jsonl": `${sessionLine(99)}\n`,
+    "poison-bin/python3": "#!/bin/sh\necho poisoned-python >&2\nexit 1\n",
+    "poison-bin/mkdir": "#!/bin/sh\necho poisoned-mkdir >&2\nexit 1\n",
   });
+  for (const bin of ["poison-bin/python3", "poison-bin/mkdir"])
+    fs.chmodSync(join(poisonBox.root, bin), 0o700);
   t.after(() => {
     process.env = savedEnv;
   });
   process.env = {
     ...savedEnv,
+    PATH: `${join(poisonBox.root, "poison-bin")}:${savedEnv.PATH ?? "/usr/bin:/bin"}`,
     CODEX_HOME: join(poisonBox.root, "home/.codex"),
     CLAUDE_CONFIG_DIR: join(poisonBox.root, "home/.claude"),
     GEMINI_HOME: join(poisonBox.root, "home/.gemini"),
@@ -47,6 +54,7 @@ void test("poisoned parent account env variables are ignored by allowlisted fixt
     XDG_STATE_HOME: join(poisonBox.root, "home/.local/state"),
     AGENT_ORCHESTRATION_ASSETS: join(poisonBox.root, "work/poison.yaml"),
   };
+  assert.equal(systemBin("mkdir").startsWith(poisonBox.root), false);
   const { vetoBox } = compareEquivalence(() => fixture(t, { "work/a.yaml": CODEX }), P_CODEX, 0);
   assert.ok(vetoBox !== undefined);
   assert.equal(
@@ -97,7 +105,6 @@ void test("row 1 equivalence and clean base defers (capabilities, l.jsonl/., ini
     ["--assets", "a.yaml", "--ledger", "nope/../l.jsonl", "--provider", "codex"],
     "probe path needs Python path resolution",
     3,
-    "sliceOnly",
   );
   const withAgy = () => {
     const f = fixture(t, { "work/a.yaml": MANUAL, "bin/agy": agyScript });
@@ -249,7 +256,7 @@ void test("rows 3 and 8 equivalence, base defers, and known divergence 2 for agy
       const f = fixture(t, {
         "work/a.yaml":
           "version: 1\nproviders:\n  - id: first\n    probe: {kind: antigravity, home: acct}\n  - id: second\n    probe: {kind: antigravity, home: acct2}\n",
-        "bin/agy": `#!/bin/sh\n${MKDIR} -p "$PWD/acct2"\nprintf "%s\\n" "$HOME" >> "$PWD/agy-calls"\nprintf "{}\\n"\n`,
+        "bin/agy": `#!/bin/sh\n${systemBin("mkdir")} -p "$PWD/acct2"\nprintf "%s\\n" "$HOME" >> "$PWD/agy-calls"\nprintf "{}\\n"\n`,
       });
       fs.chmodSync(join(f.root, "bin/agy"), 0o700);
       return f;
@@ -323,7 +330,11 @@ void test("row 4 unreadable tier settings: targeted dispatchSliceC and CLI match
       return f;
     };
     const veto = label === "config.toml mode 000" || label === "account home symlink loop";
-    compareEquivalence(setup, P_CODEX, 0, veto ? "default" : "noVeto");
+    const { slice } = compareEquivalence(setup, P_CODEX, 0, veto ? "default" : "noVeto");
+    // Assertion depends on unreadability: readable 0600 config.toml prints "restore ... service_tier".
+    assert.equal(slice.status, "handled");
+    assert.equal(slice.stdout.includes("service_tier"), false);
+    assert.equal(slice.stdout.includes("restore "), false);
     if (label === "config.toml mode 000" || label === "account home mode 000")
       compareEquivalence(setup, ["--assets", "a.yaml"], 0, "deferCwdVeto");
     assertCleanBaseDefer(
@@ -356,7 +367,51 @@ void test("row 4 unreadable tier settings: targeted dispatchSliceC and CLI match
 
 void test("row 9 permission loss between quota-history preflight and publication", (t) => {
   if (process.geteuid?.() === 0) return;
-  const runCase = (mode: number, rc: number, msg: string) => {
+  const scriptsDir = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
+  const pyScript = `
+import os, sys, types
+sys.path.insert(0, sys.argv[1])
+import orch_core as core
+def fake_claude(cfg, now):
+    os.chmod(sys.argv[2], int(sys.argv[3], 8))
+    return {"used_percent": 20, "window": "5h"}, None
+core.probe_claude = fake_claude
+ns = types.SimpleNamespace(
+    command="probe", assets="a.yaml", catalog=None, now="${NOW}",
+    provider="claude", ledger="hist/ledger.jsonl", init=False, fresh=False, full=False,
+    capabilities=False, available=None, low_threshold=None, exhausted_threshold=None,
+)
+sys.exit(core.probe(ns))
+`;
+  const runCase = (mode: number, tsRc: number, tsMsg: string) => {
+    const pyBox = fixture(t, { "work/a.yaml": CLAUDE });
+    const pyHist = join(pyBox.cwd, "hist");
+    fs.mkdirSync(pyHist);
+    let pyStdout = "";
+    try {
+      const pyRes = spawnSync(
+        PYTHON_SYS(),
+        ["-I", "-B", "-c", pyScript, scriptsDir, pyHist, mode.toString(8)],
+        {
+          cwd: pyBox.cwd,
+          env: { ...pyBox.env, AO_ENGINE: "python" },
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      assert.ifError(pyRes.error);
+      assert.equal(pyRes.signal, null);
+      assert.equal(pyRes.status, 0, pyRes.stderr + pyRes.stdout);
+      pyStdout = pyRes.stdout;
+    } finally {
+      fs.chmodSync(pyHist, 0o700);
+    }
+    assert.ok(
+      pyStdout.includes("advisory: quota history could not be saved; restore ledger access"),
+    );
+    assert.deepEqual(fs.readdirSync(pyHist), []);
+    assert.ok(fs.readFileSync(join(pyBox.cwd, "a.yaml"), "utf8").includes("status: ok"));
+
     const f = fixture(t, { "work/a.yaml": CLAUDE });
     const dir = join(f.cwd, "hist");
     fs.mkdirSync(dir);
@@ -376,24 +431,21 @@ void test("row 9 permission loss between quota-history preflight and publication
           "--now",
           NOW,
         ],
-        {
-          cwd: f.cwd,
-          env: f.env,
-          samplers: { claude: () => (fs.chmodSync(dir, mode), sample()) },
-        },
+        { cwd: f.cwd, env: f.env, samplers: { claude: () => (fs.chmodSync(dir, mode), sample()) } },
       );
     } finally {
       fs.chmodSync(dir, 0o700);
     }
     assert.equal(sample.mock.callCount(), 1);
     assert.equal(out.status, "handled");
-    assert.equal(out.exitCode, rc);
-    assert.ok(out.stdout.includes(msg), out.stdout);
+    assert.equal(out.exitCode, tsRc);
+    assert.ok(out.stdout.includes(tsMsg), out.stdout);
+    if (tsRc === 0) assert.equal(out.stdout, pyStdout);
     assert.deepEqual(fs.readdirSync(dir), []);
     assert.ok(fs.readFileSync(join(f.cwd, "a.yaml"), "utf8").includes("status: ok"));
   };
   runCase(0o000, 0, "advisory: quota history could not be saved; restore ledger access");
-  // Known divergence 3: chmod 0o500 triggers appendPreflight -> deferNow -> flushSamples false (advisory lost, rc 1).
+  // Known divergence 3: Python returns rc 0 + advisory on chmod 0o500; TS appendPreflight -> deferNow -> flushSamples false (advisory lost, rc 1).
   runCase(0o500, 1, "assets saved but quota history changed");
 });
 

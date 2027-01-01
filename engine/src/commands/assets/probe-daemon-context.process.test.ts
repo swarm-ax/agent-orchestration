@@ -3,17 +3,20 @@ import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
-  existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createConnection } from "node:net";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { client, isolate } from "../../../tooling/daemon-fixture.ts";
@@ -55,8 +58,7 @@ function allowlistedEnv(dir: string, extra: Record<string, string> = {}): Record
   };
 }
 
-function setupPoisonDir(root: string): Record<string, string> {
-  const poison = `${root}/poison`;
+function setupPoisonDir(poison: string): Record<string, string> {
   mkdirSync(`${poison}/codex/sessions/2026/12/31`, { recursive: true });
   mkdirSync(`${poison}/claude`, { recursive: true });
   mkdirSync(`${poison}/xdg-cfg/agent-orchestration`, { recursive: true });
@@ -84,6 +86,24 @@ function setupPoisonDir(root: string): Record<string, string> {
   };
 }
 
+function snapshotTree(root: string, prefix = "", out: [string, number, string][] = []) {
+  try {
+    for (const ent of readdirSync(root, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    )) {
+      const rel = prefix === "" ? ent.name : `${prefix}/${ent.name}`;
+      const full = join(root, ent.name);
+      const st = lstatSync(full);
+      const body = st.isSymbolicLink() ? readlinkSync(full) : st.isDirectory() ? "<dir>" : "<file>";
+      out.push([rel, st.mode & 0o777, body]);
+      if (st.isDirectory() && !st.isSymbolicLink()) snapshotTree(full, rel, out);
+    }
+  } catch {
+    /* unreadable directory (e.g. noexec) */
+  }
+  return out;
+}
+
 async function startDaemon(
   t: test.TestContext,
   setup: (dir: string) => { daemonCwd: string; otherCwd: string },
@@ -92,7 +112,8 @@ async function startDaemon(
   const savedEnv = { ...process.env };
   const previousCwd = process.cwd();
   const previousMask = process.umask(DAEMON_UMASK);
-  const poisonEnv = setupPoisonDir(savedEnv.TMPDIR ?? "/tmp");
+  const poisonRoot = mkdtempSync(join(savedEnv.TMPDIR ?? "/tmp", "ao-daemon-poison-"));
+  const poisonEnv = setupPoisonDir(poisonRoot);
   // Poison parent env first to verify allowlistedEnv drops all ambient account variables.
   process.env = {
     ...poisonEnv,
@@ -109,6 +130,7 @@ async function startDaemon(
     process.chdir(previousCwd);
     process.umask(previousMask);
     process.env = savedEnv;
+    rmSync(poisonRoot, { recursive: true, force: true });
   });
   const dirs = setup(dir);
   process.chdir(dirs.daemonCwd);
@@ -172,13 +194,19 @@ async function sendUds(udsPath: string, frames: unknown[]) {
   }
 }
 
-function probeCall(id: string, argv: string[], options: { cwd?: string } = {}) {
+function probeCall(
+  id: string,
+  argv: string[],
+  options: { cwd?: string; harness?: string | null } = {},
+) {
+  const params: Record<string, unknown> = { command: "probe", argv: [...argv, "--now", NOW] };
+  if (options.harness !== null) params.harness = options.harness ?? "t3";
   return {
     jsonrpc: "2.0",
     id,
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     method: "mutate",
-    params: { command: "probe", argv: [...argv, "--now", NOW], harness: "t3" },
+    params,
   };
 }
 
@@ -332,6 +360,16 @@ for (const allowPython of [true, false]) {
     assert.equal(statSync(`${daemonCwd}/uds-umask-dir/ledger.jsonl`).mode & 0o777, 0o640);
     assert.equal(udsReplies[5]?.result?.ts_backend, true, JSON.stringify(udsReplies[5]));
     assert.equal(udsReplies[5].result.fallbacks, 0, JSON.stringify(udsReplies[5]));
+
+    if (allowPython) {
+      // Omitted harness on HTTP answers cleanly via Python fallback without refusing omitted context.
+      const http5Oracle = runPythonOracle(dir, oracleCwd, daemonEnv, [{ id: "http-5", argv: [] }]);
+      const http5 = await postJsonRpc(runtime, probeCall("http-5", [], { harness: null }));
+      assert.equal(http5.status, 200, http5.body);
+      const parsed5 = JSON.parse(http5.body) as (typeof http5Oracle)[number];
+      assert.deepEqual(parsed5, http5Oracle[0]);
+      assert.equal(parsed5.result?.stdout.includes("from-daemon-env"), true);
+    }
   });
 }
 
@@ -360,7 +398,7 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
     }
   });
 
-  const beforeFiles = readdirSync(daemonCwd).sort();
+  const beforeTree = snapshotTree(daemonCwd);
   const httpReply = await postJsonRpc(
     runtime,
     probeCall("rel-http", ["--assets", "created-bad.yaml", "--init"], { cwd: "." }),
@@ -371,8 +409,7 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
     -32602,
     httpReply.body,
   );
-  assert.equal(existsSync(`${daemonCwd}/created-bad.yaml`), false);
-  assert.deepEqual(readdirSync(daemonCwd).sort(), beforeFiles);
+  assert.deepEqual(snapshotTree(daemonCwd), beforeTree);
 
   const udsReplies = (await sendUds(runtime.uds_path, [
     {
@@ -391,8 +428,7 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
   ])) as { error?: { code: number } }[];
   assert.equal(udsReplies[1]?.error?.code, -32602, JSON.stringify(udsReplies[1]));
   assert.equal(udsReplies[2]?.error?.code, -32602, JSON.stringify(udsReplies[2]));
-  assert.equal(existsSync(`${daemonCwd}/sub/created-bad.yaml`), false);
-  assert.deepEqual(readdirSync(daemonCwd).sort(), beforeFiles);
+  assert.deepEqual(snapshotTree(daemonCwd), beforeTree);
 
   const cases: { id: string; ctx: unknown; ok: boolean; idHit?: string }[] = [
     {
@@ -447,38 +483,42 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
   assert.ifError(py.error);
   assert.equal(py.signal, null);
   assert.equal(py.status, 0, py.stderr);
-  const worker = spawnSync(process.execPath, [cli, "--rpc-worker", "--no-durable"], {
-    cwd: daemonCwd,
-    env: daemonEnv,
-    encoding: "utf8",
-    input,
-    timeout: 30_000,
-  });
-  assert.ifError(worker.error);
-  assert.equal(worker.signal, null);
-  assert.equal(worker.status, 0, worker.stderr);
-
   const expected = py.stdout
     .trim()
     .split("\n")
     .map((line): unknown => JSON.parse(line));
-  const actual = worker.stdout
-    .trim()
-    .split("\n")
-    .map((line): unknown => JSON.parse(line));
-  assert.deepEqual(actual, expected);
+  const afterPyTree = snapshotTree(daemonCwd);
 
-  cases.forEach((spec, index) => {
-    const reply = actual[index] as {
-      result?: { status: number; stdout: string };
-      error?: { code: number; message: string };
-    };
-    if (spec.ok) {
-      assert.equal(reply.result?.status, 0, JSON.stringify(reply));
-      assert.ok(reply.result.stdout.includes(spec.idHit ?? ""), JSON.stringify(reply));
-    } else {
-      assert.equal(reply.error?.code, -32602, JSON.stringify(reply));
-      assert.equal(reply.error.message, "Invalid cwd", JSON.stringify(reply));
-    }
-  });
+  for (const veto of [false, true]) {
+    const workerEnv = veto ? { ...daemonEnv, AO_ALLOW_PYTHON: "0" } : daemonEnv;
+    const worker = spawnSync(process.execPath, [cli, "--rpc-worker", "--no-durable"], {
+      cwd: daemonCwd,
+      env: workerEnv,
+      encoding: "utf8",
+      input,
+      timeout: 30_000,
+    });
+    assert.ifError(worker.error);
+    assert.equal(worker.signal, null);
+    assert.equal(worker.status, 0, worker.stderr);
+    const actual = worker.stdout
+      .trim()
+      .split("\n")
+      .map((line): unknown => JSON.parse(line));
+    assert.deepEqual(actual, expected);
+    cases.forEach((spec, index) => {
+      const reply = actual[index] as {
+        result?: { status: number; stdout: string };
+        error?: { code: number; message: string };
+      };
+      if (spec.ok) {
+        assert.equal(reply.result?.status, 0, JSON.stringify(reply));
+        assert.ok(reply.result.stdout.includes(spec.idHit ?? ""), JSON.stringify(reply));
+      } else {
+        assert.equal(reply.error?.code, -32602, JSON.stringify(reply));
+        assert.equal(reply.error.message, "Invalid cwd", JSON.stringify(reply));
+      }
+    });
+  }
+  assert.deepEqual(snapshotTree(daemonCwd), afterPyTree);
 });

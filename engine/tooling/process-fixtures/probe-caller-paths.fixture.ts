@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,8 +10,20 @@ import { dispatchSliceC } from "../../src/slice-router/entry.ts";
 
 const ORCH = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 const CLI = join(import.meta.dirname, "../../src/cli.ts");
-const PYTHON = execFileSync("which", ["python3"], { encoding: "utf8", timeout: 5_000 }).trim();
-export const MKDIR = execFileSync("which", ["mkdir"], { encoding: "utf8", timeout: 5_000 }).trim();
+const SAFE_BIN_DIRS = ["/usr/bin", "/bin"] as const;
+export function systemBin(name: string): string {
+  for (const dir of SAFE_BIN_DIRS) {
+    const candidate = join(dir, name);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (!fs.statSync(candidate).isDirectory()) return candidate;
+    } catch {
+      /* continue */
+    }
+  }
+  throw new Error(`System binary not found in allowlisted dirs: ${name}`);
+}
+export const PYTHON_SYS = (): string => systemBin("python3");
 const SAMPLE_KEY = pythonRegex('"idempotency_key":\\s*"[a-f0-9]{32}"', "g");
 export const NOW = "2026-12-31T10:00:00+00:00";
 export const MANUAL = "version: 1\nproviders:\n  - id: manual\n";
@@ -155,10 +167,15 @@ export function oracle(
   argv: string[],
   exitCode?: number,
 ): { status: number | null; stdout: string; stderr: string } {
-  const r = spawnProbe(f, PYTHON, ["-I", "-B", ORCH, "probe", ...argv, "--now", NOW], {
-    ...f.env,
-    AO_ENGINE: "python",
-  });
+  const r = spawnProbe(
+    f,
+    systemBin("python3"),
+    ["-I", "-B", ORCH, "probe", ...argv, "--now", NOW],
+    {
+      ...f.env,
+      AO_ENGINE: "python",
+    },
+  );
   if (exitCode !== undefined) assert.equal(r.status, exitCode, r.stderr + r.stdout);
   return r;
 }
@@ -203,7 +220,12 @@ export function compareEquivalence(
   argv: string[],
   exitCode: number,
   mode: EqMode = "default",
-): { ts: Fixture; vetoBox: Fixture | undefined; fallbackBox: Fixture | undefined } {
+): {
+  ts: Fixture;
+  slice: ReturnType<typeof native>;
+  vetoBox: Fixture | undefined;
+  fallbackBox: Fixture | undefined;
+} {
   const ignoreCapLock = mode === "capFallback";
   const deferCwd = mode === "deferCwdVeto" || mode === "deferCwdFallback";
   const py = setup();
@@ -223,6 +245,7 @@ export function compareEquivalence(
   };
   return {
     ts,
+    slice,
     vetoBox: mode === "noVeto" || mode === "deferCwdFallback" ? undefined : verifyCli(false),
     fallbackBox:
       mode === "fallback" || mode === "capFallback" || mode === "deferCwdFallback"
