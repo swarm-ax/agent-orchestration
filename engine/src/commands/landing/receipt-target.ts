@@ -1,11 +1,15 @@
 import { trackingRef } from "../review/entry-e1.ts";
 import type { Git } from "../review/refs.ts";
+import { Defer } from "../review/report-text.ts";
 import { PyValueError } from "./forge/errors.ts";
 import type { Target } from "./ports.ts";
 import type { ReceiptRequest } from "./receipt-publication.ts";
 
-/** `check_receipt_target`: before the writer locks the ref must be at `expected`, by default where it
- * is now; under them, file reads alone must find the same tip. A ref that is unreadable never passes. */
+export type WatchedTarget = Readonly<{ ref: string; prepare: ReceiptRequest["prepareTarget"] }>;
+
+/** `check_receipt_target`: before the writer locks the ref must be at the commit of `expected`, by
+ * default where it is now; under them, file reads alone must find the same tip. An unreadable ref
+ * never passes. With `expected`, a tip that moved is prepared again, outside the locks. */
 export function watchRef(
   git: Git,
   root: string,
@@ -20,26 +24,32 @@ export function watchRef(
     }
   };
   const approved = expected === undefined ? read() : expected;
-  const peels = (): boolean => {
-    const out = git(["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"]);
-    return out.code === 0 && out.text.trim() === approved;
+  // By its id: the ref itself can move and come back while Git reads it.
+  const commit = (id: string): string => {
+    const out = git(["rev-parse", "--verify", "--quiet", "--end-of-options", id + "^{commit}"]);
+    return out.code === 0 ? out.text.trim() : "";
   };
-  const check = (same: boolean) => {
-    if (same) return true;
+  // A ref that only Git can read leaves the whole command to Python from the start.
+  if (read() === undefined && commit(ref) !== "") throw new Defer("receipt target");
+  const same = (tip: string | null | undefined): boolean => {
+    if (tip === undefined || tip === approved) return tip !== undefined;
+    const id = commit(tip ?? "");
+    return id !== "" && (id === approved || id === commit(approved ?? ""));
+  };
+  const check = (passed: boolean) => {
+    if (passed) return true;
     throw new PyValueError(`${ref} changed before writing the landing receipt`);
   };
   return () => {
     const tip = read();
-    check(tip !== undefined && (tip === approved || peels()));
-    return () => check(read() === tip);
+    check(same(tip));
+    return () => read() === tip || (expected === undefined && check(false));
   };
 }
 
 /** The target the decision read; without a remote it has no ref, and nothing confirms it. */
-export const watchTarget = (git: Git, root: string, t: Target): ReceiptRequest["prepareTarget"] =>
-  watchRef(
-    git,
-    root,
-    `refs/remotes/${t.remote}/${t.branch}`,
-    t.remote === null ? "" : t.receiptLocalTip,
-  );
+export function watchTarget(git: Git, root: string, t: Target): WatchedTarget {
+  const ref = `refs/remotes/${t.remote}/${t.branch}`;
+  const expected = t.remote === null ? "" : t.receiptLocalTip;
+  return { ref, prepare: watchRef(git, root, ref, expected) };
+}

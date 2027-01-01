@@ -39,12 +39,11 @@ const GITFILE = pythonRegex(String.raw`^gitdir: ([^\x00\r\n]+)\r?\n?\Z`);
 const COMMONDIR = pythonRegex(String.raw`^([^\x00\r\n]+)\r?\n?\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\r?\n?\Z`);
 const SYMREF = pythonRegex(String.raw`^ref: (refs/[^\x00-\x20\x7f~^:?*\[\\]+)\r?\n?\Z`);
-const REF_NAME = pythonRegex(String.raw`^refs/[^\x00-\x20\x7f~^:?*\[\\]+\Z`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const realpath = (path: string): string => fs.realpathSync.native(path);
 const unsupported = (): never => deferNow("unsupported or changed Git checkout");
 
-export function lstat(path: string): fs.BigIntStats | null {
+function lstat(path: string): fs.BigIntStats | null {
   try {
     return fs.lstatSync(path, BIG);
   } catch (error) {
@@ -65,13 +64,13 @@ function dirIdentity(path: string, allowLink: boolean): [string, string] {
   return [real, `${identity(before)}\0${link}\0${identity(target)}\0${real}`];
 }
 
-export function watchDir(journal: ReadJournal, path: string, allowLink = false): string {
+function watchDir(journal: ReadJournal, path: string, allowLink = false): string {
   const [real, signature] = dirIdentity(path, allowLink);
   journal.addCheck(() => dirIdentity(path, allowLink)[1] === signature);
   return real;
 }
 
-export function watchAbsent(journal: ReadJournal, path: string): void {
+function watchAbsent(journal: ReadJournal, path: string): void {
   if (lstat(path) !== null) unsupported();
   journal.addCheck(() => lstat(path) === null);
 }
@@ -207,18 +206,13 @@ function validateConfig(
   }
 }
 
-/** A valid name of a ref that every worktree shares. */
-export function plainRef(ref: string): boolean {
-  const parts = ref.split("/");
-  return (
-    REF_NAME.test(ref) &&
-    !ref.includes("..") &&
-    !ref.includes("@{") &&
-    !ref.endsWith(".") &&
-    !parts.some((part) => part === "" || part.startsWith(".") || part.endsWith(".lock")) &&
-    !["worktree", "bisect", "rewritten"].includes(parts[1] ?? "")
-  );
-}
+/** The rules of a ref name beyond its characters. */
+export const malformedRef = (ref: string): boolean =>
+  ref === "@" ||
+  ref.includes("..") ||
+  ref.includes("@{") ||
+  ref.endsWith(".") ||
+  ref.split("/").some((part) => part === "" || part.startsWith(".") || part.endsWith(".lock"));
 
 function followSymrefChain(
   journal: ReadJournal,
@@ -231,7 +225,13 @@ function followSymrefChain(
   while (!SHA.test(text)) {
     const ref = SYMREF.exec(text)?.[1] ?? unsupported();
     const parts = ref.split("/");
-    if (visited.size >= 8 || visited.has(ref) || !plainRef(ref)) unsupported();
+    if (
+      visited.size >= 8 ||
+      visited.has(ref) ||
+      malformedRef(ref) ||
+      ["worktree", "bisect", "rewritten"].includes(parts[1] ?? "")
+    )
+      unsupported();
     visited.add(ref);
     chain?.push(ref);
     let dir = commonDir;

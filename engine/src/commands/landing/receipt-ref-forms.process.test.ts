@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import fs, { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -32,16 +33,24 @@ sys.exit(orch.main())
 // Shell commands for the Git directory. $S is the approved tip and $T another commit.
 const MOVE = `mv ${REF} ${ORIGIN}/end`;
 const PACK = "git pack-refs --all";
-const symref = (from: string, to: string) => `echo "ref: ${to}" > ${from}`;
+const symref = (from: string, to: string) => `echo "ref: "${to} > ${from}`;
 const link = (from: string, to: string) => `ln -sf ${to} ${from}`;
 function chain(length: number, step = symref): string {
   const name = (n: number) => `${ORIGIN}/${n === 0 ? "main" : n === length ? "end" : n}`;
   const steps = Array.from({ length }, (_, n) => step(name(n), name(n + 1)));
   return [MOVE, ...steps].join("; ");
 }
-const write = (text: string) => `printf '${text}' > ${REF}`;
+const write = (text: string) => `printf "${text}" > ${REF}`;
 const packed = (edit: string) => `${PACK}; ${edit}`;
 const entry = `$S ${REF}`;
+const packedOnly = (header: string) => `printf '${header}\\n%s\\n' "${entry}" > packed-refs`;
+const tagged = (commit: string) =>
+  `git update-ref ${REF} $(printf 'object %s\\ntype commit\\ntag t\\ntagger a <a@b> 0 +0000\\n\\n' ${commit} | git mktag)`;
+const sorted = (next: string) =>
+  `printf "# pack-refs with: sorted \\n${entry}\\n${next}\\n" > packed-refs`;
+// The byte E9, and what a lossy UTF-8 reader makes of it.
+const BYTE = `"$(printf 'refs/heads/abc\\351')"`;
+const REPLACED = `"$(printf 'refs/heads/abc\\357\\277\\275')"`;
 
 /** Whether Git still resolves the ref to the approved tip, which decides the receipt. */
 const FORMS: readonly (readonly [string, string, boolean])[] = [
@@ -120,6 +129,89 @@ const FORMS: readonly (readonly [string, string, boolean])[] = [
   ["a short tip", `echo $S | cut -c1-12 > ${REF}`, false],
   ["a 64-digit tip", `echo $S$S | cut -c1-64 > ${REF}`, false],
   ["an empty file", `: > ${REF}`, false],
+  ["a tip before a byte that is not UTF-8", write("$S \\351"), true],
+  ["a tip before a NUL", write("$S\\0text"), true],
+  // What stops Git when it lists the packed refs also counts beside a loose tip.
+  [
+    "packed refs with no space after the header",
+    `${packedOnly("# pack-refs with:")}; rm ${REF}`,
+    false,
+  ],
+  [
+    "packed refs with no space after the header, beside a loose tip",
+    packedOnly("# pack-refs with:"),
+    false,
+  ],
+  ["packed refs with tabs in the header", packedOnly("# pack-refs with:\\tsorted\\t"), false],
+  ["packed refs with only a broken line, beside a loose tip", "echo garbage > packed-refs", false],
+  ["a wrong packed name beside a loose tip", `echo "$S refs/a..b" > packed-refs`, true],
+  ["a longer packed id", `(echo "$S$S refs/a"; echo "${entry}") > packed-refs; rm ${REF}`, true],
+  // Git reads a file that claims an order by halves, and only finds what its path meets.
+  ["a harmless wrong packed order", `${sorted("$S refs/a")}; rm ${REF}`, true],
+  [
+    "a harmless wrong packed order with another tip",
+    `${sorted("$S refs/a").replace("$S", "$T")}; rm ${REF}`,
+    false,
+  ],
+  [
+    "a broken packed line that Git does not meet",
+    `${sorted("$S refs/tags/a\\nx\\n$S refs/z")}`,
+    true,
+  ],
+  // A link to `refs/...` is a symbolic ref: what the file system finds there does not count.
+  [
+    "a link to a ref of the worktree",
+    `mkdir -p refs/worktree; echo $S > refs/worktree/x; ${link(REF, "refs/worktree/x")}`,
+    true,
+  ],
+  [
+    "a link to a file that is not the ref",
+    `mkdir -p ${ORIGIN}/refs/worktree; echo $S > ${ORIGIN}/refs/worktree/x; ${link(REF, "refs/worktree/x")}`,
+    false,
+  ],
+  [
+    "a link to a ref with a directory at its path",
+    `mkdir -p ${ORIGIN}/refs/heads/d; echo $S > refs/heads/d; ${link(REF, "refs/heads/d")}`,
+    true,
+  ],
+  [
+    "a link to no ref with a directory at its path",
+    `mkdir -p ${ORIGIN}/refs/heads/d; ${link(REF, "refs/heads/d")}`,
+    false,
+  ],
+  [
+    "a link to a name that is not UTF-8",
+    `echo $S > ${BYTE}; echo $T > ${REPLACED}; ${link(REF, BYTE)}`,
+    true,
+  ],
+  [
+    "a link to a name that is not UTF-8 and has another tip",
+    `echo $T > ${BYTE}; echo $S > ${REPLACED}; ${link(REF, BYTE)}`,
+    false,
+  ],
+  [
+    "a link to a missing name that is not UTF-8",
+    `echo $S > ${REPLACED}; ${link(REF, BYTE)}`,
+    false,
+  ],
+  ["a symbolic ref to a name that is not UTF-8", `echo $S > ${BYTE}; ${symref(REF, BYTE)}`, true],
+  ...["refs/worktree/x", "refs/bisect/x", "main-worktree/refs/worktree/x", "myref"].flatMap(
+    (name): typeof FORMS => {
+      const to = (tip: string) =>
+        `mkdir -p refs/worktree refs/bisect; echo ${tip} > ${name.replace("main-worktree/", "")}; ${symref(REF, name)}`;
+      return [
+        [`a symbolic ref to ${name}`, to("$S"), true],
+        [`a symbolic ref to ${name} with another tip`, to("$T"), false],
+      ];
+    },
+  ),
+  ["a symbolic ref to HEAD", symref(REF, "HEAD"), false],
+  ["a symbolic ref before a NUL", `echo $S > refs/x; ${write("ref: refs/x\\0text")}`, true],
+  [
+    "a symbolic ref before a space and a NUL",
+    `echo $S > refs/x; ${write("ref: refs/x \\0")}`,
+    false,
+  ],
 ];
 
 function fixture(t: TestContext, plan: boolean, worktree = false) {
@@ -153,7 +245,7 @@ function fixture(t: TestContext, plan: boolean, worktree = false) {
   const kept = join(dir, "kept");
   fs.cpSync(gitDir, kept, { recursive: true, preserveTimestamps: true });
   const reset = () => {
-    for (const name of ["refs", "packed-refs", "FETCH_HEAD", "moved", "d"]) {
+    for (const name of ["refs", "packed-refs", "FETCH_HEAD", "moved", "d", "myref"]) {
       rmSync(join(gitDir, name), { recursive: true, force: true });
       if (fs.existsSync(join(kept, name)))
         fs.cpSync(join(kept, name), join(gitDir, name), { recursive: true });
@@ -197,7 +289,8 @@ function fixture(t: TestContext, plan: boolean, worktree = false) {
   };
 }
 
-/** The effect check is the last reader of the Git configuration: `onRead` runs after that check. */
+/** The last reading of the Git configuration is under the locks, after the effect check; `onRead`
+ * runs before each one. */
 function observed(t: TestContext, fx: ReturnType<typeof fixture>, onRead: (n: number) => void) {
   const { openSync, renameSync } = fs;
   let [reads, last] = [0, 0];
@@ -226,7 +319,13 @@ for (const plan of [false, true]) {
     fx.reset();
     const { last } = observed(t, fx, () => undefined);
     assert.ok(last > 0 && fx.written());
-    for (const [name, change, resolved] of FORMS)
+    // With a plan, a tag that lands under the locks holds, as it always has.
+    const forms: typeof FORMS = [
+      ...FORMS,
+      ...(plan ? [] : ([["an annotated tag", tagged("$S"), true]] as const)),
+      ["an annotated tag of another commit", tagged("$T"), false],
+    ];
+    for (const [name, change, resolved] of forms)
       await t.test(name, () => {
         fx.reset();
         const expected = fx.python(change);
@@ -245,12 +344,10 @@ for (const plan of [false, true]) {
 
   void test(`a receipt ${route} keeps its answer for a ref Git resolves from the start`, async (t) => {
     const fx = fixture(t, plan);
-    const tag = `printf 'object %s\\ntype commit\\ntag t\\ntagger a <a@b> 0 +0000\\n\\n' $S | git mktag`;
-    const tagged = `git update-ref ${REF} $(${tag})`;
     const forms: typeof FORMS = [
       ...FORMS,
-      ["an annotated tag", tagged, true],
-      ["a packed annotated tag", `${tagged}; ${PACK}`, true],
+      ["an annotated tag", tagged("$S"), true],
+      ["a packed annotated tag", `${tagged("$S")}; ${PACK}`, true],
     ];
     for (const [name, change, resolved] of forms)
       await t.test(name, () => {
@@ -277,8 +374,53 @@ void test("a linked worktree reads the refs of its repository", (t) => {
   const fx = fixture(t, false, true);
   fx.reset();
   assert.equal(trackingRef(fx.root, REF), fx.base);
+  for (const name of ["refs/worktree/x", "refs/bisect/x", "MY-REF", "FETCH_HEAD"]) {
+    const own = `worktrees/linked/${name}`;
+    const tips = (mine: string, main: string) =>
+      `mkdir -p $(dirname ${own}) $(dirname ${name}); echo ${mine} > ${own}; echo ${main} > ${name}`;
+    fx.apply(`${tips("$S", "$T")}; ${symref(REF, name)}`);
+    assert.equal(trackingRef(fx.root, REF), fx.base, name);
+    assert.ok(fx.resolves(), name);
+    fx.apply(symref(REF, `main-worktree/${name}`));
+    assert.notEqual(trackingRef(fx.root, REF), fx.base, name);
+    assert.ok(!fx.resolves(), name);
+    fx.apply(symref(REF, own));
+    assert.equal(trackingRef(fx.root, REF), fx.base, own);
+    assert.ok(fx.resolves(), own);
+  }
   fx.apply(chain(5));
   assert.throws(() => trackingRef(fx.root, REF));
+});
+
+void test("the ref reader follows the format of the repository", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ref-format-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const make = (name: string, option: string) => {
+    const root = join(dir, name);
+    git(dir, ["init", "-q", option, root]);
+    git(root, ["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(root, ["update-ref", REF, "HEAD"]);
+    return { root, tip: git(root, ["rev-parse", "HEAD"]) };
+  };
+  const { root, tip } = make("sha256", "--object-format=sha256");
+  const loose = join(root, ".git", REF);
+  const packedRefs = join(root, ".git/packed-refs");
+  assert.equal(trackingRef(root, REF), tip);
+  const short = "a".repeat(40);
+  for (const line of [`${short} refs/a`, `${short} refs/z`]) {
+    writeFileSync(packedRefs, `${line}\n${tip} ${REF}\n`);
+    assert.throws(() => git(root, ["rev-parse", REF]));
+    assert.throws(() => trackingRef(root, REF), line);
+  }
+  writeFileSync(packedRefs, `${tip} ${REF}\n`);
+  writeFileSync(loose, short + "\n");
+  assert.throws(() => trackingRef(root, REF));
+  rmSync(loose);
+  assert.equal(trackingRef(root, REF), tip);
+  const table = make("reftable", "--ref-format=reftable");
+  mkdirSync(join(table.root, ".git", ORIGIN), { recursive: true });
+  writeFileSync(join(table.root, ".git", REF), table.tip + "\n");
+  assert.throws(() => trackingRef(table.root, REF));
 });
 
 void test("the ref reader answers as Git or refuses", async (t) => {

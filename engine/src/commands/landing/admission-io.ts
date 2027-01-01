@@ -9,7 +9,7 @@ import { readRegularFile } from "../../regular-file.ts";
 import { gitConfigSemantic } from "../review/git-config-watch.ts";
 import { nameAlternate, nodeTempTree, PyValueError, IDENTITY_CHANGED } from "./forge/entry.ts";
 
-function checkoutRevision(root: string): string {
+function checkoutRevision(root: string): string[] {
   const paths = [resolve(root, "AGENTS.md"), resolve(root, ".agents/orchestration.md")];
   let git = resolve(root, ".git");
   if (statSync(git, { throwIfNoEntry: false })?.isFile() === true) {
@@ -34,14 +34,20 @@ function checkoutRevision(root: string): string {
   }
   const stamps = paths.map((path) => {
     const st = statSync(path, { bigint: true, throwIfNoEntry: false });
-    return st ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}` : "-";
+    const stamp = st ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}` : "-";
+    return `${path}\0${stamp}`;
   });
   // By content: git rewrites this file for every branch of every linked worktree.
-  return [...stamps, gitConfigSemantic(resolve(common, "config")) ?? "-"].join("/");
+  return [...stamps, gitConfigSemantic(resolve(common, "config")) ?? "-"];
 }
 
-export function admissionReader(root: string, read: () => string): () => string {
-  let before: string;
+/** `moving` names the ref that may have moved since, because another check decides its new tip. */
+export function admissionReader(
+  root: string,
+  read: () => string,
+  moving: () => string | undefined = () => undefined,
+): () => string {
+  let before: string[];
   try {
     before = checkoutRevision(root);
   } catch {
@@ -51,7 +57,12 @@ export function admissionReader(root: string, read: () => string): () => string 
   }
   return () => {
     const assets = read();
-    if (checkoutRevision(root) !== before) throw new PyValueError(IDENTITY_CHANGED);
+    const after = checkoutRevision(root);
+    const ref = moving();
+    const same = (stamp: string, i: number) =>
+      stamp === after[i] || (ref !== undefined && stamp.includes(`/${ref}\0`));
+    if (before.length !== after.length || !before.every(same))
+      throw new PyValueError(IDENTITY_CHANGED);
     return assets;
   };
 }

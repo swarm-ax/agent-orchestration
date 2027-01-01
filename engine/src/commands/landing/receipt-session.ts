@@ -4,6 +4,7 @@ import { given, named, type LandArgs } from "./command.ts";
 import { LANDING_RECHECK_ATTEMPTS, PyValueError } from "./forge/entry.ts";
 import type { MergedResultCheck } from "./ports.ts";
 import { publishReceipt, type ReceiptRequest } from "./receipt-publication.ts";
+import type { WatchedTarget } from "./receipt-target.ts";
 
 export { publishReceipt, type ReceiptRequest };
 type Row = Record<string, unknown>;
@@ -14,7 +15,9 @@ export type ReceiptPorts = Pick<ReceiptRequest, "locks" | "realpath" | "current"
   readonly deadline: () => number | undefined;
 };
 export type RefSession = Readonly<{
-  watch: (prepare: ReceiptRequest["prepareTarget"]) => void;
+  watch: (target: WatchedTarget) => void;
+  /** The target ref, once the effect check has passed: after that only its own check decides it. */
+  moving: () => string | undefined;
   /** Whether this decision replaces an invalidated one. It leaves the files to the effect check. */
   repeated: () => boolean;
   append: (append: Append) => Append;
@@ -50,13 +53,12 @@ export function refSession(
 ): RefSession | undefined {
   if (!given(a, "write_receipt") || named(a, "plan_ref")) return undefined;
   let [repeated, chain]: [boolean, string | undefined] = [false, undefined];
-  let prepareTarget: ReceiptRequest["prepareTarget"] = () => {
-    throw new Defer("receipt target");
-  };
+  let [target, moving]: [WatchedTarget | undefined, string | undefined] = [undefined, undefined];
   // The merged-result checks that passed, by input, with the lines each printed.
   const passed = new Map<string, readonly string[]>();
   return {
-    watch: (prepare) => void (prepareTarget = prepare),
+    watch: (next) => void ([target, moving] = [next, undefined]),
+    moving: () => moving,
     repeated: () => repeated,
     append: (append) => (path, row, keys) => {
       const next = JSON.stringify(row);
@@ -80,10 +82,14 @@ export function refSession(
     }),
     // Other runs append unrelated rows all the time: one that lands between the preparation and the
     // locks repeats only the preparation. A relevant one is decided again once, and then holds.
-    publish(target, bytes, validateEffect) {
+    publish(path, bytes, validateEffect) {
+      if (target === undefined) throw new Defer("receipt target");
+      validateEffect();
+      moving = target.ref;
       const { stage, deadline, ...checks } = ports;
-      const output = { target, bytes, stage };
+      const output = { target: path, bytes, stage };
       // `validateEffect` reads again all that Python does: the assets policy and the checkout.
+      const prepareTarget = target.prepare;
       const own = { ledger, prepareTarget, inputs: () => undefined, validateEffect, output };
       for (let pass = 0; pass < LANDING_RECHECK_ATTEMPTS; pass++) {
         if (publishReceipt({ ...checks, ...own, deadline: deadline() }) === "published") return;

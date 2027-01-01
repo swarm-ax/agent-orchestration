@@ -185,9 +185,8 @@ export function nodeCompositorPorts(
       const owners = nr.validatedOwners(as.map);
       nf.p9a.minimalIdentityRouter(as.map, null);
       let repoDir = exp(ld.optStr(a, "repo") ?? ".");
-      const read = nf.admissionReader(dirOf(a), () =>
-        existsSync(ap) ? readRegularFile(ap, "utf8") : "",
-      );
+      const text = () => (existsSync(ap) ? readRegularFile(ap, "utf8") : "");
+      const read = nf.admissionReader(dirOf(a), text, () => direct?.moving());
       const decided: f.DecidedAssets = { decided: as.text, read: (_a) => read() };
       const { gate, grants } = makeLandingGate(
         o,

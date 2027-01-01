@@ -276,6 +276,46 @@ for (const [name, change] of [
     assert.equal(readFileSync(fx.receipt, "utf8"), STALE);
   });
 
+for (const [name, exitCode, change] of [
+  ["the same commit", 0, () => undefined],
+  [
+    "the same commit and another branch checked out",
+    3,
+    (fx: Fixture) => git(fx.repo, ["symbolic-ref", "HEAD", "refs/heads/main"]),
+  ],
+  [
+    "the same commit and a findings row",
+    3,
+    (fx: Fixture) => fs.appendFileSync(fx.ledger, findings(fx)),
+  ],
+  ["another commit", 3, () => undefined],
+] as const)
+  void test(`a target ref that becomes a tag of ${name} during publication answers ${exitCode}`, (t) => {
+    const fx = fixture(t);
+    // The effect check reads the target ref too when it is the default branch.
+    git(fx.repo, ["symbolic-ref", "refs/remotes/origin/HEAD", REF]);
+    fx.reset();
+    const expected = fx.native();
+    const receipt = readFileSync(fx.receipt, "utf8");
+    assert.notEqual(receipt, STALE);
+    fx.reset();
+    const commit = name === "another commit" ? fx.tip : git(fx.repo, ["rev-parse", REF]);
+    git(fx.repo, ["tag", "-a", "-m", "t", "t", commit]);
+    const { result } = changeUnderLocks(
+      t,
+      fx,
+      (n) => {
+        if (n > 1) return;
+        git(fx.repo, ["update-ref", REF, "refs/tags/t"]);
+        change(fx);
+      },
+      fx.native,
+    );
+    assert.ok(result.status === "handled" && result.exitCode === exitCode, JSON.stringify(result));
+    if (exitCode === 0) assert.deepEqual(result, expected);
+    assert.equal(readFileSync(fx.receipt, "utf8"), exitCode === 0 ? receipt : STALE);
+  });
+
 const sh = (path: string, line: string) => `printf -- '${line}\\n' >> '${path}'`;
 const INPUTS: readonly (readonly [string, number, (fx: Fixture) => string])[] = [
   ["the assets stamp", 0, (fx) => sh(fx.assets, "updated: 2027-01-01")],
