@@ -33,7 +33,7 @@ const STABLE_READ_ATTEMPTS = 4;
 export function readStable(
   path: string,
   readBytes: ReadBytes,
-): { bytes: Buffer; stamp: string; mode: number; mtimeNs: bigint } {
+): { bytes: Buffer; stamp: string; mode: number } {
   const before = stat(path);
   if (!before.isFile()) throw new Error("Expected a regular Markdown file");
   const bytes = readBytes(path);
@@ -41,7 +41,7 @@ export function readStable(
   const after = stat(path);
   if (!after.isFile() || stamp !== fingerprint(after) || BigInt(bytes.length) !== before.size)
     throw new Error("Markdown changed while being read");
-  return { bytes, stamp, mode: Number(before.mode & 0o7777n), mtimeNs: before.mtimeNs };
+  return { bytes, stamp, mode: Number(before.mode & 0o7777n) };
 }
 
 export function readStableRetry(

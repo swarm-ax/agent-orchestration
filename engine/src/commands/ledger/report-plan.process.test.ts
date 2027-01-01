@@ -77,14 +77,18 @@ await runCases([
     withPlan(),
   ),
   c("unlocated --now prints the stale hint and skips all writes", [report()], noWrite),
-  c("honors a configured stale threshold and nudge timezone", [report()], {
-    ...withPlan(),
-    home: {
-      ...withPlan().home,
-      "assets.yaml": "preferences: {board: {stale_hours: 1, nudge_timezone: America/New_York}}\n",
+  c(
+    "honors a configured stale threshold and nudge timezone",
+    [report("e1", "garden", "2026-01-01T12:00:00+00:00")],
+    {
+      ...withPlan(),
+      home: {
+        ...withPlan().home,
+        "assets.yaml": "preferences: {board: {stale_hours: 1, nudge_timezone: America/New_York}}\n",
+      },
+      has: rx`"plan_refresh":"[0-9a-f]{16}:2026-01-01"`,
     },
-    has: rx`"plan_refresh":"[0-9a-f]{16}:2026-01-01"`,
-  }),
+  ),
   c(
     "honors plan-wide pauses",
     [report()],

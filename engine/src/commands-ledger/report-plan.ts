@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 
-import { intPref } from "../commands/plans/host.ts";
-import { locateItem, viewPlan } from "../commands/plans/plan-file.ts";
+import { planSnapshot } from "../commands/board/sandbox.ts";
+import { locateItem } from "../commands/plans/plan-file.ts";
+import { planOf } from "../commands/plans/plan-text.ts";
 import { validPrefixes } from "../commands/plans/state-prefixes.ts";
 import { itemsLayout, OWNER, stateKind } from "../commands/plans/table.ts";
 import { resolveRewrites } from "../commands/shared/blank-path.ts";
-import { preference } from "../core/assets.ts";
+import { preference, preferenceInt } from "../core/assets.ts";
+import { opaqueText, printable } from "../host/text.ts";
 import { pauseView } from "../plan-catalog/pauses.ts";
 import { defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
 import { shellQuote } from "../supervision/text.ts";
@@ -35,13 +37,16 @@ export function reportPlan(
   const { kind, when, fixedClock, kept } = options;
   if (kind !== "update") refuse("use --plan with a reporting update");
   if (resolveRewrites(name)) deferNow("reporting plan path needs Python");
-  const path = locateItem({ ...env, home: env.env.HOME ?? "", repoRoot: env.cwd }, name);
-  if (path === undefined) refuse("restore access to the reporting plan");
-  const plan = viewPlan(path, env.env);
+  const path =
+    locateItem({ ...env, home: env.env.HOME ?? "", repoRoot: env.cwd }, name) ??
+    refuse("restore access to the reporting plan");
+  const { bytes, mtime } = planSnapshot(path, 4 * 1024 * 1024);
+  const text = printable(opaqueText(bytes, "plan"), env.env);
+  const plan = planOf(text);
   if (plan.span === undefined) refuse("use a reporting plan with a Current state section");
   if (ctx.boardPolicy || preference(ctx.assets, "board.reconcile") === true)
     deferNow("reporting plan Board policy or reconciliation needs Python");
-  const { keys } = pauseView(plan.lines.join(""));
+  const { keys } = pauseView(text);
   if (keys.includes("plan")) return undefined;
   if (keys.length !== 0) deferNow("reporting plan has scoped pauses");
   const configured = preference(ctx.assets, "board.state_prefixes");
@@ -58,10 +63,9 @@ export function reportPlan(
         stateKind(row.state, prefixes) !== "done",
     );
   if (!active) return undefined;
-  const mtime = Number(plan.base.mtimeNs) / 1e6;
-  const cutoff = mtime + intPref(ctx.assets, "stale_hours", 1, 24) * 3_600_000;
+  const cutoff = (mtime + preferenceInt(ctx.assets, "board.stale_hours", 1, 24) * 3600) * 1000;
   // The wall clock is only sampled to milliseconds by JS. Near a boundary leave it to the oracle.
-  if (Math.abs(when - cutoff) < (fixedClock ? 0.001 : 1) && when !== cutoff)
+  if (!fixedClock && Math.abs(when - cutoff) < 1 && when !== cutoff)
     deferNow("reporting plan age is on the stale boundary");
   if (when < cutoff) return undefined;
   const day = nudgeDay(preference(ctx.assets, "board.nudge_timezone"), when, env.env);
