@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from tests._isolation import isolate_module, run_cli
-from tests._orch_test_support import ORCH, _Args, _git, _run, orch
+from tests._orch_test_support import ORCH, _Args, _git, _run
 
 setUpModule = isolate_module
 
@@ -47,6 +47,8 @@ class TestScopeCommand(unittest.TestCase):
             fh.write(text)
 
     def test_compact_output_labels_each_flagged_file_and_caps_the_list(self):
+        from tests._orch_test_support import orch
+
         for rel in ("package.json", "x.orig", "src/ok.py", "other/a.py"):
             self.put(rel, "1\n")
         _git(self.root, "add", "-A")

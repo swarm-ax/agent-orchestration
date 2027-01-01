@@ -985,7 +985,7 @@ signed_engine() {
 }
 
 # Commands the engine answers for everyone; delete one here to give it back to Python.
-RELEASED='check item log snapshot select'
+RELEASED='check item log snapshot select scope'
 # Commands only the engine has: never handed to Python.
 ENGINE_ONLY='discover queue-watch review-pack worktrees'
 # Transports that require Node 26+ until native server support lands (NS-1..NS-3).
