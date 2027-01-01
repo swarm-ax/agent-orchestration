@@ -143,4 +143,29 @@ for (const [name, more] of Object.entries(coordinators))
     ...more,
   });
 
+// Python strips every Unicode space after a closing fence, so what follows is plan data again.
+const body = "## Current state\n\n- Owner thread: thread-1\n- Reports to: parent\n";
+const ladder = ["--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol", "--role"];
+for (const space of ["\u00a0", "\u3000", "\u2003", "\u0085", "\u001c"])
+  for (const [name, text, python] of [
+    ["a closed fence", "```\nexample\n```" + space + "\n\n" + body, "ask coordinator parent"],
+    ["an example", "```\nexample\n```" + space + "\n```\n" + body + "```\n", "user"],
+  ] as const)
+    for (const [form, args] of [
+      ["orchestrator", [...ladder, "orchestrator", "--coordination", "1"]],
+      [
+        "orchestrator stop",
+        ["--available", "x:nope", ...ladder.slice(2), "orchestrator", "--coordination", "1"],
+      ],
+      ["stacked stop", stackedMiss],
+    ] as const)
+      ranked.push({
+        name: `${form}, ${name} ended by U+${space.charCodeAt(0).toString(16)}`,
+        args: [...args],
+        assets: plain,
+        home: { "plans/a.md": "# Garden\n\n" + text },
+        ...thread,
+        python,
+      });
+
 await compare(ranked, []);
