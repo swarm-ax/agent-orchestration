@@ -3,12 +3,19 @@ import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import { close, pick } from "./builders.process.test.ts";
-import { c, d, runCases, rx, sel, type Case } from "./harness.process.test.ts";
+import { c, d, fin, runCases, rx, sel, type Case } from "./harness.process.test.ts";
 
 const catalog = "models:\n  - id: alpha-1\n    aliases: [alpha]\n";
 
 const cases: Case[] = [
   c("full on an unreferenced select", [sel({}, "--full")]),
+  c("select and complete ignore a URL in --note as Python does", [
+    sel({}, "--note", "see https://example.test/jobs/2"),
+    fin({}, "--note=https://example.test/jobs/2"),
+  ]),
+  d("a URL in --model still defers without writing", [
+    sel({}, "--model=https://example.test/model"),
+  ]),
   c("full on a referenced select", [pick({}, "--full")]),
   c("full reports inherited fields on a complete", [pick(), close({}, "--full")]),
   c("full reports a copied rubric", [

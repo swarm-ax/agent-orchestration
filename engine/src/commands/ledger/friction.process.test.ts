@@ -160,7 +160,6 @@ const cases: Case[] = [
     "100% & more {x} at@sign back`tick",
   ].map((note, index) => c(`friction cleaned note ${String(index)}`, [rub({ note })])),
   c("friction with a cleaned note and no category", [rub({ note: "see /a/b", category: null })]),
-  // Replay both engines from the same tree. A supported note uses the usual writer and redactor.
   c("friction with a URL in the note", [rub({ note: "see https://me:pw@example.test/a" })], {
     has: rx`"note":"see https:me:<redacted>@example\.test/a"`,
   }),
