@@ -362,3 +362,24 @@ void test("scope keeps uncertain local rows on the effective base fail closed", 
     compare(label, [{ ...row, base: "invalid" }], middle, false, 0);
   }
 });
+
+for (const host of ["github.com", "forge.example"]) {
+  for (const route of ["pull", "issues"]) {
+    void test(`scope plan boundary for ${host}/${route} matches Python across ranges`, () => {
+      const { g, middle, compare } = fixture(`${host}-${route}`);
+      g("remote", "set-url", "origin", `https://${host}/team/example.git`);
+      const url = `https://${host}/team/example/${route}/7`;
+      g("switch", "-q", "--detach", middle);
+      const [earlier] = compare(url, []);
+      g("switch", "-q", "main");
+      const [same] = compare(url, [], middle);
+      const [work] = compare("topic", [], middle);
+      assert.ok(earlier && same && work);
+      const review = { ...work, event: "review-round", result: "clean" };
+      for (const receipt of [earlier, same]) {
+        const written = compare(url, [receipt, work, review], middle);
+        if (host !== "github.com" && route === "issues") assert.deepEqual(written, []);
+      }
+    });
+  }
+}

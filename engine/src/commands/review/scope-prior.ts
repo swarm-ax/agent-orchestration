@@ -52,7 +52,9 @@ export type PriorResult =
 const UNPROVEN = pythonRegex(String.raw`pull|issue|merge_request|^item\Z|[@?]|[^\x20-\x7e]`, "i");
 const SHORT_NUM = pythonRegex(String.raw`\A(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const isUnproven = (raw: string, ref: string): boolean => UNPROVEN.test(ref) || UNPROVEN.test(raw);
-const addPr = (s: Scan, pos: number, e: PyObject): void => {
+const addPr = (s: Scan, pos: number, e: PyObject, r: sr.ResolvedScopeRef): void => {
+  // Both callers require identical forge identities. Only GitHub shares issue and PR numbers.
+  if (r.identity.kind === "issue" && r.identity.authority !== "github.com") return;
   const [b, hd] = [planSha(e.get("base")), planSha(e.get("head"))];
   if (e.get("event") === "implementation" && b !== undefined && hd !== undefined)
     s.pr.push([pos, b, hd]);
@@ -217,7 +219,7 @@ function scanOther(s: Scan, pos: number, entry: PyObject, id: unknown, c: Ctx) {
   if (isLocalPlan(entry, id, c.r)) return scanLocalPlan(s, pos, entry, id, c);
   if (isAltVerified(entry, id, c)) {
     if (entry.get("event") === "implementation") {
-      addPr(s, pos, entry);
+      addPr(s, pos, entry, c.r);
       s.adv = `advisory: ${c.raw} (scope) current=distinct shadow=same\n`;
     }
     if (sameImplRange(entry, c.row)) recordEvidence(s, entry, c.row);
@@ -291,7 +293,7 @@ export function prior(
       continue;
     }
     if (!sameOk(entry, id, c, unv)) return { state: "identity" };
-    if (r.verified) addPr(s, pos, entry);
+    if (r.verified) addPr(s, pos, entry, c.r);
     // shadow_match runs for implementations before filtering by range, never for review rounds.
     if (
       entry.get("event") === "implementation" &&
