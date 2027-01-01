@@ -152,6 +152,13 @@ export function parseResults(
   return { ...(full ? {} : { failedSuite }), results };
 }
 
+type Probing = { pendingBisect?: unknown };
+
+// A replan drops a deferred half, so a partly withdrawn batch keeps its retry while one waits.
+function partial(queued: boolean[], own?: Probing) {
+  return own?.pendingBisect === undefined && queued.includes(false);
+}
+
 async function queuedMembers(github: Deps["github"], wal: ActiveWal): Promise<boolean[]> {
   const open = await github.openPulls();
   const queued = new Set(open.filter((pull) => pull.labels.some(isQueueLabel)).map(keyOf));
@@ -162,10 +169,11 @@ export async function replanAfterFailure(
   github: Deps["github"],
   wal: ActiveWal,
   action: FailureDecision["action"],
+  own?: Probing,
 ): Promise<boolean> {
   const queued = await queuedMembers(github, wal);
   const retrying = action === "retry-failed-jobs" || action === "backoff";
-  return !queued.includes(true) || (retrying && queued.includes(false));
+  return !queued.includes(true) || (retrying && partial(queued, own));
 }
 
 async function waitForRun(deps: Deps, wal: ActiveWal, prior: number | undefined, empty: boolean) {
@@ -178,7 +186,7 @@ async function waitForRun(deps: Deps, wal: ActiveWal, prior: number | undefined,
 }
 
 export async function recover(
-  deps: Deps,
+  deps: Deps & { own?: Probing },
   wal: ActiveWal,
   runId: number,
   prefix = SHADOW,
@@ -197,12 +205,12 @@ export async function recover(
   // An armed backoff also holds a withdrawn batch: releasing it early would let its wake timer
   // replace the next batch's pending run in the same lane.
   if (!shadow && (wal.notBeforeMs ?? 0) > now()) return `batch ${wal.batchId} is backing off`;
-  if (needsReplan(queued)) return undefined;
+  if (needsReplan(queued, deps.own)) return undefined;
   return retryCompleted(deps, wal, prior, run?.run_attempt);
 }
 
-function needsReplan(queued: boolean[] | undefined) {
-  return queued !== undefined && (queued.length === 0 || queued.includes(false));
+function needsReplan(queued: boolean[] | undefined, own?: Probing) {
+  return queued !== undefined && (!queued.includes(true) || partial(queued, own));
 }
 
 function retryCompleted(
