@@ -3,8 +3,8 @@
 from contextlib import ExitStack, redirect_stdout
 import io
 import os
-from types import SimpleNamespace
 import shlex
+from types import SimpleNamespace
 
 
 try:
@@ -567,14 +567,32 @@ def _load_selection(core, a):
             return 1
 
 
-def _prepare_round(core, a, root, stack):
+def _round_revision(core, a, root):
+    """Pin local review inputs without repeating target discovery or contacting a remote."""
+    admission = core._sibling_module("orch_identity_admission")
+    assets = core._opt_str(a, "assets") or core.def_assets()
+    checkout = admission.checkout_revision(core, a, root, assets)
+    request = (a.ref, a.repo, a.repo_dir, a.ledger, a.selection, a.cap, a.self_review, tuple(a.resolves or ()),
+               a.delta_from, a.rebase_from, a.merge_from, a.dirty, None if a.selection else a.run_id)
+    if not a.base:
+        return checkout, request
+    state = core._sibling_module("orch_gate_target")._review_state(core, a, _review_commit(core, root, a.head), a.ref)
+    refs = ["refs/remotes/*/HEAD"]
+    if state:
+        refs.append("refs/remotes/*/" + state["base_ref"])
+    targets = core._git(root, "for-each-ref", "--format=%(refname) %(symref) %(objectname)", *refs)
+    merge = core._git(root, "--no-replace-objects", "merge-base", "--all", "--", a.base, a.head) if a.head else None
+    clean = core._git(root, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=no") if not a.dirty else None
+    return checkout, request, state, targets, merge, clean
+
+
+def _prepare_round(core, a, root, stack, original):
     """Stage the command's reads. The caller owns the lock through its last effect."""
     admission = core._sibling_module("orch_identity_admission")
     router = core._sibling_module("orch_identity_shadow_router")
     change = core._refs.current_change()
     ap = core._opt_str(a, "assets") or core.def_assets()
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
-    original = admission.checkout_revision(core, a, root, ap)
     assets = core._assets_at(ap)
     aliases = core._repo_aliases(assets)
     repo = core._log_repo(a, aliases, root)
@@ -585,7 +603,7 @@ def _prepare_round(core, a, root, stack):
     tail = None
 
     def inputs():
-        return (admission.checkout_revision(core, a, root, ap) == original
+        return (_round_revision(core, a, root) == original
                 and all(locality.batch_check_present_commits(root, commits) == present
                         for commits, present in objects.values()))
 
@@ -594,11 +612,12 @@ def _prepare_round(core, a, root, stack):
         ref = core._review_checkout_ref(root, a.ref)
         router.configure_context(core, repo_name=repo, repo_dir=root, assets_path=ap)
         bundle = router.ensure_bundle(core, reader="review-round", path=path, repo=repo)
-        if not bundle:
+        if not bundle and change.raw:
             router._state(change).context["prepared_failure"] = True
             return None
-        commits = frozenset(sha for item in bundle.snapshot.items for sha in item.entry.commits)
-        objects["bundle"] = commits, bundle.present_commits & commits
+        if bundle:
+            commits = frozenset(sha for item in bundle.snapshot.items for sha in item.entry.commits)
+            objects["bundle"] = commits, bundle.present_commits & commits
         cap = core._sibling_module("orch_review_cap")
         if a.cap:
             cap.prepare_history(core, path, repo, ref, assets)
@@ -677,10 +696,12 @@ def review_round_cmd(core, a):
         return 3
     try:
         with ExitStack() as stack:
-            prepared = None
-            if a.cap or not (a.text_only or a.brief or a.close_and_redesign):
-                prepared = _prepare_round(core, a, root, stack)
-            return _load_selection(core, a) or _review_round(core, a, stack, prepared)
+            writing = a.cap or not (a.text_only or a.brief or a.close_and_redesign)
+            original = _round_revision(core, a, root) if writing else None
+            # Selection is the first ledger consumer. Other calls can validate the
+            # arguments and gather the target before they start preparing evidence.
+            prepared = _prepare_round(core, a, root, stack, original) if writing and a.selection else None
+            return _load_selection(core, a) or _review_round(core, a, stack, prepared, original)
     except (OSError, UnicodeError) as exc:
         core._action(str(exc) if getattr(exc, "is_action", False) else "restore ledger access before recording the review round")
         return 1
@@ -705,7 +726,7 @@ def _round_policy(core, a, target, root, aliases, repo, assets):
     return policy, options
 
 
-def _review_round(core, a, stack, prepared):
+def _review_round(core, a, stack, prepared, original):
     if (err := core._sibling_module("orch_review_land").validate_land_args(core, a)) is not None:
         return err
     receipt_fields = (getattr(a, "adjudicate", None), a.result, a.reviewer, a.implementer, a.report, a.finding_class,
@@ -754,6 +775,8 @@ def _review_round(core, a, stack, prepared):
         core._action("pass --repo-name with the canonical repository name")
         return 1
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
+    if original is not None and not a.selection:
+        prepared = _prepare_round(core, a, repo_dir, stack, original)
     with core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path):
         router = core._sibling_module("orch_identity_shadow_router")
         if hold := router.admission_hold(core, repo=repo, path=path, reader="review-round"):
