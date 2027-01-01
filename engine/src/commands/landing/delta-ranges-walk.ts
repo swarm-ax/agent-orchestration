@@ -91,13 +91,15 @@ export class DeltaWalk {
     return [this.target, ...deltas.map(({ base, from }) => ({ base, head: from }))];
   }
   /** The heads a delta at round `n` depends on, and the runs that fixes on the way resolved. */
-  chain(n: number, delta: Delta): { heads: Set<string>; resolved: Set<string> } {
+  chain(n: number, delta: Delta): { heads: Set<string>; resolved: Set<string>; first: number } {
     const heads = new Set([delta.from]);
     const resolved = new Set<string>();
     const history = [delta];
     const counted = new Set([n]);
+    let first = n;
     for (const [m, prior] of [...this.rows].reverse()) {
       if (m >= n || prior.base !== delta.base || !heads.has(String(prior.head))) continue;
+      first = m;
       counted.add(m);
       const span = deltaOf(prior);
       if (span) {
@@ -108,7 +110,7 @@ export class DeltaWalk {
         for (const run of listed(prior)) resolved.add(run);
     }
     for (const span of history) for (const head of this.between(span, counted)) heads.add(head);
-    return { heads, resolved };
+    return { heads, resolved, first };
   }
   /** `_delta_review_requirements`: the runs that a delta at round `n` must resolve. */
   needs(n: number, delta: Delta): string[] {
