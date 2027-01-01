@@ -263,21 +263,27 @@ def policy_revision(assets):
     return hashlib.sha256(json.dumps(policy, sort_keys=True, default=str).encode()).digest()
 
 
+def _stamp(name):
+    try:
+        stat = os.stat(name)
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
 def checkout_revision(core, a, root, assets):
     """Sample live inputs independently of the command's memoized Git reads."""
     core._landing_base._clear_git_cache(core)
-    stamp = core._sibling_module("orch_store")._segment_stamp
     catalog = core._opt_str(a, "catalog") or core.DEF_CATALOG
-    # Git permits non-UTF-8 ref names. Compare bytes, as decoding can lose distinctions.
     refs = subprocess.run(["git", "--no-replace-objects", "for-each-ref", "--format=%(refname) %(objectname) %(symref)"],
                           cwd=root, capture_output=True, check=False)
     try:
         remotes = tuple(core._forge.fetch_repositories(core, root))
     except (OSError, ValueError):
-        remotes = ()  # Same fallback as Change.remotes.
+        remotes = ()
     base = core._opt_str(a, "base")
     tip = core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", base) if base else None
-    return (os.path.realpath(root), os.path.realpath(assets), stamp(catalog), refs.returncode, refs.stdout, tip,
+    return (os.path.realpath(root), os.path.realpath(assets), _stamp(catalog), refs.returncode, refs.stdout, tip,
             core._review_commit(root, "HEAD"), remotes,
             _checkout_stamps(root, assets))
 
@@ -286,11 +292,10 @@ def checkout_revision(core, a, root, assets):
 def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None):
     """Prepare without either lock. Only the accepted attempt may decide or write."""
     store = core._ledger.backend(path)
-    stamp = core._sibling_module("orch_store")._segment_stamp
     change = core._refs.current_change()
 
     def manifest():
-        return (store.revision((store.path, store.usage)), stamp(store.order), store._mode())
+        return (store.revision((store.path, store.usage)), _stamp(store.order), store._mode())
 
     def current():
         if os.path.realpath(path) != store.path or not inputs():
@@ -298,7 +303,6 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
         now = manifest()
         if now == before:
             return True
-        # Only a complete tail on an existing, unordered stream can preserve positions.
         return (invalidates is not None and before[1:] == now[1:] == (None, None)
                 and not os.path.exists(store.usage) and active
                 and store._unaffected(before[0], now[0], store.path, invalidates, validate=True))
@@ -336,14 +340,6 @@ def revision(core, path, root, assets):
 
 
 def _checkout_stamps(root, assets):
-
-    def stamp(name):
-        try:
-            stat = os.stat(name)
-            return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-        except (FileNotFoundError, NotADirectoryError):
-            return None
-
     paths = [assets]
     if root:
         from pathlib import Path
@@ -365,7 +361,7 @@ def _checkout_stamps(root, assets):
                 target = ref.read_text().strip()
                 if target.startswith("ref: refs/") and ".." not in target:
                     paths.append(common / target[5:])
-    return tuple(stamp(p) for p in paths)
+    return tuple(_stamp(p) for p in paths)
 
 
 def validate_effect(core, *, live=None):

@@ -430,7 +430,6 @@ class JsonlStore(StorageBackend):
         paths = (self.path,) if decisions_only else (self.path, self.usage)
         change = self.ledger._refs and self.ledger._refs.current_change()
         if change and getattr(change, "prepared_guard", None) and change.args.cmd == "scope":
-            # A layout switch rotates the active file. Validate before that first effect.
             rows, result = prepare()
             with self.both_locks():
                 self._write(target, rows, None, limit, paired, switch=desired)

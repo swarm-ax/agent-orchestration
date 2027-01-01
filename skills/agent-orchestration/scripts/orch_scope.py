@@ -148,8 +148,6 @@ def _scope_author(core, a, root, base, head):
         if not router.ensure_bundle(core, repo=repo, path=path, reader="scope"):
             router._state(change).context["prepared_failure"] = True
             return None
-        # Receipt matching can emit an advisory and record shadow differences.
-        # Keep both private until admission succeeds.
         output = io.StringIO()
         with core._refs.change_input(core, a), redirect_stdout(output):
             lookup = core._refs.current_change()
