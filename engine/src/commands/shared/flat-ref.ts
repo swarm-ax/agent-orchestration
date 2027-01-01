@@ -20,11 +20,11 @@ const CREDENTIAL = pythonRegex(String.raw`(?:https?:-|[a-z][a-z0-9+.-]*://)[^\s/
 
 const OPTION = pythonRegex(String.raw`^--[a-z][a-z-]*\Z`);
 
-/** The commands that write ledger rows under `--ref`. */
+/** The commands that write ledger rows under `--ref` (`scope` matches Python instead). */
 const WRITERS = new Set(
   (
     "defer dispatch-check escalate exhaust failure followups handback land-check launch log " +
-    "pause resume review-round scope select usage"
+    "pause resume review-round select usage"
   ).split(" "),
 );
 

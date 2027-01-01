@@ -53,7 +53,6 @@ const files = (): string[] =>
 const WRITERS: [string, ...string[]][] = [
   ["select", "--role", "reviewer", "--available", "claude:claude-opus-5-5"],
   ["dispatch-check", "--expected", "claude:claude-opus-5-5@high"],
-  ["scope", "--base", "main"],
   ["review-round", "--result", "clean"],
   ["log", "--event", "complete", "--outcome", "ok"],
   ["land-check", "--risk", "low"],
@@ -111,6 +110,7 @@ void test("reads, help, URLs and forge refs are not refused", () => {
     ["handback", "--ref", FLAT, "--query", "summary"],
     ["handback", "--query", "summary", "--repo", "myrepo", "--ref", FLAT],
     ["select", "--help", "--ref", FLAT],
+    ["scope", "--base", "main", "--ref", FLAT],
     ["correct-identity", "--ref", FLAT],
     ["select", "--ref", PR],
     ["select", "--ref", "github.com/owner/repo#42"],

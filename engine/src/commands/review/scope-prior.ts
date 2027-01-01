@@ -6,6 +6,7 @@ import { pyShown } from "../assets/probe-text.ts";
 import { parseForgeItem } from "../landing/forge-item.ts";
 import { pyEq } from "../landing/forge/py-value.ts";
 import { repository } from "../ledger/forge-ref.ts";
+import { isCleanScopeRefUrl } from "../shared/scope-url.ts";
 import { reviewEntries, type Entry } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
 import * as sr from "./scope-ref.ts";
@@ -80,6 +81,7 @@ const isLocalPlan = (entry: PyObject, id: unknown, r: sr.ResolvedScopeRef): id i
   (entry.get("event") === "implementation" || entry.get("event") === "review-round") &&
   (h.isStr(entry.get("base")) || h.isStr(entry.get("head")));
 const isAltVerified = (entry: PyObject, id: unknown, c: Ctx): boolean => {
+  if (c.raw.includes("://")) return false;
   const [auth, path, label] = [c.r.identity.authority, c.r.identity.repo_path, entry.get("ref")];
   const f = (s: string) => (auth === "github.com" ? s.toLowerCase() : s);
   const short = h.isStr(path) ? f(`${path}#${c.r.itemId}`) : "";
@@ -193,7 +195,10 @@ const sameOk = (e: PyObject, id: unknown, c: Ctx, unv: boolean): boolean =>
   (c.r.verified || (unv && (c.r.identity.kind === "unverified" || sameImplRange(e, c.row)))) &&
   (!c.r.hasClaim || sr.POS_INT.test(c.r.itemId) || (unv && c.r.itemId === "")) &&
   !(sr.PR_DASH.test(c.row.ref) && !sr.PR_DASH.test(c.raw)) &&
-  !isUnproven(c.raw, c.row.ref) &&
+  (!isUnproven(c.raw, c.row.ref) ||
+    (c.r.verified &&
+      isCleanScopeRefUrl(c.raw) &&
+      (c.row.ref.length < 64 || !UNPROVEN.test(c.r.claimName)))) &&
   (!e.has("ref_shadow") || c.r.identity.kind === "unknown" || unv);
 
 function finishPrior(s: Scan, row: Receipt, verified: boolean): PriorResult {
