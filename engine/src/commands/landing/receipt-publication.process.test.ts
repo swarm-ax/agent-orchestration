@@ -8,6 +8,7 @@ import fs, {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -328,6 +329,56 @@ for (const suffix of LOCKS)
     }
     fx.survives();
   });
+
+for (const suffix of LOCKS)
+  for (const mode of ["publishing", "checking"])
+    void test(`an active link that leaves and returns keeps the approved ${suffix} while ${mode}`, (t) => {
+      const fx = setup(t);
+      const [link, other] = [fx.ledger + ".link", join(fx.out, "..", "other.jsonl")];
+      const point = (to: string) => {
+        rmSync(link, { force: true });
+        symlinkSync(to, link);
+      };
+      writeFileSync(other, "");
+      point(fx.ledger);
+      const files = f.nodeStateFiles(fx.dir);
+      const realpath = () => files.realpath(link);
+      const resolveThenReturn = () => {
+        const real = realpath();
+        point(fx.ledger);
+        return real;
+      };
+      const env = { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" };
+      const locks = f.landingReviewsLock(env, resolveThenReturn, Date.now, () => undefined);
+      const held = tryLockDb(fx.ledger + suffix);
+      assert.ok(held);
+      const wait = Atomics.wait.bind(Atomics);
+      t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
+        point(fx.ledger);
+        return wait(...args);
+      });
+      let consumed = false;
+      const { output, ...check } = { ...fx.request, locks, realpath };
+      const request = {
+        ...check,
+        prepareTarget: () => {
+          point(other);
+          return () => true;
+        },
+        consumeLocked: () => void (consumed = true),
+      };
+      try {
+        assert.throws(
+          () => publishReceipt(mode === "checking" || !output ? request : { ...request, output }),
+          (error) => error instanceof Error && error.message.includes(fx.ledger + suffix),
+        );
+      } finally {
+        held.release();
+      }
+      assert.equal(realpath(), fx.ledger);
+      assert.ok(!consumed);
+      fx.survives();
+    });
 
 void test("a check writes nothing, a consumption goes first, and a retry holds", (t) => {
   const fx = setup(t);

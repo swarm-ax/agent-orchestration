@@ -52,15 +52,19 @@ export function publishReceipt(request: ReceiptRequest): ReceiptResult {
     const unchanged = ledgerUnchanged(ledger);
     if (!request.current()) return changed;
     const target = request.prepareTarget();
-    const stable = locks.publish(deadline, () => {
-      request.inputs();
-      request.validateEffect();
-      // The target goes last: a fetch takes neither lock, so it can move the ref until here.
-      if (request.realpath() !== ledger || !unchanged() || !target()) return false;
-      request.consumeLocked?.();
-      replace?.();
-      return true;
-    });
+    const stable = locks.publish(
+      deadline,
+      () => {
+        request.inputs();
+        request.validateEffect();
+        // The target goes last: a fetch takes neither lock, so it can move the ref until here.
+        if (request.realpath() !== ledger || !unchanged() || !target()) return false;
+        request.consumeLocked?.();
+        replace?.();
+        return true;
+      },
+      ledger,
+    );
     return stable ? (replace ? "published" : "checked") : changed;
   };
   if (!output) return commit();

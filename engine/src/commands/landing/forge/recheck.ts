@@ -23,7 +23,7 @@ export type RecheckPorts = {
 };
 
 type LandingReviewsLock = Pick<RecheckPorts, "lock"> & {
-  publish: (dl: number | undefined, work: () => boolean) => boolean;
+  publish: (dl: number | undefined, work: () => boolean, approved: string) => boolean;
   reset: () => void;
 };
 
@@ -40,13 +40,13 @@ export function landingReviewsLock(
   const remainingMs = () =>
     deadline === undefined ? Number.POSITIVE_INFINITY : (deadline - monotonic()) * 1000;
   let publishing = false;
-  const begin = (dl: number | undefined) => {
+  const begin = (dl: number | undefined, resolve: () => string) => {
     deadline = dl;
     const active = (budget ??= reviewsLockBudget(env, Math.min(remainingMs(), 30_000), {
       before: () => (publishing ? undefined : before()),
       remainingMs,
     }));
-    const real = realpath();
+    const real = resolve();
     const check = (path: string) => {
       if (remainingMs() <= 0) throw new ReviewsLockTimeoutError(path, active.limitMs, true);
     };
@@ -58,7 +58,7 @@ export function landingReviewsLock(
       budget = undefined;
     },
     lock<T>(dl: number | undefined, work: () => T): T {
-      const { real, active, check } = begin(dl);
+      const { real, active, check } = begin(dl, realpath);
       return metered(active, meter, () =>
         underReviewsLock(real, active, () => {
           check(reviewsLockPath(real));
@@ -66,8 +66,8 @@ export function landingReviewsLock(
         }),
       );
     },
-    publish(dl, work) {
-      const { real, active, check } = begin(dl);
+    publish(dl, work, approved) {
+      const { real, active, check } = begin(dl, () => approved);
       const path = real + LEDGER_LOCK;
       publishing = true;
       try {
