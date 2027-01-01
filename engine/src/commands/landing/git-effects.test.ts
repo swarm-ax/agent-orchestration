@@ -25,6 +25,7 @@ function cfgOut(...entries: string[]): GitResult {
 function repoGuard(args: readonly string[]): GitResult | undefined {
   if (args.includes("rev-parse")) return res(0, REPO_OK);
   if (args.includes("for-each-ref")) return res(0, "");
+  if (args.includes("merge-base")) return res(0, `${SHA_A}\n`);
   return undefined;
 }
 
@@ -135,7 +136,7 @@ void test("parses bare boolean config keys and multi-valued promisor keys", () =
         `${SHA_A} commit\n${SHA_B} commit\n${SHA_C} commit\n${BLOB_1} blob\n${BLOB_2} blob\n`,
       );
     if (args.includes("check-attr")) {
-      const attrs = ["merge", "diff", "filter", "text", "eol", "ident", "working-tree-encoding"];
+      const attrs = "merge diff filter text crlf eol ident working-tree-encoding".split(" ");
       const out = attrs
         .map((a) => `f.txt\0${a}\0${a === "text" ? "set" : "unspecified"}\0`)
         .join("");
@@ -169,7 +170,7 @@ void test("decodes stdoutBytes directly: preserves CR in paths and rejects inval
     if (args.includes("check-attr")) {
       const sent = new TextDecoder().decode(input ?? new Uint8Array());
       seenStdin.push(sent);
-      const attrs = ["merge", "diff", "filter", "text", "eol", "ident", "working-tree-encoding"];
+      const attrs = "merge diff filter text crlf eol ident working-tree-encoding".split(" ");
       const out = attrs
         .map((a) => `a\rb\0${a}\0${a === "merge" ? "fx" : "unspecified"}\0`)
         .join("");

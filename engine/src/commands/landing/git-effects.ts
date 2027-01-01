@@ -1,5 +1,7 @@
 // Pure, read-only detection of Git attributes, drivers, filters, renormalization, and partial
 // (promisor) objects without executing any driver, filter, hook, fsmonitor, or lazy fetch.
+// Consumer limits: lazy fetch of an index-only .gitattributes by check-attr, and
+// diff.submodule=diff invoking a submodule's diff.external.
 import { existsSync } from "node:fs";
 
 import { GIT_TIMEOUT_CODE, runGit, spawnUtf8Exec } from "../../core/entry.ts";
@@ -48,17 +50,13 @@ const SAFE_ENV = {
 };
 const SCRUB_A = "GIT_REDIRECT_STDOUT GIT_REDIRECT_STDERR GIT_SSH GIT_SSH_COMMAND";
 const SCRUB_ENV = new Set(`${SCRUB_A} GIT_PROXY_COMMAND GIT_EXTERNAL_DIFF`.split(" "));
-const FLAGS =
-  "--no-replace-objects --literal-pathspecs -c core.fsmonitor=false -c core.hooksPath=/dev/null".split(
-    " ",
-  );
+const F_A = "--no-replace-objects --literal-pathspecs -c core.fsmonitor=false";
+const FLAGS = `${F_A} -c core.hooksPath=/dev/null`.split(" ");
 const DIFF_A = "diff-tree -r --no-commit-id --no-renames --raw --no-abbrev";
 const DIFF = `${DIFF_A} --ignore-submodules=none -z`.split(" ");
-const REPO_STATE =
-  "rev-parse --show-prefix --is-bare-repository --is-inside-git-dir --path-format=absolute --git-path info/grafts".split(
-    " ",
-  );
-const ATTRS = "merge diff filter text eol ident working-tree-encoding".split(" ");
+const RS_A = "rev-parse --show-prefix --is-bare-repository --is-inside-git-dir";
+const REPO_STATE = `${RS_A} --path-format=absolute --git-path info/grafts`.split(" ");
+const ATTRS = "merge diff filter text crlf eol ident working-tree-encoding".split(" ");
 const MERGE_ATTRS = ATTRS.filter((a) => a !== "diff");
 const SECTIONS = new Set("merge diff filter remote core extensions".split(" "));
 const ENC = new TextEncoder();
@@ -74,7 +72,7 @@ export function effectsGit(ctx: EffectsGitContext): Git {
   const opts = ctx.timeoutMs !== undefined ? { ...base, timeoutMs: ctx.timeoutMs } : base;
   const git: Git = (a, input) =>
     runGit(ctx.exec ?? spawnUtf8Exec, [...FLAGS, ...a], input ? { ...opts, input } : opts);
-  BOUND_ENV.set(git, ctx.env);
+  BOUND_ENV.set(git, Object.freeze({ ...ctx.env }));
   return git;
 }
 
@@ -88,8 +86,8 @@ type Ctx = { read: Reader; cfg: Cfg; diffDrv: boolean; env: Env };
 const mk = (kind: EffectKind, detail: string, ex?: Partial<F>): F => ({ kind, detail, ...ex });
 const errK = (c: Cfg): EffectKind => (c.promisor ? "partial-object" : "unreadable");
 const vals = (c: Cfg, k: string) =>
-  (c.raw.get(k) ?? []).filter((v): v is string => v !== undefined && v !== "");
-const has = (c: Cfg, k: string) => vals(c, k).length > 0;
+  (c.raw.get(k) ?? []).filter((v): v is string => v !== undefined);
+const has = (c: Cfg, k: string) => vals(c, k).some((v) => v !== "");
 const utf8 = (b: Uint8Array) => {
   try {
     return DEC.decode(b);
@@ -304,29 +302,21 @@ const hasFlt = (c: Cfg, f: string) =>
 const hasConv = (c: Cfg, r: Rec, flt: boolean) => {
   const t = r["text"] ?? "unspecified";
   const sv = (k: string) => !["unspecified", "unset"].includes(r[k] ?? "unspecified");
+  const a = flt || t === "set" || t === "auto" || r["ident"] === "set";
   return (
-    flt ||
-    t === "set" ||
-    t === "auto" ||
-    r["ident"] === "set" ||
-    sv("eol") ||
-    sv("working-tree-encoding") ||
-    (c.autocrlf && t !== "unset")
+    a || sv("crlf") || sv("eol") || sv("working-tree-encoding") || (c.autocrlf && t !== "unset")
   );
 };
 
 function evalRec(ctx: Ctx, path: string, r: Rec, merge: boolean, out: F[]) {
   const { cfg, diffDrv } = ctx;
-  const [m, d, f] = [
-    r["merge"] ?? "unspecified",
-    r["diff"] ?? "unspecified",
-    r["filter"] ?? "unspecified",
-  ];
+  const g = (k: string) => r[k] ?? "unspecified";
+  const [m, d, f] = [g("merge"), g("diff"), g("filter")];
   const add = (k: EffectKind, det: string, ex?: Partial<F>) => out.push(mk(k, det, ex));
   if (merge) {
     const drvs = m === "unspecified" ? [m, ...vals(cfg, "merge.default")] : [m];
     for (const drv of new Set(drvs))
-      if (drv !== "" && has(cfg, `merge.${drv}.driver`))
+      if (has(cfg, `merge.${drv}.driver`))
         add("merge-driver", `${path}: merge ${drv}`, { path, attribute: "merge", driver: drv });
   }
   const flt = hasFlt(cfg, f);
@@ -409,10 +399,24 @@ function runWith(git: Git, revs: readonly string[], opts: Opts, fn: (c: Ctx) => 
   return makeReport(fn(ctx), cfg.promisor, cfg.renormalize);
 }
 
+function readMergeBases(ctx: Ctx, a: string, b: string): string[] | F {
+  const mb = ctx.read(["merge-base", "--all", a, b]);
+  if ("kind" in mb) return mb;
+  if (mb.code !== 0 && mb.code !== 1) return mk(errK(ctx.cfg), `merge-base failed for ${a} ${b}`);
+  const mbText = mb.code === 0 ? utf8(mb.stdoutBytes) : "";
+  if (mbText === undefined) return mk("unreadable", `non-utf8 merge-base for ${a} ${b}`);
+  return mb.code === 0 ? mbText.trim().split("\n").filter(isCommitSha) : [];
+}
+
 export function detectReplayEffects(git: Git, input: ReplayEffectsInput): GitEffectsReport {
   const { mergeBase: mb, ours, theirs, target } = input;
   const revs = target !== undefined ? [mb, ours, theirs, target] : [mb, ours, theirs];
-  return runWith(git, revs, input, (c) => analyzeReplay(c, mb, ours, theirs, target));
+  return runWith(git, revs, input, (c) => {
+    const bases = readMergeBases(c, ours, theirs);
+    if ("kind" in bases) return [bases];
+    if (bases.length > 1) return [mk("unreadable", `multiple merge bases for ${ours} ${theirs}`)];
+    return analyzeReplay(c, mb, ours, theirs, target);
+  });
 }
 
 export function detectMergeCommitEffects(
@@ -426,16 +430,12 @@ export function detectMergeCommitEffects(
       const parents = rev.trim().split(" ").slice(1).filter(Boolean);
       if (parents.length !== 2) return [mk("unreadable", `expected 2-parent merge ${sha}`)];
       const [p1 = "", p2 = ""] = parents;
-      const mb = ctx.read(["merge-base", "--all", p1, p2]);
-      if ("kind" in mb) return [mb];
-      if (mb.code !== 0 && mb.code !== 1)
-        return [mk(errK(ctx.cfg), `merge-base failed for ${sha}`)];
-      const mbText = mb.code === 0 ? utf8(mb.stdoutBytes) : "";
-      if (mbText === undefined) return [mk("unreadable", `non-utf8 merge-base for ${sha}`)];
-      const bases = mb.code === 0 ? mbText.trim().split("\n").filter(isCommitSha) : [];
-      return bases.length === 1 && bases[0] !== undefined
+      const bases = readMergeBases(ctx, p1, p2);
+      if ("kind" in bases) return [bases];
+      if (bases.length > 1) return [mk("unreadable", `multiple merge bases for ${sha}`)];
+      return bases[0] !== undefined
         ? analyzeReplay(ctx, bases[0], p1, p2, sha)
-        : evalDiff(ctx, p1, p2, [...bases, p1, p2, sha], true);
+        : evalDiff(ctx, p1, p2, [p1, p2, sha], true);
     }),
   );
 }

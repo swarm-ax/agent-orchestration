@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { detectReplayEffects, effectsGit } from "./git-effects.ts";
+import {
+  detectDiffEffects,
+  detectMergeCommitEffects,
+  detectReplayEffects,
+  effectsGit,
+} from "./git-effects.ts";
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\"'\"'") + "'";
 
@@ -278,4 +283,129 @@ void test("R2-5: global ~/.gitconfig trace2.*Target writes zero files during det
   assert.equal(r.isolated, true, JSON.stringify(r));
   for (const file of [gEvent, gPerf, gNorm])
     assert.equal(existsSync(file), false, `detector must not write global trace file ${file}`);
+});
+
+void test("R3-1: criss-cross multiple merge bases refuse in both detectMergeCommitEffects and detectReplayEffects", (t) => {
+  const fx = makeRepo(t);
+  const root = fx.commitFiles({ "f.txt": "root\n" }, "root");
+  const a1 = fx.commitFiles({ "f.txt": "a1\n", "a.txt": "a1\n" }, "a1");
+  fx.git("checkout", "-q", "--detach", root);
+  const b1 = fx.commitFiles({ "f.txt": "b1\n", "b.txt": "b1\n" }, "b1");
+  // Criss-cross merges: a2 and b2 both have parents (a1, b1) so merge-base --all a2 b2 = {a1, b1}.
+  const treeA2 = fx.git("rev-parse", `${a1}^{tree}`);
+  const a2 = fx.git("commit-tree", treeA2, "-p", a1, "-p", b1, "-m", "a2");
+  const treeB2 = fx.git("rev-parse", `${b1}^{tree}`);
+  const b2 = fx.git("commit-tree", treeB2, "-p", b1, "-p", a1, "-m", "b2");
+  const top = fx.git("commit-tree", treeA2, "-p", a2, "-p", b2, "-m", "top");
+  const git = effectsGit({ cwd: fx.repo, env: fx.env });
+
+  const rm = detectMergeCommitEffects(git, { commits: [top], includeDiffDrivers: false });
+  assert.equal(rm.isolated, false, JSON.stringify(rm));
+  assert.deepEqual(rm.kinds, ["unreadable"]);
+
+  const rr = detectReplayEffects(git, {
+    mergeBase: a1,
+    ours: a2,
+    theirs: b2,
+    includeDiffDrivers: false,
+  });
+  assert.equal(rr.isolated, false, JSON.stringify(rr));
+  assert.deepEqual(rr.kinds, ["unreadable"]);
+});
+
+void test("R3-2: empty driver/filter names (merge=, filter=, diff=, merge.default='') are detected", (t) => {
+  // f.txt merge= + merge..driver
+  const fm = makeRepo(t);
+  const b1 = fm.commitFiles({ "f.txt": "base\n", ".gitattributes": "f.txt merge=\n" });
+  const t1 = fm.commitFiles({ "f.txt": "theirs\n" });
+  fm.git("checkout", "-q", "--detach", b1);
+  const o1 = fm.commitFiles({ "f.txt": "ours\n" });
+  const mdrv = fm.script("mdrv", 'exec git merge-file --union "$1" "$2" "$3"');
+  fm.git("config", "merge..driver", quote(mdrv) + " %A %O %B");
+  const rm = detectReplayEffects(effectsGit({ cwd: fm.repo, env: fm.env }), {
+    mergeBase: b1,
+    ours: o1,
+    theirs: t1,
+    includeDiffDrivers: false,
+  });
+  assert.equal(rm.isolated, false, JSON.stringify(rm));
+  assert.ok(rm.kinds.includes("merge-driver"), JSON.stringify(rm));
+  assert.deepEqual(fm.calls(), []);
+
+  // merge.default = "" + merge..driver
+  const fd = makeRepo(t);
+  const hd = overlap(fd);
+  const ddrv = fd.script("ddrv", 'exec git merge-file --union "$1" "$2" "$3"');
+  fd.git("config", "merge.default", "");
+  fd.git("config", "merge..driver", quote(ddrv) + " %A %O %B");
+  const rdef = detectReplayEffects(effectsGit({ cwd: fd.repo, env: fd.env }), {
+    mergeBase: hd.base,
+    ours: hd.ours,
+    theirs: hd.theirs,
+    includeDiffDrivers: false,
+  });
+  assert.equal(rdef.isolated, false, JSON.stringify(rdef));
+  assert.ok(rdef.kinds.includes("merge-driver"), JSON.stringify(rdef));
+  assert.deepEqual(fd.calls(), []);
+
+  // f.txt filter= + filter..clean and f.txt diff= + diff..command
+  const ff = makeRepo(t);
+  const b2 = ff.commitFiles({ "f.txt": "base\n", ".gitattributes": "f.txt filter= diff=\n" });
+  const t2 = ff.commitFiles({ "f.txt": "theirs\n" });
+  ff.git("checkout", "-q", "--detach", b2);
+  const o2 = ff.commitFiles({ "f.txt": "ours\n" });
+  const flt = ff.script("flt", "exec cat");
+  const dcmd = ff.script("dcmd", "exit 0");
+  ff.git("config", "filter..clean", quote(flt));
+  ff.git("config", "diff..command", quote(dcmd));
+  const rf = detectReplayEffects(effectsGit({ cwd: ff.repo, env: ff.env }), {
+    mergeBase: b2,
+    ours: o2,
+    theirs: t2,
+    includeDiffDrivers: false,
+  });
+  assert.equal(rf.isolated, false, JSON.stringify(rf));
+  assert.ok(rf.kinds.includes("filter"), JSON.stringify(rf));
+  const rdiff = detectDiffEffects(effectsGit({ cwd: ff.repo, env: ff.env }), { from: b2, to: o2 });
+  assert.equal(rdiff.isolated, false, JSON.stringify(rdiff));
+  assert.ok(rdiff.kinds.includes("diff-driver"), JSON.stringify(rdiff));
+  assert.deepEqual(ff.calls(), []);
+});
+
+void test("R3-3: mutating env object after effectsGit is detected against frozen bound copy", (t) => {
+  const fx = makeRepo(t);
+  const { base, ours, theirs } = overlap(fx);
+  const otherHome = join(fx.dir, "mutated-home");
+  mkdirSync(otherHome, { recursive: true });
+  const mutableEnv: Record<string, string | undefined> = { ...fx.env };
+  const git = effectsGit({ cwd: fx.repo, env: mutableEnv });
+  mutableEnv["HOME"] = otherHome;
+  const r = detectReplayEffects(git, {
+    mergeBase: base,
+    ours,
+    theirs,
+    includeDiffDrivers: false,
+    env: mutableEnv,
+  });
+  assert.equal(r.isolated, false, JSON.stringify(r));
+  assert.deepEqual(r.kinds, ["unreadable"]);
+});
+
+void test("R3-4: legacy crlf attribute with merge.renormalize=true detects renormalize", (t) => {
+  for (const attr of ["f.txt crlf", "f.txt crlf=input"] as const) {
+    const fx = makeRepo(t);
+    const base = fx.commitFiles({ "f.txt": "base\n", ".gitattributes": attr + "\n" });
+    const theirs = fx.commitFiles({ "f.txt": "theirs\n" });
+    fx.git("checkout", "-q", "--detach", base);
+    const ours = fx.commitFiles({ "f.txt": "ours\n" });
+    fx.git("config", "merge.renormalize", "true");
+    const r = detectReplayEffects(effectsGit({ cwd: fx.repo, env: fx.env }), {
+      mergeBase: base,
+      ours,
+      theirs,
+      includeDiffDrivers: false,
+    });
+    assert.equal(r.isolated, false, `${attr}: ${JSON.stringify(r)}`);
+    assert.ok(r.kinds.includes("renormalize"), `${attr}: ${JSON.stringify(r)}`);
+  }
 });
