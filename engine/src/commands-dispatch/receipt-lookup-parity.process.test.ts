@@ -81,19 +81,14 @@ type Case = {
   reason?: string;
   oracleSays?: string;
   noPython?: boolean;
-  /** Pins the oracle's wall clock, whose current local offset `orch.py` reads even with `--now`. */
   oracleClock?: string;
 };
 
-const PINNED_CLOCK = `import datetime, os, runpy, sys
-instant = datetime.datetime.fromisoformat(sys.argv[1])
-class Pinned(datetime.datetime):
-    @classmethod
-    def now(cls, tz=None):
-        return instant.astimezone(tz)
-datetime.datetime = Pinned
-sys.argv = sys.argv[2:]
-sys.path[0] = os.path.dirname(sys.argv[0])
+// Pins the wall clock whose current local offset `orch.py` reads even with `--now`.
+const PINNED_CLOCK = `import datetime as d, os, runpy, sys
+pin = d.datetime.fromisoformat(sys.argv[1])
+d.datetime = type("Pinned", (d.datetime,), {"now": classmethod(lambda c, tz=None: pin.astimezone(tz))})
+sys.argv = sys.argv[2:]; sys.path[0] = os.path.dirname(sys.argv[0])
 runpy.run_path(sys.argv[0], run_name="__main__")`;
 
 const entryUrl = new URL("./entry.ts", import.meta.url).href;
