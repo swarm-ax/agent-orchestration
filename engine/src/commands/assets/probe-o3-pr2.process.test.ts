@@ -137,11 +137,11 @@ void test("probe --capabilities ignores inert grants and dated follow-ups", (t) 
   parity(t, assets("version: 1\nproviders:\n", GRANTS, DATED), ["--capabilities"]);
 });
 
-void test("reset-bound and harness grants defer with zero writes", (t) => {
+void test("reset grants match Python and harness grants defer with zero writes", (t) => {
   for (const until of ["next-reset", '"reset:week"']) {
     const grant = `preferences:\n  approved_emergency:\n    - {target: gpt-6-3-astra, until: ${until}}\n`;
-    defers(t, assets(MANUAL, grant));
-    defers(t, assets("version: 1\nproviders:\n", grant), ["--capabilities"]);
+    parity(t, assets(MANUAL, grant));
+    parity(t, assets("version: 1\nproviders:\n", grant), ["--capabilities"]);
   }
   const scoped = `harnesses:
   t3:

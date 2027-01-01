@@ -29,7 +29,7 @@ function fixedTime(raw: YamlValue | undefined): number | undefined {
   return stamp?.offset === true ? stamp.micros / 1000 : undefined;
 }
 
-function scopeSamples(scope: YamlMap): YamlMap[] {
+export function scopeSamples(scope: YamlMap): YamlMap[] {
   const windows = windowsOf(scope);
   return (windows.length ? windows : [scope]).filter(
     (sample) => !models.truthy(sample.get("informational")),
@@ -45,6 +45,10 @@ function readingScopes(pool: YamlMap, model: YamlMap | undefined): YamlMap[] {
   return !split && (!family || family === model.get("family")) ? [pool] : [];
 }
 
+export function windowLabel(value: YamlValue | undefined): string {
+  return models.truthy(value) ? scalarText(value) : "";
+}
+
 export function windowKey(raw: string): string | number {
   const folded = strip(raw).toLowerCase();
   const label = aliases.get(folded) ?? folded;
@@ -55,9 +59,7 @@ export function windowKey(raw: string): string | number {
 export function scopeKeys(pool: YamlMap, scope: YamlMap): string[] {
   const group = scope === pool ? undefined : scope.get("name");
   const prefix = `(${pyRepr(scalarText(pool.get("id")))}, ${group === undefined || group === null ? "None" : pyRepr(scalarText(group))}, `;
-  const raw = scopeSamples(scope).map((s) =>
-    models.truthy(s.get("window")) ? scalarText(s.get("window")) : "",
-  );
+  const raw = scopeSamples(scope).map((s) => windowLabel(s.get("window")));
   const keys = raw.map(windowKey);
   return keys.map((key, i) => {
     const selected = keys.indexOf(key) === keys.lastIndexOf(key) ? key : (raw[i] ?? "");
@@ -94,6 +96,11 @@ export function canonicalBoundScope(scope: YamlValue | undefined): scope is stri
   return (
     match !== null && canonicalScopeLiteral(match[1] ?? "") && canonicalScopeLiteral(match[2] ?? "")
   );
+}
+
+export function resetScope(key: string): string {
+  const window = scopeShape.exec(key)?.[2] ?? "";
+  return key.slice(0, -window.length - 1) + "'reset')";
 }
 
 function validBoundRow(row: YamlValue): boolean {

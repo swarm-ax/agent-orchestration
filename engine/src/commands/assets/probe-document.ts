@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
+import { preference } from "../../core/assets.ts";
 import { splitLines, strip, stripComment, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { effectiveAssets } from "../../host/harness-view.ts";
 import { ASCII } from "../../host/text.ts";
@@ -96,6 +97,18 @@ export function probeSaveRows(
     resolvePoolId(before.a, id) === resolvePoolId(current.a, id);
   if (!sampled.every(unchanged)) deferNow("sampled provider changed");
   return unchanged;
+}
+
+export function checkResetInputs(
+  before: ProbeView,
+  current: ProbeView,
+  observed: ReadonlySet<string>,
+  unchanged: (id: string) => boolean,
+): void {
+  for (const key of ["approved_fast", "approved_emergency", "approvals.reset_drop_margin"])
+    if (!isDeepStrictEqual(preference(before.a, key), preference(current.a, key)))
+      deferNow("approval preferences changed");
+  if (![...observed].every(unchanged)) deferNow("observed provider changed");
 }
 
 const ROW = pythonRegex(String.raw`^\s*-\s+id:`);

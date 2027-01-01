@@ -299,3 +299,64 @@ preferences:
     !readdirSync(f.cwd).some((name) => name.startsWith("ledger") || name.startsWith(".orch-")),
   );
 });
+
+void test("P20 binds only eligible group windows and respects simultaneous aliases", (t) => {
+  const assets =
+    HEADER +
+    `  - id: work
+    used_percent: 91
+    groups:
+      - name: live
+        windows: [{window: 5h, used_percent: 10}, {window: session, used_percent: 12}, {window: 7d, informational: true, used_percent: 99}]
+      - name: omitted
+        unprobed: true
+        window: 5h
+        used_percent: 88
+preferences:
+  approved_fast: [{target: work, until: next-reset}]
+`;
+  parity(t, assets, ["--provider", "work"], {}, (text) => {
+    const savedGrant = text.slice(text.indexOf("approved_fast"));
+    assert.ok(savedGrant.includes("('work', 'live', '5h')"));
+    assert.ok(savedGrant.includes("('work', 'live', 'session')"));
+    assert.equal(savedGrant.split('"scope"').length, 3);
+  });
+});
+
+void test("P20 respects a configured drop margin and expires backstops before sampling", (t) => {
+  const assets =
+    BOUND.replace("preferences:", "preferences:\n  approvals: {reset_drop_margin: 22}") +
+    `    - {target: other, until: next-reset, backstop: "${NOW}"}\n`;
+  parity(t, assets, ["--provider", "work"], {}, (text, stdout) => {
+    assert.ok(text.includes("('work', None, 18000)"));
+    assert.ok(stdout.startsWith(`advisory: grant other ended at backstop ${NOW}`));
+  });
+});
+
+void test("P20 rechecks grant inputs before staging a sampled result", (t) => {
+  const assets =
+    HEADER + "  - id: codex\npreferences:\n  approved_fast: [{target: codex, until: next-reset}]\n";
+  for (const conflict of [true, false]) {
+    const f = fixture(t, assets);
+    const competing = conflict ? assets.replace("next-reset", "reset") : assets + "# writer\n";
+    let samples = 0;
+    const result = runProbeCommand(argv(f.cwd, ["--provider", "codex"]), {
+      ...f,
+      samplers: {
+        codex() {
+          samples++;
+          writeFileSync(join(f.cwd, "assets.yaml"), competing);
+          return { ok: true, result: { window: "5h", used_percent: 21, resets_at: LATER } };
+        },
+      },
+    });
+    assert.equal(samples, 1);
+    assert.ok(result.status === "handled");
+    assert.equal(result.exitCode, conflict ? 1 : 0);
+    if (conflict) assert.equal(saved(f), competing);
+    else {
+      assert.ok(saved(f).includes("# writer"));
+      assert.ok(saved(f).includes("('codex', None, 18000)"));
+    }
+  }
+});

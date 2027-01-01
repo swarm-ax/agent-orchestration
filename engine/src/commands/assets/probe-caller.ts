@@ -13,6 +13,7 @@ export {
   admitProbe,
   probeDocument,
   probeSaveRows,
+  checkResetInputs,
   checkProbeGroups,
   checkProbeLayout,
 } from "./probe-document.ts";
