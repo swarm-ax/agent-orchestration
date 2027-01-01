@@ -51,7 +51,7 @@ def _dispatch_flags(a):
 
 def _observation_data(core, a):
     """Read the observation once. Standard input cannot be replayed, and a slow producer must not hold the lock."""
-    if not hasattr(a, "_observation"):
+    if "_observation" not in vars(a):
         try:
             a._observation = json.load(sys.stdin) if a.observed == "-" else core._read_json(os.path.expanduser(a.observed))
         except (OSError, ValueError, RecursionError):
@@ -492,24 +492,30 @@ def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, origina
     locality = core._sibling_module("orch_identity_locality_io")
     change = core._refs.current_change()
     commits = present = frozenset()
+    tail = None
+    reservations = core._sibling_module("orch_retro_reservations")
     request = copy(a)
     retry = "identity evidence changed; rerun " + core._orch_command(
-        a, "dispatch-check", preserve=("repo_dir", "repo_name", "ref", "selection", "worker_run",
-                                      "observed", "base", "head", "assets", "catalog", "ledger"))
+        a, "dispatch-check",
+        *("--" + flag.replace("_", "-") for flag in ("final_review", "resumed", "pay_per_use_approved")
+          if core._opt_bool(a, flag)),
+        preserve=("repo_dir", "repo", "ref", "selection", "worker_run", "observed", *_DISPATCH_FIELDS, "executed_model",
+                  "role", "complexity", "risk", "base", "head", "assets", "catalog", "ledger"))
 
     def inputs():
         return (admission.checkout_revision(core, request, root, ap) == original
                 and locality.batch_check_present_commits(root, commits) == present)
 
     def prepare():
-        nonlocal commits, present
+        nonlocal commits, present, tail
         state = router._state(change)
         if project := core._refs.project_name(core, a):
             if not router.ensure_bundle(core, repo=project, path=path, reader="dispatch"):
                 state.context["prepared_failure"] = True
                 return None
+        change.prepared_rows = reservations.PreparedRows()
         try:
-            loaded = receipts.lookup(core, a.selection, assets, path, now)
+            loaded = receipts.lookup(core, a.selection, assets, path, now, read=change.prepared_rows.read)
         except (ValueError, OSError) as exc:
             return exc.with_traceback(None)
         if a.observed is not None and not _dispatch_flags(a):
@@ -523,19 +529,35 @@ def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, origina
         if bundle := state.bundle:
             commits = frozenset(sha for item in bundle.snapshot.items for sha in item.entry.commits)
             present = bundle.present_commits & commits
+            tail = core._sibling_module("orch_scope")._scope_tail(core, change, bundle.snapshot, core._repo_aliases(assets))
         return loaded
 
     def reset():
-        nonlocal commits, present
-        commits = present = frozenset()
+        nonlocal commits, present, tail
+        commits, present, tail = frozenset(), frozenset(), None
         vars(change).clear()
         vars(change).update(vars(core._refs.Change(core, a)))
 
     def invalidates(row):
-        return change.prepared_history is None or core._runs.same(row.get("run_id"), a.selection)
+        return tail is None or core._runs.same(row.get("run_id"), a.selection) or tail(row)
 
     return admission.prepared_lock(core, path, inputs=inputs, prepare=prepare, reset=reset, retry=retry,
                                    invalidates=invalidates)
+
+
+def _keep_cleared_rows(core):
+    """Without a binding, the later gate row must not project again the rows that the guard already cleared."""
+    change = core._refs.current_change()
+    state = change._scope_state
+    if not (guard := getattr(change, "prepared_guard", None)) or not state or not state.bundle:
+        return
+    path, root, assets, _ = state.effects["revision"]
+    current = core._sibling_module("orch_identity_admission").revision(core, path, root, assets)
+    try:
+        guard()
+    except ValueError:
+        return
+    state.effects["revision"] = path, root, assets, current
 
 
 def _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reporting, original):
@@ -574,6 +596,8 @@ def _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reportin
         core._sibling_module("orch_identity_shadow_router").observe_decision(
             core, "dispatch", active_allow=projection.permission, path=path, repo=repo, ref=a.ref,
         )
+        if receipt and not projection.permission:
+            _keep_cleared_rows(core)
         if a.final_review and projection.permission:
             run = projection.attempt
             if run is not None:
@@ -593,6 +617,7 @@ def _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reportin
             core._sibling_module("orch_retro_reservations").bind_retro_dispatch(
                 core, a, assets, path, receipt, a.ref, now, check,
                 lambda companion: receipts.bind(core, path, receipt, a.ref, now, check, companion=companion),
+                prepared=getattr(core._refs.current_change(), "prepared_rows", None),
             )
         return receipt, check, projection
 

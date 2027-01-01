@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -98,14 +99,72 @@ def reserve(entry, signature, claim, now, hours):
             "expires_at": expires.isoformat(timespec="seconds")}
 
 
-def _confirmation(core, a, assets, path, receipt, ref, now):
+class PreparedRows:
+    """One read, before the locks, of every row that a receipt lookup or its confirmation can use."""
+
+    def __init__(self):
+        self.rows, self.revision, self.end = [], None, None
+
+    def read(self, core, path, run_id):
+        """Return the rows of this selection, as the receipt lookup reads them."""
+        events = core._sibling_module("orch_retro").RETRO_DISPATCH_EVENTS
+        store = core._ledger.backend(path)
+        revision = self._manifest(store)
+        active = revision[0][-1][1]
+        size = offset = 0
+        last = -1
+        if active and not store.ordered():
+            size = active[2]
+
+        def lines():
+            nonlocal offset, last
+            for pos, item in enumerate(store.lines()):
+                if offset < size and item[0] == store.path:
+                    offset += len(item[2]) if item[2].isascii() else len(item[2].encode("utf-8"))
+                    last = pos
+                    if offset == size and item[2].endswith("\n"):
+                        self.end = (*active[:2], size)
+                yield item
+
+        rows = [(pos, row) for pos, row in core._ledger._decode_lines(lines(), True, False)
+                if row.get("event") in events or core._runs.same(row.get("run_id"), run_id)]
+        # Rows appended during the read belong to the tail that `entries` reads.
+        self.rows = [(pos, row) for pos, row in rows if pos <= last] if self.end else rows
+        self.revision = revision if self._manifest(store) == revision else None
+        return [row for _, row in rows if core._runs.same(row.get("run_id"), run_id)]
+
+    @staticmethod
+    def _manifest(store):
+        return store.stream_revision(store.path), store.stream_revision(store.usage)
+
+    def entries(self, core, path):
+        """Add the appended rows. Read the whole ledger when the tail does not prove what changed."""
+        store = core._ledger.backend(path)
+        if self.revision is not None and self._manifest(store) == self.revision:
+            return self.rows
+        if self.end and not store.ordered():
+            device, inode, offset = self.end
+            with open(store.path, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if (info.st_dev, info.st_ino) == (device, inode) and 0 <= info.st_size - offset <= 262144:
+                    stream.seek(offset)
+                    tail = stream.read(info.st_size - offset)
+                    if not tail or (tail.endswith(b"\n") and b"\r" not in tail):
+                        lines = enumerate(tail.decode("utf-8").split("\n")[:-1], 1)
+                        start = self.rows[-1][0] + 1 if self.rows else 0
+                        return self.rows + [(start + pos, row) for pos, row in core._ledger._decode_lines(
+                            ((store.path, number, line) for number, line in lines), True, False)]
+        return store.iter_entries(strict=True)
+
+
+def _confirmation(core, a, assets, path, receipt, ref, now, prepared=None):
     retro = core._sibling_module("orch_retro")
     aliases = core._repo_aliases(assets)
     repo = core._repo_key(receipt["repo"])
     repo = aliases.get(repo, repo)
     receipt_pos = -1
     entries = []
-    for pos, row in core._ledger.backend(path).iter_entries(strict=True):
+    for pos, row in prepared.entries(core, path) if prepared else core._ledger.backend(path).iter_entries(strict=True):
         event = row.get("event")
         if event in ("select", "select-receipt") and core._runs.same(row.get("run_id"), receipt["run_id"]):
             if event == "select":
@@ -160,7 +219,7 @@ def _confirmation(core, a, assets, path, receipt, ref, now):
     return {**updated(row, "confirm", now), "selection": receipt["run_id"]}
 
 
-def bind_retro_dispatch(core, a, assets, path, receipt, ref, now, check, append):
+def bind_retro_dispatch(core, a, assets, path, receipt, ref, now, check, append, *, prepared=None):
     """Write confirmation as the receipt's companion, under the same admission lock."""
     if receipt["role"] != "implementer" or check[0] == "mismatch":
         return append(None)
@@ -168,4 +227,4 @@ def bind_retro_dispatch(core, a, assets, path, receipt, ref, now, check, append)
     with retro._retro_lock(core, path):
         if core._opt_str(a, "now") is None:
             now = core.get_now()
-        return append(_confirmation(core, a, assets, path, receipt, ref, now))
+        return append(_confirmation(core, a, assets, path, receipt, ref, now, prepared))

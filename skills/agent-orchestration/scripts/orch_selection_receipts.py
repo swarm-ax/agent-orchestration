@@ -208,10 +208,10 @@ def _rows(core, path, run_id):
     return [row for _, row in core._ledger.backend(path).iter_entries(strict=True) if core._runs.same(row.get("run_id"), run_id)]
 
 
-def lookup(core, selection, assets, path, now):
+def lookup(core, selection, assets, path, now, *, read=None):
     if not _valid_id(core, selection):
         raise ValueError("pass the run ID printed by select with --selection")
-    rows = _rows(core, path, selection)
+    rows = (read or _rows)(core, path, selection)
     receipts = [row for row in rows if row.get("event") == "select-receipt"]
     receipt = receipts[0] if len(receipts) == 1 else None
     valid = receipt is not None and _valid_receipt(core, receipt)

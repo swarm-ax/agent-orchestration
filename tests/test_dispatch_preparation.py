@@ -1,12 +1,17 @@
 """Exercise competing tracked dispatches against the same receipt and review budget."""
 
+import io
 import json
+import os
+import shlex
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from unittest import mock
 
-from tests._isolation import isolate_module
+from tests._isolation import isolate_module, run_cli
 from tests._orch_test_support import orch, run_orch_in_process
+from tests.test_behaviour import SKILL
 from tests.test_land_receipts import ReceiptFixture
 
 setUpModule = isolate_module
@@ -111,4 +116,175 @@ class DispatchPreparation(ReceiptFixture, unittest.TestCase):
         self.select()
         with self.barrier(lambda: self.observed.write_text("{}")):
             self.dispatch()
+        self.assertEqual([r["worker_run"] for r in self.rows("select")], ["worker"])
+
+    def test_slow_standard_input_is_read_outside_the_lock(self):
+        self.select()
+        self.observed.write_text("{}")
+        held = []
+        observation = json.dumps(dict(run="worker", provider="pool-b", model="engine-b", effort="high",
+                                      service_tier="default"))
+        original = orch._reviews_lock
+
+        @contextmanager
+        def acquire(path):
+            held.append("locked")
+            with original(path) as hold:
+                yield hold
+
+        class Input(io.StringIO):
+            def read(self, *args):
+                held.append("read")
+                return super().read(*args)
+
+        with mock.patch.object(orch, "_reviews_lock", acquire), mock.patch("sys.stdin", Input(observation)):
+            self.cli("dispatch-check", *self.common, "--selection", "pick", "--observed", "-")
+        self.assertEqual(held, ["read", "locked"])
+        self.assertEqual([r["worker_run"] for r in self.rows("select")], ["worker"])
+
+    def contend(self, calls):
+        """Start every worker at once in its own process, then return the exit codes."""
+        def run(call):
+            name, worker, final = call
+            path = self.root / f"{worker}.json"
+            path.write_text(json.dumps(dict(run=worker, provider="pool-b", model="engine-b", effort="high",
+                                            service_tier="default")))
+            return run_cli(SKILL / "scripts/orch.py", "dispatch-check", *self.common, "--selection", name, "--observed",
+                           str(path), *(["--final-review", *self.range] if final else []),
+                           "--catalog", str(self.catalog), cwd=self.root, env=self.env,
+                           capture_output=True, text=True).returncode
+
+        with ThreadPoolExecutor(len(calls)) as pool:
+            return list(pool.map(run, calls))
+
+    def test_processes_competing_for_one_final_claim_or_receipt(self):
+        self.select("plain")
+        codes = self.contend([("plain", f"plain-{n}", False) for n in range(3)])
+        self.assertEqual(codes.count(0), 1, codes)
+        self.assertEqual(len(self.rows("select")), 1)
+        self.record("ordinary", self.head, result="findings")
+        self.cli("review-round", "--cap", *self.common, *self.range)
+        for n in range(3):
+            self.select(f"final-{n}", final=True)
+        codes = self.contend([(f"final-{n}", f"worker-{n}", True) for n in range(3)])
+        self.assertEqual(codes.count(0), 1, codes)
+        winner = f"worker-{codes.index(0)}"
+        for event in ("select", "review-cap"):
+            self.assertEqual([r["worker_run"] for r in self.rows(event)
+                              if r.get("worker_run", "").startswith("worker-")], [winner])
+
+    def test_prepared_rows_equal_a_full_read(self):
+        module = orch._sibling_module("orch_retro_reservations")
+        path = str(self.ledger)
+
+        def row(number, event="dispatch", **fields):
+            return json.dumps(dict(event=event, repo="example", ref=f"fix-{number}", **fields), ensure_ascii=False) + "\n"
+
+        def append(text):
+            with self.ledger.open("a", encoding="utf-8") as ledger:
+                ledger.write(text)
+
+        def rotate():
+            os.rename(path, path + ".archive-20261120T210000Z")
+            append(row(7))
+
+        changes = {
+            "unchanged": (lambda: None, False),
+            "appended": (lambda: append(row(2) + row(3, "usage") + "{bad\n" + row(4, "dispatch-hold")), False),
+            "partial": (lambda: append(row(5) + '{"event":'), True),
+            "rotated": (rotate, True),
+            "replaced": (lambda: (self.ledger.unlink(), append(row(6))), True),
+            "oversized": (lambda: append(row(8, note="x" * 300_000)), True),
+            "ordered": (lambda: (append(row(9)), (self.root / "ledger.jsonl.usage.jsonl").write_text("")), None),
+        }
+        for name, (change, full) in changes.items():
+            with self.subTest(name):
+                for stale in self.root.glob("ledger.jsonl*"):
+                    stale.unlink()
+                self.ledger.write_text("{bad\n" + row(0, note="é") + row(1, "select-receipt", run_id="pick"), encoding="utf-8")
+                prepared = module.PreparedRows()
+                self.assertEqual([r["ref"] for r in prepared.read(orch, path, "pick")], ["fix-1"])
+                change()
+                store = orch._ledger.backend(path)
+                want = [r for _, r in store.iter_entries(strict=True)
+                        if r["event"] in ("dispatch", "dispatch-hold", "select-receipt")]
+                entries = prepared.entries(orch, path)
+                if full is not None:
+                    self.assertEqual(not isinstance(entries, list), full)
+                entries = list(entries)
+                self.assertEqual([r for _, r in entries if r["event"] != "usage"], want)
+                self.assertEqual([pos for pos, _ in entries], sorted({pos for pos, _ in entries}))
+
+    def test_rows_appended_during_the_read_count_once(self):
+        module = orch._sibling_module("orch_retro_reservations")
+        line = json.dumps(dict(event="dispatch", repo="example", ref="fix-1")) + "\n"
+        self.ledger.write_text(line, encoding="utf-8")
+        store = type(orch._ledger.backend(str(self.ledger)))
+        original, prepared = store.lines, module.PreparedRows()
+
+        def lines(backend):
+            with self.ledger.open("a", encoding="utf-8") as ledger:
+                ledger.write(line.replace("fix-1", "fix-2"))
+            return original(backend)
+
+        with mock.patch.object(store, "lines", lines):
+            prepared.read(orch, str(self.ledger), "pick")
+        entries = prepared.entries(orch, str(self.ledger))
+        self.assertIsInstance(entries, list)
+        self.assertEqual([r["ref"] for _, r in entries], ["fix-1", "fix-2"])
+
+    def test_reservation_confirmed_while_waiting_is_not_confirmed_again(self):
+        common = ("--repo", "example", "--ref", "fix-1")
+        now = ("--now", "2026-11-20T21:00:00Z")
+        result = run_orch_in_process(SKILL / "scripts/orch.py", "retro-check", "--repo", "example", "--dispatch", "fix-1",
+                                     *now, cwd=self.root, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        for name in ("one", "two"):
+            self.cli("select", *common, "--role", "implementer", "--run-id", name, "--complexity", "hard",
+                     "--risk", "medium", "--available", "pool-b:engine-b", *now)
+
+        def bind(name):
+            self.observed.write_text(json.dumps(dict(run="run-" + name, provider="pool-b", model="engine-b",
+                                                     effort="high", service_tier="default")))
+            self.cli("dispatch-check", "--repo-dir", str(self.checkout), "--ref", "fix-1", "--selection", name,
+                     "--observed", "observed.json", *now)
+
+        with self.winner(lambda: bind("one")):
+            bind("two")
+        states = [r["reservation_state"] for r in self.rows("dispatch")]
+        self.assertEqual(states.count("confirmed"), 1, states)
+        self.assertEqual([r["worker_run"] for r in self.rows("select")], ["run-one", "run-two"])
+
+    def test_changed_target_holds_with_the_same_command(self):
+        self.record("ordinary", self.head, result="findings")
+        self.cli("review-round", "--cap", *self.common, *self.range)
+        self.select(final=True)
+        before = self.ledger.read_bytes()
+        with self.barrier(lambda: self.git("remote", "set-url", "origin", "https://github.com/example/other.git")):
+            out = self.dispatch(final=True, rc=1)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        argv = shlex.split(out.partition("; rerun orch.py ")[2].splitlines()[0])
+        parsed = vars(orch._parse_command(argv))
+        for name, value in (("selection", "pick"), ("observed", "observed.json"), ("ref", self.ref), ("final_review", True),
+                            ("base", self.base), ("head", self.head), ("repo_dir", str(self.checkout))):
+            self.assertEqual(parsed[name], value, name)
+
+    def test_unrelated_rows_do_not_repeat_the_preparation(self):
+        self.select()
+        cap = orch._sibling_module("orch_review_cap")
+        router = orch._sibling_module("orch_identity_shadow_router")
+        for effort, rc in (("low", 3), ("high", 0)):
+            rows = [dict(event="usage", run_key=effort),
+                    dict(event="dispatch-check", repo="example", ref="PR-900", result="ok", run_id=effort)]
+
+            def append():
+                with self.ledger.open("a", encoding="utf-8") as ledger:
+                    ledger.writelines(json.dumps(row) + "\n" for row in rows)
+
+            with self.subTest(effort), mock.patch.object(cap, "prepare_history", wraps=cap.prepare_history) as prepare, \
+                    mock.patch.object(router, "configure_context", wraps=router.configure_context) as configure, \
+                    self.barrier(append):
+                self.dispatch(effort=effort, rc=rc)
+            prepare.assert_called_once()
+            self.assertFalse([c for c in configure.call_args_list if c.kwargs.get("force_refresh")])
         self.assertEqual([r["worker_run"] for r in self.rows("select")], ["worker"])
