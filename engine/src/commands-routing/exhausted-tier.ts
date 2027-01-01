@@ -143,7 +143,7 @@ function spentOffer(
   pair: string,
   floor: number,
 ): SpentOffer | undefined {
-  const { author, assets, shared, poolId, grants, scan } = offers;
+  const { author, assets, shared, grants, scan } = offers;
   const { now, resolve } = host;
   const provider = pair.slice(0, pair.indexOf(":"));
   const mid = pair.slice(provider.length + 1);
@@ -156,8 +156,8 @@ function spentOffer(
   if (author !== undefined && stageOf(author, found) === undefined)
     // Python advises on the identity of an offer that could otherwise review.
     return spent ? undefined : deferNow("an offer that may not review needs Python");
-  for (const line of grants.skipped(found.get("id") as string)) scan.granted.add(line);
-  const access = grants.access(found, account, poolId);
+  for (const line of grants.skipped(found, account)) scan.granted.add(line);
+  const access = grants.access(found, account);
   if (!access.allowed || found.get("rating") === "unrated") return undefined;
   const blocked = models.instanceBlocked(pool, access.blocked, mid, found, resolve);
   if (typeof bestEffort(found, blocked, floor, undefined) === "string") return undefined;

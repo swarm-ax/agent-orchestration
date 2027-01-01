@@ -64,7 +64,9 @@ void test("an alias two pools claim is Python's to route", () => {
 void test("a preference the ranking does not read is left to Python", () => {
   for (const name of ["quota", "select", "selection", "below_tier"]) {
     const given = new Map([["preferences", new Map([[name, "set"]])]]);
-    const call = { complexity: "standard", risk: "low", now: { ms: 0, offsetMinutes: 0 } };
+    const now = { ms: 0, offsetMinutes: 0 };
+    const poolId = (id: string) => id;
+    const call = { complexity: "standard", risk: "low", role: "reviewer", now, poolId };
     const run = guarded(() => {
       requireDefaults(given, new Map(), call);
       return handled(0, []);

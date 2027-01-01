@@ -6,7 +6,7 @@ import { fmtOff } from "../commands/assets/exhaust-reset.ts";
 import { preference } from "../core/entry.ts";
 import { exhaustedTier, type Exhausted, type Offers } from "./exhausted-tier.ts";
 import { ledgerLines } from "./ledger-lines.ts";
-import { noteLines } from "./rank.ts";
+import { capNotes, noteLines } from "./rank.ts";
 import type { RankCall } from "./reviewer-rank.ts";
 import type { SelectHost } from "./select-host.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
@@ -52,14 +52,13 @@ export function quotaHold(offers: Offers, call: RankCall, host: SelectHost): Quo
     notes = noteLines(scan.notes);
   }
   if (found === undefined) return undefined;
-  if (scan.granted.size > 10) deferNow("a capped note list");
   const after =
     found.reset === undefined
       ? undefined
       : fmtOff(found.reset.ms + RESUME_MARGIN_MS, found.reset.off);
   return {
     notes,
-    tail: [...scan.granted, ...ledgerLines(host, call.untracked === true)],
+    tail: [...capNotes([...scan.granted]), ...ledgerLines(host, call.untracked === true)],
     needs: found.needs,
     after,
     until: `hold ${reviewing ? "the review " : ""}until ${after ?? "the earliest reset (time unknown)"}`,

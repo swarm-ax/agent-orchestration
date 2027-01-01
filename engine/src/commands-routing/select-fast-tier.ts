@@ -74,11 +74,14 @@ function readGrant(entry: YamlValue, now: Now): Grant | undefined {
   return { target, tier, when };
 }
 
-export function hasConditionalFastApproval(assets: YamlMap): boolean {
-  const entries = preference(assets, "approved_fast");
-  return (
-    Array.isArray(entries) && entries.some((entry) => entry instanceof Map && entry.has("when"))
-  );
+/** Whether an approval has a `when`, which makes the call's complexity and risk matter to Python. */
+export function hasConditionalApproval(assets: YamlMap): boolean {
+  return ["approved_emergency", "approved_fast"].some((key) => {
+    const entries = preference(assets, key);
+    return (
+      Array.isArray(entries) && entries.some((entry) => entry instanceof Map && entry.has("when"))
+    );
+  });
 }
 
 function mismatch(grant: Grant, task: Task): string | undefined {

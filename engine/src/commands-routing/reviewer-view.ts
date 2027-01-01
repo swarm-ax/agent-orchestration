@@ -10,6 +10,7 @@ import { readRegularFile, existsSync } from "../regular-file.ts";
 import { Defer, viewed as providerView, type View } from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { emergencyGrants } from "./reviewer-grants.ts";
+export { authorProvider } from "./reviewer-grants.ts";
 import { deferNow } from "./types.ts";
 
 export type { View };

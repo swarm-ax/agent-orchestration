@@ -67,7 +67,15 @@ function ranked(
   if (rows.some((row, index) => row !== host.rows[index]))
     deferNow("a ledger provider alias needs resolution");
   if (pairs.some((pair) => shared(pair) !== pair)) deferNow("a harness alias needs resolution");
-  const grants = requireDefaults(given, catalog, { ...call, now }, false, true, false, counted);
+  const grants = requireDefaults(
+    given,
+    catalog,
+    { ...call, role: "implementer", now, poolId },
+    false,
+    true,
+    false,
+    counted,
+  );
   const assets = cooled(given, rows, resolve, now);
   const floors = models.tierFloors(assets);
   const bump = call.risk === "high" ? 1 : 0;

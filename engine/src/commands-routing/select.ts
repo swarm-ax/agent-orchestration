@@ -489,7 +489,7 @@ function rankSelection(
     return selectLadder(
       {
         coordination: text(flags, "--coordination"),
-        fastTierComplexity: text(flags, "--complexity"),
+        complexity: text(flags, "--complexity"),
         risk: text(flags, "--risk"),
         ignored: ["--complexity", "--risk", "--ui", "--fallback", "--below-tier"].filter((name) =>
           name === "--ui" ? flags.has(name) : text(flags, name) !== "",

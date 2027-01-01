@@ -12,6 +12,7 @@ import { deferNow } from "./types.ts";
 
 export type LaunchLadderCall = {
   coordination: string;
+  complexity: string;
   risk: string;
   pairs: readonly string[];
   ladder: "auto" | readonly string[] | undefined;
@@ -29,7 +30,7 @@ export function offers(
     {
       available: call.pairs,
       implementer: "",
-      complexity: "",
+      complexity: call.complexity,
       risk: call.risk,
       untracked: true,
       coordination: call.coordination,
@@ -77,11 +78,12 @@ export function explicitRungs(
   call: LaunchLadderCall,
   host: SelectHost,
   prefs: OrchestratorPrefs,
+  granted: Set<string>,
 ): { rungs: Rung[]; notes: string[] } {
   const tier = prefs.tiers[Number(call.coordination)] ?? deferNow("coordination");
   const floor = Number(models.tierFloors(host.assets).get(tier));
   const { scan } = offers(call, host, prefs, 0);
-  if (scan.granted.size) deferNow("a pending grant");
+  for (const line of scan.granted) granted.add(line);
   const usable = new Map<string, Row>(scan.rows.map((row) => [row.pair, row]));
   const reasons = new Map<string, string>(scan.notes.toReversed());
   const found: Rung[] = [];

@@ -1,11 +1,10 @@
 // `orch_dispatch_orchestrator._compute_orchestrator_ladder` as `launch` calls it: the spec's and
 // the assets' orchestrator preferences, without `select`'s report lines.
-import { preference } from "../core/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { providerSwitch, sameProvider, type Rung } from "./ladder.ts";
 import { explicitRungs, offers, type LaunchLadderCall } from "./launch-ladder-explicit.ts";
 import { orchestratorPrefs, type OrchestratorPrefs } from "./orchestrator-prefs.ts";
-import { EFFORTS, noteLines, pickable, type Row, type Scan } from "./rank.ts";
+import { capNotes, EFFORTS, noteLines, pickable, type Row, type Scan } from "./rank.ts";
 import { bands, orderOffers, paceAdvice, spareAdvisory } from "./reviewer-rank.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
@@ -14,6 +13,8 @@ export type LaunchLadder = {
   same: Rung[];
   switchRung: Rung | undefined;
   notes: string[];
+  /** The notes of the grants that do not apply, which `launch` prints first. */
+  granted: string[];
   maxEscalations: number;
   unflaggedFindings: number;
 };
@@ -38,20 +39,15 @@ export function rankLaunchLadder(call: LaunchLadderCall, host: SelectHost): Laun
     ladder: call.ladder ?? configured.ladder,
     maxEscalations: call.maxEscalations ?? configured.maxEscalations,
   };
-  const emergency = preference(host.assets, "approved_emergency");
-  if (
-    Array.isArray(emergency) &&
-    emergency.some((entry) => entry instanceof Map && entry.has("when"))
-  )
-    deferNow("a pending grant");
   const limit = prefs.maxEscalations + 1;
   const shared = {
     maxEscalations: prefs.maxEscalations,
     unflaggedFindings: prefs.unflaggedFindings,
   };
+  const granted = new Set<string>();
   const early: string[] = [...prefs.notes];
   if (prefs.ladder !== "auto") {
-    const { rungs, notes } = explicitRungs(prefs.ladder, call, host, prefs);
+    const { rungs, notes } = explicitRungs(prefs.ladder, call, host, prefs, granted);
     early.push(...notes);
     const first = rungs[0];
     if (first !== undefined) {
@@ -60,13 +56,14 @@ export function rankLaunchLadder(call: LaunchLadderCall, host: SelectHost): Laun
         same: same.slice(0, limit),
         switchRung: rungs.find((rung) => rung.row.provider !== first.row.provider),
         notes: noteLines([], early),
+        granted: capNotes([...granted]),
         ...shared,
       };
     }
     early.push("explicit orchestrator ladder had no usable entry; falling back to auto");
   }
   const { scan, floor, assets } = offers(call, host, prefs);
-  if (scan.granted.size) deferNow("a pending grant");
+  for (const line of scan.granted) granted.add(line);
   const order = (rows: Scan["rows"]) => {
     orderOffers(host.catalog, rows);
     bands(rows, assets);
@@ -87,5 +84,6 @@ export function rankLaunchLadder(call: LaunchLadderCall, host: SelectHost): Laun
     ...scan.notes.map(([pair, reason]) => `${pair}: ${reason}`),
     ...(other.note === undefined ? [] : [other.note]),
   ];
-  return { same, switchRung: other.rung, notes: [...advice, ...noteLines([], extra)], ...shared };
+  const notes = [...advice, ...noteLines([], extra)];
+  return { same, switchRung: other.rung, notes, granted: capNotes([...granted]), ...shared };
 }

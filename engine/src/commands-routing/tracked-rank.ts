@@ -3,7 +3,7 @@
 import { dueFollowups } from "../outcomes/entry.ts";
 import { pausedFollowups } from "./followup-pauses.ts";
 import { markHandbacks, calibrated, capabilityLine, type Evidence } from "./history.ts";
-import { dispatchRef, noteLines, POLICIES, type Row } from "./rank.ts";
+import { capNotes, dispatchRef, noteLines, POLICIES, type Row } from "./rank.ts";
 import { previewNotes } from "./reviewer-preview.ts";
 import {
   implementerOffers,
@@ -118,14 +118,13 @@ export function rankImplementer(
     call.available,
     host.now,
     (model, provider) => {
-      for (const line of grants.skipped(model.get("id") as string)) scan.granted.add(line);
-      return grants.access(model, provider, poolId);
+      for (const line of grants.skipped(model, provider)) scan.granted.add(line);
+      return grants.access(model, provider);
     },
     poolId,
   );
   const held = pausedFollowups(host.queryPlansDir ?? host.plansDir, due.entries, host.journal);
-  if (scan.granted.size > 10) deferNow("a capped note list");
-  notes.push(...due.lines(held), ...scan.granted);
+  notes.push(...due.lines(held), ...capNotes([...scan.granted]));
   if (row.serviceTier?.advisory !== undefined) notes.push(row.serviceTier.advisory);
   return { row, rows, measured, notes, poolId, scan, hasCooldown };
 }

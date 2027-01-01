@@ -129,6 +129,14 @@ function boundActive(
   });
 }
 
+/** The highest use among the pool's readings, when every one of them is known. */
+export function tightestUse(pool: YamlMap | undefined): number | undefined {
+  const used = (pool === undefined ? [] : readingScopes(pool, undefined))
+    .flatMap(scopeSamples)
+    .map((sample) => sample.get("used_percent"));
+  return used.length > 0 && used.every(percent) ? Math.max(...used) : undefined;
+}
+
 /** Whether a grant's `when` holds with quota readings alone; any task condition fails it. */
 export function headroomAllows(entry: YamlMap, pool: YamlMap | undefined): boolean {
   if (!entry.has("when")) return true;
@@ -136,25 +144,23 @@ export function headroomAllows(entry: YamlMap, pool: YamlMap | undefined): boole
   if (!(when instanceof Map)) return false;
   if (when.size === 0) return true;
   const minimum = when.get("min_headroom");
-  if (when.size !== 1 || !percent(minimum) || !pool) return false;
-  const used = readingScopes(pool, undefined)
-    .flatMap(scopeSamples)
-    .map((s) => s.get("used_percent"));
-  return used.length > 0 && used.every((value) => percent(value) && value + minimum <= 100);
+  if (when.size !== 1 || !percent(minimum)) return false;
+  const used = tightestUse(pool);
+  return used !== undefined && used + minimum <= 100;
 }
 
-/** Follow-up reads have quota context and no role, risk or complexity context. */
-export function followupApprovalAccess(
+/** The emergency approvals in force at `now`, whatever their `when` says. */
+export function currentGrants(
   assets: YamlMap,
   catalog: YamlMap,
   now: models.Now,
   poolId: PoolId,
-): GrantAccess {
+): { target: string; entry: YamlMap }[] {
   const rows = models.pools(assets);
   const entries = preference(assets, "approved_emergency");
   const targets = emergencyTarget(catalog);
   const entriesByModel = models.catalogModels(catalog);
-  const active = (Array.isArray(entries) ? entries : []).flatMap((entry) => {
+  return (Array.isArray(entries) ? entries : []).flatMap((entry) => {
     const target = entry instanceof Map ? entry.get("target") : entry;
     if (typeof target !== "string" || !targets.valid(target)) return [];
     if (!(entry instanceof Map)) return [{ target, entry: new Map<string, YamlValue>() }];
@@ -174,6 +180,17 @@ export function followupApprovalAccess(
     }
     return [{ target, entry }];
   });
+}
+
+/** Follow-up reads have quota context and no role, risk or complexity context. */
+export function followupApprovalAccess(
+  assets: YamlMap,
+  catalog: YamlMap,
+  now: models.Now,
+  poolId: PoolId,
+): GrantAccess {
+  const rows = models.pools(assets);
+  const active = currentGrants(assets, catalog, now, poolId);
   const byProvider = new Map<string, ReturnType<typeof emergencyAccess>>();
   return (model, provider) => {
     const id = poolId(provider);

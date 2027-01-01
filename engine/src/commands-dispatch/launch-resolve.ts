@@ -196,6 +196,7 @@ function resolveOrchestrator(
   const ladder = rankLaunchLadder(
     {
       coordination: String(coord),
+      complexity,
       risk,
       pairs: avail,
       ladder: spec.ladder,
@@ -206,6 +207,7 @@ function resolveOrchestrator(
   const chosen = ladder.same[0] ?? deferNow("missing orchestrator rung");
   const sameRungs = ladder.same.map((r) => candRef(r.row, r.effort));
   const sw = ladder.switchRung;
+  ctx.preNotes.push(...ladder.granted);
   return ctx.finish({
     provider: chosen.row.provider,
     model: modelOf(chosen.row.pair),

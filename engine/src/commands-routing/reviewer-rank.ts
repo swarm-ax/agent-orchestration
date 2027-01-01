@@ -7,6 +7,7 @@ import { strip, type YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { cooled } from "./history.ts";
 import {
+  capNotes,
   noteLines,
   bestEffort,
   catalogSkip,
@@ -24,7 +25,14 @@ import { requireOneRoute, sameFamily, stageOf, supersede } from "./reviewer-iden
 export { requireOneRoute, sameFamily };
 export { reserveNotes } from "./pace-order.ts";
 import { paceMissing, pacing, partitions, requireNoResetPreview } from "./reviewer-pacing.ts";
-import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
+import {
+  authorProvider,
+  requireDefaults,
+  scores,
+  spendsSpare,
+  viewed,
+  type View,
+} from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
 
@@ -146,9 +154,14 @@ type Eligible = NonNullable<ReturnType<typeof quota>> & {
 
 type PreviewGrant = { model: Model; notes: string[] };
 
-function grantNotes(ranking: Ranking, found: Model | undefined, excluded: boolean): string[] {
+function grantNotes(
+  ranking: Ranking,
+  found: Model | undefined,
+  account: string,
+  excluded: boolean,
+): string[] {
   if (found === undefined) return [];
-  const notes = ranking.grants.skipped(found.get("id") as string);
+  const notes = ranking.grants.skipped(found, account);
   if (excluded && notes.length > 0) ranking.previewGrants?.push({ model: found, notes });
   return notes;
 }
@@ -173,10 +186,10 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
       exclude(scan, category, { pool, provider: account, mid, found, reason });
   };
   const offer = quota(context, routed, found, note);
-  const skippedGrants = grantNotes(ranking, found, offer === undefined);
+  const skippedGrants = grantNotes(ranking, found, account, offer === undefined);
   if (offer === undefined) return;
   for (const one of skippedGrants) scan.granted.add(one);
-  const granting = found === undefined ? undefined : grants.access(found, account, ranking.poolId);
+  const granting = found === undefined ? undefined : grants.access(found, account);
   const skipped = catalogSkip(found, context.ladderCap !== undefined, granting?.allowed);
   if (found === undefined || granting === undefined || skipped !== undefined)
     return note(skipped ?? "");
@@ -264,7 +277,9 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
   const worker = implementing && call.coordination === undefined;
-  const task = { complexity: call.complexity, risk: call.risk, now };
+  const role =
+    call.coordination !== undefined ? "orchestrator" : implementing ? "implementer" : "reviewer";
+  const task = { complexity: call.complexity, risk: call.risk, role, now, poolId };
   const nativeFastTiers = call.serviceTier !== undefined;
   const grants = requireDefaults(
     given,
@@ -284,8 +299,10 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     call.overrideBaseline === true
       ? new Set<string>()
       : grants.resetNotes(call.available, shared, resolve);
-  if (author !== undefined)
-    for (const line of grants.skipped(author.get("id") as string)) granted.add(line);
+  if (author !== undefined) {
+    const provider = authorProvider(author, call.implementer, call.available, resolve);
+    for (const line of grants.skipped(author, provider)) granted.add(line);
+  }
   const previewGrants: PreviewGrant[] = [];
   const scan: Scanned = { rows: [], notes: [], excluded: new Map(), granted };
   const ranking = {
@@ -300,7 +317,6 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     poolId,
   };
   for (const pair of call.available) consider(ranking, scan, pair);
-  if (scan.granted.size > 10) deferNow("a capped note list");
   penalize(scan.rows);
   const meet = [...scan.rows];
   requireOneRoute(meet);
@@ -387,7 +403,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
               ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
               ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
               ...sameFamily(stage, native, rt),
-              ...scan.granted,
+              ...capNotes([...scan.granted]),
               ...(row.serviceTier?.advisory === undefined ? [] : [row.serviceTier.advisory]),
             ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,

@@ -2,6 +2,7 @@ import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { preference } from "../core/entry.ts";
 import { withinCaps, type Capped, type InstanceCaps } from "./instance-caps.ts";
 import { buildLadder, type Ladder } from "./ladder.ts";
+import { capNotes } from "./rank.ts";
 import type { RecordedPick } from "./record-rows.ts";
 import {
   bands,
@@ -26,19 +27,11 @@ export function rankLadder(
   select?: Pick<RankCall, "serviceTier" | "unreadableOffer">,
 ): ReturnType<typeof buildLadder> & { excluded: ReadonlyMap<string, Set<string>> } {
   if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
-  // Python suppresses the ignored-flags note for any conditional approval, even
-  // when its target is absent from the offers. requireDefaults checks approved_fast.
-  const emergency = preference(host.assets, "approved_emergency");
-  if (
-    Array.isArray(emergency) &&
-    emergency.some((entry) => entry instanceof Map && entry.has("when"))
-  )
-    deferNow("a pending grant");
   const { scan, floor, assets } = implementerOffers(
     {
       available: given.pairs,
       implementer: "",
-      complexity: "",
+      complexity: given.complexity ?? "",
       ...select,
       risk: given.risk,
       untracked: true,
@@ -48,7 +41,6 @@ export function rankLadder(
     host,
   );
   if (scan.rows.length === 0) given.onEmpty?.();
-  if (scan.granted.size && select === undefined) deferNow("a pending grant");
   const order = (rows: typeof scan.rows) => {
     orderOffers(host.catalog, rows);
     bands(rows, assets);
@@ -70,7 +62,7 @@ export function rankLadder(
     { host, harness, current: given.current },
   );
   const tierNote = ladder.rungs[0]?.row.serviceTier?.advisory;
-  ladder.lines.push(...scan.granted);
+  ladder.lines.push(...capNotes([...scan.granted]));
   if (tierNote !== undefined) ladder.lines.push(tierNote);
   return { ...ladder, excluded: scan.excluded };
 }

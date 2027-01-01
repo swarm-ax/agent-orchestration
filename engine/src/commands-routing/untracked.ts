@@ -11,7 +11,7 @@ import {
   type Selection,
 } from "./rank.ts";
 import { implementerOffers, rankReviewer, sameFamily, type RankCall } from "./reviewer-rank.ts";
-import { fastTiers, hasConditionalFastApproval } from "./select-fast-tier.ts";
+import { fastTiers, hasConditionalApproval } from "./select-fast-tier.ts";
 import {
   loadSelectHost,
   saveArchiveCache,
@@ -204,11 +204,11 @@ export function selectLadder(
   const { harness } = context;
   return untracked(env, harness, failOnLow, (host) => {
     const serviceTier = fastTiers(host.assets, host.catalog, host.now, {
-      complexity: given.fastTierComplexity ?? "",
+      complexity: given.complexity ?? "",
       risk: given.risk,
       role: "orchestrator",
     });
-    const ignored = hasConditionalFastApproval(host.assets)
+    const ignored = hasConditionalApproval(host.assets)
       ? given.ignored.filter((flag) => flag !== "--complexity" && flag !== "--risk")
       : given.ignored;
     const { notes, action: act } = rankUntrackedLadder({ ...given, ignored }, host, context, env, {
