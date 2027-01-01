@@ -225,7 +225,8 @@ RECEIPT_TESTS = BRIEF_TESTS | {"test_receipt_cli", RECEIPT_WORKFLOW}
 CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability", "test_index_handoff", "test_plans_state", "test_plan_overlap",
              "test_plan_structured"}
 MARKER_TESTS = {"test_repo_batch", "test_repo_local_check"}
-NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | MARKER_TESTS | {"test_ci_recovery", "test_index_settings", "test_release_land_queue"}
+RELEASE_COVERAGE_TESTS = {"test_npm_publish"}
+NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | MARKER_TESTS | RELEASE_COVERAGE_TESTS | {"test_ci_recovery", "test_index_settings", "test_release_land_queue"}
 ENGINE_INPUTS = {
     "contracts/knobs-v1.json": {"test_repo", "test_repo_pr_guards"},
     "bridge.py": {"test_daemon_durability", "test_landing_adapter", "test_engine_oracle", "test_engine_workflow"},
@@ -239,6 +240,7 @@ ENGINE_INPUTS = {
     "tooling/bridge_checks.py": {"test_engine_workflow", "test_engine_oracle"},
     "tooling/ci-edit-reuse.ts": {"test_workflow_reuse"},
     "tooling/engine-marker.ts": MARKER_TESTS,
+    "tooling/release/native-coverage.ts": RELEASE_COVERAGE_TESTS,
     "tooling/engine-source-hash.ts": MARKER_TESTS,
     "tooling/land-queue/cli.ts": {"test_release_land_queue"},
     "tooling/guard/run.sh": {"test_repo"},
@@ -345,6 +347,9 @@ ENGINE_ENTRY_READERS = {
         "node_modules/": {"test_release_land_queue"}, "tooling/land-queue/cli.ts": {"test_release_land_queue"},
     },
     "tools/repo_markdown.py": {"contracts/": {"test_repo_cli_spec"}},
+    "tools/repo_release.py": {
+        "node_modules/": RELEASE_COVERAGE_TESTS, "tooling/release/native-coverage.ts": RELEASE_COVERAGE_TESTS,
+    },
     "tools/repo_shell.py": {"npm/bin/orch": {"test_repo"}, "tooling/guard/run.sh": {"test_repo"}},
     "tools/repo_self_test.py": {"contracts/": {"test_repo_cli_spec"}},
     "tools/performance.py": {"node_modules/": set(), "src/cli.ts": set()},

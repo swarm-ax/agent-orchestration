@@ -76,7 +76,7 @@ void test("read sends the attestation as Python's dict and returns the range as 
   ]);
   // The echoed attestation is dropped; floats come back as numbers.
   assert.deepEqual(done.result, { ...RANGE, draft: 1.5, checks: { x: [2.5] } });
-  assert.equal(Object.getPrototypeOf(done.result), Object.prototype);
+  assert.ok(Object.getPrototypeOf(done.result) === Object.prototype);
   const plain = read(executable, [ok(RANGE)], ITEM);
   assert.deepEqual(plain.spawns, [[ADAPTER, `{"operation": "read", "target": "${ITEM}"}`]]);
   assert.deepEqual(plain.result, RANGE);

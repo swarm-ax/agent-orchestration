@@ -231,7 +231,7 @@ export async function prepare(o: Options): Promise<void> {
     const commit = await at("commit", () => releaseCommit(o.repo, release, pins));
     say(`release commit: ${commit}`);
     const expect = { version: release.version, tree };
-    await at("check", () => checkRelease(o.repo, commit, o.state, expect, o.validate));
+    await at("check", () => checkRelease(o.repo, commit, o.state, expect, o.validate, say));
     say(
       `check: the skill of ${commit} is valid and runs engine ${release.version} from a local mirror`,
     );
@@ -291,7 +291,7 @@ export async function back(o: Options): Promise<string> {
     const engine = `engine-v${from.version}`;
     await at("check", async () => {
       if (attempt === 1) githubForge(o.github).download(engine, join(o.state, engine));
-      await checkRelease(o.repo, commit, o.state, { version: from.version }, o.validate);
+      await checkRelease(o.repo, commit, o.state, { version: from.version }, o.validate, say);
     });
     try {
       if (stableTip(git, o) !== stable) throw new Failure("base", "stable moved since the plan");
