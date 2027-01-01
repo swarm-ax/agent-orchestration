@@ -2,7 +2,7 @@ import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { text, type Flags } from "./argv.ts";
 import { badPairs, parseRung, type SelectInputs } from "./inputs.ts";
-import { orchestratorPick, rankLadder } from "./ladder-rank.ts";
+import { instanceCaps, mayQueue, orchestratorPick, rankLadder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { recordSelection } from "./record-selection.ts";
 import { REASONS } from "./reviewer-rank.ts";
@@ -99,8 +99,11 @@ function attemptSelection(
 ): RoutingResult {
   if (pairs.length === 0 || badPairs(pairs).length > 0) deferNow("--ref needs Python");
   const host = loadSelfHost(ref, inputs, env, harness, runId !== undefined, owner);
+  // The port writes no queue here, so it leaves the call to Python before the first lock.
+  if (mayQueue(instanceCaps(host, { role: "orchestrator", ref }, env), pairs))
+    deferNow("instance caps");
   const ladder = rankLadder(
-    { coordination, risk: "", ignored: [], pairs, current },
+    { coordination, risk: "", ignored: [], pairs, current, capsCounted: true },
     env,
     harness,
     host,

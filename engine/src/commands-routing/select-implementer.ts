@@ -2,7 +2,11 @@ import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import { calibrated, capabilityLine, cooled, markHandbacks } from "./history.ts";
-import { implementerHost, requireQuietFollowups } from "./implementer-host.ts";
+import {
+  implementerHost,
+  requireFreeInstances,
+  requireQuietFollowups,
+} from "./implementer-host.ts";
 import { formStop, STACKED } from "./implementer-stop.ts";
 import { dispatchRef, noteLines, POLICIES, type Row } from "./rank.ts";
 import {
@@ -63,7 +67,7 @@ function ranked(
   if (rows.some((row, index) => row !== host.rows[index]))
     deferNow("a ledger provider alias needs resolution");
   if (pairs.some((pair) => shared(pair) !== pair)) deferNow("a harness alias needs resolution");
-  const grants = requireDefaults(given, catalog, { ...call, now }, false, true);
+  const grants = requireDefaults(given, catalog, { ...call, now }, false, true, false, true);
   const assets = cooled(given, rows, resolve, now);
   const floors = models.tierFloors(assets);
   const bump = call.risk === "high" ? 1 : 0;
@@ -88,7 +92,7 @@ function ranked(
   const offers = { author: undefined, assets, shared, poolId, grants, scan };
   for (const pair of pairs) consider({ context, grants, shared, poolId, highRisk }, scan, pair);
   if (scan.granted.size) deferNow("skipped implementer offers");
-  const below = { ...call, available: pairs, implementer: "" };
+  const below = { ...call, available: pairs, implementer: "", capsCounted: true };
   const stop = formStop({ offers, tier, floor, below }, { host, env, harness }, surface, ui);
   if (stop !== undefined) {
     host.passed();
@@ -193,6 +197,8 @@ export function selectImplementer(
   requireForm(flags, family, surface);
   try {
     const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"), owner);
+    const asking = { role: "implementer", ref: text(flags, "--ref") || undefined };
+    requireFreeInstances(host, asking, env);
     const ui = flags.has("--ui");
     return ranked(host, pairs, { complexity, risk }, family, ui, surface, harness, env);
   } catch (error) {

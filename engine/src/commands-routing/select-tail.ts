@@ -12,6 +12,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { Item } from "./select-subject.ts";
 
+const SLOT_EVENTS: readonly unknown[] = ["select", "complete", "instance-hold"];
 const SHORTHAND: readonly string[] = ["select", "select-receipt", "select-floor"];
 const CAP_KEYS = ["field", "capability_field", "mismatches", "missing"] as const;
 const CAP_ENDED: readonly string[] = ["ok", "rework"];
@@ -24,6 +25,8 @@ export type SelectTailContext = {
   linkedIssues?: readonly string[] | undefined;
   hasCooldown?: boolean | undefined;
   attempt?: number | undefined;
+  /** A pool sets `max_concurrent`: any selection or its end can fill or free a slot. */
+  capped?: boolean | undefined;
   /** Of the gate inputs, for a recording that may find a gate left pending under the lock. */
   digest?: string | undefined;
 };
@@ -108,6 +111,7 @@ export function selectInvalidates(t: SelectTailTarget): TailInvalidates {
       SHORTHAND.includes(row.event) &&
       isPureShorthand(row.ref, row.ref_identity);
     return (
+      (t.capped === true && SLOT_EVENTS.includes(row.event)) ||
       base(clean ? { ...row, ref_identity: undefined } : receiptRef(row)) ||
       selectOutcomeInvalidates(row, t.hasCooldown) ||
       (t.tip !== undefined &&

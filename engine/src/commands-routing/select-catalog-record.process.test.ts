@@ -196,3 +196,13 @@ await test("a quota hold with --catalog defers before the lock", (t) => {
   writeFileSync(b.env.assetsPath, assets.replaceAll("status: ok", spent));
   defers(b, plain);
 });
+
+await test("a pool with max_concurrent and --catalog defers before the lock", (t) => {
+  const b = boxed(t);
+  const assets = readFileSync(b.env.assetsPath, "utf8");
+  writeFileSync(b.env.assetsPath, assets.replaceAll("status: ok", "max_concurrent: 1"));
+  assert.equal(defers(b, plain), "a hold with --catalog needs Python");
+  const full = { event: "select", provider: "claude", ref: "busy", ts: new Date().toISOString() };
+  writeFileSync(b.ledger, jsonLine(full));
+  assert.equal(defers(b, plain), "a hold with --catalog needs Python");
+});

@@ -481,13 +481,14 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
 
 function rankSelection(
   flags: Flags,
-  { pairs, discovery, context }: Offers,
+  { pairs, discovery, context: given }: Offers,
   env: RoutingEnv,
   present: boolean,
   effective: string,
 ): RoutingResult {
   const role = text(flags, "--role");
   const implementer = text(flags, "--implementer");
+  const context = { ...given, actionAssets: text(flags, "--assets") || undefined };
   const phased = flags.has("--phase") || flags.has("--current");
   const full = flags.has("--full");
   if (full) requireFullQuery(flags, env);
@@ -511,7 +512,7 @@ function rankSelection(
         current,
       },
       env,
-      context.harness,
+      context,
       failOnLow,
     );
   }
@@ -527,7 +528,7 @@ function rankSelection(
       discovery,
     },
     env,
-    context.harness,
+    context,
     failOnLow,
     full,
   );

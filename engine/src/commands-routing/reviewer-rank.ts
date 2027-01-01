@@ -47,6 +47,8 @@ export type RankCall = {
   overrideBaseline?: boolean;
   /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
   onEmpty?: (offers: ReturnType<typeof scanItemOffers>) => void;
+  /** The caller counts the full instances (`instance-caps.ts`); any other defers on a limit. */
+  capsCounted?: boolean;
   /** `launch`'s configured orchestrator tier and effort cap, and a floor override. */
   ladder?: { tier: string; cap: string; floor?: number | undefined };
 };
@@ -268,7 +270,15 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const worker = implementing && call.coordination === undefined;
   const task = { complexity: call.complexity, risk: call.risk, now };
   const nativeFastTiers = call.serviceTier !== undefined;
-  const grants = requireDefaults(given, catalog, task, call.untracked, worker, nativeFastTiers);
+  const grants = requireDefaults(
+    given,
+    catalog,
+    task,
+    call.untracked,
+    worker,
+    nativeFastTiers,
+    call.capsCounted,
+  );
   const assets = cooled(given, rows, resolve, now);
   const hasCooldown = assets !== given;
   const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);

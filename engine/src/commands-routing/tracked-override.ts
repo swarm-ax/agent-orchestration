@@ -27,7 +27,8 @@ function matchOverrideOffer(available: readonly string[], override: SelectOverri
 
 /** Tracked `--override P:M@E --reason TEXT`: runs baseline, validates target, else defers. */
 export function rankOverride(
-  call: RankCall & { override: SelectOverride },
+  call: RankCall,
+  override: SelectOverride,
   host: SelectHost,
   harness: string,
 ): TrackedPick {
@@ -35,10 +36,11 @@ export function rankOverride(
   const pools = host.assets.get("providers");
   if (
     !Array.isArray(pools) ||
-    !pools.some((pool) => pool instanceof Map && pool.get("id") === call.override.provider)
+    !pools.some((pool) => pool instanceof Map && pool.get("id") === override.provider)
   )
     deferNow("override target needs Python");
-  const reviewing = call.implementer !== "";
+  const { implementer, complexity, risk } = call;
+  const reviewing = implementer !== "";
   // _override_selection replaces the pick's lines. _eval_select then appends the
   // ranking context's skipped grants in first-seen order, after the override advisory.
   const input = { ...call, overrideBaseline: true };
@@ -46,10 +48,9 @@ export function rankOverride(
   const grants = baseline.notes;
   if (grants.some((line) => !line.startsWith("note: grant for ") || !line.includes(" skipped: ")))
     deferNow("override notes need Python");
-  const { override } = call;
   const pair = matchOverrideOffer(call.available, override);
   const { scan, shared, poolId, floor, assets } = overrideOffers(
-    { ...call, available: [pair] },
+    { available: [pair], implementer, complexity, risk, capsCounted: call.capsCounted === true },
     host,
   );
   if (scan.rows.length !== 1 || scan.notes.length > 0 || scan.granted.size > 0)

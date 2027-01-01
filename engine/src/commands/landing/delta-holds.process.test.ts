@@ -164,3 +164,107 @@ void test("a rebased fix that the range matcher can only replay defers before it
   const reason = "replay of a rewritten delta";
   assert.deepEqual(fx.native(rows, up).actual, { status: "defer", reason });
 });
+
+for (const position of ["predecessor", "before", "after", "late", "two"] as const) {
+  void test("a blocking delta inherits findings in ledger order: " + position, (t) => {
+    const fx = fixture(t, { max_rounds: 20 });
+    const middle = fx.commit("middle");
+    const prior = fx.commit("prior");
+    const tip = fx.commit("tip");
+    const start = fx.review("start", fx.head);
+    const earlier = fx.review("earlier", middle, findings);
+    const predecessor = fx.review("prior", prior, { delta_from: fx.head, ...findings });
+    const last = fx.review("last", tip, { delta_from: prior, ...findings });
+    const full = fx.review("prior", prior);
+    const rows = {
+      predecessor: [start, predecessor, last],
+      before: [start, earlier, full, last],
+      after: [start, full, earlier, last],
+      late: [start, predecessor, last, earlier],
+      two: [start, earlier, predecessor, last],
+    }[position];
+    const { actual, py, saved, expected } = fx.run(rows);
+    assert.equal(py.exitCode, 3, py.stdout);
+    assert.equal(expected, null);
+    assert.equal(saved, null);
+    assert.deepEqual(actual, { status: "handled", ...py });
+  });
+}
+
+void test("a later full review may supersede a contained finding", (t) => {
+  const fx = fixture(t);
+  const prior = fx.commit("prior");
+  const tip = fx.commit("tip");
+  const rows = [
+    fx.review("prior", prior),
+    fx.review("earlier", fx.head, findings),
+    fx.review("again", prior),
+    fx.review("last", tip, { delta_from: prior, ...findings }),
+  ];
+  const reason = "finding outside delta history";
+  assert.deepEqual(fx.native(rows, fx.base).actual, { status: "defer", reason });
+});
+
+for (const position of ["prior", "same", "late prior", "late same", "self", "redesign"]) {
+  void test("a blocking clean full review can supersede findings: " + position, (t) => {
+    const fx = fixture(t, { max_rounds: 20, block_followups_before_cap: true });
+    const prior = fx.commit("prior");
+    const tip = fx.commit("tip");
+    const earlier = fx.review("earlier", fx.head, findings);
+    const onPrior = position.endsWith("prior");
+    const extra =
+      position === "redesign"
+        ? { carb_decision: "redesign-required" }
+        : { finding_classes: { "follow-up": 1 } };
+    const again = fx.review("again", onPrior ? prior : fx.head, extra);
+    const last = fx.review("last", tip, { delta_from: prior, ...findings });
+    const rows = [fx.review("prior", prior)];
+    if (position !== "self") rows.push(earlier);
+    rows.push(...(position.startsWith("late") ? [last, again] : [again, last]));
+    const { actual, py, saved } = fx.run(rows);
+    assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+    const runs = py.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("review findings: "))
+      .map((line) => line.split(" ")[2]);
+    assert.deepEqual(runs, onPrior ? ["again", "last"] : ["last"], py.stdout);
+    assert.equal(saved, null);
+    assert.deepEqual(actual, { status: "defer", reason: "finding outside delta history" });
+  });
+}
+
+void test("contained blocking deltas require an indexed finding, unlike direct predecessors", (t) => {
+  const fx = fixture(t, { max_rounds: 20, block_followups_before_cap: true });
+  const prior = fx.commit("prior");
+  const tip = fx.commit("tip");
+  const redesign = { carb_decision: "redesign-required" };
+  const follow = { finding_classes: { "follow-up": 1 } };
+  const start = fx.review("r0", fx.head);
+  for (const [inner, last, linked] of [
+    [redesign, redesign, false],
+    [follow, follow, false],
+    [redesign, follow, false],
+    [follow, redesign, false],
+    [redesign, findings, false],
+    [follow, follow, true],
+  ] as const) {
+    const rows = [
+      start,
+      fx.review("r1", prior, { delta_from: fx.head, ...inner }),
+      fx.review("r2", tip, { delta_from: linked ? prior : fx.head, ...last }),
+    ];
+    const { actual, py, saved, written } = fx.run(rows);
+    const indexed = last === findings;
+    assert.equal(py.exitCode, 3, py.stdout);
+    assert.equal(py.stdout.includes("review findings: r1"), indexed || linked, py.stdout);
+    assert.ok(py.stdout.includes("review findings: r2"), py.stdout);
+    assert.equal(saved, null);
+    if (actual.status === "defer") assert.equal(written, "");
+    assert.deepEqual(
+      actual,
+      indexed || linked
+        ? { status: "handled", ...py }
+        : { status: "defer", reason: "finding outside delta history" },
+    );
+  }
+});

@@ -10,7 +10,7 @@ export type Pair = readonly [number, Row];
 export type Delta = { base: string; from: string; head: string };
 
 const NON_CLEAN = new Set<unknown>(rev.REVIEW_RESULTS.slice(1));
-const found = (row: Row): boolean => NON_CLEAN.has(row.result);
+export const indexedFinding = (row: Row): boolean => NON_CLEAN.has(row.result);
 export const runOf = (row: Row): string => rev.runKey(row.run_id) ?? "";
 export const rangeOf = (r: Row): Range => ({ base: String(r.base), head: String(r.head) });
 export const byAuthor = (row: Row): boolean =>
@@ -82,7 +82,7 @@ export class DeltaWalk {
     if (inside.some(([n, row]) => !counted.has(n) && listed(row).length > 0))
       defer("nested delta qualification");
     return inside.flatMap(([, row]) =>
-      found(row) && row.head !== delta.head ? [String(row.head)] : [],
+      indexedFinding(row) && row.head !== delta.head ? [String(row.head)] : [],
     );
   }
   /** The ranges a review may stand for: the landing and each delta predecessor. */
@@ -91,13 +91,15 @@ export class DeltaWalk {
     return [this.target, ...deltas.map(({ base, from }) => ({ base, head: from }))];
   }
   /** The heads a delta at round `n` depends on, and the runs that fixes on the way resolved. */
-  chain(n: number, delta: Delta): { heads: Set<string>; resolved: Set<string> } {
+  chain(n: number, delta: Delta): { heads: Set<string>; resolved: Set<string>; first: number } {
     const heads = new Set([delta.from]);
     const resolved = new Set<string>();
     const history = [delta];
     const counted = new Set([n]);
+    let first = n;
     for (const [m, prior] of [...this.rows].reverse()) {
       if (m >= n || prior.base !== delta.base || !heads.has(String(prior.head))) continue;
+      first = m;
       counted.add(m);
       const span = deltaOf(prior);
       if (span) {
@@ -108,7 +110,7 @@ export class DeltaWalk {
         for (const run of listed(prior)) resolved.add(run);
     }
     for (const span of history) for (const head of this.between(span, counted)) heads.add(head);
-    return { heads, resolved };
+    return { heads, resolved, first };
   }
   /** `_delta_review_requirements`: the runs that a delta at round `n` must resolve. */
   needs(n: number, delta: Delta): string[] {

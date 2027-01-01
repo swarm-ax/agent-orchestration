@@ -182,8 +182,8 @@ function assertDeferZeroWrites(
   return receipt;
 }
 
-void test("quota_reason_mask instance-cap retry defers fail-closed with zero writes until NP-1d", () => {
-  const receipt = assertDeferZeroWrites(
+void test("quota_reason_mask counts distinct pools across an instance-cap retry matching Python", () => {
+  const { receipt } = selectBoth(
     [
       "preferences:",
       "  select:",
@@ -207,9 +207,8 @@ void test("quota_reason_mask instance-cap retry defers fail-closed with zero wri
       "  - id: backoff",
       "",
     ].join("\n"),
-    baseArgs(["spent", "spent", "busy", "hot", "hot", "cool", "backoff"]),
+    baseArgs(["spent", "spent:claude-opus-5-5", "busy", "hot", "cool", "backoff"]),
     "distinct pools across retry",
-    "instance caps",
     [
       {
         ts: NOW,
@@ -297,9 +296,9 @@ void test("capacity locks do not split a partitioned provider matching Python", 
   assert.equal(receipt.quota_reason_mask?.capacity, 1);
 });
 
-void test("caps count only eligible pools defers fail-closed with zero writes until NP-1d", () => {
+void test("caps count only eligible pools matching Python", () => {
   for (const policy of ["spend-first", "preserve"]) {
-    const receipt = assertDeferZeroWrites(
+    const { receipt } = selectBoth(
       [
         "providers:",
         "  - id: busy",
@@ -316,7 +315,6 @@ void test("caps count only eligible pools defers fail-closed with zero writes un
       ].join("\n"),
       baseArgs(["busy", "spent", "avoid", "cool"]),
       `caps policy=${policy}`,
-      "instance caps",
       ["busy", "spent", "avoid"].map((pool) => ({
         ts: NOW,
         event: "select",

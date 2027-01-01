@@ -4,10 +4,17 @@ import { resolve } from "node:path";
 import process from "node:process";
 
 import { GATE_RECORD_WARNING, planGate } from "./plan-gate.ts";
-export { lockedInputs, requireLockedInputs, runInputs, type Recorded };
+export { lockedInputs, requireLockedInputs, runInputs, scoreRow, type Recorded };
 import { identityOf, repoNamer, requireRoot, stampText } from "./record-identity.ts";
 import { lockedInputs, recordLocked, type Recorded } from "./record-locked.ts";
-import { boundAction, floorRow, receiptRow, reservationRow, shadowMarks } from "./record-rows.ts";
+import {
+  boundAction,
+  floorRow,
+  receiptRow,
+  reservationRow,
+  scoreRow,
+  shadowMarks,
+} from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import {
   ledgerOf,

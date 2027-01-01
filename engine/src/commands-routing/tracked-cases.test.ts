@@ -49,6 +49,7 @@ export function trackedCases(assets: string): Case[] {
   const base = { without: "--implementer", args };
   return [
     { ...base, name: "tracked implementer receipt" },
+    { ...base, name: "tracked capacity", assets: assets + "    max_concurrent: 1\n" },
     ...planAnswers,
     ...(
       [
@@ -434,12 +435,6 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       name: "tracked malformed discovery",
       args: [...args, "--available", "bad"],
       reason: "--ref needs Python",
-    },
-    {
-      ...base,
-      name: "tracked capacity",
-      assets: assets + "    max_concurrent: 1\n",
-      reason: "instance caps",
     },
     {
       ...base,

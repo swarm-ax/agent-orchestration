@@ -1,4 +1,5 @@
 import { text, type Flags } from "./argv.ts";
+import { rankQuery } from "./capped-rank.ts";
 import { badPairs, parseRung, type SelectInputs } from "./inputs.ts";
 import { rankLadder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
@@ -6,7 +7,6 @@ import { heldItem, selectHold } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { queryForm } from "./select-options.ts";
 import { checkSelectionPlan, requireNoOwnerDecision } from "./selection-plan.ts";
-import { rankTracked } from "./tracked-rank.ts";
 import {
   action,
   deferNow,
@@ -40,6 +40,8 @@ function ladder(flags: Flags, host: SelectHost, env: RoutingEnv, { pairs, contex
       ignored,
       pairs,
       current,
+      // No ledger row, so every instance is free.
+      capsCounted: true,
     },
     env,
     context.harness,
@@ -69,15 +71,18 @@ function implementer(flags: Flags, host: SelectHost, env: RoutingEnv, query: Que
     if (env.ledgerPath !== undefined) deferNow("custom ledger on cap");
     return handled(3, [...held.advisories, action(held.hold)]);
   }
-  const pick = rankTracked(
+  const pick = rankQuery(
     {
       available: query.pairs,
       implementer: "",
       complexity: text(flags, "--complexity"),
       risk: text(flags, "--risk"),
+      capsCounted: true,
     },
+    ref,
     host,
     query.context.harness,
+    env,
   );
   return handled(0, [...held.advisories, ...pick.notes, ...ledgerLines(host), action(pick.action)]);
 }

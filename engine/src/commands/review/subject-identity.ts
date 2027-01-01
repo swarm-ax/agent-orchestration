@@ -142,7 +142,7 @@ function resolveParents(rows: Observation[]) {
     r.localityConflict ||= p === null;
     if (!p || p.conflict || r.conflict || r.project === undefined || p.project !== r.project)
       continue;
-    if (p.direct && p.position !== r.position) bound.add(r);
+    if ((p.direct || p.linkedOnly) && p.position !== r.position) bound.add(r);
     if (
       !r.local &&
       p.local &&
