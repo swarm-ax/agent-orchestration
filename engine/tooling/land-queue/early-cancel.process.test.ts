@@ -121,11 +121,26 @@ void test("requests cancellation of an empty batch but keeps it until the run ha
   );
   assert.equal(f.active().batchId, "b10");
   assert.ok(f.refs().includes("land/batch-b10"));
+  f.advance(300_000);
   f.runs.set(10, { ...DONE, run_attempt: 2, conclusion: "cancelled" });
   assert.deepEqual((await f.plan(12)).outputs, { has_batch: "false" });
   assert.equal(f.wal()?.batchId, null);
   assert.ok(!f.refs().includes("land/batch-b10"));
   assert.equal(f.tip(), main);
+});
+
+void test("holds a withdrawn batch until its armed backoff ends, so its timer stays current", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  await f.plan(10);
+  f.store({ infraRetries: 1, notBeforeMs: f.deps.now() + 300_000 });
+  f.edit(1, { labels: [] });
+  f.open(2);
+  f.runs.set(10, { ...DONE, conclusion: "cancelled" });
+  assert.match((await f.plan(11)).lines.join(), /is backing off/u);
+  assert.equal(f.active().batchId, "b10");
+  f.advance(300_000);
+  assert.equal((await f.plan(12)).outputs["batch_id"], "b12");
 });
 
 void test("lets a partially withdrawn run finish, then replans the remaining head", async (t) => {

@@ -194,8 +194,10 @@ export async function recover(
   const queued = shadow ? undefined : await queuedMembers(github, wal);
   if (run && run.status !== "completed")
     return waitForRun(deps, wal, prior, queued?.includes(true) === false);
-  if (needsReplan(queued)) return undefined;
+  // An armed backoff also holds a withdrawn batch: releasing it early would let its wake timer
+  // replace the next batch's pending run in the same lane.
   if (!shadow && (wal.notBeforeMs ?? 0) > now()) return `batch ${wal.batchId} is backing off`;
+  if (needsReplan(queued)) return undefined;
   return retryCompleted(deps, wal, prior, run?.run_attempt);
 }
 
