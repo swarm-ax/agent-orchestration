@@ -61,13 +61,22 @@ const POLICIES = [".agents/orchestration.md", "AGENTS.md"];
 const SPACE = pythonRegex(String.raw`\s+`);
 
 /** Every `Repo-name` the checkout's history declares, or undefined when it cannot be ruled out. */
-export function declaredNames(root: string, git: Git): readonly string[] | undefined {
+export function declaredNames(
+  root: string,
+  git: Git,
+  base?: string,
+): readonly string[] | undefined {
   const shallow = git(["rev-parse", "--is-shallow-repository"]);
-  const log = git([...LOG.split(" "), "HEAD", "--", ...POLICIES]);
+  const revisions = base !== undefined ? ["HEAD", base] : ["HEAD"];
+  const args =
+    base !== undefined
+      ? ["--no-replace-objects", "log", "--format=%H%x20%P", "-GRepo-name"]
+      : LOG.split(" ");
+  const log = git([...args, ...revisions, "--", ...POLICIES]);
   if (shallow.code !== 0 || shallow.text.trim() !== "false" || log.code !== 0) return undefined;
   const names: string[] = [];
   try {
-    for (const commit of new Set(["HEAD", ...log.text.split(SPACE)])) {
+    for (const commit of new Set([...revisions, ...log.text.split(SPACE)])) {
       if (commit === "") continue;
       const policy = policyAtCommit(root, commit, git);
       if (policy.errors.length > 0) return undefined;

@@ -26,6 +26,8 @@ export type PolicyInput = {
   readonly localTip: string | null;
   /** `loaded`: the target policy is `policy`; `identity` is the policy at the identity tip. */
   readonly loaded: { readonly invalid: boolean; readonly identity: PolicyFields };
+  /** A direct forge request with a different project label, before checkout or gate writes. */
+  projectConflict?(requested: string): LandingStop | undefined;
   readonly facts: PolicyFacts;
 };
 
@@ -60,6 +62,10 @@ export function landingRepoIdentity(input: PolicyInput): readonly [string | null
 function admittedName(input: PolicyInput, requested: string | null, aliases: Aliases) {
   const { a, facts } = input;
   let [name] = landingRepoIdentity(input);
+  if (requested !== null && !blank(name) && requested !== aliasRepo(name, aliases)) {
+    const conflict = input.projectConflict?.(requested);
+    if (conflict) return conflict;
+  }
   const held = facts.router.admissionHold(requested ?? name);
   if (held !== null && held !== "") {
     const conflict = a["plan"] === true && facts.router.bundle()?.labelConflict === true;

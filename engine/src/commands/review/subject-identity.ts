@@ -137,7 +137,7 @@ const localityToken = (key: string) => key.slice(key.indexOf(":") + 1);
 function resolveParents(rows: Observation[]) {
   const parents = new Map<string, Observation | null>();
   const bound = new Set<Observation>();
-  for (const r of rows) parents.set(r.digest, parents.has(r.digest) ? null : { ...r });
+  for (const r of rows) parents.set(r.digest, parents.has(r.digest) ? null : Object.assign({}, r));
   for (const r of rows) {
     const p = parents.get(r.parent ?? "");
     r.localityConflict ||= p === null;

@@ -185,17 +185,7 @@ export function planRefusal(
     (!plan || plan.project !== project || plan.tip !== head || plan.label !== label)
   )
     throw new Defer("plan transfer ledger history");
-  if (!plan)
-    return (
-      "hold landing; --plan-ref " +
-      shellQuote(label) +
-      " is not the one plan reviewed for this range; find it with " +
-      landCheckCommand(
-        a,
-        ["--plan"],
-        "operation receipt write_receipt adapter forge_state target merge_method".split(" "),
-      )
-    );
+  if (!plan) return missingPlan(a, label);
   const prefix = `hold landing; local plan ${shellQuote(plan.label)} overlaps ${shellQuote(target)}; run `;
   const retry = landCheckCommand(a, ["--plan-ref", plan.label], ["plan_ref"]);
   if (plan.project === project && plan.tip === head) {
@@ -208,6 +198,20 @@ export function planRefusal(
   }
   const cap = formatRefswHoldAction(a, plan.label, target, base, head, ctx);
   return plan.project === project ? cap + "; then run " + retry : cap;
+}
+
+function missingPlan(a: LandArgs, label: string) {
+  if (!label) return null;
+  return (
+    "hold landing; --plan-ref " +
+    shellQuote(label) +
+    " is not the one plan reviewed for this range; find it with " +
+    landCheckCommand(
+      a,
+      ["--plan"],
+      "operation receipt write_receipt adapter forge_state target merge_method".split(" "),
+    )
+  );
 }
 
 function formatRefswHoldAction(

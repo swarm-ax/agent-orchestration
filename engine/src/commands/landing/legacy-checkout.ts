@@ -45,6 +45,13 @@ function claim(label: string, item: ForgeItem): "external" | "local" | null {
   return "local";
 }
 
+function hasRange(raw: rev.Entry[1]) {
+  return commits.some((key) => {
+    const sha = raw.get(key);
+    return typeof sha === "string" && rev.isCommitSha(sha);
+  });
+}
+
 function checkoutClaim(raw: rev.Entry[1], item: ForgeItem) {
   const label = raw.get("ref");
   if (
@@ -54,10 +61,7 @@ function checkoutClaim(raw: rev.Entry[1], item: ForgeItem) {
     raw.get("component") === TELEMETRY
   )
     return null;
-  const ranged = commits.some((key) => {
-    const sha = raw.get(key);
-    return typeof sha === "string" && rev.isCommitSha(sha);
-  });
+  const ranged = hasRange(raw);
   const candidate = ranged ? claim(label, item) : null;
   if (candidate === null) return null;
   return candidate === "external" && item.repo.startsWith("github.com/") ? "same" : "unresolved";
@@ -80,12 +84,22 @@ function addRowCommits(
   return ranged;
 }
 
+function shadowed(row: rev.Entry[1], item: ForgeItem, ref: string) {
+  return (
+    !item.repo.startsWith("github.com/") &&
+    !rev.isTelemetry(row.get("event")) &&
+    row.get("ref") === ref &&
+    hasRange(row)
+  );
+}
+
 // refRows' checkout-name projection, using the exact entries the decision will see.
 export function ledgerNames(
   entries: readonly rev.Entry[],
   ref: string,
   git: rev.Git,
   emit?: (line: string) => void,
+  present?: ReadonlySet<string>,
 ): string[] {
   const rk = ledgerRefKey(ref);
   const item = emit && parseForgeItem(ref);
@@ -94,7 +108,10 @@ export function ledgerNames(
   const candidates = new Map<string, string[]>();
   for (const [, row] of entries) {
     const repo = row.get("repo");
-    if (typeof repo !== "string" || row.get("component") === TELEMETRY) continue;
+    if (row.get("component") === TELEMETRY) continue;
+    if (present && item && shadowed(row, item, ref))
+      observe(emit, ref, "checkout", "same", "unresolved");
+    if (typeof repo !== "string") continue;
     if (ledgerRefKey(row.get("ref")) !== rk) {
       const shadow = item ? checkoutClaim(row, item) : null;
       if (emit && shadow !== null) observe(emit, ref, "checkout", "distinct", shadow);
@@ -105,6 +122,18 @@ export function ledgerNames(
       observe(emit, ref, "checkout", "same", "unresolved", repeatedShortClaim(row, ref, repo));
   }
   if (!candidates.size) return [];
+  return checkoutProjects(candidates, git, present);
+}
+function checkoutProjects(
+  candidates: Map<string, string[]>,
+  git: rev.Git,
+  present?: ReadonlySet<string>,
+) {
+  if (present) {
+    const found = new Set<string>();
+    for (const sha of present) for (const name of candidates.get(sha) ?? []) found.add(name);
+    return [...found];
+  }
   const input = Buffer.from([...candidates.keys()].join("\n") + "\n");
   const out = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);
   const names = new Set<string>();

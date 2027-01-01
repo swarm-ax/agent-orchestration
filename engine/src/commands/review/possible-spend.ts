@@ -229,6 +229,7 @@ type SpendReason =
   | "conflicting_slot_link"
   | "duplicate_digest_conflict";
 type PossibleSpend = {
+  unresolved: readonly Candidate[];
   possibleSpend: number;
   provenSpend: number;
   lowerDisplayCount: number;
@@ -273,6 +274,7 @@ export function possibleReviewSpend(subject: Subject, options: Options = {}): Po
     slots.flatMap((slot) => (slot.unresolved ? slot.digests : [])),
   );
   return {
+    unresolved: rows.filter((r) => r.relation === "unresolved" || conflicts.has(r.item.digest)),
     possibleSpend,
     provenSpend,
     lowerDisplayCount,

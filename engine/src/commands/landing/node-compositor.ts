@@ -16,6 +16,7 @@ type NodePol = p8.CompositorPolicy &
   nr.PolSlice & { binding?: Exclude<ReturnType<typeof ld.planBinding>, string | undefined> };
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
+  direct: boolean;
   closing: f.ClosingPorts;
   reportReason: (reason: string | null) => void;
   locked: () => void;
@@ -246,11 +247,13 @@ export function nodeCompositorPorts(
         return snap.entries() ?? [];
       };
       const pfO = { a, replay, repoDir, assets, rawAssets, targetPolicy: policy, ledgerPath };
+      const context = () => nf.planContext(env, { ...pfO });
+      const history = nf.forgeHistory(context, { ...pfO }, { ...pre }, opts.direct, load, emit);
       const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
         nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git);
         const claim = nr.nameClaim(nr.reviewOnlyForgeRef(a, ref)) ?? ref;
-        const names = nr.ledgerNames(load(), claim, git, emit);
+        const names = nr.ledgerNames(load(), claim, git, emit, history.present);
         checkNames = (entries) => {
           const prior = names.filter((n) => n !== pre.gate.repo);
           const next = nr.ledgerNames(entries, ref, git).filter((n) => n !== pre.gate.repo);
@@ -267,8 +270,10 @@ export function nodeCompositorPorts(
       };
       const inputs = { a, assets, rawAssets, policy, adapter, readJson, emit, facts };
       const loaded = { invalid: li.loaded.invalid, identity: li.loaded.identity };
-      const res = ld.landingPolicy({ ...li, ...inputs, loaded });
+      const projectConflict = history.conflict;
+      const res = ld.landingPolicy({ ...li, ...inputs, loaded, projectConflict });
       if ("rc" in res) {
+        if (history.report(res, o.out)) return res.rc;
         if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
           rh.defer("plan transfer ledger identity");
         if (res.lastReason === "repo-identity") {
