@@ -1,7 +1,6 @@
 // `_merged_result_check` (cases.md F17) against Python on real git and real checks, and node's
 // check runner, leftover scan and temporary tree on their own.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -19,6 +18,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawn,
+  spawnSync,
+} from "../../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { lsofHolders, nodeRunCheck, nodeTempTree, PUMP, pumped } from "./entry.ts";
 import type { CheckRequest, CheckRun } from "./entry.ts";
@@ -310,7 +314,7 @@ void test("node's pump bounds a writer that outlives the check, as `_pump_check`
     args: ["-c", script, "sh", join(dir, "other"), ready, writer],
     cwd: dir,
     env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-    timeoutMs: 30_000,
+    timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     output: join(dir, output),
   });
   const pids: number[] = [];

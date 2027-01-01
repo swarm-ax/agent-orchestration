@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +11,7 @@ import { ops } from "./ops.ts";
 
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
 const repository = fileURLToPath(new URL("../../..", import.meta.url));
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../tooling/process-timeout.fixture.ts";
 
 type Json = Record<string, unknown>;
 
@@ -20,12 +20,16 @@ const json = (value: unknown): Json => {
   return value;
 };
 
-function session(messages: unknown[], env: NodeJS.ProcessEnv = {}) {
+function session(
+  messages: unknown[],
+  env: NodeJS.ProcessEnv = {},
+  timeout = 10_000, // timeout-contract: prove call expiration before the 30-second fixture exits
+) {
   const input = messages.map((message) => JSON.stringify(message)).join("\n") + "\n";
   const run = spawnSync(process.execPath, [entry], {
     input,
     encoding: "utf8",
-    timeout: 10_000,
+    timeout,
     killSignal: "SIGKILL",
     cwd: repository,
     env: { ...process.env, ...env },
@@ -189,6 +193,8 @@ await test("every inline flag in the op table exists in the real CLI help", () =
   const names = Object.keys(ops);
   const { results, status, stderr } = session(
     names.map((name, index) => call(index + 1, "orch_query", { op: "describe", name })),
+    {},
+    PROCESS_HANG_TIMEOUT_MS,
   );
   assert.equal(status, 0, stderr);
   names.forEach((name, index) => {
