@@ -260,7 +260,9 @@ for (const plan of [false, true]) {
         writeFileSync(fx.receipt, STALE);
         const result = fx.native();
         if (!resolved) {
-          assert.ok(result.status === "defer" || result.exitCode === 3, JSON.stringify(result));
+          // A broken packed-refs stops the admission before the decision, which then belongs to Python.
+          const early = plan && name.startsWith("packed refs") && !name.includes("order");
+          assert.equal(result.status === "defer" ? "defer" : result.exitCode, early ? "defer" : 3);
           assert.ok(!fx.written());
           return;
         }
