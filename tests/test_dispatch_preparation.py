@@ -185,12 +185,12 @@ class DispatchPreparation(ReceiptFixture, unittest.TestCase):
                 ledger.write(text)
 
         def rotate():
-            os.rename(path, path + ".archive-20261120T210000Z")
+            os.rename(path, path + ".archive-0000000000000001")
             append(row(7))
 
         def rotate_twice():
             rotate()
-            os.rename(path, path + ".archive-20261120T220000Z")
+            os.rename(path, path + ".archive-0000000000000002")
             append(row(8))
 
         changes = {
