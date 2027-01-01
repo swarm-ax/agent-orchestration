@@ -3,14 +3,14 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import process from "node:process";
 import { test } from "node:test";
 
-import { nativeWorker } from "../../tooling/tests/native-keyed-worker.ts";
 import { executeRpc } from "../rpc-executor.ts";
 import { executeBatch, executePipe } from "./executor.ts";
 import { cliEntry, pipeFixture as fixture } from "./pipe-parity-fixture.fixture.ts";
 
+const nativeWorker =
+  "--import=" + new URL("../../tooling/tests/native-keyed-worker.ts", import.meta.url).href;
 const INVALID_KEY =
   "action: pass a 1–128 character --idempotency-key using letters, digits, '.', '_', ':' or '-'\n";
 const CONFLICT =

@@ -1,11 +1,11 @@
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
-import process from "node:process";
 
 import { assets } from "./assets-path.ts";
 import { record } from "./contracts.ts";
 import type { Settings } from "./daemon-settings.ts";
 import { dispatch } from "./dispatcher.ts";
+import { guardedRequest, pythonBlocked, rpcAdvice } from "./rpc-keyed-guard.ts";
 import { emitReply, engineDir, lossy, lossyEnvironment } from "./rpc-wire.ts";
 import { runtimeSettings } from "./slice-router/router.ts";
 import { readFile, wireAssets } from "./slice-router/wire-assets.ts";
@@ -216,6 +216,7 @@ export async function rpcDispatch(native?: boolean): Promise<number | undefined>
         ? blocked("request cannot be parsed locally for daemon RPC")
         : dispatch(["--rpc"], input, native);
     }
+    if (guardedRequest(parsed) && pythonBlocked(process.env)) return refuseBytes(input, rpcAdvice);
     if (!retryable(parsed))
       return noPython
         ? blocked("unkeyed mutation must run locally")

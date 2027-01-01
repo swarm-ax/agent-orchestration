@@ -143,6 +143,9 @@ await test("daemon CLI selects its backend at startup, independently of the call
   }
 });
 
+const keyedRefusal =
+  "Keyed mutations require Python; action: check history first. If safe, use the normal CLI with Python enabled, the same --idempotency-key, arguments, working directory and store";
+
 await test("fast and slow deferred mutations report missing Python before caller skew", async (t) => {
   const { dir, start } = isolate(t);
   cpSync("contracts", dir + "/engine/contracts", { recursive: true });
@@ -166,16 +169,13 @@ await test("fast and slow deferred mutations report missing Python before caller
       id,
       error: {
         code: -32000,
-        message:
-          "Python unavailable for deferred RPC; action: install python3 and restart the daemon",
+        message: keyedRefusal,
       },
     })),
   );
 });
 
-await test("Node daemon without Python matches a keyed log and replay where flock is available", async (t) => {
-  // capability: keyed writes require flock
-  if (!existsSync("/usr/bin/flock")) return t.skip("keyed writes require flock");
+await test("Node daemon without Python refuses keyed log and retry before writing", async (t) => {
   const { dir, start } = isolate(t);
   cpSync("contracts", dir + "/engine/contracts", { recursive: true });
   writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
@@ -208,9 +208,14 @@ await test("Node daemon without Python matches a keyed log and replay where floc
   const { remote } = await client(dir);
   assert.deepEqual(JSON.parse((await remote(query(2))) ?? "null"), JSON.parse(expected));
   for (let attempt = 0; attempt < 2; attempt++) {
-    assert.deepEqual(JSON.parse((await remote(log)) ?? "null"), JSON.parse(oracle));
+    assert.deepEqual(JSON.parse((await remote(log)) ?? "null"), {
+      jsonrpc: "2.0",
+      id: 3,
+      error: { code: -32000, message: keyedRefusal },
+    });
   }
-  assert.equal(readFileSync(ledger, "utf8").trim().split("\n").length, 1);
+  assert.equal(existsSync(ledger), false);
+  assert.equal(existsSync(dir + "/.idempotency"), false);
 });
 
 async function fixture(t: test.TestContext, durable = false) {
@@ -314,8 +319,7 @@ for (const durable of [true, false]) {
       const entered = ready();
       const batch = remote(
         JSON.stringify([
-          // An ordinary keyed land-check can finish in TypeScript. A first forge read
-          // reaches the slow Python fixture in both durability modes.
+          // Unkeyed batches still split across lanes.
           call(1, "land-check", [
             "--ref",
             "github.com/org/demo#15",
@@ -325,7 +329,6 @@ for (const durable of [true, false]) {
             "github.com/org/demo#15",
             "--adapter",
             "fixture",
-            "--idempotency-key=slow",
           ]),
           fast,
         ]),
@@ -356,7 +359,7 @@ for (const durable of [true, false]) {
   );
 }
 
-await test("defer one list before keyed log effects and split distinct working directories", async (t) => {
+await test("defer one list before keyed log effects and refuse a split across directories", async (t) => {
   const { dir, remote, calls } = await fixture(t);
   const ledger = dir + "/ledger.jsonl";
   const log = call(3, "log", [
@@ -392,18 +395,13 @@ await test("defer one list before keyed log effects and split distinct working d
       { ...deferred(6), cwd: other },
     ]),
   );
-  assert.equal(split?.split("py:decide").length, 3);
-  assert.deepEqual(calls().slice(1), [
-    [dir, 5],
-    [other, 6],
-  ]);
-  // The same call on its own must exercise the native write and receipt path.
-  if (existsSync("/usr/bin/flock")) {
-    const single = await remote(JSON.stringify({ ...log, cwd: dir }));
-    assert.equal(calls().length, 3, single);
-    assert.equal(existsSync(ledger), true, single);
-    assert.equal(receipts().length, 1);
-  }
+  assert.equal(split?.split("Cannot split a keyed batch").length, 3);
+  assert.equal(calls().length, 1);
+  const single = await remote(JSON.stringify({ ...log, cwd: dir }));
+  assert.ok(single?.includes("py:log") === true);
+  assert.deepEqual(calls().slice(1), [[dir, 3]]);
+  assert.equal(existsSync(ledger), false);
+  assert.deepEqual(receipts(), []);
 });
 
 for (const input of [{ ...fast, id: 90 }, deferred(91)]) {
@@ -482,7 +480,10 @@ await test("invalid headers match Python through the daemon and direct Node exec
 await test("lost batch reply only reports uncertainty for well-formed calls", async (t) => {
   const { remote, ready, calls } = await fixture(t);
   const entered = ready();
-  const raw = JSON.stringify([deferred(91), { ...deferred(4), id: true }]);
+  const raw = JSON.stringify([
+    call(91, "decide", ["--fixture-force-python"]),
+    { ...fast, id: true },
+  ]);
   const pending = remote(raw, undefined, 1000);
   const [connection] = await entered;
   const result = await pending;

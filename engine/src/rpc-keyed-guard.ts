@@ -4,15 +4,15 @@ import { delimiter, join } from "node:path";
 import { record } from "./contracts.ts";
 
 // #3565: retire with receipt admission AND ordered cleaning. Never a runtime override.
-export const deferKeyed = true;
+export const keyedGuard = { enabled: (): boolean => true };
 export const rpcAdvice =
   "Keyed mutations require Python; action: check history first. If safe, use the normal CLI with Python enabled, the same --idempotency-key, arguments, working directory and store";
 export const pipeAdvice =
-  "Keyed pipe steps require Python; action: check whether the step's effect is already recorded before doing anything by hand. Do not reuse the pipe key on the CLI";
+  "error: keyed pipe steps require Python\naction: check whether the step's effect is already recorded before doing anything by hand. Do not reuse the pipe key on the CLI";
 
 export function guardedArgs(argv: unknown): boolean {
   return (
-    deferKeyed &&
+    keyedGuard.enabled() &&
     Array.isArray(argv) &&
     argv.some(
       (arg: unknown) => typeof arg === "string" && arg.split("=")[0] === "--idempotency-key",
@@ -50,5 +50,5 @@ export function pythonBlocked(env: NodeJS.ProcessEnv): boolean {
 export function vetoedFrame(line: string): boolean {
   const context: unknown = JSON.parse(line.slice(0, line.indexOf("\t")));
   const env = record(context) && record(context.env) ? context.env : process.env;
-  return env.AO_ALLOW_PYTHON === "0";
+  return process.env.AO_ALLOW_PYTHON === "0" || env.AO_ALLOW_PYTHON === "0";
 }

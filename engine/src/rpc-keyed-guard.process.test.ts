@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { test } from "node:test";
 
+import {
+  rpc,
+  fault,
+  tree,
+  files,
+  untouched,
+  adapterCalled,
+  enableDaemon,
+} from "../tooling/tests/keyed-guard-fixture.ts";
 import {
   cwd,
   effects,
@@ -24,7 +30,6 @@ import { workerProcess } from "./daemon-worker.ts";
 import { transportSend } from "./mcp/proxy.ts";
 import { executePipe } from "./pipe/executor.ts";
 import { executeRpc } from "./rpc-executor.ts";
-import { tree } from "./slice-router/host-shape/tree.ts";
 
 // RPC, daemon and MCP transfer the entire request before touching the store.
 // Pipe transfers one step. Python alone may publish sweep bookkeeping on refusal.
@@ -32,7 +37,7 @@ import { tree } from "./slice-router/host-shape/tree.ts";
 const rpcAdvice =
   "Keyed mutations require Python; action: check history first. If safe, use the normal CLI with Python enabled, the same --idempotency-key, arguments, working directory and store";
 const pipeAdvice =
-  "Keyed pipe steps require Python; action: check whether the step's effect is already recorded before doing anything by hand. Do not reuse the pipe key on the CLI";
+  "error: keyed pipe steps require Python\naction: check whether the step's effect is already recorded before doing anything by hand. Do not reuse the pipe key on the CLI";
 const refusal = (message: string) => ({ jsonrpc: "2.0", id: 1, error: { code: -32000, message } });
 const refused = refusal("Command could not complete; check inputs and local state");
 const item = request(
@@ -41,31 +46,10 @@ const item = request(
   "second",
 );
 const batch = [log(), { ...item, id: 2 }];
-const cli = join(import.meta.dirname, "cli.ts");
-function rpc(req: unknown, extra: NodeJS.ProcessEnv, status: number) {
-  const done = spawnSync(process.execPath, [cli, "--rpc"], {
-    cwd,
-    env: { ...env, AO_NO_DAEMON: "1", ...extra },
-    input: JSON.stringify(req),
-    encoding: "utf8",
-    timeout: 30000,
-  });
-  assert.equal(done.status, status, done.stderr + done.stdout);
-  return JSON.parse(done.stdout) as unknown;
-}
-function fault(kind: string) {
-  mkdirSync(root);
-  if (kind === "directory") return mkdirSync(join(root, ".sweep.lock"));
-  const old = receipt("old");
-  writeFileSync(old, "{}");
-  utimesSync(old, 1, 1);
-  if (kind === "receipt") chmodSync(old, 0);
-  else writeFileSync(lock("old"), "", { mode: 0o400 });
-}
 for (const kind of ["directory", "receipt", "lock"]) {
   void test(kind + " defers cleanly even for durable workers and one-element batches", async () => {
     fault(kind);
-    const before = readdirSync(root);
+    const before = untouched();
     const frames: string[] = [];
     const worker = await workerProcess(() => {}, { delay: 0, durable: true }, "ts");
     try {
@@ -74,6 +58,17 @@ for (const kind of ["directory", "receipt", "lock"]) {
         item,
         [log()],
         batch,
+        request("select", [
+          "--available",
+          "codex:gpt-6-2-sol",
+          "--complexity",
+          "standard",
+          "--risk",
+          "low",
+          "--ref",
+          "beds",
+        ]),
+        request("review-round", ["--self", "--ref", "beds", "--run-id", "once"]),
         request("dispatch-check", ["--ref", "beds", "--expected", "codex:gpt-6-2-sol@low,default"]),
         request("land-check", ["--ref", "github.com/org/demo#15", "--operation", "queue"]),
       ]) {
@@ -81,7 +76,7 @@ for (const kind of ["directory", "receipt", "lock"]) {
         frames.push(frame(req));
       }
       assert.equal(run(false, frames.join("")), '{"status":"defer"}\n'.repeat(frames.length));
-      assert.deepEqual(readdirSync(root), before);
+      assert.deepEqual(untouched(), before);
       assert.equal(effects(), 0);
     } finally {
       worker.close();
@@ -108,6 +103,7 @@ for (const kind of ["directory", "receipt", "lock"]) {
                 : (JSON.parse(await pool.dispatch(frame(log()).trimEnd(), log())) as unknown);
           assert.deepEqual(result, refused);
           assert.equal(effects(), 0);
+          assert.equal(adapterCalled(), false);
           const expected =
             kind === "directory"
               ? [".sweep.lock"]
@@ -117,7 +113,7 @@ for (const kind of ["directory", "receipt", "lock"]) {
                   lock("old").slice(root.length + 1),
                   receipt("old").slice(root.length + 1),
                 ];
-          assert.deepEqual(readdirSync(root).sort(), expected.sort());
+          assert.deepEqual(files().sort(), expected.sort());
         } finally {
           await pool.close();
         }
@@ -127,9 +123,23 @@ for (const kind of ["directory", "receipt", "lock"]) {
 }
 for (const extra of [{ AO_ALLOW_PYTHON: "0" }, { PATH: "/nonexistent" }]) {
   void test("no Python " + JSON.stringify(extra) + " refuses the whole document", async () => {
+    enableDaemon();
     const before = tree(home);
     const expected = refusal(rpcAdvice);
     assert.deepEqual(rpc(log(), extra, 1), expected);
+    assert.deepEqual(
+      rpc(
+        log(),
+        {
+          ...extra,
+          AO_NO_DAEMON: "0",
+          XDG_RUNTIME_DIR: home,
+          AGENT_ORCHESTRATION_ASSETS: home + "/daemon.yaml",
+        },
+        1,
+      ),
+      expected,
+    );
     assert.deepEqual(rpc(batch, extra, 1), [expected, { ...expected, id: 2 }]);
     assert.deepEqual(await transportSend(30000, { ...env, ...extra })(log()), expected);
     const pool = new LanePool({
@@ -167,7 +177,8 @@ for (const position of [0, 1, 2]) {
       assert.equal(result.exitCode, 1, JSON.stringify(result));
       assert.equal(result.haltedAt, "s" + position);
       assert.equal(effects(), position);
-      assert.deepEqual(readdirSync(root), [".sweep.lock"]);
+      assert.equal(adapterCalled(), false);
+      assert.deepEqual(files(), [".sweep.lock"]);
       const failed = result.steps[position];
       assert.ok(failed?.status === "failed");
       assert.equal(
@@ -185,7 +196,9 @@ void test("unkeyed writes and queries still run without Python", () => {
     { ...log(), params: { command: "log", argv: flags } },
     { ...log(), method: "query", params: { command: "severity" } },
   ])
-    assert.ok(executeRpc(Buffer.from(JSON.stringify(req)), caller)?.includes('"status":0'));
+    assert.ok(
+      executeRpc(Buffer.from(JSON.stringify(req)), caller)?.includes('"status":0') === true,
+    );
   assert.equal(effects(), 1);
 });
 void test("daemon never splits a keyed batch across lanes or directories", async () => {
@@ -201,4 +214,17 @@ void test("daemon never splits a keyed batch across lanes or directories", async
     true,
   );
   assert.deepEqual(JSON.parse(reply), [refusal(message), { ...refusal(message), id: 2 }]);
+});
+void test("a vetoed generated step key leaves even an absent state database untouched", () => {
+  const before = tree(home);
+  const result = executePipe(
+    { steps: [{ id: "save", operation: "log", args: { argv: flags } }] },
+    {
+      env: { ...env, AO_ALLOW_PYTHON: "0" },
+      idempotencyKey: "pipe-key",
+      stateDbPath: home + "/pipe.sqlite",
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(tree(home), before);
 });

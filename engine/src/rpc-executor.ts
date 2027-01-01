@@ -28,7 +28,6 @@ import {
   keyedCommands,
   validFrictionPrefix,
 } from "./rpc-idempotency.ts";
-import { deferKeyed } from "./rpc-keyed-guard.ts";
 import {
   resetWrite,
   withSyncMode,
@@ -38,6 +37,7 @@ import {
 } from "./rpc-process-state.ts";
 import * as slices from "./slice-router/entry.ts";
 import {
+  keyedGuard,
   type Permit,
   rpcHandler,
   rpcMutation,
@@ -204,7 +204,7 @@ function keyedAction(
   }
   const separate = argv[index] === "--idempotency-key";
   if (key === undefined || (separate && key.startsWith("-"))) return defer;
-  if (deferKeyed) return defer;
+  if (keyedGuard.enabled()) return defer;
   return () => {
     const rest = keyedGates.has(command)
       ? takeKey(argv, true)?.rest

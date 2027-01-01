@@ -7,9 +7,8 @@ import { strip } from "../core/yaml.ts";
 import { bridgeArgs, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { guardedArgs, pythonBlocked as unavailable, pipeAdvice } from "../rpc-keyed-guard.ts";
 import { selfEntry } from "../self-entry.ts";
-import { nodeRoute } from "../slice-router/rpc-gates.ts";
+import { nodeRoute, guardedArgs, unavailable, pipeAdvice } from "../slice-router/rpc-gates.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;

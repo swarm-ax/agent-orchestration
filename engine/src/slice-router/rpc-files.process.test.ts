@@ -6,7 +6,7 @@ import { after, beforeEach, test } from "node:test";
 
 import { nativeWorker } from "../../tooling/tests/native-keyed-worker.ts";
 import { makeRepoFixture } from "../commands/landing/node-compositor-fixture.test.ts";
-const { executeRpc } = await import("../rpc-executor.ts");
+import { executeRpc } from "../rpc-executor.ts";
 
 const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n");
 after(() => rmSync(fx.dir, { recursive: true, force: true }));

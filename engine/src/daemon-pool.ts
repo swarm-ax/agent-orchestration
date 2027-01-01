@@ -6,6 +6,9 @@ import { bridgeArgs, hasBridge } from "./bridge-script.ts";
 import { record } from "./contracts.ts";
 import { scriptsRoot } from "./daemon-checkout.ts";
 import {
+  guardedRequest,
+  rpcAdvice,
+  vetoedFrame,
   batchError,
   extractRawId,
   frames,
@@ -14,7 +17,6 @@ import {
 } from "./daemon-frames.ts";
 import { PYTHON_UNAVAILABLE } from "./daemon-path.ts";
 import { signalGroup } from "./lifecycle-supervisor.ts";
-import { guardedRequest, rpcAdvice, vetoedFrame } from "./rpc-keyed-guard.ts";
 import { selfEntry } from "./self-entry.ts";
 
 const maxWorkersLimit = 16;

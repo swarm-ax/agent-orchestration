@@ -22,12 +22,10 @@ import {
   result,
   state,
 } from "../tooling/tests/native-keyed-fixture.ts";
-import { nativeWorker } from "../tooling/tests/native-keyed-worker.ts";
 import { runtimeNotes } from "./commands/ops/check-runtime.ts";
 import { LanePool } from "./daemon-pool.ts";
 import { workerProcess } from "./daemon-worker.ts";
-process.env.NODE_OPTIONS = nativeWorker;
-const { executeRpc } = await import("./rpc-executor.ts");
+import { executeRpc } from "./rpc-executor.ts";
 
 function configure(mode: string, path = assets) {
   fs.writeFileSync(

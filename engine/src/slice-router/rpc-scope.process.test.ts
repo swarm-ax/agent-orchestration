@@ -11,7 +11,7 @@ import {
   appendRow,
   cleanRow,
 } from "../commands/landing/node-compositor-fixture.test.ts";
-const { executeRpc } = await import("../rpc-executor.ts");
+import { executeRpc } from "../rpc-executor.ts";
 import { cases } from "./rpc-gate-inventory.test.ts";
 
 process.env.NODE_OPTIONS = nativeWorker;

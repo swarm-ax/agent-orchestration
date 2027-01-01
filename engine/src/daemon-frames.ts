@@ -3,6 +3,7 @@ import type { Readable } from "node:stream";
 
 import { record } from "./contracts.ts";
 import { guardedRequest } from "./rpc-keyed-guard.ts";
+export { guardedRequest, rpcAdvice, vetoedFrame } from "./rpc-keyed-guard.ts";
 
 export const maxRequest = 1024 * 1024;
 export const oversizeReply =
