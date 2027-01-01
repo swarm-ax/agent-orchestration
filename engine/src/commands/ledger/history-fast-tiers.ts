@@ -10,12 +10,13 @@ import type { Row } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { tryLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
-import { LEDGER_LOCK } from "./store.ts";
+import { LEDGER_LOCK, readExistingHostIdValue } from "./store.ts";
 
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
 const SIMPLE_PROVIDER_ID = pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z`);
 const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const SHA256_HEX = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
 const BASE_STANDARD = new Set(["default", "standard", "auto"]);
 
@@ -61,6 +62,7 @@ export function classifyTierUsage(row: Row): TierEntry {
   const tiered = Object.hasOwn(row, "service_tier");
   const { service_tier: tier, tier_thread: thread, provider } = row;
   if (typeof tier !== "string" || typeof thread !== "string") return skipTier(tiered);
+  if (!ASCII.test(tier)) return skipTier(tiered, true);
   const name = pyStrip(tier).toLowerCase();
   if (name === "" || BASE_STANDARD.has(name)) return skipTier(tiered);
   if (pyStrip(thread) === "" || !PRINTABLE.test(thread)) return skipTier(tiered, true);
@@ -71,7 +73,11 @@ export function classifyTierUsage(row: Row): TierEntry {
     (typeof provider === "string" && SIMPLE_PROVIDER_ID.test(provider)) ||
     row.source === "codex" ||
     row.source === "claude";
-  if (!hasProvider) return skipTier(tiered);
+  if (!hasProvider) {
+    if (name === "flex" && !(row.source === "t3" && row.provider_driver === "codex"))
+      return skipTier(tiered, true);
+    return skipTier(tiered);
+  }
   if (name === "flex") return skipTier(tiered, true);
   return {
     tiered,
@@ -94,6 +100,7 @@ export type TierCheckContext = {
   checkTiers: () => void;
   flagUnapprovedFast?: boolean | undefined;
   hasApprovedFast?: boolean | undefined;
+  env?: Readonly<Record<string, string | undefined>> | undefined;
 };
 
 /**
@@ -116,6 +123,8 @@ export function resolveFastTierNotes(context: TierCheckContext, state: FastTierS
     runs += state.affected.get(key) ?? 0;
   }
   if (context.folder !== undefined) {
+    // Match Python's `store.commit`: if `host-id` is missing, defer before creating the lock file.
+    if (context.env !== undefined) readExistingHostIdValue(context.env);
     const lockPath = join(context.folder, `ledger.jsonl${LEDGER_LOCK}`);
     let handle: ReturnType<typeof tryLockDb>;
     try {

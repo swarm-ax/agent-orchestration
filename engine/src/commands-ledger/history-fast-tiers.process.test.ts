@@ -139,6 +139,10 @@ function makeBox(
   mkdirSync(cfg, { mode: 0o700 });
   mkdirSync(cwd, { mode: 0o700 });
   mkdirSync(state, { mode: 0o700 });
+  const ao = join(state, "agent-orchestration");
+  mkdirSync(ao, { mode: 0o700 });
+  writeFileSync(join(ao, "host-id"), "host-test-0001\n");
+  chmodSync(join(ao, "host-id"), 0o600);
   if (options.repoPolicy !== undefined) {
     mkdirSync(join(cwd, ".agents"), { recursive: true });
     writeFileSync(join(cwd, ".agents", "orchestration.md"), options.repoPolicy);
@@ -528,6 +532,10 @@ for (const [name, setupLock] of r3TwinCases) {
           name === "lock absent" ? lockShape(naBox.cfg) : snapshotDir(naBox.cfg),
           name === "lock absent" ? lockShape(pyBox.cfg) : snapshotDir(pyBox.cfg),
         );
+        assert.deepEqual(
+          snapshotDir(join(naBox.state, "agent-orchestration")),
+          snapshotDir(join(pyBox.state, "agent-orchestration")),
+        );
       } else {
         // Re-apply 0555 for native defer check
         if (name.includes("0555")) chmodSync(naBox.cfg, 0o555);
@@ -550,6 +558,10 @@ for (const [name, setupLock] of r3TwinCases) {
       assert.deepEqual(
         name === "lock absent" ? lockShape(hyBox.cfg) : snapshotDir(hyBox.cfg),
         name === "lock absent" ? lockShape(pyBox.cfg) : snapshotDir(pyBox.cfg),
+      );
+      assert.deepEqual(
+        snapshotDir(join(hyBox.state, "agent-orchestration")),
+        snapshotDir(join(pyBox.state, "agent-orchestration")),
       );
     } finally {
       dropBox(pyBox);

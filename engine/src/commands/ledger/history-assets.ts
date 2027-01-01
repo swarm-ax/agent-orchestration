@@ -9,7 +9,7 @@ import { repoKey } from "../landing/identity.ts";
 import { fromCwd } from "../ops/files.ts";
 import { checkoutRoot, readPolicy } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
-import { aliased, assetView, requirePlainProviders, requireStandardTiers } from "./history-host.ts";
+import { aliased, assetView, requireBundledQuirks, requirePlainProviders } from "./history-host.ts";
 import { logAssets, type LogAssets } from "./log-assets.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -30,6 +30,8 @@ export type HistoryAssets = {
   flagUnapprovedFast?: boolean | undefined;
   /** Whether `preferences.approved_fast` is absent/empty (`false`) or may hold grants (`true`). */
   hasApprovedFast?: boolean | undefined;
+  /** Caller environment for existing `host-id` lookup before probing the write lock. */
+  env?: Env | undefined;
 };
 
 function isPlainIntText(text: string): boolean {
@@ -170,7 +172,7 @@ export function historyAssets(
       parseAssets(text, path, plainNode, false, true);
       assetView(host, assets);
     }
-    requireStandardTiers(host);
+    requireBundledQuirks(host);
   };
   return {
     folder: dirname(path),
@@ -180,6 +182,7 @@ export function historyAssets(
     checkTiers,
     flagUnapprovedFast: resolveFlagUnapprovedFast(fields, assets),
     hasApprovedFast: hasApprovedFastGrants(assets),
+    env,
     assets,
     rotateAt,
     text,

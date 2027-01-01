@@ -247,7 +247,6 @@ export function listHistory(
 ): { code: number; lines: string[] } {
   const { want, last, role, full } = query;
   const { runs, unreferenced, used, tiers } = readRefs(assets.folder, want, role, last);
-  const tierNotes = resolveFastTierNotes(assets, tiers);
   const pending = new Map<string, string[]>();
   for (const { ref, kind } of assets.followups)
     pending.set(ref, [...(pending.get(ref) ?? []), kind]);
@@ -279,6 +278,9 @@ export function listHistory(
       : [...lines.slice(0, 10), `… ${lines.length - 10} more (rerun with --full)`];
   const waiting = [...shown].reduce((sum, ref) => sum + (pending.get(ref)?.length ?? 0), 0);
   out.push(closingLine(shown.size, waiting, want === "" ? unreferenced : 0));
+  if (!out.every((line) => line.isWellFormed())) deferNow("lone surrogate");
+  // Resolve fast-tier notes (and `tryLockDb`) strictly after all formatting checks succeed.
+  const tierNotes = resolveFastTierNotes(assets, tiers);
   const finalLines = [...tierNotes, ...out];
   if (!finalLines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
   return { code: 0, lines: finalLines };

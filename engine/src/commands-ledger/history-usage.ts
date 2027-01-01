@@ -148,8 +148,6 @@ export function usageView(
   const tiers = createFastTierState();
   const rows = usageRows(folder, text(flags, "--role"), text(flags, "--ref"), last, tiers);
   if (rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
-  for (const row of rows) applyTierEntry(classifyTierUsage(row), tiers);
-  const tierNotes = resolveFastTierNotes(tierContext, tiers);
   const hide = flags.has("--hide-amounts");
   const lines =
     by === "model"
@@ -162,5 +160,9 @@ export function usageView(
     flags.has("--full") || lines.length <= 10
       ? lines
       : [...lines.slice(0, 10), `… ${lines.length - 10} more (rerun with --full)`];
-  return handled(0, [...tierNotes, ...shown, `ok: ${rows.length} usage row(s)`]);
+  const tail = `ok: ${rows.length} usage row(s)`;
+  // Resolve fast-tier notes (and `tryLockDb`) strictly after all metric formatting succeeds.
+  for (const row of rows) applyTierEntry(classifyTierUsage(row), tiers);
+  const tierNotes = resolveFastTierNotes(tierContext, tiers);
+  return handled(0, [...tierNotes, ...shown, tail]);
 }

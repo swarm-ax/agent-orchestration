@@ -3,22 +3,14 @@ import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { openCatalog } from "../../host/catalog.ts";
 import type { HostInput } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { loadCatalog } from "../../reviewer-selection/entry.ts";
+import { skillFile } from "../../skill-dir.ts";
 import { plainPool } from "../ops/check-data.ts";
 import { deferNow } from "../shared/result.ts";
 
 export { assetView } from "../../host/assets.ts";
 
-const BUNDLED_STANDARD_TIERS: Readonly<Record<string, readonly string[]>> = {
-  claude: ["default", "standard", "auto"],
-  anthropic: ["default", "standard", "auto"],
-  codex: ["default", "standard", "flex", "auto"],
-  openai: ["default", "standard", "flex", "auto"],
-};
-
-function sameTiers(actual: unknown, expected: readonly string[]): boolean {
-  if (!Array.isArray(actual) || actual.length !== expected.length) return false;
-  return expected.every((name, idx) => actual[idx] === name);
-}
+const STANDARD_TIERS = ["default", "standard", "auto"];
 
 /**
  * The YAML reader folds `2.0` into 2, which Python keeps a float and warns about: a provider limit
@@ -55,23 +47,47 @@ export function requirePlainProviders(assets: YamlMap, text: string, admitted: b
 }
 
 /**
- * The catalog Python loads to weigh a tier. Any quirk that deviates from the bundled defaults
- * (added or removed tier, emptied map, or extra quirk key) defers to Python.
+ * The catalog Python loads to weigh a tier. Every tier `history` admits must stay a standard one, so
+ * a local quirk that says otherwise is Python's. Gives the catalog back for the tick's runs.
  */
 export function requireStandardTiers(input: HostInput): YamlMap {
   const catalog = openCatalog(input);
   const quirks = catalog.get("quirks");
-  if (!(quirks instanceof Map)) deferNow("local quirks change the standard tiers");
-  for (const key of quirks.keys()) {
-    if (typeof key !== "string" || !Object.hasOwn(BUNDLED_STANDARD_TIERS, key))
-      deferNow("local quirks change the standard tiers");
-  }
-  for (const key of Object.keys(BUNDLED_STANDARD_TIERS)) {
-    const expected = BUNDLED_STANDARD_TIERS[key];
-    const values = quirks.get(key);
+  for (const values of quirks instanceof Map ? quirks.values() : []) {
     const names = values instanceof Map ? values.get("standard_service_tiers") : undefined;
-    if (expected === undefined || !sameTiers(names, expected))
+    if (Array.isArray(names) && !STANDARD_TIERS.every((tier) => names.includes(tier)))
       deferNow("local quirks change the standard tiers");
   }
   return catalog;
+}
+
+function sameYamlValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object")
+    return false;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return (
+      left.length === right.length && left.every((item, idx) => sameYamlValue(item, right[idx]))
+    );
+  }
+  if (left instanceof Map && right instanceof Map) {
+    if (left.size !== right.size) return false;
+    for (const key of left.keys()) {
+      if (!right.has(key) || !sameYamlValue(left.get(key), right.get(key))) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * For `history` only: defers if merged `catalog.quirks` differs in any key or field from bundled
+ * `catalog.yaml` (removed/added tiers, emptied maps, changed `fast_quota_multiplier`, etc.).
+ */
+export function requireBundledQuirks(input: HostInput): YamlMap {
+  const merged = openCatalog(input);
+  const bundled = loadCatalog(skillFile("catalog.yaml"), input.assetsPath, () => undefined);
+  if (!sameYamlValue(merged.get("quirks"), bundled.get("quirks")))
+    deferNow("local quirks change the standard tiers");
+  return merged;
 }
