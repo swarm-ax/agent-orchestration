@@ -58,6 +58,8 @@ const grants: Record<string, string> = {
   "the author's effort": host([`{target: claude-opus-5-5@max, when: {risk: [high]}}`]),
   "a model no offer names": host([`{target: claude-opus-5-5, when: {risk: [high]}}`]),
   "a live date": host([`{target: ${FABLE}, until: "2026-11-21T00:00:00Z", when: {risk: [low]}}`]),
+  "a week date": host([`{target: ${FABLE}, until: "2026-W48-1T00:00:00+00:00"}`]),
+  "a compact date": host([`{target: ${FABLE}, until: "20261121T000000+0000"}`]),
   "a bound reset": host([`{target: "claude:*", until: next-reset, ${BOUND}}`]),
   "a bound reset past its backstop": host([
     `{target: "claude:*", until: next-reset, ${BOUND}, backstop: "2026-11-20T20:00:00Z"}`,

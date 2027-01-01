@@ -24,9 +24,10 @@ const percent = (v: YamlValue | undefined): v is number =>
 type PoolId = (id: string) => string;
 
 function fixedTime(raw: YamlValue | undefined): number | undefined {
-  if (typeof raw !== "string" || raw.startsWith("0000") || hour24.test(raw)) return undefined;
-  const stamp = parseInstant(raw);
-  return stamp?.offset === true ? stamp.micros / 1000 : undefined;
+  if (typeof raw !== "string" || raw.startsWith("0000")) return undefined;
+  const stamp = hour24.test(raw) ? undefined : parseInstant(raw);
+  // The approval reader also knows week dates and hour 24, but drops microseconds.
+  return stamp?.offset === true ? stamp.micros / 1000 : models.approvalExpiry(raw);
 }
 
 function scopeSamples(scope: YamlMap): YamlMap[] {
