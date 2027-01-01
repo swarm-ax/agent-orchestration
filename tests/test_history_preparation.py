@@ -312,6 +312,24 @@ class HistoryPreparation(ReceiptFixture):
                 self.assertEqual(self.attempts, 1)
                 self.assertEqual(result, self.frozen()[0])
 
+    def test_a_rotation_right_after_the_view_is_absorbed(self):
+        self.review_limit(9)
+        real, rotated = self.reader.ranking_rows, []
+
+        def rotate_after(*args, **kwargs):
+            rows = real(*args, **kwargs)
+            if not rotated and getattr(orch._refs.current_change(), "prepared_history", None) is None:
+                rotated.append(True)
+                self.ledger.rename(self.archive)
+                self.write(*self.others())
+            return rows
+
+        with mock.patch.object(self.reader, "ranking_rows", rotate_after), redirect_stdout(io.StringIO()), \
+                self.command() as change, self.prepared(change):
+            result = self.read()
+        self.assertEqual((self.attempts, bool(rotated)), (1, True))
+        self.assertEqual(result, self.frozen()[0])
+
     def test_a_projection_made_before_the_pinned_revision_is_not_reused(self):
         self.review_limit(9)
         with redirect_stdout(io.StringIO()), self.command() as change:
