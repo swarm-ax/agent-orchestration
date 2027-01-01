@@ -141,7 +141,7 @@ def _scope_author(core, a, root, base, head):
         return (vars(a) == request and admission.checkout_revision(core, a, root, ap) == original
                 and core._review_commit(root, core._opt_str(a, "head") or "HEAD") == head
                 and core._git(root, "--no-replace-objects", "merge-base", "--", a.base, head) == (0, base + "\n")
-                and (core._opt_str(a, "head") or core._git(root, "status", "--porcelain=v1", "--untracked-files=no") == (0, "")))
+                and (core._opt_str(a, "head") or core._git(root, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=no") == (0, "")))
 
     def prepare():
         router.configure_context(core, base=base, head=head, repo_dir=root, assets_path=ap)

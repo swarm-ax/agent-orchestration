@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import os
 import shlex
+import subprocess
 
 
 def exact_shorthand(core, value):
@@ -267,11 +268,17 @@ def checkout_revision(core, a, root, assets):
     core._landing_base._clear_git_cache(core)
     stamp = core._sibling_module("orch_store")._segment_stamp
     catalog = core._opt_str(a, "catalog") or core.DEF_CATALOG
-    refs = core._git(root, "--no-replace-objects", "for-each-ref", "--format=%(refname) %(objectname) %(symref)")
+    # Git permits non-UTF-8 ref names. Compare bytes, as decoding can lose distinctions.
+    refs = subprocess.run(["git", "--no-replace-objects", "for-each-ref", "--format=%(refname) %(objectname) %(symref)"],
+                          cwd=root, capture_output=True, check=False)
+    try:
+        remotes = tuple(core._forge.fetch_repositories(core, root))
+    except (OSError, ValueError):
+        remotes = ()  # Same fallback as Change.remotes.
     base = core._opt_str(a, "base")
     tip = core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", base) if base else None
-    return (os.path.realpath(root), os.path.realpath(assets), stamp(catalog), refs, tip,
-            core._review_commit(root, "HEAD"), tuple(core._forge.fetch_repositories(core, root)),
+    return (os.path.realpath(root), os.path.realpath(assets), stamp(catalog), refs.returncode, refs.stdout, tip,
+            core._review_commit(root, "HEAD"), remotes,
             _checkout_stamps(root, assets))
 
 
@@ -297,7 +304,7 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
                 and store._unaffected(before[0], now[0], store.path, invalidates, validate=True))
 
     def guard():
-        if not current():
+        if change._scope_state is not state or state.bundle is not bundle or not current():
             raise ValueError(retry)
 
     for attempt in range(8):
@@ -313,6 +320,8 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
             if hold is not None:
                 raise ValueError(retry)
             if current():
+                state = change._scope_state
+                bundle = state.bundle
                 change.prepared_guard = guard
                 try:
                     yield result
