@@ -69,6 +69,17 @@ function withoutStamp(source: string): string {
 export const sameLandingAssets = (decided: string, now: string): boolean =>
   withoutStamp(decided) === withoutStamp(now);
 
+// The engine reads 2 and 2.0 alike. Python's policy revision distinguishes
+// them, so equality after parsing alone cannot approve a numeric change.
+function matchesView(view: ReturnType<typeof landingView>, again: string): boolean {
+  if (view === undefined || view.numbers) return false;
+  return landingView(again)?.view === view.view;
+}
+
+export function sameLandingPolicy(decided: string, again: string): boolean {
+  return sameLandingAssets(decided, again) || matchesView(landingView(decided), again);
+}
+
 const text = (a: LandArgs, name: string): string => optStr(a, name) ?? "";
 
 /** `validate_effect(core, live=live)` for the land-check run parsed as `a`, read once as `Change`
@@ -93,11 +104,6 @@ export function effectGuard(a: LandArgs, assets: DecidedAssets): (live: PyObject
     } catch {
       throw new PyValueError(IDENTITY_CHANGED);
     }
-    if (again === decided) return;
-    const now = landingView(again);
-    if (view === undefined || now?.view !== view.view) throw new PyValueError(IDENTITY_CHANGED);
-    // The engine reads `2` and `2.0`, `0.0` and `-0.0` alike, where Python's loader reads an int
-    // and a float and `policy_revision` hashes them apart: a changed file holds on a number.
-    if (now.numbers) throw new PyValueError(IDENTITY_CHANGED);
+    if (again !== decided && !matchesView(view, again)) throw new PyValueError(IDENTITY_CHANGED);
   };
 }
