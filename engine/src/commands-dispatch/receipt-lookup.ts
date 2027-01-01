@@ -6,6 +6,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { withBareNumber } from "./bare-number.ts";
 import {
   createReadJournal,
+  dispatchAssetsBytes,
   loadDispatchLedger,
   watchDispatchInputs,
   withArchiveMemo,
@@ -268,9 +269,16 @@ export function openDispatchJournal(
   return journal;
 }
 
-export function receiptAssets(env: DispatchEnv, assetsPath: string, harness?: string): YamlMap {
+export function receiptAssets(
+  env: DispatchEnv,
+  assetsPath: string,
+  harness?: string,
+  journal?: ReadJournal,
+): YamlMap {
   requireQuietPolicy(env.repoRoot);
-  const assets = harnessAssets(readAssets(assetsPath), harness, env);
+  const readBytes =
+    journal === undefined ? undefined : (path: string) => dispatchAssetsBytes(journal, path);
+  const assets = harnessAssets(readAssets(assetsPath, readBytes), harness, env);
   requirePlainAssets(assets);
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   // Defers any value of `dispatch.verify` that Python refuses.

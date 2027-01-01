@@ -5,6 +5,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { close, ledger, pick, row, routes, rub } from "./builders.process.test.ts";
 import {
   c,
+  checkCli,
   checkout,
   d,
   fifo,
@@ -206,18 +207,71 @@ const cases: Case[] = [
   ...[".hidden", "o/.hidden", "o/a b", "/", "a b", "a".repeat(81)].map((repo) =>
     c(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
   ),
+  // Route                              Answer                    Forbidden effects
+  // Parsed attempt-only metadata       Append friction fields    Copying the ignored metadata
+  // Event-incompatible stage/revert    Refuse before checkout    Opening a ledger or lock
+  // Invalid syntax or unported options Defer unchanged           Creating any artifact
   ...[
     ["--complexity", "trivial"],
-    ["--outcome", "ok"],
+    ["--outcome", "incomplete"],
     ["--role", "reviewer"],
-    ["--dry-run"],
     ["--handback"],
     ["--ui"],
-    ["--full"],
+  ].map((flags) => c(`friction ignores ${flags.join(" ")}`, [rub({}, ...flags)])),
+  c(
+    "friction keeps its own fields alongside ignored attempt flags",
+    [
+      rub(
+        { component: "skill:other", "run-id": "turn-1" },
+        "--issue",
+        "#7",
+        "--catalog",
+        "unused",
+        "--findings",
+        "3",
+        "--unflagged",
+        "2",
+        "--risk",
+        "high",
+        "--provider",
+        "pool-a",
+        "--model",
+        "m",
+        "--effort",
+        "low",
+        "--requested",
+        "invalid",
+        "--effective",
+        "invalid",
+        "--service-tier",
+        "ignored",
+        "--surface-rule",
+        "bounded-work",
+        "--reviewer",
+        "r",
+        "--failure-class",
+        "infra",
+        "--rubric",
+        "invalid",
+        "--provisional",
+      ),
+    ],
+    { has: rx`"component":"skill:other"[^\n]*"issue":"#7","run_id":"turn-1"` },
+  ),
+  ...[
     ["--failure-stage", "dispatch"],
     ["--pr-head", "abc1234"],
-    ["--phase", "start"],
-  ].map((flags) => d(`friction with ${flags.join(" ")}`, [rub({}, ...flags)])),
+    ["--revert-sha", "abc1234"],
+    ["--pr-head", "abc1234", "--failure-stage", "delegate", "--outcome", "failed"],
+  ].map((flags) =>
+    c(`friction refuses ${flags.join(" ")} before opening the ledger`, [rub({}, ...flags)], {
+      setup: (box) => fifo(join(box.home, "ledger.jsonl")),
+    }),
+  ),
+  ...[["--dry-run"], ["--full"], ["--phase", "start"]].map((flags) =>
+    d(`friction with ${flags.join(" ")}`, [rub({}, ...flags)]),
+  ),
+  c("argparse rejects invalid friction metadata", [rub({}, "--role", "invalid")]),
   c("friction with a relative --assets", [rub({}, "--assets", "a.yaml")]),
   d("friction with a note that starts with a dash", [rub({ note: "-x" })]),
   d("friction with a value that is empty", [rub({ note: "" })]),
@@ -277,3 +331,17 @@ const cases: Case[] = [
 ];
 
 await runCases(cases);
+
+await checkCli(
+  c("friction with attempt metadata takes the native CLI path", [
+    rub({ component: "skill:other" }, "--outcome", "failed", "--unlinked"),
+  ]),
+);
+await checkCli(
+  c(
+    "friction rejects an incompatible flag through the CLI",
+    [rub({}, "--failure-stage", "dispatch")],
+    { setup: (box) => fifo(join(box.home, "ledger.jsonl")) },
+  ),
+  { pythonExit: 1 },
+);

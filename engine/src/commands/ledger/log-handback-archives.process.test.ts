@@ -130,8 +130,13 @@ await runCases([
     },
   ),
   c("handback preserves the archived fast tier and multiplier", [run()], {
-    ...rotated(row({ ...SELECT, service_tier: "fast", quota_multiplier: 2.5 })),
-    has: rx`"service_tier":"fast","quota_multiplier":2\.5`,
+    ...rotated(
+      row({ ...SELECT, service_tier: "fast", quota_multiplier: 3 }).replace(
+        '"quota_multiplier":3',
+        '"quota_multiplier":3.0',
+      ),
+    ),
+    has: rx`"event":"complete"[^\n]*"service_tier":"fast","quota_multiplier":3\.0`,
   }),
   ...[["--full"], ["--catalog", "other.yaml"], ["--service-tier", "fast"]].map((flags) =>
     d(
@@ -253,9 +258,16 @@ await runCases([
   ),
   c("a second writer records the same handback before the lock", [run("incomplete", "--full")], {
     home: {
-      ...rotated(row(SELECT)).home,
+      ...rotated(row({ ...SELECT, service_tier: "fast", quota_multiplier: 3.25 })).home,
       "ledger.jsonl.write.lock.sqlite": "",
-      "second-row": row({ ...SELECT, event: "complete", outcome: "incomplete", effective: RUNG }),
+      "second-row": row({
+        ...SELECT,
+        event: "complete",
+        outcome: "incomplete",
+        effective: RUNG,
+        service_tier: "fast",
+        quota_multiplier: 3.25,
+      }),
       ...atCheckoutHead(`cat "$HOME/second-row" >> "$HOME/${ACTIVE}"`),
     },
     ...headProbe,

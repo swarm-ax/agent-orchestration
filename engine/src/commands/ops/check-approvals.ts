@@ -1,30 +1,28 @@
-import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
+import { preference, pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { catalogModels } from "../../reviewer-selection/catalog.ts";
 import { emergencyEfforts } from "../../reviewer-selection/entry.ts";
-import { shellQuote } from "../../supervision/text.ts";
+import { CAP, more, shellQuote, width } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
-import { stamped } from "./check-followups.ts";
+import {
+  approvalScopes,
+  approvalStamp,
+  bindingError,
+  bindingMatches,
+  knownResetWindow,
+  validPercent,
+} from "./check-approval-scopes.ts";
 import { reprYaml } from "./check-provider-report.ts";
 
 const KEYS = ["approved_emergency", "approved_fast"] as const;
 const RESET = pythonRegex(String.raw`^reset(?::[A-Za-z0-9][A-Za-z0-9_-]*)?\Z`);
-const KNOWN_WINDOW = pythonRegex(
-  String.raw`^reset(:([Ww]eekly|seven_day|five_hour|5h|7d|session|daily|1d|monthly))?\Z`,
-);
 const PRINTABLE_PATH = pythonRegex(String.raw`^[ -~]*\Z`);
-const ISO_DATE = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
-const ISO_YEAR = pythonRegex("^[0-9]{4}");
 const WHEN = new Map<string, readonly string[]>([
   ["complexity", ["trivial", "standard", "hard", "frontier"]],
   ["risk", ["low", "medium", "high"]],
   ["role", ["implementer", "reviewer", "orchestrator"]],
 ]);
-
-function validPercent(value: YamlValue | undefined): value is number {
-  return typeof value === "number" && value >= 0 && value <= 100;
-}
 
 function conditionError(when: YamlValue): string | undefined {
   if (!(when instanceof Map)) return `when: expected a map, got ${reprYaml(when)}`;
@@ -48,11 +46,9 @@ function conditionError(when: YamlValue): string | undefined {
 }
 
 function timestampError(value: YamlValue, field: string): string | undefined {
-  if (stamped(value)) return undefined;
-  // Python accepts additional ISO forms, including basic dates and week dates.
-  if (typeof value === "string" && ISO_YEAR.test(value) && !ISO_DATE.test(value))
-    return deferNow("approval timestamp needs Python's report");
-  return `${field} must be an ISO 8601 timestamp with offset`;
+  return approvalStamp(value) === undefined
+    ? `${field} must be an ISO 8601 timestamp with offset`
+    : undefined;
 }
 
 function entryError(entry: YamlMap, fast: boolean): string | undefined {
@@ -69,8 +65,11 @@ function entryError(entry: YamlMap, fast: boolean): string | undefined {
   }
   const until = entry.get("until");
   if (until === "next-reset") {
-    allowed.add("backstop");
-    if (entry.has("bound")) deferNow("bound approval needs Python's report");
+    allowed.add("backstop").add("bound");
+    if (entry.has("bound")) {
+      const error = bindingError(entry.get("bound"));
+      if (error !== undefined) return `invalid binding: ${error}`;
+    }
     if (entry.has("backstop")) {
       const error = timestampError(entry.get("backstop") ?? null, "backstop");
       if (error !== undefined) return error;
@@ -86,7 +85,7 @@ function entryError(entry: YamlMap, fast: boolean): string | undefined {
 function targetProvider(
   target: YamlValue | undefined,
   fast: boolean,
-  models: ReadonlySet<YamlValue | undefined>,
+  models: ReadonlyMap<YamlValue | undefined, YamlMap>,
   efforts: ReadonlySet<string | null>,
 ): { provider?: string; error?: string } {
   if (typeof target !== "string") return { error: "expected a string target" };
@@ -105,18 +104,56 @@ function targetProvider(
   return { error: "expected a catalog model-id, model-id@emergency-effort, or provider-id:*" };
 }
 
+type EntryReport = { error?: string; provider?: string; window?: string };
+
+function entryReport(
+  entry: YamlValue,
+  key: (typeof KEYS)[number],
+  models: ReadonlyMap<YamlValue | undefined, YamlMap>,
+  efforts: ReadonlySet<string | null>,
+  assets: YamlMap,
+): EntryReport {
+  const fast = key === "approved_fast";
+  if (!(entry instanceof Map)) {
+    const found = targetProvider(entry, fast, models, efforts);
+    return found.error === undefined
+      ? found
+      : { error: `invalid ${reprYaml(entry)} (${found.error})` };
+  }
+  const target = entry.get("target");
+  const found = targetProvider(target, fast, models, efforts);
+  const error = entryError(entry, fast) ?? found.error;
+  if (error !== undefined) return { error: `invalid ${reprYaml(entry)} (${error})` };
+  if (typeof target !== "string") return found;
+  const modelId = target.lastIndexOf("@");
+  const model = fast ? undefined : models.get(modelId < 0 ? target : target.slice(0, modelId));
+  const scopes = () =>
+    approvalScopes(assets, target.endsWith(":*") ? target.slice(0, -2) : target, model);
+  const until = entry.get("until");
+  if (until === "next-reset" && entry.has("bound") && !bindingMatches(entry.get("bound"), scopes()))
+    return { error: `invalid ${pyRepr(target)} (invalid binding: no matching quota scope)` };
+  if (
+    typeof until === "string" &&
+    until.startsWith("reset:") &&
+    !knownResetWindow(until.slice(6), scopes())
+  )
+    return { ...found, window: `${key} ${target} (${until})` };
+  return found;
+}
+
 export function approvalReport(
   assets: YamlMap,
   catalog: YamlMap,
-): { errors: string[]; missing: string[] } {
+): { errors: string[]; missing: string[]; windows: string[] } {
   const errors: string[] = [];
   const missing = new Set<string>();
+  const windows = new Set<string>();
   const margin = preference(assets, "approvals.reset_drop_margin");
   if (margin !== undefined && (!validPercent(margin) || margin === 0))
     errors.push(
       "assets preferences.approvals.reset_drop_margin: expected a number above 0 and at most 100",
     );
-  const models = new Set(catalogModels(catalog).map((model) => model.get("id")));
+  const models = new Map(catalogModels(catalog).map((model) => [model.get("id"), model]));
   const efforts = emergencyEfforts(catalog);
   const pools = assets.get("providers");
   const listed = new Set(
@@ -134,23 +171,30 @@ export function approvalReport(
       );
       continue;
     }
-    const fast = key === "approved_fast";
     for (const entry of entries) {
-      const target = entry instanceof Map ? entry.get("target") : entry;
-      const found = targetProvider(target, fast, models, efforts);
-      const shape = entry instanceof Map ? entryError(entry, fast) : undefined;
-      const error = shape ?? found.error;
-      if (error !== undefined) {
-        errors.push(`${location}: invalid ${reprYaml(entry)} (${error})`);
-        continue;
-      }
-      const until = entry instanceof Map ? entry.get("until") : undefined;
-      if (typeof until === "string" && RESET.test(until) && !KNOWN_WINDOW.test(until))
-        deferNow("approval reset window needs Python's report");
-      if (found.provider !== undefined && !listed.has(found.provider)) missing.add(found.provider);
+      const { error, provider, window } = entryReport(entry, key, models, efforts, assets);
+      if (error !== undefined) errors.push(`${location}: ${error}`);
+      if (window !== undefined) windows.add(window);
+      if (provider !== undefined && !listed.has(provider)) missing.add(provider);
     }
   }
-  return { errors, missing: [...missing].toSorted() };
+  return { errors, missing: [...missing].toSorted(), windows: [...windows].toSorted() };
+}
+
+export function approvalWindowWarning(windows: readonly string[], full: boolean): string[] {
+  if (windows.length === 0) return [];
+  const label = "warning: unknown approval reset windows";
+  if (full) return [label + ": " + windows.join(", ")];
+  const visible: string[] = [];
+  let used = label.length;
+  for (const window of windows.slice(0, CAP)) {
+    used += width(window) + 2;
+    if (visible.length > 0 && used > 240) break;
+    visible.push(window);
+  }
+  const hidden = windows.length - visible.length;
+  if (hidden > 0) visible.push(more(hidden));
+  return [label + ": " + visible.join("; ")];
 }
 
 const approvalError = (error: string): boolean => error.startsWith("assets preferences.approved_");
