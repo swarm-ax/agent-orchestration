@@ -48,6 +48,7 @@ import {
 } from "./verdict-state.ts";
 import {
   adviceOf,
+  checkHeldGateWrite,
   prepareDispatchGate,
   record,
   type PreparedAttempt,
@@ -309,6 +310,7 @@ function decide(
     worker,
     shadow,
   );
+  if (stop === undefined) checkHeldGateWrite(settings, view.real);
   const plan: ReadyAttempt["plan"] = {
     role: checked.role,
     now,

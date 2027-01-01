@@ -1,6 +1,6 @@
 // A dispatch-check input swapped for a special file between reads must be refused, not read.
 import assert from "node:assert/strict";
-import fs, { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { bindSelection } from "../commands/plans/dispatch-bind.ts";
 import { setRpcNoStdin } from "../stdin-handover.ts";
 import { planTexts } from "./pause-check.ts";
-import { commitDispatchGate } from "./verdict-gate.ts";
+import { openDispatchJournal } from "./receipt-lookup.ts";
 
 const work = mkdtempSync(join(tmpdir(), "rpc-readers-"));
 after(() => rmSync(work, { recursive: true, force: true }));
@@ -44,28 +44,19 @@ void test("a plan swapped after its stat is not read", () => {
   assert.throws(() => planTexts(folder), { message: "plan is not readable UTF-8" });
 });
 
-void test("the dispatch gate refuses special assets", () => {
-  const real = join(work, "ledger.jsonl");
-  writeFileSync(`${real}.gates.json`, "{}\n");
+void test("the dispatch journal refuses special assets before a gate can use them", () => {
   const assetsPath = special("assets.yaml");
-  const attempt = {
-    accepted: { assets: new Map(), assetsPath, view: { real } },
-    plan: {
-      subject: { repo: "o/r", ref: "beds" },
-      settings: { missing: [] },
-      now: "2026-01-01T00:00:00Z",
-    },
-  } as unknown as Parameters<typeof commitDispatchGate>[0];
   const env = { cwd: work, repoRoot: work, assetsPath, env: {} };
-  assert.throws(
-    () =>
-      commitDispatchGate(
-        attempt,
-        { ...env, lockBudget: { lock: () => assert.fail("locked") } as never },
-        () => assert.fail("bound"),
-      ),
-    { code: "EINVAL" },
-  );
+  const prepared = {
+    assetsPath,
+    home: work,
+    ledger: join(work, "ledger.jsonl"),
+    now: 0,
+    nowMicros: 0n,
+  };
+  assert.throws(() => openDispatchJournal(prepared, env), {
+    message: "not a regular file",
+  });
 });
 
 void test("the dispatch binding refuses special assets", () => {

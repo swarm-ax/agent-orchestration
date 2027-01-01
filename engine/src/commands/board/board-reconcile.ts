@@ -100,6 +100,7 @@ export const makeBoardReconcile = (
   assetsRaw: Parameters<typeof rf.forgeOpts>[0] | undefined,
   folded: Parameters<typeof collectBoardRows>[2],
   pending: string,
+  // The ranked path: the board preference, or a ranking backlog under `--reconcile`.
   preference: boolean,
   preferenceRank: Rank,
 ): ((
