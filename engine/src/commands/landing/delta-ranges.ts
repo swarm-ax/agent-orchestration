@@ -111,7 +111,10 @@ export function landing(
   if (matching.length === 0) defer("stale delta history");
   const findings = checkOpen(c.walk, matching);
   const reviews = deltaReviews(c, matching);
-  const inherited = findings();
-  if (inherited.length === 0 && reviews.every(([, row]) => c.walk.ready(row))) checkPass(reviews);
+  const mayPass = () => {
+    if (reviews.every(([, row]) => c.walk.ready(row))) checkPass(reviews);
+  };
+  const inherited = findings(mayPass);
+  if (inherited.length === 0) mayPass();
   return { reviews, inheritedFindings: inherited, head: target.head, lines };
 }

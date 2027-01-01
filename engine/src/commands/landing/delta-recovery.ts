@@ -159,12 +159,15 @@ function contained(w: DeltaWalk, matching: readonly Pair[], first: number) {
   return pending;
 }
 
-export function recover(w: DeltaWalk, matching: readonly Pair[]): Row[] {
+export function recover(w: DeltaWalk, matching: readonly Pair[], beforeReplay: () => void): Row[] {
   const direct = new Set(matching.map(([n]) => n));
   const { first, links, intermediate } = predecessors(w, direct);
   const pending = contained(w, matching, first);
   const cutoff = matching.findLast(([, row]) => full(w, row));
   const result: Row[] = [];
+  // A patch mismatch could leave a pass. Establish that continuation before
+  // asking Git, unless a contained finding already guarantees a hold.
+  if (links.size && !pending.size) beforeReplay();
   const related = new Map<string, boolean>();
   const matches = (range: Range) => {
     const key = keyOf(range);
