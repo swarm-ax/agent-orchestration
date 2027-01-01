@@ -1,3 +1,6 @@
+import { statSync } from "node:fs";
+
+import { expandUser, pyJoin } from "../commands/shared/paths.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
@@ -12,7 +15,7 @@ import {
   requireInlineText,
   type Rung,
 } from "./inputs.ts";
-import { deferNow, type GivenPaths, type RoutingResult } from "./types.ts";
+import { deferNow, type GivenPaths, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 export function invalidOffers(pairs: readonly string[]): RoutingResult | undefined {
   const bad = badPairs(pairs);
@@ -161,4 +164,30 @@ export function givenPaths(flags: Flags): GivenPaths {
   for (const name of ["assets", "catalog", "ledger"] as const)
     if (flags.has(`--${name}`)) given[name] = text(flags, `--${name}`);
   return given;
+}
+
+/** Python's `os.path.isdir`: a path it cannot read is no directory. */
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The repository name the call gives. argparse reads `--repo` as `--repo-name`, but when its value
+ * names a directory Python takes it as the checkout, and repeats it in the commands it prints.
+ */
+export function repositoryName(flags: Flags, env: RoutingEnv, argv: readonly string[]): string {
+  const checkout = (value: string): boolean => {
+    const path = expandUser(value, env.env.HOME);
+    return path === undefined || isDirectory(pyJoin(env.cwd, path));
+  };
+  argv.forEach((token, at) => {
+    const value = token === "--repo" ? argv[at + 1] : token.startsWith("--repo=") && token.slice(7);
+    if (typeof value === "string" && value !== "" && checkout(value))
+      deferNow("escalation --repo checkout");
+  });
+  return text(flags, "--repo-name");
 }

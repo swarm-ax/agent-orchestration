@@ -16,6 +16,7 @@ import {
   ignoredRoleFlags,
   invalidOffers,
   inputs,
+  repositoryName,
 } from "./escalate-inputs.ts";
 import { cooledView, coolingNotes, escalationPolicy } from "./escalate-policy.ts";
 import { recordEscalation } from "./escalate-record.ts";
@@ -61,7 +62,8 @@ export function runHostedEscalation(
   if (checked.refusal !== undefined) return settle(checked.refusal, []);
   const route = checked.route;
   const call = inputs(flags, route.rung);
-  const held = heldItem({ ...call, ref: call.read, repo: text(flags, "--repo-name") }, loaded, env);
+  const named = repositoryName(flags, env, argv);
+  const held = heldItem({ ...call, ref: call.read, repo: named }, loaded, env);
   requireProvenClaim(held);
   const { repo } = held;
   if (repo === "") deferNow("escalation repository");

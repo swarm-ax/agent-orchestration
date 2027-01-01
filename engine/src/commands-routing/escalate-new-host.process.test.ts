@@ -55,6 +55,19 @@ const orchestrator = {
 const next = "escalation 1 of 2";
 const work = (config: string, name: string): string => join(config, "../../../orchard", name);
 
+const localModel = `models:
+  - id: zed-1
+    name: Zed
+    family: zed
+    context_window: 100000
+    cost: normal
+    rating: rated
+    scores: {low: 40, medium: 52, high: 54}
+    confidence: high
+    source: x
+    notes: x
+`;
+
 const defaults: Case[] = [
   { name: "no assets file", edit: noAssets, says: next },
   { name: "no assets file, orchestrator", edit: noAssets, flags: orchestrator, says: next },
@@ -83,6 +96,14 @@ const defaults: Case[] = [
       writeFileSync(join(config, "catalog.local.yaml"), "models: []\n");
     }),
     says: next,
+  },
+  {
+    name: "no assets file reads a model only the local catalog names",
+    edit: all(noAssets, (config) => {
+      writeFileSync(join(config, "catalog.local.yaml"), localModel);
+    }),
+    flags: { "--current": "codex:zed-1@low", "--available": "codex:zed-1" },
+    says: "codex/zed-1 @ low -> codex/zed-1 @ medium",
   },
   {
     name: "only plans",
