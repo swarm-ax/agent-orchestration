@@ -131,8 +131,18 @@ for (const relevant of [false, true]) {
   const row = relevant ? "review-cap" : "usage";
   appendFileSync(long, `{"event":"${row}","repo":"orchard","ref":"github.com/acme/orchard#7"}\n`);
   if (rLong.verify({ invalidates: inv }) === relevant)
-    throw new Error(`sampled prefix: native verify answered ${relevant} for ${row}`);
+    throw new Error(`full prefix: native verify answered ${relevant} for ${row}`);
 }
+const rLongRew = createLedgerRecorder();
+rLongRew.scanLedger(long, (v) => {
+  for (const _ of v.readActiveChunks()) continue;
+});
+const fdLong = openSync(long, "r+");
+writeSync(fdLong, Buffer.from("9"), 0, 1, 4096 + 100);
+closeSync(fdLong);
+appendFileSync(long, '{"event":"usage","n":6}\n');
+if (rLongRew.verify({ invalidates: inv }))
+  throw new Error("full prefix: native verify failed to reject rewrite outside sampled windows");
 
 const fd = openSync(ledger, "r+");
 ftruncateSync(fd, 0);

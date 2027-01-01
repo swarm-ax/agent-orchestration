@@ -24,6 +24,7 @@ export const sameOrGrown = (was: Stamp | null, now: Stamp | null): boolean =>
     : sameStamp(was, now) || (sameInode(was, now) && BigInt(now[2]) > BigInt(was[2]));
 
 export function hashFd(fd: number, len: bigint): string | undefined {
+  if (len > BigInt(Number.MAX_SAFE_INTEGER)) return undefined;
   const [h, buf] = [createHash("sha256"), Buffer.allocUnsafe(CHUNK)];
   let pos = 0n;
   while (pos < len) {
@@ -91,22 +92,12 @@ const FULL_HASH_BYTES = 2n * 1024n * 1024n;
 export type PrefixRead = {
   readonly len: bigint;
   readonly hash: string;
-  /** The first, middle and last 4 KiB of a prefix too long to hash under the reviews lock. */
-  readonly anchors: Buffer | undefined;
   readonly endsRow: boolean;
 };
-export const anchorsFor = (len: bigint): Buffer | undefined =>
+const anchorsFor = (len: bigint): Buffer | undefined =>
   len > FULL_HASH_BYTES ? Buffer.alloc(3 * ANCHOR) : undefined;
 const anchorStarts = (len: number): number[] => [0, Math.floor((len - ANCHOR) / 2), len - ANCHOR];
 
-/** Copies the part of each anchor that `chunk`, read at `pos`, holds. */
-export function keepAnchors(anchors: Buffer, len: number, pos: number, chunk: Buffer): void {
-  for (const [i, start] of anchorStarts(len).entries()) {
-    const from = Math.max(start, pos);
-    const to = Math.min(start + ANCHOR, pos + chunk.length);
-    if (from < to) chunk.copy(anchors, i * ANCHOR + from - start, from - pos, to - pos);
-  }
-}
 function readAnchors(fd: number, len: bigint, now: Buffer): Buffer | undefined {
   for (const [i, start] of anchorStarts(Number(len)).entries())
     for (let done = 0; done < ANCHOR;) {
@@ -117,7 +108,6 @@ function readAnchors(fd: number, len: bigint, now: Buffer): Buffer | undefined {
   return now;
 }
 
-export function prefixIntact(fd: number, { len, hash, anchors }: PrefixRead): boolean {
-  if (anchors === undefined) return hashFd(fd, len) === hash;
-  return readAnchors(fd, len, Buffer.alloc(anchors.length))?.equals(anchors) ?? false;
+export function prefixIntact(fd: number, { len, hash }: PrefixRead): boolean {
+  return hashFd(fd, len) === hash;
 }
