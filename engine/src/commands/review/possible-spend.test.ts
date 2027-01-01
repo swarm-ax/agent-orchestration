@@ -228,7 +228,7 @@ for (const example of cases) {
     const subject = classifySubject(
       {
         raw,
-        ...(unnamed ? {} : { requested: project }),
+        ...(unnamed === true ? {} : { requested: project }),
         identity: asPyRow(raw === issue ? identity("8", "issue") : identity("7", "pr")),
         aliases: new Map(),
         fetched: new Set([endpoint]),
