@@ -200,6 +200,15 @@ const states: Record<string, State> = {
     },
     stored: "python",
   },
+  "this key's result behind a link and its lock a directory, just swept": {
+    build: (s) => {
+      s.recent();
+      s.dirAt(ownLock);
+      s.put("target", receipt("stored"));
+      s.link(own + ".json", "target");
+    },
+    stored: "python",
+  },
   "this key's receipt a directory": {
     build: (s) => {
       s.recent();
@@ -284,6 +293,10 @@ const states: Record<string, State> = {
   "this key's lock read-only, just swept": both("refuse", (s) => {
     s.recent();
     s.put(ownLock, "", now, 0o400);
+  }),
+  "this key's lock write-only, just swept": both("refuse", (s) => {
+    s.recent();
+    s.put(ownLock, "", now, 0o200);
   }),
   "this key's lock read-only, sweep due": both("python", (s) => s.put(ownLock, "", now, 0o400)),
   "an expired result whose lock is a link": both("python", (s) => {

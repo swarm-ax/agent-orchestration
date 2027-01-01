@@ -14,10 +14,12 @@ import { test } from "node:test";
 import {
   adapted,
   approve,
+  ASSETS,
   bound,
   call,
   checked,
   DEFERRED,
+  fx,
   keyed,
   operations,
   pass,
@@ -42,9 +44,9 @@ function unreadable() {
   utimesSync(path, 1, 1);
   chmodSync(path, 0);
 }
-function untouched(args: readonly string[]) {
+function untouched(args: readonly string[], key = "k") {
   const before = { files: files(), rows: written(), operations: operations().length };
-  assert.deepEqual(call(false, keyed(args)), DEFERRED);
+  assert.deepEqual(call(false, [...args, "--idempotency-key", key]), DEFERRED);
   assert.deepEqual({ files: files(), rows: written(), operations: operations().length }, before);
 }
 
@@ -138,4 +140,52 @@ void test("a closed state directory leaves first runs and a stored preflight to 
   } finally {
     chmodSync(state, 0o700);
   }
+});
+
+const log = "log --event friction --ref beds --repo demo --note slow".split(" ");
+
+void test("a closed state directory leaves a first log to Python and keeps a stored one on Node", () => {
+  const logged = call(true, keyed(log));
+  assert.equal(logged.status, 0);
+  chmodSync(state, 0o500);
+  try {
+    untouched(log, "k2");
+    assert.deepEqual(call(false, keyed(log)), logged);
+  } finally {
+    chmodSync(state, 0o700);
+  }
+});
+
+void test("a closed state directory keeps a stored clear-followup on Node", () => {
+  approve();
+  writeFileSync(
+    fx.assets,
+    ASSETS + "followups:\n  - {ref: current-task, kind: preferred-review, needs: T1}\n",
+  );
+  const high = checked.map((arg) => (arg === "low" ? "high" : arg));
+  const clear = keyed([...high, "--clear-followup", "current-task"]);
+  const cleared = call(true, clear);
+  assert.equal(cleared.status, 0, cleared.stdout);
+  chmodSync(state, 0o500);
+  try {
+    assert.deepEqual(call(false, clear), cleared);
+  } finally {
+    chmodSync(state, 0o700);
+  }
+});
+
+void test("a closed state directory keeps the refusal of a keyed operator-turn on Node", () => {
+  const acquire = "operator-turn acquire --resource host-x --owner me --operation upgrade";
+  const [theirs, ours] = [true, false].map((python) => {
+    rmSync(store, { recursive: true, force: true });
+    mkdirSync(store);
+    chmodSync(state, 0o500);
+    try {
+      return [call(python, keyed(acquire.split(" "))), files()];
+    } finally {
+      chmodSync(state, 0o700);
+    }
+  });
+  assert.deepEqual(ours, theirs);
+  assert.ok(JSON.stringify(theirs).includes("run it without --idempotency-key"));
 });

@@ -118,9 +118,10 @@ function syncsAlone(
   return durable;
 }
 
-/** A stored queue operation is checked at the forge and writes nothing beside the store. */
+/** A stored queue operation is checked at the forge and writes nothing beside the store. A first one
+ * is Python's anyway, and `operator-turn` also names an operation. */
 const besideOf = (command: string, ns: KeyedArgs["ns"]) =>
-  (ns.operation ?? ns.clear_followup ?? null) === null ? BESIDE[command] : "run";
+  (ns.operation ?? ns.clear_followup ?? null) === null ? BESIDE[command] : undefined;
 
 const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
   const assets = { preferences: { runtime: { engine: "ts" } } };
