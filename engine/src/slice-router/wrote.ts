@@ -81,7 +81,9 @@ export function rehearse<T>(work: () => T): T | undefined {
   }
 }
 
-/** What `work` answers before its first write or lock, or `undefined` when it gets that far. */
+/**
+ * What `work` answers before its first write or lock, or `undefined` when it gets that far.
+ * @public Tests call it to prove that a defer comes before any lock. */
 export function beforeEffects<T>(work: () => T): T | undefined {
   const seen = trips;
   barred = !rehearsed;
