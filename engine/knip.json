@@ -36,6 +36,8 @@
     "tooling/native-source-selection.ts",
     "tooling/no-python-bundle-smoke.ts",
     "tooling/parity/installed-dispatch.ts",
+    "tooling/parity/twin/cases.ts",
+    "tooling/parity/twin/rows/*.ts",
     "tooling/projection-parity.ts",
     "tooling/regen-golden.ts",
     "tooling/select-process-tests.ts",
