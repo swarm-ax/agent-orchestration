@@ -232,3 +232,39 @@ for (const position of ["prior", "same", "late prior", "late same", "self", "red
     assert.deepEqual(actual, { status: "defer", reason: "finding outside delta history" });
   });
 }
+
+void test("contained blocking deltas require an indexed finding, unlike direct predecessors", (t) => {
+  const fx = fixture(t, { max_rounds: 20, block_followups_before_cap: true });
+  const prior = fx.commit("prior");
+  const tip = fx.commit("tip");
+  const redesign = { carb_decision: "redesign-required" };
+  const follow = { finding_classes: { "follow-up": 1 } };
+  const start = fx.review("r0", fx.head);
+  for (const [inner, last, linked] of [
+    [redesign, redesign, false],
+    [follow, follow, false],
+    [redesign, follow, false],
+    [follow, redesign, false],
+    [redesign, findings, false],
+    [follow, follow, true],
+  ] as const) {
+    const rows = [
+      start,
+      fx.review("r1", prior, { delta_from: fx.head, ...inner }),
+      fx.review("r2", tip, { delta_from: linked ? prior : fx.head, ...last }),
+    ];
+    const { actual, py, saved, written } = fx.run(rows);
+    const indexed = last === findings;
+    assert.equal(py.exitCode, 3, py.stdout);
+    assert.equal(py.stdout.includes("review findings: r1"), indexed || linked, py.stdout);
+    assert.ok(py.stdout.includes("review findings: r2"), py.stdout);
+    assert.equal(saved, null);
+    if (actual.status === "defer") assert.equal(written, "");
+    assert.deepEqual(
+      actual,
+      indexed || linked
+        ? { status: "handled", ...py }
+        : { status: "defer", reason: "finding outside delta history" },
+    );
+  }
+});

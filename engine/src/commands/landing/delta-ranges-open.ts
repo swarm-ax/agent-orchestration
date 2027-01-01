@@ -14,6 +14,7 @@ import {
 import {
   byAuthor,
   deltaOf,
+  indexedFinding,
   rangeOf,
   type Delta,
   type DeltaWalk,
@@ -106,6 +107,9 @@ function inherited(w: DeltaWalk, heads: Set<string>, first: number, reason: stri
   const { base, head } = w.target;
   if (returns(w, Array.from(heads))) defer(reason);
   const read = readOnly(w.from.git);
+  // Dirty reviews defer at admission. Python only searches for contained rows
+  // when its finding index is populated, even if a clean result blocks.
+  const searchContained = w.all.some(indexedFinding);
   const result: rev.Row[] = [];
   for (const [i, row] of openRows(w)) {
     if (row.head === head) continue;
@@ -119,6 +123,7 @@ function inherited(w: DeltaWalk, heads: Set<string>, first: number, reason: stri
           defer(reason);
         continue;
       }
+      if (!searchContained) defer(reason);
       // Python records a full review before evaluating its own findings. A clean
       // result can still block, so include the current one-based row in the scan.
       if (w.all.slice(i - 1).some((r) => !deltaOf(r) && (r.result === "clean" || w.ready(r))))
