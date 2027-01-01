@@ -206,7 +206,6 @@ export { p9a };
 export { nodeCheckoutGit, nodeReadJson, nodeTargetReader };
 
 export { admissionReader, replayObjects } from "./admission-io.ts";
-export { confirmObservedStatus } from "./observed-status.ts";
 export { rangeSnapshot } from "./range-snapshot.ts";
 
 /** The assets file as the caller's harness reads its provider aliases; the text stays as read. */

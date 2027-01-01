@@ -233,15 +233,7 @@ export function nodeCompositorPorts(
         snap.ensureLoaded();
         return snap.entries() ?? [];
       };
-      const pfO = {
-        a,
-        replay,
-        repoDir,
-        assets,
-        rawAssets,
-        targetPolicy: policy,
-        ledgerPath,
-      };
+      const pfO = { a, replay, repoDir, assets, rawAssets, targetPolicy: policy, ledgerPath };
       const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
         nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git);
@@ -255,11 +247,7 @@ export function nodeCompositorPorts(
         return names;
       };
       plan = ld.named(a, "plan_ref") ? nr.planSession(opts.publishPlan) : undefined;
-      const nodeFacts = nf.nodePolicyFacts(env, {
-        ...pfO,
-        entries: load,
-        plan,
-      });
+      const nodeFacts = nf.nodePolicyFacts(env, { ...pfO, entries: load, plan });
       const facts: ld.PolicyFacts = {
         ...nodeFacts,
         checkoutRef: (ref) => pre.gate.setCheckoutRef(nodeFacts.checkoutRef(ref)),
@@ -378,13 +366,23 @@ export function nodeCompositorPorts(
       }
     },
     reviewApproval: (c, ev, cr, em) => nr.nodeReviewApproval(ctxOf(c), ev, cr, em),
-    confirmObservedStatus: (c, app, em) =>
-      nf.confirmObservedStatus(
-        { envO, realpath: (path) => files.realpath(path) },
-        [c[0], c[1] as NodePre, c[2] as NodePol],
-        app,
-        em,
-      ),
+    confirmObservedStatus: (c, app, em) => {
+      const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
+      const pf = pre.landingPreflight;
+      if (!pf) {
+        const missing = ld.stop(ld.HOLD + "rerun land-check");
+        return nr.stopHold<NodeGate>(a, pre.gate, missing, "preflight", em);
+      }
+      const env: Env = Object.assign({}, envO, { out: em, assets: pre.assets });
+      const adm = nf.p9a.nodeAdmissionPorts(env, a, pre.decidedAssets);
+      const ad = { raw: pre.replay, ledgerRealpath: files.realpath(pol.ledgerPath) };
+      const qualifying = app.qualifying ? f.toPy(app.qualifying as unknown as ld.JsonObject) : null;
+      const ready = app.ready.map((r) => f.toPy(r as unknown as ld.JsonObject));
+      const { repo, ref, required } = pol.lp;
+      const r1 = { repoDir: pre.repoDir, repo, ref, current: pf.current, required };
+      const stop = f.confirmReviewedStatus(adm, a, ad, { ...r1, qualifying, ready });
+      return nr.stopHold<NodeGate>(a, pre.gate, stop, "receipt-or-forge", em);
+    },
     approvedLanding: (c, ev, app, cap, em) => {
       const rc = ctxOf(c);
       if (rc.planAuthors && !rc.publish) rh.defer("plan transfer publication");
