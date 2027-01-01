@@ -90,8 +90,8 @@ def prepare_history(core, path, repo, ref, assets):
     failed = not router.ensure_bundle(core, reader="cap", path=path, repo=repo)
     if failed:
         state.context["prepared_failure"] = True
-    held.end = getattr(held.rows, "end", None)
-    bundle = router._state(change).bundle
+    held.end = _continuous(core, held, state)
+    bundle = state.bundle
     held.invalidates = (core._sibling_module("orch_scope")._scope_tail(core, change, bundle.snapshot, aliases)
                         if bundle else lambda row: True)
     held.extend = lambda manifest: _extend_prepared(core, held, manifest)
@@ -111,6 +111,16 @@ def prepare_history(core, path, repo, ref, assets):
                 held.error = exc.with_traceback(None)
         held.output = output.getvalue()
     change.prepared_history = held
+
+
+def _continuous(core, held, state):
+    """The end of the view, if the projection and the view saw the same active file and no rotation followed."""
+    end = getattr(held.rows, "end", None)
+    if not end or not state.bundle:
+        return None
+    seen = state.effects["revision"][3][0][-1][1]
+    now = core._ledger.backend(held.path).stream_revision(held.path)[-1][1]
+    return end if seen and now and tuple(seen[:2]) == tuple(now[:2]) == end[:2] else None
 
 
 def _appended(path, end, manifest):
