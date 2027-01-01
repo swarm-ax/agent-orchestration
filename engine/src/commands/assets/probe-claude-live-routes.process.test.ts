@@ -269,3 +269,75 @@ void test("relative symlink/../target preserves open path, lexical cache key, di
   assert.ok(distinct.stdout.includes("probed 2 provider(s) (2 low)"), distinct.stdout);
   assert.equal(f.attempts().length, 3);
 });
+
+void test("shared lexical cache key stops the second account after a 429 cooldown even with --fresh", (t) => {
+  const f = claudeFixture(t);
+  const realBase = join(f.home, "real-base");
+  const realSub = join(realBase, "sub");
+  const realTarget = join(realBase, "target");
+  const lexicalTarget = join(f.cwd, "target");
+  fs.mkdirSync(realSub, { recursive: true });
+  fs.symlinkSync(realSub, join(f.cwd, "link"));
+  account(realTarget);
+  account(lexicalTarget);
+  fs.writeFileSync(
+    f.assets,
+    "version: 1\nproviders:\n  - id: linked\n    probe: {kind: claude, config_dir: link/../target}\n" +
+      `  - id: other\n    probe: {kind: claude, config_dir: ${lexicalTarget}}\n`,
+  );
+  f.reply({ status: 429, retryAfter: "120" });
+  const out = f.probe([...f.argv, "--available=linked:m,other:m", "--fresh"]);
+  assert.equal(out.exitCode, 0, out.stdout + out.stderr);
+  assert.equal(out.stderr, "");
+  assert.ok(out.stdout.includes("linked: unverified (HTTP 429, backing off until 12:02Z)"), out.stdout);
+  assert.ok(out.stdout.includes("other: unverified (HTTP 429, backing off until 12:02Z)"), out.stdout);
+  assert.equal(f.attempts().length, 1);
+});
+
+void test("directory-style symlink destination ending in slash matches Python and still defers cycles and file targets", (t) => {
+  const f = claudeFixture(t);
+  const realTarget = join(f.home, "real-dir");
+  account(realTarget);
+  fs.symlinkSync(realTarget + "/", join(f.cwd, "slash-link"));
+  fs.writeFileSync(
+    f.assets,
+    "version: 1\nproviders:\n  - id: slashed\n    probe: {kind: claude, config_dir: slash-link}\n",
+  );
+  const ok = f.probe([...f.argv, "--provider=slashed"]);
+  assert.deepEqual(ok, { exitCode: 3, stdout: verified("slashed", 90), stderr: "" });
+  assert.equal(f.attempts().length, 1);
+  assert.deepEqual(readCache(f.cacheFile("slash-link")).result, usage(90));
+
+  // Overlap detection resolves the directory-style symlink destination to the same realpath.
+  fs.writeFileSync(
+    f.assets,
+    "version: 1\nproviders:\n  - id: slashed\n    probe: {kind: claude, config_dir: slash-link}\n" +
+      `  - id: direct\n    probe: {kind: claude, config_dir: ${realTarget}}\n`,
+  );
+  const overlap = f.probe([...f.argv, "--available=slashed:m,direct:m"]);
+  assert.equal(overlap.exitCode, 1, overlap.stdout + overlap.stderr);
+  assert.ok(overlap.stderr.includes("overlapping probe accounts"), overlap.stderr);
+  assert.equal(f.attempts().length, 1);
+
+  // Symlink cycles and file targets with trailing slashes still defer safely.
+  const loopA = join(f.cwd, "loop-a");
+  const loopB = join(f.cwd, "loop-b");
+  fs.symlinkSync(loopB + "/", loopA);
+  fs.symlinkSync(loopA + "/", loopB);
+  const regular = join(f.cwd, "not-a-dir");
+  fs.writeFileSync(regular, "x");
+  fs.symlinkSync(regular + "/", join(f.cwd, "file-slash"));
+  for (const [name, cfg] of [
+    ["loop-a", "loop-a"],
+    ["file-slash", "file-slash"],
+  ] as const) {
+    fs.writeFileSync(
+      f.assets,
+      `version: 1\nproviders:\n  - id: ${name}\n    probe: {kind: claude, config_dir: ${cfg}}\n`,
+    );
+    const bad = f.probe([...f.argv, `--provider=${name}`]);
+    assert.equal(bad.exitCode, 1, bad.stdout + bad.stderr);
+    assert.ok(bad.stderr.includes("unknown probe identity"), bad.stderr);
+  }
+  assert.equal(f.attempts().length, 1);
+});
