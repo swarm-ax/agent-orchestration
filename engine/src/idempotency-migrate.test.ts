@@ -76,7 +76,7 @@ void test("resume after exchange and device renumbering imports both keys at exa
   const marker = fs.readFileSync(root, "utf8");
   const { ino } = fs.statSync(path, { bigint: true });
   const wrong = marker.replace(
-    /^(.*\.exchange-\d+-)\d+/u,
+    pythonRegex(String.raw`^(.*\.exchange-[0-9]+-)[0-9]+`),
     (_match, prefix: string) => prefix + String(ino + 1n),
   );
   const wrongPath = join(home, wrong);
@@ -163,7 +163,7 @@ void test("invalid receipts name the file and preserve the legacy directory", (t
   const root = join(home, ".idempotency");
   fs.mkdirSync(root, { mode: 0o700 });
   const [file] = seed(root);
-  assert.ok(file);
+  assert.ok(file !== undefined);
   for (const [body, mode] of [
     [Buffer.alloc(0), 0o600],
     [Buffer.from("{"), 0o600],
