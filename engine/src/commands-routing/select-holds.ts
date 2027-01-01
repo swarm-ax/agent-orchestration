@@ -12,6 +12,8 @@ import {
   aliasAdvice,
   budgetRows,
   capMatcher,
+  legacyFinal,
+  legacyMarks,
   type NumberedHistory,
   numberedHistory,
   numberedHold,
@@ -183,7 +185,7 @@ function capHold(
   requireCapRows(caps, range, ref);
   const options = policyOptions(host, env, own);
   const decision = recordedCap(caps);
-  const actionArgs = { ref, current_harness, assets, catalog };
+  const actionArgs = { ref, current_harness, assets, catalog, ledger: env.ledgerPath };
   if (decision !== undefined && decision.get("decision") !== "final-review")
     return savedCapAction(actionArgs, decision, repo, checkout);
   const budget = budgetRows(rounds, ref);
@@ -324,15 +326,16 @@ function held(
   const caps: Scan["rounds"] = [];
   const hasRange = call.rangeFinal !== undefined;
   const { numbered, localCap } = provenRows(call, item);
+  const legacy = legacyFinal(item, call.rangeFinal === true, env);
   const { rounds, round, other } = scanItem(
     "select",
     rows,
     false,
     call.trackedImplementer ? { ...item, trackedImplementer: true } : item,
-    item.identity.kind === "pr" || localCap ? caps : undefined,
+    item.identity.kind === "pr" || localCap || legacy ? caps : undefined,
     false,
     undefined,
-    capMatcher(item, localCap, !hasRange),
+    capMatcher(item, localCap, !hasRange, legacy),
     numbered?.take,
   );
   if (!at.ancestors.unchanged()) deferNow("Git ancestry changed during select");
@@ -348,7 +351,7 @@ function held(
   const advisories = round
     ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`]
     : [...aliases];
-  const shadowed = round ? true : undefined;
+  const marks = legacyMarks(legacy, caps, rounds, round, advisories, ref);
   const scope = {
     ref,
     repo,
@@ -370,7 +373,8 @@ function held(
   return {
     hold,
     advisories,
-    shadowed,
+    shadowed: round ? true : undefined,
+    ...marks,
     aliased: aliases.length > 0,
     roundRuns,
     linkedIssues,

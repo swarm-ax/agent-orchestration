@@ -213,7 +213,12 @@ export function floorRow(call: RecordedCall, stamp: Stamp): Row {
 }
 
 /** The action of a pick whose receipt `run` holds. */
-export function boundAction(action: string, run: string, call?: RecordedCall): string {
+export function boundAction(
+  action: string,
+  run: string,
+  call?: RecordedCall,
+  ledger?: string,
+): string {
   const separator = run.startsWith("-") ? "=" : " ";
   const command = `orch.py dispatch-check --selection${separator}${shellQuote(run)}`;
   const firm = action.replaceAll("; mark it provisional (log --provisional)", "");
@@ -225,12 +230,14 @@ export function boundAction(action: string, run: string, call?: RecordedCall): s
         current_harness: call.context?.actionHarness ?? "",
         repo_dir: call.repoDir === "" ? undefined : call.repoDir,
         assets: call.context?.actionAssets,
+        catalog: call.context?.actionCatalog,
+        ledger,
         base,
         head,
       },
       "dispatch-check",
       ["--final-review", "--ref", call.ref, "--selection=" + run],
-      ["repo_dir", "assets", "base", "head"],
+      ["repo_dir", "assets", "catalog", "ledger", "base", "head"],
     );
     const prefix = "review-" + head + "-";
     const suffix = run.startsWith(prefix) ? run.slice(prefix.length) : run;

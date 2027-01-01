@@ -184,7 +184,10 @@ function loadCheckedAssets(
       0,
       false,
       (assets) =>
-        projectSelectQuotaMetadata(projectFollowups(projectScopedAliases(assets, harness))),
+        projectSelectQuotaMetadata(
+          projectFollowups(projectScopedAliases(assets, harness)),
+          env.queryFiles?.ranged,
+        ),
       inputs.read,
     );
     return { ...checked, assets: rankAliases(checked.assets, harness) };
