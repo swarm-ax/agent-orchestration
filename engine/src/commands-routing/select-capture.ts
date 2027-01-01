@@ -10,6 +10,7 @@ import {
   readAssetsBytes,
   writeDiscoveryCache,
 } from "../host/discovery.ts";
+import { requirePortableApprovals } from "../reviewer-selection/approval-portability.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export function stageSelectDiscovery({
@@ -23,6 +24,7 @@ export function stageSelectDiscovery({
   const explicit = assetsPath === defaultAssetsPath(env, env.HOME ?? "") ? undefined : assetsPath;
   const assets = tryLoadAssetsMap(env, cwd, explicit, readAssetsBytes);
   if (assets === undefined) deferNow("assets cannot be read");
+  requirePortableApprovals(assets);
   if (selectCapture !== undefined) selectCapture.attempt = { prepared: undefined };
   const prepared = prepareDiscovery(
     ["--capture", "--harness", harness, ...(explicit === undefined ? [] : ["--assets", explicit])],

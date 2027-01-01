@@ -1,0 +1,77 @@
+import type { TwinCase } from "../case-runner.ts";
+
+const now = "2026-06-01T12:00:00Z";
+const dates = {
+  compact: "20260601T120001Z",
+  hour: "2026-06-01T12:00:01+00",
+  basic: "2026-06-01T12:00:01+0000",
+  comma: "2026-06-01T12:00:01,123Z",
+  short: "2026-06-01T12:00:01.1Z",
+  long: "2026-06-01T12:00:01.1234567Z",
+  week: "2026-W23-1T12:00:01Z",
+  midnight: "2026-06-01T24:00:00Z",
+};
+const shared = {
+  before: "2026-06-01T11:59:59.999999Z",
+  equal: "2026-06-01T12:00:00Z",
+  after: "2026-06-01T12:00:00.000001Z",
+  millis: "2026-06-01T14:00:00.001+02:00",
+  seconds: "2026-06-01X12:00:02+00:00:01",
+  invalid: "2026-02-30T12:00:00Z",
+};
+
+function row(command: string, name: string, date: string, fast = false, field = "until"): TwinCase {
+  const target = fast ? "codex" : "claude-fable-5-2";
+  const reset = field === "resets_at" ? `resets_at: "${date}"` : "used_percent: 80";
+  const bound = `bound: [{scope: "('codex', None, '')", ${reset}}]`;
+  const limit =
+    field === "until"
+      ? `until: "${date}"`
+      : `until: next-reset, ${bound}` + (field === "backstop" ? `, backstop: "${date}"` : "");
+  const key = fast ? "approved_fast" : "approved_emergency";
+  const args =
+    command === "check"
+      ? []
+      : [
+          "--available",
+          "claude:claude-fable-5-2,codex:gpt-6-2-sol",
+          "--complexity",
+          "standard",
+          "--risk",
+          "low",
+        ];
+  return {
+    name: [command, key, field, name].join("-"),
+    argv: [command, ...args, "--now", now],
+    expected: Object.hasOwn(dates, name)
+      ? { exit: 1, reason: "approval deadline needs Python" }
+      : "answer",
+    files: {
+      "home/.config/agent-orchestration/assets.yaml": `version: 1
+providers:
+  - id: claude
+    status: ok
+  - id: codex
+    status: ok
+preferences:
+  ${key}:
+    - {target: ${target}, ${limit}}
+`,
+      "home/.config/agent-orchestration/ledger.jsonl": "",
+    },
+  };
+}
+
+export const cases = ["select", "check"].flatMap((command) =>
+  Object.entries({ ...dates, ...shared }).map(([name, date]) => row(command, name, date)),
+);
+
+for (const fast of [false, true]) {
+  for (const field of ["backstop", "resets_at"]) {
+    for (const name of ["short", "equal", "after"] as const)
+      cases.push(row("check", name, { ...shared, ...dates }[name], fast, field));
+  }
+}
+for (const command of ["select", "check"])
+  for (const name of ["short", "equal", "after"] as const)
+    cases.push(row(command, name, { ...shared, ...dates }[name], true));

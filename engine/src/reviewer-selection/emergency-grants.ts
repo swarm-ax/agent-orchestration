@@ -1,6 +1,7 @@
 import { preference } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { portableDeadline, requirePortableApprovals } from "./approval-portability.ts";
 import { catalogModels, type Catalog, type CatalogModel } from "./catalog.ts";
 import { emergencyEfforts } from "./floors.ts";
 import { approvalExpiry, type Now } from "./quota.ts";
@@ -59,6 +60,7 @@ export function emergencyAccess(active: readonly string[], catalog: Catalog): Ac
 export function unexpired(entry: YamlMap, until: YamlValue | undefined, now: Now): boolean {
   if (until === "next-reset" && entry.has("bound"))
     throw new Defer("reviewer selection: a reset-bound emergency approval");
+  if (!portableDeadline(until)) return false;
   const end = approvalExpiry(until);
   return end !== undefined && now.ms < end;
 }
@@ -83,6 +85,7 @@ function standingEntry(entry: YamlMap, now: Now): boolean {
 
 /** Access for offer readers that have no approval context. */
 export function standingEmergencyAccess(assets: YamlMap, catalog: Catalog, now: Now): Access {
+  requirePortableApprovals(assets);
   const entries = preference(assets, "approved_emergency");
   const targets: string[] = [];
   if (Array.isArray(entries) && entries.length > 0) {

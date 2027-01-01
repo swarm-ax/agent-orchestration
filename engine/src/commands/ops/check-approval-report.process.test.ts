@@ -122,14 +122,14 @@ const routes = [
     exit: 0,
   },
   {
-    name: "ISO week date with an offset is valid",
+    name: "ISO week date with an offset needs Python",
     assets: approvals("[{target: 'acme:*', until: '2030-W01-1T1200+00'}]"),
-    exit: 0,
+    exit: "defer",
   },
   {
     name: "compact seconds followed directly by a fraction",
     assets: approvals("[{target: 'acme:*', until: '20300101T12345678Z'}]"),
-    exit: 0,
+    exit: "defer",
   },
   {
     name: "invalid offset clock reports its field",
@@ -153,8 +153,8 @@ const routes = [
   ...(
     [
       [
-        "an active approval renders ISO week-date expiration",
-        '{target: acme, until: "2026-W53-4T2200+01"}',
+        "an active approval renders expiration with an offset",
+        '{target: acme, until: "2026-12-31T22:00:00+01:00"}',
       ],
       [
         "an unbound next-reset approval never authorizes a fast tier",
