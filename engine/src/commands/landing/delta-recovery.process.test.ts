@@ -395,14 +395,15 @@ void test("merge inside target before delta_from uses at most one merge check wh
   assert.equal(calls.filter((c) => c.includes("merge-base --is-ancestor")).length, 3);
 });
 
-// Round 2 F1: a single open finding already contained in cached target commits holds
-// natively without checking unrelated branch linearity, while early/full pass and blocked holds.
-for (const kind of ["other8", "prefix-merge", "early-pass", "full-pass", "blocked-hold"] as const)
-  void test("contained single finding before linearity check: " + kind, (t) => {
+// Round 3 F1: extra --merges reads on defer->defer stay O(1) independent of prefix count N
+// (both abandoned-branch merges with multiple findings and upstream merges), while linear
+// early/full neighbours still pass and blocked still holds.
+for (const kind of ["two0", "two8", "early-pass", "full-pass", "blocked-hold"] as const)
+  void test("bounded linearity check independent of prefix count: " + kind, (t) => {
     const fx = setup(t, '- Review-options: {"max_rounds":40,"chain_automatic_merges":false}\n');
     const { git, base, head, commit } = fx;
     let merged = "";
-    if (kind === "other8") {
+    if (kind === "two0" || kind === "two8") {
       git("checkout", "-q", "--detach", base);
       const side = commit("side");
       git("checkout", "-q", "--detach", head);
@@ -411,17 +412,12 @@ for (const kind of ["other8", "prefix-merge", "early-pass", "full-pass", "blocke
       git("checkout", "-q", "--detach", head);
     }
     const prev = [head];
-    for (let i = 0; i < (kind === "other8" ? 7 : 4); i++) prev.push(commit("f" + String(i)));
-    if (kind === "prefix-merge") {
-      git("checkout", "-q", "--detach", base);
-      const side = commit("side");
-      git("checkout", "-q", "--detach", prev.at(-1) ?? head);
-      git("merge", "-q", "--no-ff", side, "-m", "merge");
-    }
+    for (let i = 0; i < (kind === "two8" ? 7 : 3); i++) prev.push(commit("f" + String(i)));
     const mid = commit("mid");
     const tip = commit("tip");
-    const earlier = prev.map((h, i) => cleanRow(ref, base, h, "h" + String(i)));
-    if (kind === "other8") earlier.push(cleanRow(ref, base, merged, "unrelated"));
+    const earlier =
+      kind === "two0" ? [] : prev.map((h, i) => cleanRow(ref, base, h, "h" + String(i)));
+    if (merged) earlier.push(cleanRow(ref, base, merged, "unrelated"));
     const first = cleanRow(ref, base, mid, "start");
     const bad = { ...cleanRow(ref, mid, tip, "bad"), ...findings };
     const last = {
@@ -434,19 +430,103 @@ for (const kind of ["other8", "prefix-merge", "early-pass", "full-pass", "blocke
         ? [...earlier, bad, first, last]
         : kind === "full-pass"
           ? [...earlier, first, bad, last, cleanRow(ref, base, tip, "full")]
-          : [...earlier, first, bad, last];
+          : kind === "two0" || kind === "two8"
+            ? [...earlier, first, bad, { ...bad, run_id: "bad2" }, last]
+            : [...earlier, first, bad, last];
+    if (kind === "two0" || kind === "two8") {
+      const { actual, calls } = traceGit(fx, rows, base);
+      assert.deepEqual(actual, { status: "defer", reason: "cross-base delta" });
+      // 1 `--merges` in recoveryRoute + 1 grouped `--merges` on base, regardless of N=0 vs N=8.
+      assert.equal(calls.filter((c) => c.includes("--merges")).length, 2);
+      assert.equal(calls.filter((c) => c.includes("merge-tree")).length, 0);
+      return;
+    }
     const { actual, py, saved, expected } = fx.run(rows, base);
-    const expectCode = kind === "early-pass" || kind === "full-pass" ? 0 : 3;
-    assert.equal(py.exitCode, expectCode, py.stdout);
+    assert.equal(py.exitCode, kind === "blocked-hold" ? 3 : 0, py.stdout);
     assert.deepEqual(actual, { status: "handled", ...py });
     assert.deepEqual(saved, expected);
-    if (kind === "other8" || kind === "prefix-merge") {
-      const { calls } = traceGit(fx, rows, base);
-      assert.equal(calls.filter((c) => c.includes("merge-tree")).length, 0);
-      // 1 `--merges` in pre-lock recoveryRoute + 1 in locked recoveryRoute; 0 in checkLinearRanges.
-      assert.equal(calls.filter((c) => c.includes("--merges")).length, 2);
-    }
   });
+
+for (const count of [0, 8] as const)
+  void test("upstream merge defer uses constant --merges count for N=" + String(count), (t) => {
+    const fx = setup(t, '- Review-options: {"max_rounds":40,"chain_automatic_merges":false}\n');
+    const { git, base, head, commit } = fx;
+    const old = commit("old");
+    git("checkout", "-q", "--detach", base);
+    const side = commit("side");
+    git("checkout", "-q", "--detach", base);
+    commit("up");
+    git("merge", "-q", "--no-ff", side, "-m", "m");
+    const up = git("rev-parse", "HEAD");
+    const extra = Array.from({ length: count }, (_, i) =>
+      cleanRow(ref, up, commit("e" + String(i)), "e" + String(i)),
+    );
+    git("checkout", "-q", "--detach", up);
+    git("cherry-pick", head, old);
+    const prior = git("rev-parse", "HEAD");
+    commit("inner");
+    const tip = commit("tip");
+    const rows = [
+      ...extra,
+      cleanRow(ref, up, prior, "start"),
+      { ...cleanRow(ref, base, old, "bad"), ...findings },
+      { ...cleanRow(ref, up, tip, "last"), delta_from: prior },
+    ];
+    const { actual, calls } = traceGit(fx, rows, up);
+    assert.deepEqual(actual, { status: "defer", reason: "inherited merge recovery" });
+    // Constant 4 `--merges` calls (1 recoveryRoute + 2 grouped bases + 1 checkRecovery), never O(N).
+    assert.equal(calls.filter((c) => c.includes("--merges")).length, 4);
+    assert.equal(calls.filter((c) => c.includes("merge-tree")).length, 0);
+  });
+
+// Round 3 F2: sweep appending a dirty finding at EVERY Git call from the first `--merges`
+// through the end of pre-lock recovery; never exit 1, never replay or lock before defer.
+void test("concurrent dirty append sweep across every new recovery git call", (t) => {
+  const { fx, old, up, prior, tip, base } = rebasedGraph(t);
+  const rows = [
+    cleanRow(ref, up, prior, "start"),
+    { ...cleanRow(ref, base, old, "bad"), ...findings },
+    { ...cleanRow(ref, up, tip, "last"), delta_from: prior },
+  ];
+  const ledger = fx.args[fx.args.indexOf("--ledger") + 1] ?? "";
+  const receipt = fx.args.at(-1) ?? "";
+  const before = rows.map((r) => JSON.stringify(r) + "\n").join("");
+  const dirtyRow =
+    JSON.stringify({ ...cleanRow(ref, up, tip, "later"), ...findings, dirty: true }) + "\n";
+  const { calls: baseline } = traceGit(fx, rows, up);
+  const startAt = baseline.findIndex((c) => c.includes("--merges"));
+  assert.ok(startAt >= 0);
+  // Sweep every call from the first `--merges` across the entire pre-lock recovery window.
+  for (let at = startAt; at < Math.min(baseline.length, startAt + 20); at++) {
+    rmSync(ledger + ".reviews.lock.sqlite", { force: true });
+    rmSync(receipt, { force: true });
+    writeFileSync(ledger, before);
+    let seen = 0;
+    let replays = 0;
+    let injected = false;
+    const exec: Exec = (request) => {
+      if (request.file === "git") {
+        if (request.args.includes("merge-tree")) replays++;
+        if (seen === at && !injected) {
+          injected = true;
+          appendFileSync(ledger, dirtyRow);
+        }
+        seen++;
+      }
+      return spawnUtf8Exec(request);
+    };
+    const actual = landCheckCmd(fx.args, { exec, cwd: fx.repo, env: fx.env });
+    assert.notEqual(
+      actual.status === "handled" ? actual.exitCode : -1,
+      1,
+      `call ${String(at)} (${baseline[at] ?? ""}) exited 1`,
+    );
+    if (actual.status === "defer") {
+      assert.equal(replays, 0, `call ${String(at)} replayed before defer`);
+      assert.equal(existsSync(ledger + ".reviews.lock.sqlite"), false, `call ${String(at)} locked`);
+    }
+  }
+});
 
 // Round 2 F2: concurrent ledger change before recovery entry or before a new recovery
 // read restores pre-lock deferral without replay or lock; unchanged neighbours pass/hold.
