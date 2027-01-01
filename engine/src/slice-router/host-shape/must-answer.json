@@ -1344,7 +1344,8 @@
   {
     "args": ["scope", "--base", "{base}"],
     "expect": "handled",
-    "stage": 4
+    "stage": 4,
+    "launcher": true
   },
   {
     "args": ["land-check", "--ref", "item-7", "--risk", "low"],
