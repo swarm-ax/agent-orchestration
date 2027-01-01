@@ -142,3 +142,34 @@ class RoundFetch(FetchRace, ReceiptFixture):
 
         with self.race(both, lambda: self.ledger.write_bytes(self.ledger.read_bytes())):
             self.assertIn("identity evidence changed", self.bare(rc=1))
+
+    def reviewed_plan(self):
+        self.scope()
+        self.record("local", self.head)
+        self.git("remote", "set-url", "origin", "https://forge.example/team/example.git")
+        self.ref = "forge.example/team/example#7"
+
+    def test_overlap_disappears_before_decision(self):
+        self.reviewed_plan()
+        io = orch._sibling_module("orch_identity_scope_io")
+        project = io.project_ledger_scope
+
+        def project_then_fetch(*args, **kwargs):
+            bundle = project(*args, **kwargs)
+            if scans.call_count == 1:
+                self.assertTrue(bundle.snapshot.plan_refsw.hold_action)
+                self.advance()
+            return bundle
+
+        with mock.patch.object(io, "project_ledger_scope", side_effect=project_then_fetch) as scans:
+            self.assertIn("action: review complete", self.bare())
+        self.assertEqual(scans.call_count, 2)
+
+    def test_overlap_appears_at_lock(self):
+        self.configure_target(self.policy.read_text())
+        self.reviewed_plan()
+        self.git("update-ref", self.main, self.base + "^")
+        before = self.ledger.read_bytes()
+        with self.race(lambda: self.git("update-ref", self.main, self.base)):
+            self.assertIn("plan", self.bare(rc=3))
+        self.assertEqual(before, self.ledger.read_bytes())

@@ -407,6 +407,18 @@ def _unchanged_lock(core, path, deadline, snap, store, invalidates, reload):
     raise LandingLockBusy("rerun the command; review ledger changed continuously")
 
 
+def lock_hold(a, gate, exc):
+    if isinstance(exc, ValueError):
+        reason, detail = "review-identity", str(exc)
+    elif isinstance(exc, TimeoutError):
+        reason, detail = "checks-pending", "wait-checks budget expired"
+    else:
+        reason = "review-ledger"
+        detail = str(exc) if isinstance(exc, LandingLockBusy) else "restore access to the review ledger"
+    a._last_hold_reason = reason
+    return gate.hold(reason, f"hold landing; {detail}")
+
+
 def _lock_ceiling():
     raw = (os.environ.get("AO_REVIEWS_LOCK_TIMEOUT_MS") or "").strip()
     return time.monotonic() + (int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else 60_000) / 1000

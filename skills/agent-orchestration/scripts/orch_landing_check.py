@@ -121,15 +121,8 @@ def _check_landing(core, a):
                     a._landing_evidence_revision = None if rc else snap._revision
                 if rc is not None:
                     return rc
-            except ValueError as exc:
-                a._last_hold_reason = "review-identity"
-                return preflight.gate.hold("review-identity", f"hold landing; {exc}")
-            except TimeoutError:
-                a._last_hold_reason = "checks-pending"
-                return preflight.gate.hold("checks-pending", "hold landing; wait-checks budget expired")
-            except OSError as exc:
-                a._last_hold_reason = "review-ledger"
-                return preflight.gate.hold("review-ledger", f"hold landing; {exc if isinstance(exc, landing_base.LandingLockBusy) else 'restore access to the review ledger'}")
+            except (ValueError, OSError) as exc:
+                return landing_base.lock_hold(a, preflight.gate, exc)
             a._revalidate_ledger_decision = partial(_revalidate_ledger_decision, core, a, preflight, policy)
             rc = _checked_reviews(core, a, preflight, policy)
             a._last_hold_reason = preflight.gate.last_reason

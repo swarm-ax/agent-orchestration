@@ -174,6 +174,13 @@ def decide_admission(core, *, repo, path, reader):
                 print(line)
             return hold.action_line.removeprefix("action: ")
     if snap.plan_refsw and snap.plan_refsw.hold_action:
+        state = router._state(change)
+        if state.effects.get("plan_only"):
+            # An obsolete overlap would otherwise stop the round before it reaches the lock.
+            try:
+                refresh_revision(core, *state.effects["revision"])
+            except (OSError, ValueError):
+                return _DRIFT
         action = snap.plan_refsw.hold_action.removeprefix("action: ")
         plan, request = snap.plan_refsw.plan_scope, snap.request
         if landing and config.get("adapter") and request.target and plan and plan.canonical_project == snap.resolved_project:
@@ -390,7 +397,10 @@ def checkout_revision(core, a, root, assets, stamps, *, tips=True):
     bundle = scope.bundle
     consulted = scope.effects.get("consulted", frozenset()) if bundle else frozenset()
     locality = core._sibling_module("orch_identity_locality_io")
-    present = locality.batch_check_present_commits(root, commits | consulted)
+    prior, known = scope.effects.get("prior_objects", (frozenset(), frozenset()))
+    present = locality.batch_check_present_commits(root, commits | consulted | prior)
+    if present & prior != known:
+        raise ValueError(_DRIFT)
     if bundle and present & consulted != bundle.present_commits & consulted:
         raise ValueError(_DRIFT)
     return values, listing, remotes, policy, project, forge, defaults, present & commits, tuple(
@@ -511,7 +521,7 @@ def checkout_decision(core, root, before, after, *, plan_only, bundle):
     """Only a proven forward move can be irrelevant or require fresh plan inference."""
     if before == after:
         return CheckoutDecision.STABLE
-    if not plan_only or not bundle or before[:-1] != after[:-1]:
+    if not plan_only or not bundle or not root or before[:-1] != after[:-1]:
         return CheckoutDecision.HOLD
     request = bundle.snapshot.request
     if request.supplied_base or request.supplied_head or request.target:
@@ -520,7 +530,7 @@ def checkout_decision(core, root, before, after, *, plan_only, bundle):
     if not defaults or defaults is _UNREADABLE or len(before[-1]) != len(after[-1]):
         return CheckoutDecision.HOLD
     for (ref, (chain, old)), (name, (links, new)) in zip(before[-1], after[-1]):
-        if name != ref or links != chain:
+        if name != ref or links != chain or old is _UNREADABLE or new is _UNREADABLE:
             return CheckoutDecision.HOLD
         if old == new:
             continue
@@ -536,7 +546,7 @@ class RepeatPreparation(Exception):
 
 
 def repeat_preparation(state, root, checkout):
-    if state.effects.get("entered") or state.effects.get("outside_repeats"):
+    if state.effects.get("entered") or state.effects.get("outside_repeats") or state.effects.get("ledger_reload"):
         raise ValueError(_DRIFT)
     raise RepeatPreparation(root, checkout)
 
@@ -553,6 +563,61 @@ def refresh_revision(core, path, root, assets, original, *, preparing=True):
     if decision is not CheckoutDecision.STABLE:
         raise ValueError(_DRIFT)
     return current[0], original[1]
+
+
+def run_round(core, a, load_selection, run):
+    """Only the local plan can have read a default tip before a plain round takes the lock."""
+    if (a.base or a.head or a.brief or a.cap or a.text_only or a.close_and_redesign
+            or a.selection or a.from_report or a.land or a.forge_state or a._checkout_policy_warnings):
+        return load_selection(core, a) or run(core, a)
+    router = core._sibling_module("orch_identity_shadow_router")
+    change = core._refs.current_change()
+    if not change:
+        return run(core, a)
+    state = router._state(change)
+    state.effects["plan_only"] = True
+    original = vars(a).copy()
+    try:
+        return run(core, a)
+    except RepeatPreparation as repeat:
+        # Both context managers have exited. No decision, report or ledger write has escaped.
+        path = state.effects["revision"][0]
+        core._sibling_module("orch_ledger_snapshot").invalidate_active(path)
+        core._landing_base._clear_git_cache(core)
+        vars(a).clear()
+        vars(a).update(original)
+        vars(change).clear()
+        vars(change).update(vars(core._refs.Change(core, a)))
+        fresh = router._state(change)
+        commits = state.effects.get("consulted", frozenset())
+        fresh.effects.update(plan_only=True, outside_repeats=1, authority=repeat.args,
+                             prior_objects=(commits, state.bundle.present_commits & commits),
+                             lock_deadline=state.effects.get("lock_deadline"))
+        return run(core, a)
+
+
+@contextmanager
+def round_lock(core, path, record, snap, store, inv):
+    router = core._sibling_module("orch_identity_shadow_router")
+    state = router._active_state(core)
+    plan_only = state and state.effects.get("plan_only")
+    deadline = None
+    if plan_only:
+        deadline = state.effects.get("lock_deadline") or core._landing_base._lock_ceiling()
+        state.effects["lock_deadline"] = deadline
+
+    def reload():
+        if plan_only:
+            if state.effects.get("outside_repeats"):
+                raise ValueError(_DRIFT)
+            state.effects["ledger_reload"] = True
+        router.configure_context(core, force_refresh=True, repo_name=record["repo"])
+
+    pinned = (snap, store, lambda: inv, reload)
+    with core._reviews_lock(path, deadline, pinned):
+        if plan_only:
+            state.effects["entered"] = True
+        yield
 
 
 def validate_effect(core, *, live=None, verified_base=None):
