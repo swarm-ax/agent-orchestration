@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { exitStatus, superviseCommand } from "../src/lifecycle-supervisor.ts";
 import { cgroupHeadroom, cgroupMemory, readText, sharedCpus, type CgroupMemory } from "./cgroup.ts";
 import { refuse, tryLock } from "./scratch-dir.ts";
+import { queueWaitNotice } from "./slot-wait-report.ts";
 
 export { availableParallelism };
 
@@ -37,6 +38,7 @@ type SlotHost = {
   sleep(ms: number): void;
   memory(): CgroupMemory;
   headroom?: () => number;
+  emitWait?: (line: string) => void;
   readHostFile?: (path: string) => string;
 };
 type Slot = { count: number; db?: DatabaseSync };
@@ -175,13 +177,13 @@ function tryNativeSlot(
   }
 }
 
-function reportWait(
+function waitMessage(
   kind: SlotKind,
   count: number,
   memory: CgroupMemory,
   short: boolean,
   block?: string,
-): void {
+): string {
   const wanted =
     kind === "verify"
       ? "a free verification slot"
@@ -202,9 +204,7 @@ function reportWait(
         : count > 1
           ? "AO_NATIVE_BUILD_SLOTS=N or "
           : "";
-  process.stderr.write(
-    `[verify-slot] waiting for ${reason}; set ${override}AO_VERIFY_SLOT=0 to override\n`,
-  );
+  return `[verify-slot] waiting for ${reason}; set ${override}AO_VERIFY_SLOT=0 to override`;
 }
 
 function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
@@ -221,8 +221,7 @@ function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
       : kind === "replay"
         ? [kind]
         : [];
-  const started = host.now();
-  let noticed = false;
+  let nextNotice = -Infinity;
   for (;;) {
     const memory = host.memory();
     const short = memoryIsShort(memory);
@@ -235,9 +234,16 @@ function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
         ? tryNativeSlot(directory, count, host.headroom?.() ?? Infinity, host.readHostFile)
         : undefined;
     if (native?.db !== undefined) return native.db;
-    if (!noticed && host.now() - started >= 5_000) {
-      noticed = true;
-      reportWait(kind, count, memory, short, native?.block);
+    const now = host.now();
+    if (now >= nextNotice) {
+      nextNotice = now + 30_000;
+      try {
+        const line = waitMessage(kind, count, memory, short, native?.block);
+        if (host.emitWait === undefined) queueWaitNotice({ directory, kind, count, line });
+        else host.emitWait(`${line}\n`);
+      } catch {
+        // Reporting is best effort and must never affect admission.
+      }
     }
     host.sleep(150 + Math.random() * 200);
   }
