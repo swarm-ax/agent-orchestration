@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import {
+  adapted,
+  approve,
+  bound,
+  call,
+  DEFERRED,
+  keyed,
+  operations,
+  pass,
+  pick,
+  state,
+  store,
+  written,
+} from "./keyed-gates-fixture.test.ts";
+
+// A keyed gate reads the receipt store before it uses it (#3565): a call left to Python finds the
+// store as it was, and no forge was asked.
+const files = () => (existsSync(store) ? readdirSync(store).sort() : undefined);
+const preflight = [...adapted, "--write-receipt", join(state, "pr.json")];
+const queue = [...adapted, "--receipt", join(state, "pr.json"), "--operation", "queue"];
+
+/** Another key's expired result that only its owner may read: Python's sweep stops there. */
+function unreadable() {
+  mkdirSync(store, { recursive: true });
+  rmSync(join(store, ".sweep"), { force: true });
+  const path = join(store, "ab".repeat(32) + ".json");
+  writeFileSync(path, "{}");
+  utimesSync(path, 1, 1);
+  chmodSync(path, 0);
+}
+function untouched(args: readonly string[]) {
+  const before = { files: files(), rows: written(), operations: operations().length };
+  assert.deepEqual(call(false, keyed(args)), DEFERRED);
+  assert.deepEqual({ files: files(), rows: written(), operations: operations().length }, before);
+}
+
+for (const [name, args, stored] of [
+  ["a first dispatch-check", bound, false],
+  ["a stored dispatch-check", bound, true],
+  ["a stored preflight", preflight, true],
+] as const)
+  void test(`${name} is Python's while its sweep cannot read an expired result`, () => {
+    if (args === preflight) approve();
+    if (stored) assert.equal(call(true, keyed(args)).status, 0);
+    unreadable();
+    untouched(args);
+    const { status, stdout } = call(true, keyed(args));
+    assert.equal(status, 1);
+    assert.ok(stdout.startsWith("action: restore access to the idempotency receipts directory"));
+  });
+
+void test("a store that refuses a key before Python writes gives Python's refusal", () => {
+  mkdirSync(join(store, ".sweep.lock"), { recursive: true });
+  const refused = call(true, keyed(bound));
+  assert.equal(refused.status, 1);
+  assert.deepEqual(call(false, keyed(bound)), refused);
+  assert.deepEqual(files(), [".sweep.lock"]);
+});
+
+void test("a first forge call leaves no store and no lock behind", () => {
+  approve();
+  for (const args of [preflight, queue]) untouched(args);
+  assert.equal(files(), undefined);
+  mkdirSync(store);
+  for (const args of [preflight, queue]) untouched(args);
+});
+
+void test("a closed state directory keeps what writes nothing beside the store on Node", () => {
+  const dispatched = call(true, keyed(bound));
+  chmodSync(state, 0o500);
+  try {
+    assert.deepEqual(call(false, keyed(bound)), dispatched);
+    const select = [...pick, "--idempotency-key", "k2"];
+    const answer = call(false, select);
+    assert.notDeepEqual(answer, DEFERRED);
+    assert.deepEqual(call(true, select), answer);
+  } finally {
+    chmodSync(state, 0o700);
+  }
+});
+
+void test("a closed state directory leaves first runs and a stored preflight to Python", () => {
+  approve();
+  assert.equal(call(true, keyed(preflight)).status, 0);
+  chmodSync(state, 0o500);
+  try {
+    untouched(preflight);
+    for (const args of [bound, pass])
+      assert.deepEqual(call(false, [...args, "--idempotency-key", "k2"]), DEFERRED);
+    assert.equal(files()?.filter((name) => name.startsWith("lock-")).length, 1);
+  } finally {
+    chmodSync(state, 0o700);
+  }
+});
