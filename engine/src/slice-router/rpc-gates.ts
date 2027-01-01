@@ -1,6 +1,7 @@
+import { selectReceiptBackend } from "../idempotency-store.ts";
 import { keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
 import * as slices from "./entry.ts";
-import { gateCall, keyedGates } from "./keyed-gates.ts";
+import { gateCall, keyedGates, unkeyed } from "./keyed-gates.ts";
 import { optedIn, readFile } from "./wire-assets.ts";
 import type { Dispatch } from "./wire.ts";
 
@@ -41,7 +42,8 @@ export function rpcMutation(
   caller: Caller,
   key: string,
 ): ReturnType<typeof keyedMutation> {
-  if (!keyedGates.has(command)) return keyedMutation(command, argv, caller, key);
+  if (!keyedGates.has(command))
+    return keyedMutation(command, argv, caller, key, selectReceiptBackend);
   const { cwd, env } = caller;
   if (env.AO_DAEMON_BACKEND === "python" || argv.includes("--json")) return;
   const pipe = caller.pipe === true;
@@ -67,6 +69,7 @@ export function rpcMutation(
   // defer up to the first effect, before the store creates its lock directory.
   // Existing keys still go through conflict detection and revalidation.
   const { probe } = gate;
-  const admit = () => probe !== undefined && probe()?.status !== "defer";
-  return keyedMutation(command, argv, caller, key, undefined, { ...gate, admit });
+  const admit = () => probe !== undefined && !unkeyed(probe());
+  const opts = { ...gate, admit };
+  return keyedMutation(command, argv, caller, key, selectReceiptBackend, undefined, opts);
 }

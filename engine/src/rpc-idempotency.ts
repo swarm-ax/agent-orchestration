@@ -7,16 +7,17 @@ import { assetsPath } from "./core/assets.ts";
 import { durability, physical } from "./idempotency-durable.ts";
 import {
   encode,
-  fileFlock,
   isDurableFailure,
   type Completion,
+  type IdempotencyBackend,
+  type Outcome,
   type Revalidate,
-} from "./idempotency-store.ts";
+} from "./idempotency-sqlite.ts";
 import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-key-validation.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
 import {
-  beforeEffects,
   recordedOutputs,
+  rehearse,
   resetWrite,
   writeGuard,
   writeTarget,
@@ -129,6 +130,8 @@ const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
   return dispatchSliceC(command, args, { cwd, route });
 };
 
+export type BackendSelector = (env: NodeJS.ProcessEnv, root: string) => IdempotencyBackend;
+
 /** `cli` is the direct CLI's own dispatch; without it the call comes from an RPC worker. Both paths
  * can pass a gate with its own handler. */
 export function keyedMutation(
@@ -136,9 +139,10 @@ export function keyedMutation(
   argv: string[],
   caller: Caller,
   key: string,
+  selectBackend: BackendSelector,
   cli?: KeyedRun,
   gate?: KeyedGate,
-): ReturnType<typeof fileFlock> {
+): Outcome {
   try {
     const parsed: KeyedArgs | undefined = gate
       ? { ns: gate.ns, clean: argv }
@@ -178,18 +182,15 @@ export function keyedMutation(
         message: "set AO_IDEMPOTENCY_RETENTION_DAYS to a positive whole number of days and retry",
       };
     const run = cli ?? runSliceC;
-    // Rule #3000: decide deterministic defers read-only before mkdir/lock on fresh pipe keys.
-    // Non-pipe RPC keeps base lock semantics; gates own their own admission callback.
+    // Rule #3000: decide deterministic defers read-only before mkdir/lock on fresh keys. Nothing is
+    // left to Python later. Gates own their own admission callback.
     const admit = gate
       ? gate.admit
-      : caller.pipe === true
-        ? () =>
-            parsed.refusal !== undefined ||
-            beforeEffects(() =>
-              run(command, parsed.clean, { ...caller, env: { ...env, AO_LEDGER_CACHE: "0" } }),
-            )?.status !== "defer"
-        : undefined;
-    return fileFlock(
+      : () =>
+          parsed.refusal !== undefined ||
+          rehearse(() => run(command, parsed.clean, { ...caller, env }))?.status !== "defer";
+    const backend = selectBackend(caller.env, root);
+    return backend(
       root,
       key,
       Number(days),

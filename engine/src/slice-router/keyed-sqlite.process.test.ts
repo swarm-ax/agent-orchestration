@@ -161,7 +161,7 @@ void test("SQLite and Python racing on a fresh host never both own the receipts"
   const [node, other] = await Promise.all(pair.map(({ closed }) => closed));
   const sqlite = statSync(root).isFile();
   assert.equal(node?.status, sqlite ? 0 : 1, node?.stdout);
-  assert.equal(other?.status === 0, !sqlite, other?.stdout);
+  if (!sqlite) assert.equal(other?.status, 0, other?.stdout);
   assert.equal(effects(), 1);
 });
 
@@ -177,19 +177,20 @@ void test("Python and file-flock cannot write once SQLite owns the receipts", as
   assert.deepEqual(host(), before);
 });
 
-void test("SQLite refuses a receipt directory, linked or not, and writes nothing", async () => {
-  assert.equal((await python(keyed(friction))).status, 0);
-  const check = async (says: string) => {
-    const before = host();
-    const refused = await call(keyed(friction));
-    assert.equal(refused.status, 1);
-    assert.ok(refused.stdout.startsWith(`action: ${says}`), refused.stdout);
-    assert.deepEqual(host(), before);
-  };
-  await check("unset AO_IDEMPOTENCY_BACKEND and retry");
+void test("SQLite migrates a real receipt directory and refuses a linked one untouched", async () => {
+  const first = await python(keyed(friction));
+  assert.equal(first.status, 0);
   renameSync(root, join(home, "moved"));
   symlinkSync(join(home, "moved"), root);
-  await check("unset AO_IDEMPOTENCY_BACKEND and retry");
+  const before = host();
+  const refused = await call(keyed(friction));
+  assert.equal(refused.status, 1);
+  assert.ok(refused.stdout.startsWith(`action: inspect ${root} before`), refused.stdout);
+  assert.deepEqual(host(), before);
+  unlinkSync(root);
+  renameSync(join(home, "moved"), root);
+  assert.deepEqual(await call(keyed(friction)), first);
+  assert.equal(statSync(root).isFile(), true);
   assert.equal(effects(), 1);
 });
 

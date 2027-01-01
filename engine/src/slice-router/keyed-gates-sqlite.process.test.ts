@@ -29,8 +29,7 @@ import {
 
 // A stored gate result replayed from both receipt stores (#618). Python makes each receipt, because
 // only its first runs record a forge range; the same bytes are then read by file-flock and SQLite.
-const hook = new URL("../../tooling/tests/receipt-backend-hook.ts", import.meta.url).href;
-const SQLITE = { AO_IDEMPOTENCY_BACKEND: "sqlite", NODE_OPTIONS: `--import=${hook}` };
+const SQLITE = { AO_IDEMPOTENCY_BACKEND: "sqlite" };
 const pr = join(state, "pr.json");
 const preflight = [...adapted, "--write-receipt", pr];
 const settled = [...adapted, "--receipt", pr, "--operation", "queue"];

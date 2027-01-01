@@ -54,21 +54,41 @@ const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage", "re
 const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
 
 let barred = false;
+let rehearsed = false;
 let trips = 0;
 
-/** Called before a lock file is opened: inside `beforeEffects` it may not be. */
-export function markLock(): void {
-  if (!barred) return;
+function trip(): never {
   trips++;
   throw new Error("nothing is written or locked ahead of admission");
 }
 
-/** What `work` answers before its first write or lock, or `undefined` when it gets that far. */
+/** Called before a lock file is opened: inside `beforeEffects` it may not be. */
+export function markLock(): void {
+  if (barred) trip();
+}
+
+/** Inside `rehearse` a lock is only assumed and no cache is written, so nothing is created. */
+export const rehearsing = (): boolean => rehearsed;
+
+/** `beforeEffects` past the locks: what `work` answers before its first write. A handler that will leave
+ * a call to Python says so here, even when it would hold a lock by then. */
+export function rehearse<T>(work: () => T): T | undefined {
+  rehearsed = true;
+  try {
+    return beforeEffects(work);
+  } finally {
+    rehearsed = false;
+  }
+}
+
+/**
+ * What `work` answers before its first write or lock, or `undefined` when it gets that far.
+ * @public Tests call it to prove that a defer comes before any lock. */
 export function beforeEffects<T>(work: () => T): T | undefined {
   const seen = trips;
-  barred = true;
+  barred = !rehearsed;
   try {
-    const answer = withBeforeWrite(markLock, work);
+    const answer = withBeforeWrite(trip, work);
     return trips === seen ? answer : undefined;
   } catch (error) {
     if (trips === seen) throw error;
