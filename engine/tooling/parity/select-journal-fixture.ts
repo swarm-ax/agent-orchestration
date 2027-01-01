@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +7,7 @@ import { tryLoadAssetsMap } from "../../src/host/discovery-guard.ts";
 import { buildDiscoveryCache, writeDiscoveryCache } from "../../src/host/discovery.ts";
 import { prepareBridgeArgv } from "../../src/slice-router/bridge-discovery.ts";
 import { resetWrite } from "../../src/slice-router/wrote.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../process-timeout.fixture.ts";
 import { runOrchPython, type OrchRun } from "../python-oracle-worker.ts";
 export const jsonLine = (row: Record<string, unknown>): string => `${JSON.stringify(row)}\n`;
 export const provenRound = (
