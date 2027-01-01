@@ -52,6 +52,9 @@ function differs(want: Snapshot, got: Snapshot): string | undefined {
 const deferReason = (run: Snapshot): string | undefined =>
   /^error: ([^\n]+)\naction: this orch [^\n]+ call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n$/u.exec(
     run.stderr,
+  )?.[1] ??
+  /^error: (invalid arguments for orch [^\n]+)\naction: run orch [^\n]+ --help and correct the arguments\n$/u.exec(
+    run.stderr,
   )?.[1];
 
 function candidateDiff(

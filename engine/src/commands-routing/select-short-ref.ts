@@ -1,6 +1,6 @@
 // #3391: a review row whose `--ref` names no verified repository matches no spelling of its item
 // afterwards, so `review-round --selection` can never bind it. A reviewer `select` refuses such a ref
-// before any row, ranking or lock, whether or not the engine models the rest of the call.
+// after parsing and before any row, ranking or lock.
 import { dirname, join, resolve } from "node:path";
 
 import cli from "../../contracts/cli-v1.json" with { type: "json" };
@@ -8,8 +8,17 @@ import { shellQuote as quoted } from "../commands-dispatch/pycompat.ts";
 import { shortRef, startedShort, type ShortRef } from "../commands/review/short-ref.ts";
 import { echoed, rerunArgs } from "../commands/shared/flat-ref.ts";
 import { expandUser } from "../commands/shared/paths.ts";
+import { acceptsSelectArgv } from "./argv.ts";
+import { SELECT } from "./select-options.ts";
 import { runSelect } from "./select.ts";
-import { action, guarded, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import {
+  action,
+  deferNow,
+  guarded,
+  handled,
+  type RoutingEnv,
+  type RoutingResult,
+} from "./types.ts";
 
 const NAMES: readonly string[] = cli.orch.select;
 
@@ -50,6 +59,10 @@ function shortRefHold(argv: readonly string[], env: RoutingEnv): RoutingResult |
   // Without an implementer a reviewer call is refused before it writes.
   if (held === undefined || text("--implementer") === "") return undefined;
   if (!["", "reviewer"].includes(text("--role"))) return undefined;
+  if (!acceptsSelectArgv(SELECT, argv)) {
+    if (env.selectCapture !== undefined) env.selectCapture.argvRejected = true;
+    deferNow("flag needs argparse");
+  }
   const dir = options.get("--repo-dir");
   const path = expandUser(text("--repo-dir"), env.env.HOME) ?? "";
   const root = path === "" ? env.repoRoot || env.cwd : resolve(env.cwd, path);

@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { cases as invalidArgv } from "../../tooling/parity/twin/rows/select-short-ref-argv.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
@@ -148,6 +149,10 @@ void test("every form that could write a review row is refused, those Python ans
     [...REVIEW, "--ref", "#7", "--final-review", "--base", at.base, "--head", at.head],
     [...REVIEW, "--ref", "#7", "--paths", "a.txt", "b.txt"],
     [...REVIEW, "--ref", "#7", "--full"],
+    [...REVIEW, "--ref", "#7", "--pa", "src/*", "-"],
+    [...REVIEW, "--ref", "#7", "--fallback", "ask", "--coordination", "٢"],
+    [...REVIEW, "--ref", "#7", "--led", "~/ledger.jsonl", "--no", "a date"],
+    ["select", "--implementer=fixture:model", "--ref=#7", "--rea=example"],
     [...REVIEW, "--ref", "#7", "--catalog", "missing.yaml"],
     [...REVIEW, "--ref", "#7", "--repo-dir", at.work],
     [...REVIEW, "--ref", "#7", "--repo", "orchard"],
@@ -158,6 +163,20 @@ void test("every form that could write a review row is refused, those Python ans
     assert.equal(done.rc, 3, `${args.join(" ")}: ${done.out}${done.err}`);
     assert.ok(printed(done.out).some((arg) => arg.endsWith(FULL)));
     assert.equal(at.rows(), "", args.join(" "));
+  }
+});
+
+void test("argparse refusals take precedence over the short-ref hold without writing", () => {
+  const at = fixture();
+  for (const { argv, name, expected, pythonExit } of invalidArgv) {
+    const python = at.run("python", argv);
+    assert.equal(python.rc, pythonExit, name);
+    assert.deepEqual(at.run("hybrid", argv), python, name);
+    const native = at.run("ts", argv);
+    assert.equal(native.rc, expected.exit, name);
+    assert.equal(native.out, "", name);
+    assert.equal(existsSync(at.ledger), false, name);
+    assert.equal(existsSync(at.ledger + ".reviews.lock.sqlite"), false, name);
   }
 });
 

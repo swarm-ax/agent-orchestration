@@ -180,7 +180,11 @@ export type PreparedDiscovery = {
 };
 
 /** One select invocation can hand its capture attempt to the Python bridge. */
-export type SelectCapture = { attempt?: { prepared: PreparedDiscovery | undefined } };
+export type SelectCapture = {
+  attempt?: { prepared: PreparedDiscovery | undefined };
+  /** Keep argparse's original input and bypass discovery and deferral records. */
+  argvRejected?: true;
+};
 
 export function prepareDiscovery(
   argv: readonly string[],

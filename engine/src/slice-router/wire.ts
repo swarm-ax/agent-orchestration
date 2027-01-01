@@ -377,7 +377,8 @@ function gate(
   const shadow = turn === "compare";
   const record = (outcome: Outcome) => {
     if (!hybrid) return;
-    if (at.released && !recordStateExists(env)) return;
+    if (options.selectCapture?.argvRejected === true || (at.released && !recordStateExists(env)))
+      return;
     const noted = turn === undefined || shadow ? outcome : { ...outcome, shadow: turn };
     recordCall(env, argv, at.started, noted, at.meter);
   };
