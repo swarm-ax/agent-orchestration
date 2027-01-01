@@ -240,12 +240,12 @@ export function checkRecoveryHistory(
   const [from, head] = deltas[0] ?? [];
   const other = w.all.filter((r) => r.base !== w.target.base);
   const open = w.all.filter((r) => !w.ready(r) && r.head !== from && !exactTarget(w, r));
-  const directDelta = matching.some(([, r]) => exactTarget(w, r) && deltaOf(r));
+  const directDelta = matching.some(([, r]) => exactTarget(w, r) && deltaOf(r) !== undefined);
   const excluded =
     byBase.size > 2 ||
     deltas.length !== 1 ||
     head !== w.target.head ||
-    matching.filter(([, r]) => deltaOf(r)).length > 1 ||
+    matching.filter(([, r]) => deltaOf(r) !== undefined).length > 1 ||
     other.some(
       (r) =>
         !indexedFinding(r) || w.ready(r) || r.head === from || (r.head === head && r.base !== from),
