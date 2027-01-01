@@ -52,6 +52,7 @@ function forge(setup: Setup = {}) {
   const { pulls = [pull(5)], comments = {}, threads = {}, events = {}, replies = {} } = setup;
   const [reads, writes, lines]: [string[], string[], string[]] = [[], [], []];
   const payloads: unknown[] = [];
+  const bodies: unknown[] = [];
   let graphql = 0;
   const reply = (path: string, search: URLSearchParams): unknown => {
     const page = Number(search.get("page") ?? 1);
@@ -93,6 +94,7 @@ function forge(setup: Setup = {}) {
         if (setup.failStatus === true)
           return Promise.resolve(new Response("denied", { status: 403 }));
       }
+      if (init.method === "PATCH") bodies.push((JSON.parse(init.body as string) as Json)["body"]);
       if (init.method !== "GET") return Promise.resolve(Response.json({}));
       const answer = path in replies ? replies[path] : reply(pathname, searchParams);
       return Promise.resolve(answer instanceof Response ? answer : Response.json(answer));
@@ -115,7 +117,7 @@ function forge(setup: Setup = {}) {
     };
     return rows.map(({ number, state }) => [number, state]);
   };
-  return { run, states, reads, writes, lines, github, payloads, graphql: () => graphql };
+  return { run, states, reads, writes, lines, github, payloads, bodies, graphql: () => graphql };
 }
 
 const enqueue = ["enqueue", "5", "--head", HEAD];
@@ -157,7 +159,7 @@ void test("enqueue never assumes that review comments are resolved", async () =>
   assert.deepEqual([open.lines, open.writes], [["rejected: #5 unresolved-threads"], []]);
   const resolved = forge({ comments, threads: { 5: [{ isResolved: true }] } });
   assert.equal(await resolved.run(...enqueue), 0);
-  assert.equal(resolved.graphql(), 2);
+  assert.equal(resolved.graphql(), 3);
 });
 
 void test("enqueue rejects a pull whose REST metadata is not admissible", async () => {
@@ -215,9 +217,8 @@ void test("a stacked enqueue checks its open ancestors and no other pull", async
   const checked = f.reads.filter((path) => path.includes("/comments"));
   assert.deepEqual(
     checked,
-    [5, 4, 3].map((n) => `GET pulls/${n}/comments?per_page=1`),
+    [5, 4, 3, 5, 4, 3].map((n) => `GET pulls/${n}/comments?per_page=1`),
   );
-  assert.equal(f.graphql(), 1);
   const unknown = forge({ pulls, comments: { 3: [{ id: 1 }] } });
   await assert.rejects(unknown.run(...enqueue), /rate limit exhausted/u);
   assert.deepEqual(unknown.writes, []);
@@ -374,4 +375,39 @@ void test("real review receipt exposes only the cross-family bit and minimum rou
       description: "v1 pr=#5 mode=review risk=m rounds=1 xfam=1 base=bbbbbbbbbbbb",
     },
   ]);
+});
+
+void test("a pull request that changed during land-check gets nothing published", async () => {
+  const changes: Json[] = [
+    { head: { ref: "feature-5", sha: OTHER } },
+    on("release"),
+    { labels: [{ name: "hold" }] },
+    { labels: [{ name: "land-urgent" }] },
+    { draft: true },
+  ];
+  for (const change of changes) {
+    const pulls = [pull(5)];
+    const f = forge({
+      pulls,
+      runCheck: () => {
+        pulls[0] = pull(5, change);
+        return "";
+      },
+    });
+    assert.equal(await f.run(...enqueue), 1, JSON.stringify(change));
+    assert.deepEqual(f.writes, [], JSON.stringify(change));
+  }
+});
+
+void test("a body edit made during land-check survives the publish", async () => {
+  const pulls = [pull(5)];
+  const f = forge({
+    pulls,
+    runCheck: () => {
+      pulls[0] = pull(5, { body: "edited meanwhile" });
+      return "";
+    },
+  });
+  assert.equal(await f.run(...enqueue), 0);
+  assert.deepEqual(f.bodies, [`edited meanwhile\n\n<!-- ao-land-head: ${HEAD} -->`]);
 });

@@ -40,7 +40,7 @@ export function spawnLimits(
   const wait = env["AO_REVIEWS_LOCK_TIMEOUT_MS"] ?? "";
   return {
     timeout: 900_000,
-    env: { ...env, AO_REVIEWS_LOCK_TIMEOUT_MS: wait === "" ? "840000" : wait },
+    env: { ...env, AO_REVIEWS_LOCK_TIMEOUT_MS: wait === "" ? "780000" : wait },
   };
 }
 
@@ -58,7 +58,7 @@ function execute(bin: string, args: string[], cwd: string) {
     (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
   )
     throw result.error as Error;
-  if (result.status !== 0) {
+  if (result.status !== 0 || result.error !== undefined || result.signal !== null) {
     const message = [result.stdout, result.stderr, result.error?.message]
       .filter(Boolean)
       .join("\n");

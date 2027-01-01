@@ -244,7 +244,7 @@ void test("only land-check waits for the review ledger, and a timeout says how t
   assert.deepEqual(spawnLimits(["merge-base"], {}), { timeout: 120_000, env: {} });
   assert.deepEqual(spawnLimits(["land-check"], {}), {
     timeout: 900_000,
-    env: { AO_REVIEWS_LOCK_TIMEOUT_MS: "840000" },
+    env: { AO_REVIEWS_LOCK_TIMEOUT_MS: "780000" },
   });
   assert.equal(
     spawnLimits(["land-check"], { AO_REVIEWS_LOCK_TIMEOUT_MS: "7" }).env[
