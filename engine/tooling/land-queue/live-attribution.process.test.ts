@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createActions } from "./actions.ts";
+import { createActions, scrub } from "./actions.ts";
 import { job, RED } from "./coordinator-harness.process.test.ts";
 import { liveFixture } from "./live-harness.process.test.ts";
 
@@ -246,4 +246,31 @@ void test("ejection renders log text literally and scrubs before truncation", as
   );
   assert.match(body, /AssertionError: x+\*\*\* `/u);
   assert.doesNotMatch(body, /test-secret|xtest/u);
+});
+
+void test("the final comment scrub preserves code spans at credential boundaries", async (t) => {
+  const f = liveFixture(t);
+  f.deps.clean = (text) => scrub(text);
+  f.open(1);
+  await f.plan(10);
+  f.fail(job({ id: 704 }));
+  const prefix = "AssertionError: ";
+  const tail = " Bearer";
+  const log = [
+    "✖ [failing test](https://example.test) Authorization: bearer",
+    prefix +
+      "Bearer `fixture-token` " +
+      "x".repeat(400 - prefix.length - "*** ".length - tail.length) +
+      tail +
+      "Suffix beyond the excerpt limit",
+  ];
+  const actions = createActions("o/r", "token", () =>
+    Promise.resolve(new Response(log.join("\n"))),
+  );
+  Object.assign(f.deps.actions, { jobFailureExcerpt: actions.jobFailureExcerpt });
+  await f.finalize(10, RED);
+  const body = f.comments[0]?.body ?? "";
+  assert.match(body, /^  - ` ✖ .* `$/mu);
+  assert.match(body, /^  - ` AssertionError: .* `$/mu);
+  assert.doesNotMatch(body, /fixture-token/u);
 });

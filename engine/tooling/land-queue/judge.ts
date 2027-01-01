@@ -88,7 +88,9 @@ async function failureDetails(
 function codeSpan(line: string): string {
   const runs = [...line.matchAll(/`+/gu)].map(([ticks]) => ticks.length);
   const fence = "`".repeat(1 + Math.max(0, ...runs));
-  return `${fence} ${line} ${fence}`;
+  // A scheme at the end of a truncated excerpt needs a value for the final credential scrub.
+  const text = line.replace(/(?:Bearer|\bauthorization:\s*(?:basic|bearer))\s*$/iu, "$& ***");
+  return `${fence} ${text} ${fence}`;
 }
 
 export async function wakeAfterBackoff(deps: Deps, input: Input, lines: string[]): Promise<void> {
