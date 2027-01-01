@@ -305,18 +305,33 @@ class ScopePreparation(ReceiptFixture):
             self.assertIn("rerun orch.py scope", self.author(rc=1))
         self.assertFalse(self.ledger.exists())
 
-    def test_supplied_tip_changes_even_with_same_merge_base(self):
-        self.git("update-ref", "refs/heads/topic-base", self.base)
-        self.range[1] = "topic-base"
+    def test_supplied_tip_invalidates_only_when_the_merge_base_moves(self):
+        self.range[1] = "origin/main"
+        clone = self.root / "clone"
+        self.git("clone", "-q", str(self.checkout), str(clone))
+        self.git("-C", str(clone), "checkout", "-q", "--detach", self.base)
+        self.git("-C", str(clone), "commit", "--allow-empty", "-qm", "advance")
+        for phase in ("wait", "write"):
+            for source, moved in ((str(clone), False), (".", True)):
+                with self.subTest(phase=phase, moved=moved):
+                    self.ledger.unlink(missing_ok=True)
+                    self.git("update-ref", "refs/remotes/origin/main", self.base)
 
-        def advance():
-            tip = self.git("commit-tree", self.base + "^{tree}", "-p", self.base, "-m", "advance")
-            self.git("update-ref", "refs/heads/topic-base", tip)
-            self.assertEqual(self.git("merge-base", tip, self.head), self.base)
+                    def fetch(source=source, moved=moved):
+                        self.git("fetch", "-q", source, "+HEAD:refs/remotes/origin/main")
+                        self.assertNotEqual(self.git("rev-parse", "origin/main"), self.base)
+                        self.assertEqual(self.git("merge-base", "origin/main", self.head) != self.base, moved)
 
-        with self.barrier(advance):
-            self.assertIn("rerun orch.py scope", self.author(rc=1))
-        self.assertFalse(self.ledger.exists())
+                    with self.barrier(fetch, phase=phase):
+                        out = self.author(rc=int(moved))
+                    if moved:
+                        self.assertIn("rerun orch.py scope", out)
+                    self.assertEqual(self.ledger.exists(), not moved)
+
+    def test_new_branch_at_the_same_head_does_not_invalidate(self):
+        with self.barrier(lambda: self.git("switch", "-q", "-c", "renamed"), phase="write"):
+            self.author()
+        self.assertEqual(len(self.implementations()), 1)
 
     def test_rotated_prefix_and_fresh_tail(self):
         self.ref = "PR-7"

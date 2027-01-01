@@ -177,7 +177,7 @@ def _scope_author(core, a, root, base, head):
     router = core._sibling_module("orch_identity_shadow_router")
     change = core._refs.current_change()
     asset_stamps = {}
-    original = admission.checkout_revision(core, a, root, ap, asset_stamps)
+    original = admission.checkout_revision(core, a, root, ap, asset_stamps, tips=False)
     catalogs = (core._opt_str(a, "catalog") or core.DEF_CATALOG,
                 os.path.join(os.path.dirname(os.path.abspath(ap)), "catalog.local.yaml"))
 
@@ -207,7 +207,7 @@ def _scope_author(core, a, root, base, head):
     commits = present = frozenset()
 
     def inputs():
-        return (vars(a) == request and admission.checkout_revision(core, a, root, ap, asset_stamps) == original
+        return (vars(a) == request and admission.checkout_revision(core, a, root, ap, asset_stamps, tips=False) == original
                 and (catalog_stamps() == catalog_original or _effective_author(core, a, ap) == author)
                 and locality.batch_check_present_commits(root, commits) == present
                 and core._review_commit(root, core._opt_str(a, "head") or "HEAD") == head

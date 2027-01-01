@@ -286,10 +286,11 @@ def _asset_values(core, name, stamps):
     return stamps[stamp]
 
 
-def checkout_revision(core, a, root, assets, stamps):
+def checkout_revision(core, a, root, assets, stamps, *, tips=True):
     """Sample the values that preparation reads, independently of the command's memoized Git reads.
 
     Worktrees share the Git config, refs and packed refs, so file stamps would report unrelated writes as drift.
+    Pass `tips=False` only when the command reads the merge-base, which the caller must check, and never the base tip or a ref name.
     """
     core._landing_base._clear_git_cache(core)
     values = _asset_values(core, assets, stamps)
@@ -304,11 +305,11 @@ def checkout_revision(core, a, root, assets, stamps):
     project = core._log_repo(None, values[0] if values else {}, root)
 
     def resolve(name):
-        return (core._git(root, "symbolic-ref", "--quiet", "--", name),
+        return (tips and core._git(root, "symbolic-ref", "--quiet", "--", name),
                 core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}"))
 
-    names = ["HEAD", core._opt_str(a, "base"), core._opt_str(a, "head")]
-    if not (names[1] or names[2]):
+    names = ["HEAD", *((core._opt_str(a, "base"), core._opt_str(a, "head")) if tips else ())]
+    if tips and not any(names[1:]):
         names.append("refs/remotes/origin/HEAD")
         rc, refs = core._git(root, "for-each-ref", "--format=%(refname)", "refs/remotes")
         if not rc:
