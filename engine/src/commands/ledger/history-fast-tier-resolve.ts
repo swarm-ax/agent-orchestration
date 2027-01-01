@@ -6,8 +6,7 @@ import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { resolver, type Resolve } from "../../reviewer-selection/resolve.ts";
 import { skillFile } from "../../skill-dir.ts";
-import { nativePools } from "../board/tick-pools.ts";
-import { configOf } from "../board/tick-quirks.ts";
+import { configOf, nativePools } from "../board/tick-quirks.ts";
 import { deferNow } from "../shared/result.ts";
 import type { TierSource } from "./history-assets.ts";
 

@@ -174,13 +174,13 @@ export function historyAssets(
     loadView();
     requireStandardTiers(host);
   };
-  const approved = preference(assets, "approved_fast");
+  const approved = preference(assets, "approved_fast") ?? [];
   const tierSource: TierSource = {
     host,
     folder: dirname(path),
     policyErrors: errors.length > 0,
     flagUnapprovedFast: resolveFlagUnapprovedFast(fields, assets),
-    hasApprovedFast: approved != null && (!Array.isArray(approved) || approved.length > 0),
+    hasApprovedFast: !Array.isArray(approved) || approved.length > 0,
     loadView,
   };
   return {

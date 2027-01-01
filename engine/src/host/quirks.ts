@@ -2,9 +2,10 @@
 // `_provider_inferred_family`, shared between board tick and dispatch-check --observed.
 // Any shape this does not model returns `UNPROVEN`, and the caller defers to Python.
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { truthy } from "../reviewer-selection/catalog.ts";
 
-const PLAIN_KEY = /^[A-Za-z][A-Za-z0-9._/-]*(?![\s\S])/u;
+const PLAIN_KEY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9._/-]*\Z`);
 const YAML_WORDS = new Set(["yes", "no", "true", "false", "on", "off", "null"]);
 const NATIVE = new Set(["antigravity", "claude", "codex"]);
 

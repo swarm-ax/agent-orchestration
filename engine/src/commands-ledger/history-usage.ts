@@ -211,20 +211,17 @@ function addRawFields(keys: readonly string[], usage: Row, fields: FieldAcc[], h
 
 function storeRingTier(ring: UsageRing, slot: number, row: Row, context: TierCheckContext): void {
   ring.tierEntries.delete(slot);
-  if (!Object.hasOwn(row, "service_tier") || context.tierSource?.flagUnapprovedFast === false)
-    return;
   const source = context.tierSource;
   if (source?.flagUnapprovedFast === false && !source.policyErrors) return;
   let entry = captureTierRow(row);
-  if (entry === undefined) return;
   // Small windows classify only their surviving rows. For large windows, discard proven
   // standard rows as they stream in. Failed classifications travel with their ring slots.
   if (
     ring.limit >= 1024 &&
     source?.flagUnapprovedFast === true &&
     !source.policyErrors &&
-    entry &&
-    entry !== true
+    typeof entry === "object" &&
+    entry !== null
   ) {
     ring.matcher ??= loadFastTierMatcher(source);
     try {
