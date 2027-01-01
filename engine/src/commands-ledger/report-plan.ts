@@ -38,22 +38,33 @@ export function reportPlan(
   const { path, mtime, text, plan } = readReportingPlan(env, name);
   if (ctx.boardPolicy || preference(ctx.assets, "board.reconcile") === true)
     deferNow("reporting plan Board policy or reconciliation needs Python");
-  const prefixes = resolvePlanPrefixes(preference(ctx.assets, "board.state_prefixes"));
-  const layout = itemsLayout(plan);
+  const layout = itemsLayout(plan, true);
+  let prefixes: ReturnType<typeof resolvePlanPrefixes> | undefined;
+  const readPrefixes = () =>
+    (prefixes ??= resolvePlanPrefixes(preference(ctx.assets, "board.state_prefixes")));
   if (item !== undefined && state !== undefined) {
-    const action = resolveReportItemAction(env, path, layout, prefixes, item, state, checkout);
+    const action = resolveReportItemAction(
+      env,
+      path,
+      layout,
+      readPrefixes(),
+      item,
+      state,
+      checkout,
+    );
     if (action !== undefined) return { action, key: undefined };
   }
   const { keys } = pauseView(text);
   if (keys.includes("plan")) return undefined;
   if (keys.length !== 0) deferNow("reporting plan has scoped pauses");
+  const activePrefixes = readPrefixes();
   const rows = layout?.rows ?? [];
   const active =
     rows.length === 0 ||
     rows.some(
       (row) =>
         (row.wide && OWNER.exec(row.owner)?.[2] !== undefined) ||
-        stateKind(row.state, prefixes) !== "done",
+        stateKind(row.state, activePrefixes) !== "done",
     );
   if (!active) return undefined;
   const cutoff = (mtime + preferenceInt(ctx.assets, "board.stale_hours", 1, 24) * 3600) * 1000;

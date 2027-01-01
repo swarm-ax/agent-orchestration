@@ -167,7 +167,8 @@ export const unreadableItem = (): CommandResult =>
 export function namesPlan(env: PlansEnv, assets: string, slug: string, plan: string): boolean {
   let here = resolve(env.cwd, slug);
   if (isAbsent(here)) {
-    here = resolve(dirname(resolve(env.cwd, assets)), "plans", `${slug}.md`);
+    const file = slug.endsWith(".md") ? slug : `${slug}.md`;
+    here = resolve(dirname(resolve(env.cwd, assets)), "plans", file);
     if (isAbsent(here)) return false;
   }
   try {

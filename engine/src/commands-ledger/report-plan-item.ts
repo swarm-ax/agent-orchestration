@@ -44,7 +44,7 @@ function itemAction(
       : join(home, ".config", "agent-orchestration", "assets.yaml");
   const options: string[] = [];
   const ap = resolve(env.cwd, env.assetsPath);
-  if (realPathOf(ap) !== realPathOf(defaultAssets))
+  if (realPathOf(ap) !== realPathOf(resolve(env.cwd, defaultAssets)))
     options.push("--assets", itemActionPath(ap, env.cwd));
   if (checkout !== undefined) {
     const expanded = expandUser(checkout, home);

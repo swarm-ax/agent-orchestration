@@ -227,6 +227,120 @@ await runCases([
     [[...report(), "--item", "pl\u00e1nt", "--state", "done"]],
     withPlan(plan + table + "| g1 | Plant | active | no |\n"),
   ),
+  c(
+    "R1: legacy table without ID column preserves Program code and hashes title",
+    [
+      [...report("e1"), "--item", "g1", "--state", "done"],
+      [...report("e2"), "--item", "Fix bug", "--state", "done"],
+      [...report("e3"), "--item", "Plant seeds", "--state", "done"],
+    ],
+    withPlan(
+      plan +
+        "| Program | What | State | Needs owner |\n| --- | --- | --- | --- |\n" +
+        "| g1 | Fix bug | pending | no |\n" +
+        "| Plant seeds | | pending | no |\n",
+    ),
+  ),
+  c(
+    "R1: legacy table with only Item column generates deterministic i- hash ID",
+    [[...report("e1"), "--item", "Plant seeds", "--state", "done"]],
+    withPlan(
+      plan +
+        "| Item | State | Needs owner |\n| --- | --- | --- |\n" +
+        "| Plant seeds | pending | no |\n",
+    ),
+  ),
+  c(
+    "R2: double .md plan file emits its relative path instead of colliding with .md",
+    [
+      [...report("e1", "garden.md.md"), "--item", "g1", "--state", "done"],
+      ({ home }) => [
+        ...report("e2", join(home, "plans/garden.md.md")),
+        "--item",
+        "g1",
+        "--state",
+        "done",
+      ],
+    ],
+    {
+      home: {
+        "plans/garden.md": plan + table + "| g1 | Other | pending | no |\n",
+        "plans/garden.md.md": plan + table + "| g1 | Double | pending | no |\n",
+      },
+      setup: ({ home }: Box) => {
+        utimesSync(join(home, "plans/garden.md"), OLD, OLD);
+        utimesSync(join(home, "plans/garden.md.md"), OLD, OLD);
+      },
+    },
+  ),
+  c(
+    "R2: nested double .md and non-.md plan files emit relative paths; symlink resolves cleanly",
+    [
+      [...report("e1", "plans/sub/garden.md.md"), "--item", "g1", "--state", "done"],
+      [...report("e2", "garden.txt"), "--item", "g1", "--state", "done"],
+      ({ home }) => [
+        ...report("e3", join(home, "plans/linked.md.md")),
+        "--item",
+        "g1",
+        "--state",
+        "done",
+      ],
+    ],
+    {
+      home: {
+        "plans/linked.md.md": plan + table + "| g1 | Linked | pending | no |\n",
+      },
+      work: {
+        "plans/sub/garden.md.md": plan + table + "| g1 | Nested | pending | no |\n",
+        "garden.txt": plan + table + "| g1 | Text | pending | no |\n",
+      },
+      setup: ({ home, work }: Box) => {
+        symlinkSync("linked.md.md", join(home, "plans/linked.md"));
+        utimesSync(join(home, "plans/linked.md.md"), OLD, OLD);
+        utimesSync(join(work, "plans/sub/garden.md.md"), OLD, OLD);
+        utimesSync(join(work, "garden.txt"), OLD, OLD);
+      },
+    },
+  ),
+  c(
+    "R3: relative AGENT_ORCHESTRATION_ASSETS matching caller cwd omits --assets",
+    [
+      [...report("e1"), "--item", "g1", "--state", "done"],
+      [...report("e2"), "--item", "g1", "--state", "done", "--assets", "state/assets.yaml"],
+    ],
+    {
+      work: {
+        "state/assets.yaml": "preferences: {}\n",
+        "state/plans/garden.md": plan + table + "| g1 | Plant | pending | no |\n",
+      },
+      env: () => ({ [ASSETS]: "state/assets.yaml" }),
+      setup: ({ work }: Box) => utimesSync(join(work, "state/plans/garden.md"), OLD, OLD),
+    },
+  ),
+  c(
+    "R3 negative control: explicit --assets differing from relative default emits --assets",
+    [[...report("e1"), "--item", "g1", "--state", "done", "--assets", "other/assets.yaml"]],
+    {
+      work: {
+        "state/assets.yaml": "preferences: {}\n",
+        "other/assets.yaml": "preferences: {}\n",
+        "other/plans/garden.md": plan + table + "| g1 | Plant | pending | no |\n",
+      },
+      env: () => ({ [ASSETS]: "state/assets.yaml" }),
+      setup: ({ work }: Box) => utimesSync(join(work, "other/plans/garden.md"), OLD, OLD),
+    },
+  ),
+  c(
+    "R4: paused plan without --item/--state ignores malformed board.state_prefixes",
+    [report("e1")],
+    {
+      ...withPlan(plan + '<!-- orch:paused {"plan":"waiting"} -->\n'),
+      home: {
+        ...withPlan(plan + '<!-- orch:paused {"plan":"waiting"} -->\n').home,
+        "assets.yaml": 'preferences: {board: {state_prefixes: "invalid"}}\n',
+      },
+    },
+  ),
   d("forge reconciliation defers before any report writes", [report()], {
     ...withPlan(),
     home: { ...withPlan().home, "assets.yaml": "preferences: {board: {reconcile: true}}\n" },
