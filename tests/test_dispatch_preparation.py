@@ -188,11 +188,17 @@ class DispatchPreparation(ReceiptFixture, unittest.TestCase):
             os.rename(path, path + ".archive-20261120T210000Z")
             append(row(7))
 
+        def rotate_twice():
+            rotate()
+            os.rename(path, path + ".archive-20261120T220000Z")
+            append(row(8))
+
         changes = {
             "unchanged": (lambda: None, False),
             "appended": (lambda: append(row(2) + row(3, "usage") + "{bad\n" + row(4, "dispatch-hold")), False),
             "partial": (lambda: append(row(5) + '{"event":'), True),
-            "rotated": (rotate, True),
+            "rotated": (lambda: (append(row(5)), rotate()), False),
+            "rotated twice": (rotate_twice, True),
             "replaced": (lambda: (self.ledger.unlink(), append(row(6))), True),
             "oversized": (lambda: append(row(8, note="x" * 300_000)), True),
             "ordered": (lambda: (append(row(9)), (self.root / "ledger.jsonl.usage.jsonl").write_text("")), None),

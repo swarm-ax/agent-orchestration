@@ -142,19 +142,32 @@ class PreparedRows:
         store = core._ledger.backend(path)
         if self.revision is not None and self._manifest(store) == self.revision:
             return self.rows
-        if self.end and not store.ordered():
-            device, inode, offset = self.end
-            with open(store.path, "rb") as stream:
-                info = os.fstat(stream.fileno())
-                if (info.st_dev, info.st_ino) == (device, inode) and 0 <= info.st_size - offset <= 262144:
-                    stream.seek(offset)
-                    tail = stream.read(info.st_size - offset)
-                    if not tail or (tail.endswith(b"\n") and b"\r" not in tail):
-                        lines = enumerate(tail.decode("utf-8").split("\n")[:-1], 1)
-                        start = self.rows[-1][0] + 1 if self.rows else 0
-                        return self.rows + [(start + pos, row) for pos, row in core._ledger._decode_lines(
-                            ((store.path, number, line) for number, line in lines), True, False)]
+        if self.end and not store.ordered() and (tail := self._tail(store)) is not None:
+            start = self.rows[-1][0] + 1 if self.rows else 0
+            lines = ((store.path, number, line) for number, line in enumerate(tail.split("\n")[:-1], 1))
+            return self.rows + [(start + pos, row) for pos, row in core._ledger._decode_lines(lines, True, False)]
         return store.iter_entries(strict=True)
+
+    def _tail(self, store, limit=262144):
+        """Return the text after the read, across at most one rotation, or None without that proof."""
+        device, inode, offset = self.end
+        names = [name for name, stamp in store.stream_revision(store.path)[-2:] if stamp]
+        tail = b""
+        for name in reversed(names):
+            with open(name, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                found = (info.st_dev, info.st_ino) == (device, inode)
+                start = offset if found else 0
+                if not 0 <= info.st_size - start <= limit - len(tail):
+                    return None
+                stream.seek(start)
+                part = stream.read(info.st_size - start)
+            if (part and not part.endswith(b"\n")) or b"\r" in part:
+                return None
+            tail = part + tail
+            if found:
+                return tail.decode("utf-8")
+        return None
 
 
 def _confirmation(core, a, assets, path, receipt, ref, now, prepared=None):
