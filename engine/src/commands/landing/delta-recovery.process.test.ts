@@ -170,11 +170,15 @@ for (const [kind, code] of [
       kind === "clean start control" || kind === "delta after cutoff control",
       py.stdout,
     );
+    if (kind === "superseded blocked tip" || kind === "delta after cutoff control") {
+      assert.deepEqual(actual, { status: "defer", reason: "multiple delta destinations" });
+      return;
+    }
     assert.deepEqual(actual, { status: "handled", ...py });
     assert.deepEqual(saved, expected);
   });
 
-void test("predecessor cutoff keeps earliest linked review for containment", (t) => {
+void test("predecessor cutoff defers when a scoped pass would need the catalog", (t) => {
   const { fx, up, prior, inner, tip } = rebasedGraph(t);
   const path = fx.repo + "/../catalog.yaml";
   writeFileSync(
@@ -210,11 +214,10 @@ void test("predecessor cutoff keeps earliest linked review for containment", (t)
     { ...cleanRow(ref, up, tip, "delta"), ...reviewer, delta_from: prior },
     cleanRow(ref, up, tip, "unqualified-full"),
   ];
-  const { actual, py, saved, expected } = fx.run(rows, up);
+  const { actual, py } = fx.run(rows, up);
   assert.equal(py.exitCode, 3, py.stdout);
   assert.ok(py.stdout.includes("review findings: contained"), py.stdout);
-  assert.deepEqual(actual, { status: "handled", ...py });
-  assert.deepEqual(saved, expected);
+  assert.deepEqual(actual, { status: "defer", reason: "scoped predecessor qualification" });
 });
 
 // F2: an upstream merge defers inherited merge recovery before any replay,
@@ -613,3 +616,16 @@ for (const kind of ["links", "findings"] as const)
       assert.equal(calls.filter((c) => c.includes("--merges")).length, 1);
     }
   });
+
+void test("a blocking clean review on another base stops before recovery reads", (t) => {
+  const { fx, up, prior, tip, base, old } = rebasedGraph(t);
+  const rows = [
+    { ...cleanRow(ref, up, tip, "opening"), ...findings },
+    { ...cleanRow(ref, up, prior, "start"), ...findings },
+    { ...cleanRow(ref, base, old, "other"), carb_decision: "redesign-required" },
+    { ...cleanRow(ref, up, tip, "last"), delta_from: prior },
+  ];
+  const { actual, calls } = traceGit(fx, rows, up);
+  assert.equal(actual.status, "defer");
+  assert.equal(calls.filter((c) => c.includes("--merges")).length, 1);
+});
