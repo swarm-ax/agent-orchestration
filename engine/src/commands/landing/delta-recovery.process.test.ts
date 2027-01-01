@@ -587,3 +587,29 @@ for (const kind of [
     assert.equal(existsSync(ledger + ".reviews.lock.sqlite"), false);
     assert.deepEqual(actual, { status: "defer", reason: "cross-base delta" });
   });
+
+for (const kind of ["links", "findings"] as const)
+  void test("extra " + kind + " defer before grouped recovery reads", (t) => {
+    const { fx, up, prior, tip, base, old } = rebasedGraph(t);
+    const rows = [
+      cleanRow(ref, up, prior, "start"),
+      { ...cleanRow(ref, base, old, "bad"), ...findings },
+      { ...cleanRow(ref, up, tip, "last"), delta_from: prior },
+    ];
+    for (const count of [1, 8]) {
+      const extra = [];
+      let from = prior;
+      for (let i = 0; i < count; i++) {
+        const head = fx.commit(kind + String(count) + "-" + String(i));
+        extra.push({
+          ...cleanRow(ref, up, head, "extra" + String(i)),
+          ...(kind === "links" ? { delta_from: from } : findings),
+        });
+        from = head;
+      }
+      fx.git("checkout", "-q", "--detach", tip);
+      const { actual, calls } = traceGit(fx, [...extra, ...rows], up);
+      assert.equal(actual.status, "defer");
+      assert.equal(calls.filter((c) => c.includes("--merges")).length, 1);
+    }
+  });
