@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import {
+  assets,
   flags,
   lines,
   receipt,
@@ -19,7 +20,12 @@ const dispatch = { reader: "dispatch", current: "same", shadow: "unresolved" };
 const cap = (current: string) => ({ ...dispatch, reader: "cap", current });
 
 // Bind a different selection with the frozen writer, then use its rows in a fresh ledger.
-function writtenRows(history: Fields[], settings: Record<string, string | null>): Fields[] {
+type Writer = "default" | "split" | "anonymous" | "direct" | "legacy";
+function writtenRows(
+  history: Fields[],
+  settings: Record<string, string | null>,
+  mode: Writer = "default",
+): Fields[] {
   const base = mkdtempSync("/tmp/dispatch-select-");
   try {
     const old = receipt({
@@ -28,16 +34,46 @@ function writtenRows(history: Fields[], settings: Record<string, string | null>)
       exact_shorthand: true,
       ref_identity: identity,
     });
-    const box = sandbox({ name: "writer", ledger: lines(old, ...history) }, base);
+    const prior = mode === "legacy" ? [{ ...old, event: "select", worker_run: "old-run" }] : [];
+    const env: Record<string, string> =
+      mode === "anonymous"
+        ? {
+            T3CODE_THREAD_ID: "",
+            AO_HOST_ID: "",
+            XDG_STATE_HOME: join(base, "home", "assets.yaml"),
+          }
+        : {};
+    const files: Record<string, string> =
+      mode === "split"
+        ? {
+            "ledger.jsonl.order": "S",
+            "assets.yaml": assets.replace(
+              "preferences:\n",
+              "preferences:\n  ledger: {layout: split}\n",
+            ),
+          }
+        : {};
+    const box = sandbox(
+      { name: "writer", ledger: lines(old, ...history, ...prior), env, files },
+      base,
+    );
     const output = box.python(
       flags({
         "--selection": "old-1",
         "--ref": "#12",
         "--worker-run": "old-run",
+        ...(mode === "direct"
+          ? {
+              "--selection": null,
+              "--expected": "claude:claude-opus-5-5@high",
+              "--worker-run": null,
+            }
+          : {}),
         ...settings,
       }),
     );
-    assert.ok(output.stdout.includes("advisory: #12 ("), output.stdout + output.stderr);
+    if (mode !== "direct")
+      assert.ok(output.stdout.includes("advisory: #12 ("), output.stdout + output.stderr);
     const rows = readFileSync(join(box.home, "ledger.jsonl"), "utf8")
       .trim()
       .split("\n")
@@ -64,17 +100,28 @@ function writtenSelect(history: Fields[], marks: Fields[]): Fields {
   return row;
 }
 
-function writtenCheck(result: string, settings: Record<string, string | null>): Fields {
-  const row = writtenRows([], settings).find((entry) => entry.event === "dispatch-check");
+function writtenCheck(
+  result: string,
+  settings: Record<string, string | null>,
+  mode: Writer = "default",
+): Fields {
+  const row = writtenRows([], settings, mode).find((entry) => entry.event === "dispatch-check");
   assert.ok(row);
   assert.equal(row.result, result);
-  assert.deepEqual(row.ref_shadow, [dispatch]);
+  assert.deepEqual(
+    row.ref_shadow,
+    mode === "direct"
+      ? undefined
+      : mode === "legacy"
+        ? [dispatch, { ...dispatch, reader: "binding" }]
+        : [dispatch],
+  );
   assert.deepEqual(
     Object.keys(row).sort(),
     [
       "event",
-      "harness",
-      "host_id",
+      ...(mode === "anonymous" ? [] : ["harness", "host_id"]),
+      ...(mode === "split" ? ["_ledger_order"] : []),
       "idempotency_key",
       "mismatches",
       "missing",
@@ -82,17 +129,23 @@ function writtenCheck(result: string, settings: Record<string, string | null>): 
       "provider_instance",
       "ref",
       "ref_identity",
-      "ref_shadow",
+      ...(mode === "direct" ? [] : ["ref_shadow"]),
       "repo",
       "result",
       "skill_version",
       "ts",
-      ...(result === "ok" ? ["effective", "exact_run", "run_id"] : []),
+      ...(result === "ok" && mode !== "direct" ? ["effective", "run_id"] : []),
+      ...(result === "ok" && mode !== "direct" && mode !== "legacy" ? ["exact_run"] : []),
+      ...(result === "ok" && typeof settings["--executed-model"] === "string"
+        ? ["executed_model"]
+        : []),
     ].sort(),
   );
   return row;
 }
 
+const executed = writtenCheck("ok", { "--executed-model": "claude-opus-5-5" });
+const legacy = writtenCheck("ok", {}, "legacy");
 const ok = writtenCheck("ok", {});
 const unverified = writtenCheck("unverified", missing);
 const mismatch = writtenCheck("mismatch", { "--effort": "low", "--assets": "../home/assets.yaml" });
@@ -116,6 +169,37 @@ const accepted = (name: string, row: Fields): Case => ({
 });
 await runCases([
   accepted("old check with exact worker run", ok),
+  accepted("verified check with executed model", executed),
+  accepted("verified check without harness or host", writtenCheck("ok", {}, "anonymous")),
+  accepted("ordered verified check", writtenCheck("ok", {}, "split")),
+  accepted("direct check without a turn", writtenCheck("ok", {}, "direct")),
+  accepted(
+    "unverified check without harness or host",
+    writtenCheck("unverified", missing, "anonymous"),
+  ),
+  accepted(
+    "ordered mismatch",
+    writtenCheck("mismatch", { "--effort": "low", "--assets": "../home/assets.yaml" }, "split"),
+  ),
+  // Current Python always attributes the requested provider. Older rows can lack either field.
+  ...[ok, unverified, mismatch].flatMap((row) =>
+    ["provider", "provider_instance"].map((field) =>
+      accepted(`historical ${String(row.result)} without ${field}`, { ...row, [field]: undefined }),
+    ),
+  ),
+  accepted("legacy turn without exact_run", { ...ok, exact_run: undefined }),
+  {
+    name: "legacy binding shadow still needs replay",
+    ledger: lines(receipt(), legacy),
+    defers: true,
+  },
+  ...[unverified, mismatch].flatMap((row) =>
+    ["executed_model", "effective", "run_id", "exact_run", "unknown"].map((field): Case => ({
+      name: `defer ${String(row.result)} with ${field}`,
+      ledger: lines(receipt(), { ...row, [field]: "unexpected" }),
+      defers: true,
+    })),
+  ),
   accepted("old unverified check without worker run", unverified),
   accepted("old mismatch without worker run", mismatch),
   {
@@ -124,7 +208,10 @@ await runCases([
       receipt(),
       plain,
       unverified,
-      ...Array.from({ length: 17 }, (_, i) => ({ ...ok, run_id: `turn-${i}` })),
+      ...Array.from({ length: 17 }, (_, i) => ({
+        ...(i < 3 ? executed : ok),
+        run_id: `turn-${i}`,
+      })),
     ),
     oracleExitCode: 0,
   },
@@ -140,7 +227,15 @@ await runCases([
     { parent_digest: "old" },
     { ref_shadow: [same, dispatch] },
     { ref_shadow: [{ ...dispatch, extra: true }] },
-    { ref_shadow: undefined },
+    { executed_model: 42 },
+    { run_id: undefined },
+    { effective: undefined },
+    { unknown: true },
+    { request: "launch-" + "a".repeat(32) },
+    { _ledger_order: 0 },
+    { provider: 42 },
+    { mismatches: undefined },
+    { ref_shadow: [] },
     { role: "reviewer" },
   ].map((over): Case => ({
     name: `defer old check with ${JSON.stringify(over)}`,

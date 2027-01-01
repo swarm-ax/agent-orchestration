@@ -257,24 +257,61 @@ export function otherItems({
   };
 }
 
-const CHECK_FIELDS = [
+// _dispatch_result adds request only for item dispatch, whose item ID cannot be #N.
+// The store adds host_id when available and _ledger_order in an ordered ledger.
+const CHECK_REQUIRED = [
   "event",
-  "harness",
-  "host_id",
   "idempotency_key",
   "mismatches",
   "missing",
-  "provider",
-  "provider_instance",
   "ref",
   "ref_identity",
-  "ref_shadow",
   "repo",
   "result",
   "skill_version",
   "ts",
 ];
-const VERIFIED_FIELDS = [...CHECK_FIELDS, "effective", "exact_run", "run_id"];
+const CHECK_ATTRIBUTION = ["harness", "host_id", "provider", "provider_instance"];
+const CHECK_FIELDS = new Set([
+  ...CHECK_REQUIRED,
+  ...CHECK_ATTRIBUTION,
+  "_ledger_order",
+  "ref_shadow",
+]);
+const VERIFIED_FIELDS = new Set([
+  ...CHECK_FIELDS,
+  "effective",
+  "exact_run",
+  "run_id",
+  "executed_model",
+]);
+
+function checkMetadata(row: Record<string, unknown>): boolean {
+  const order = row._ledger_order;
+  if (
+    order !== undefined &&
+    (typeof order !== "number" || !Number.isSafeInteger(order) || order < 1)
+  )
+    return false;
+  return (
+    CHECK_REQUIRED.every((field) => Object.hasOwn(row, field)) &&
+    CHECK_ATTRIBUTION.every((field) => row[field] === undefined || typeof row[field] === "string")
+  );
+}
+
+// A direct check can have no turn. Python writes effective and run_id together,
+// omits exact_run on legacy replay and records executed_model only for a binding.
+function verifiedTurn(row: Record<string, unknown>): boolean {
+  if (row.run_id === undefined)
+    return (
+      row.effective === undefined && row.exact_run === undefined && row.executed_model === undefined
+    );
+  return (
+    typeof row.effective === "string" &&
+    (row.exact_run === undefined || row.exact_run === true) &&
+    (row.executed_model === undefined || typeof row.executed_model === "string")
+  );
+}
 
 function unresolvedMark(mark: unknown, reader: string, current: string): boolean {
   return (
@@ -290,20 +327,18 @@ function unresolvedMark(mark: unknown, reader: string, current: string): boolean
 export function unverifiedCheck(row: Record<string, unknown>, item: string): boolean {
   if (row.event !== "dispatch-check" || row.ref !== `#${item}`) return false;
   const marks = row.ref_shadow;
-  if (!Array.isArray(marks) || marks.length !== 1 || !unresolvedMark(marks[0], "dispatch", "same"))
-    return false;
-  if (!sameIdentity(row.ref_identity, unverifiedIdentity(item))) return false;
-  const verified = row.result === "ok";
   if (
-    verified
-      ? row.exact_run !== true || typeof row.effective !== "string"
-      : row.result !== "unverified" && row.result !== "mismatch"
+    marks !== undefined &&
+    (!Array.isArray(marks) || marks.length !== 1 || !unresolvedMark(marks[0], "dispatch", "same"))
   )
     return false;
+  if (!sameIdentity(row.ref_identity, unverifiedIdentity(item)) || !checkMetadata(row))
+    return false;
+  const verified = row.result === "ok";
+  if (verified ? !verifiedTurn(row) : row.result !== "unverified" && row.result !== "mismatch")
+    return false;
   const fields = verified ? VERIFIED_FIELDS : CHECK_FIELDS;
-  return (
-    Object.keys(row).length === fields.length && fields.every((field) => Object.hasOwn(row, field))
-  );
+  return Object.keys(row).every((field) => fields.has(field));
 }
 
 // Change.decorate records the first occurrence of each difference. The cap reader runs
