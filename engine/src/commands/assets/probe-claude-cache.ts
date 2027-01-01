@@ -85,6 +85,14 @@ export function nestedText(root: PyJson, leaf: (value: PyJson) => string): strin
   return out;
 }
 
+export function tryRealpath(path: string): string | undefined {
+  try {
+    return fs.realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
 export function readRecord(path: string): PyObject {
   let fd: number | undefined;
   try {

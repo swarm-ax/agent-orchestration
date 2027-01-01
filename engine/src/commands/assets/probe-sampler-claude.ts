@@ -26,6 +26,7 @@ import {
   rewriteCache,
   saveCache,
   toFloat,
+  tryRealpath,
   type Value,
 } from "./probe-claude-cache.ts";
 import {
@@ -216,7 +217,16 @@ export type ClaudeAccount = {
   readonly shown: string;
   readonly open: string;
   readonly lexical: string;
+  readonly real?: string;
 };
+
+/** SHA-256 fingerprint of the account's OAuth token, or undefined when missing/empty. */
+export function claudeTokenDigest(open: string): string | undefined {
+  const token = tokenOf(readRecord(`${open}/.credentials.json`));
+  return token === undefined || token === ""
+    ? undefined
+    : createHash("sha256").update(token, "utf8").digest("hex");
+}
 
 type PrepareOptions = Options & { readonly account?: ClaudeAccount };
 type ClaudePlan = s.ProbeSampleOutcome | (() => s.ProbeSampleOutcome);
@@ -258,7 +268,8 @@ export function prepareClaude(
     return s.unverified(`no OAuth credentials in ${dir.shown}`);
   if (NON_HEADER.test(token)) return deferNow("Claude OAuth credential needs Python");
   if (Number.isNaN(s.utcEpoch(now.ms))) return deferNow("Claude usage clock outside UTC range");
-  const key = createHash("sha256").update(dir.lexical, "utf8").digest("hex").slice(0, 16);
+  const cacheIdentity = dir.real ?? tryRealpath(dir.open) ?? dir.lexical;
+  const key = createHash("sha256").update(cacheIdentity, "utf8").digest("hex").slice(0, 16);
   const path = context.cacheDir ? join(context.cacheDir, `claude-${key}.json`) : undefined;
   if (path !== undefined) checkCachePath(path);
   return cachedUsage(path, now, context, token, () =>

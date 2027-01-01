@@ -1,12 +1,12 @@
 import type { YamlMap } from "../../core/yaml.ts";
-import { markWrite } from "../../slice-router/wrote.ts";
 import { pyJoin, pyNormpath } from "../shared/paths.ts";
-import { deferNow, deferralReason } from "../shared/result.ts";
+import { deferNow } from "../shared/result.ts";
+import { createAliasCoordinator, realClaudeAccount } from "./probe-aliases.ts";
 import type { ProbeSample, ProbeTarget } from "./probe-barrier.ts";
 import * as h from "./probe-live-args.ts";
 import type { ProbeNow } from "./probe-sample-helpers.ts";
 import { prepareAntigravity } from "./probe-sampler-antigravity.ts";
-import { prepareClaude, type ClaudeAccount } from "./probe-sampler-claude.ts";
+import { claudeTokenDigest, prepareClaude, type ClaudeAccount } from "./probe-sampler-claude.ts";
 import type { AssetsFileOps } from "./transaction.ts";
 
 type Context = h.ProbeSamplerContext & {
@@ -17,6 +17,7 @@ type Context = h.ProbeSamplerContext & {
   ops: AssetsFileOps;
   catalog: YamlMap;
   p: h.ParsedLiveProbe;
+  raw?: string;
 };
 
 function resolveClaudeAccount(cfg: h.ProbeRecord, c: Context): ClaudeAccount {
@@ -28,49 +29,7 @@ function resolveClaudeAccount(cfg: h.ProbeRecord, c: Context): ClaudeAccount {
   if (shown.includes("\0")) deferNow("unknown probe identity");
   // Keep `open` unnormalized so POSIX follows symlinks before `..`, matching Python.
   const open = pyJoin(c.cwd, shown);
-  return { shown, open, lexical: pyNormpath(open) };
-}
-
-const stepPath = (base: string, name: string): string =>
-  name === ".."
-    ? base.slice(0, base.lastIndexOf("/")) || "/"
-    : base === "/"
-      ? `/${name}`
-      : `${base}/${name}`;
-
-// Resolve symlinks before `..` like POSIX realpath, allowing directory-style trailing `/` targets.
-function realClaudeAccount(open: string, ops: AssetsFileOps): string {
-  const queue = open.split("/").reverse();
-  let current = open.startsWith("/") ? "/" : ops.realpathCwd();
-  let hops = 0;
-  let requireDir = open.endsWith("/");
-  try {
-    while (queue.length > 0) {
-      const part = queue.pop();
-      if (part === undefined || part === "" || part === ".") continue;
-      if (part === "..") {
-        current = stepPath(current, "..");
-        continue;
-      }
-      const next = stepPath(current, part);
-      const info = ops.lstat(next);
-      if (info === undefined || !info.isSymbolicLink) {
-        current = next;
-        continue;
-      }
-      if (++hops > 40) deferNow("unknown probe identity");
-      const target = ops.readlink(next);
-      if (queue.length === 0 && target.endsWith("/")) requireDir = true;
-      if (target.startsWith("/")) current = "/";
-      for (const seg of target.split("/").reverse()) queue.push(seg);
-    }
-    if (current.includes("\ufffd") || (requireDir && ops.lstat(current)?.isFile === true))
-      deferNow("unknown probe identity");
-    return current;
-  } catch (error) {
-    if (deferralReason(error) !== undefined) throw error;
-    return deferNow("unknown probe identity");
-  }
+  return { shown, open, lexical: pyNormpath(open), real: realClaudeAccount(open, c.ops) };
 }
 
 function identity(
@@ -92,7 +51,12 @@ function identity(
   const path = h.expandUser(h.has(dir) ? dir : fallback, c.home);
   if (path.includes("\0") || path.split("/").includes("..")) deferNow("unknown probe identity");
   const open = h.callerPath(c.cwd, path);
-  return JSON.stringify([kind, h.resolveProbeTarget(open, c.ops, "unknown probe identity")]);
+  const resolved = h.resolveProbeTarget(open, c.ops, "unknown probe identity");
+  if (kind === "antigravity") {
+    const group = typeof cfg.group === "string" ? cfg.group.toLowerCase() : "";
+    return JSON.stringify([kind, resolved, group]);
+  }
+  return JSON.stringify([kind, resolved]);
 }
 
 function prepareSampler(
@@ -133,7 +97,12 @@ export function prepareTargets(
   supplied: h.ProbeSamplers | undefined,
   local: h.ProbeSamplers,
 ): ProbeTarget[] {
-  const accounts = new Set<string>();
+  const aliases = createAliasCoordinator({
+    assetsPath: c.raw ?? "assets.yaml",
+    supplied: supplied !== undefined,
+    fresh: c.fresh,
+    tokenDigest: claudeTokenDigest,
+  });
   const context: h.ProbeSamplerContext = {
     cwd: c.cwd,
     cacheDir: c.cacheDir,
@@ -166,18 +135,22 @@ export function prepareTargets(
         : { kind: "unverified", pid, text: out.error };
     };
     // Even a cached Claude reading reserves the account for this batch.
+    if (cfg.group !== undefined && typeof cfg.group !== "string")
+      deferNow("unknown probe identity");
     if (!plan.reserve) return () => ({ kind: "local", sample: run() });
     const key = identity(kind, cfg, c, account);
-    if (accounts.has(key)) deferNow("overlapping probe accounts");
-    accounts.add(key);
-    if (!plan.live) return () => ({ kind: "local", sample: run() });
-    const attempt = () => {
-      if (identity(kind, cfg, c, account) !== key) deferNow("probe account changed");
-      // Marked before the request: from here the write guard bars Python and a second sampler.
-      markWrite();
-      return run();
-    };
-    return () => ({ kind: "live", pid, identity: { kind: "known", key }, run: attempt });
+    const slot = aliases.register({
+      pid,
+      kind,
+      key,
+      cfg,
+      live: plan.live,
+      accountOpen: account?.open,
+      verifyIdentity: () => identity(kind, cfg, c, account),
+      run,
+    });
+    if (slot === undefined) return () => ({ kind: "local", sample: run() });
+    return () => ({ kind: "live", pid, identity: { kind: "known", key }, run: slot.run });
   });
   return plans.map((plan) => plan());
 }

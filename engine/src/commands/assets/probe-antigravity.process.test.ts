@@ -230,7 +230,6 @@ for (const [name, probe, reason, args = []] of [
   ["capabilities", "kind: antigravity, home: ~/other", "sampler 'antigravity'", ["--capabilities"]],
   ["an invalid Claude account beside it", "kind: claude, config_dir: [x]", "unknown probe account"],
   ["an unknown account", "kind: antigravity, home: [x]", "unknown probe account"],
-  ["two groups of one account", "kind: antigravity, group: deep", "overlapping probe accounts"],
   [
     "another user's home",
     "kind: antigravity, home: ~someone",
