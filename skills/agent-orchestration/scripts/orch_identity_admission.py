@@ -340,6 +340,9 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
     def current():
         if os.path.realpath(path) != store.path or not inputs():
             raise ValueError(retry)
+        return cleared()
+
+    def cleared():
         now = manifest()
         if now == before:
             return True
@@ -364,18 +367,24 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
             if not store._unaffected(prior, latest, target, tail, validate=True):
                 return False
         held = change.prepared_history
-        return held is None or held.extend()
+        return held is None or held.extend(now[0])
 
     def guard():
         if change._scope_state is not state or state.bundle is not bundle or not current():
             raise ValueError(retry)
 
-    def wrote(target):
-        """An own write outdates the prepared history and moves the baseline of the next guarded write."""
-        nonlocal before
-        if target == store.path:
-            before = manifest()
-            change.prepared_history = None
+    def writing(target):
+        """An own write outdates the prepared history. It moves the baseline only over changes that were cleared."""
+        clean = target == store.path and cleared()
+
+        def wrote():
+            nonlocal before
+            if clean:
+                before = manifest()
+            if target == store.path:
+                change.prepared_history = None
+
+        return wrote
 
     def attempt():
         nonlocal tail
@@ -404,7 +413,7 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
                 raise ValueError(retry)
         state = change._scope_state
         bundle = state.bundle
-        change.prepared_guard, change.prepared_own_write = guard, wrote
+        change.prepared_guard, change.prepared_own_write = guard, writing
         try:
             yield result
         finally:
