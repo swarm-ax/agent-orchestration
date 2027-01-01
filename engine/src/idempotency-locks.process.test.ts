@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import { sweptRecently } from "./idempotency-admission.ts";
-import { fileFlock, isDurableFailure } from "./idempotency-store.ts";
+import { isDurableFailure } from "./idempotency-receipt.ts";
+import { fileFlock } from "./idempotency-store.ts";
 
 // What another process does between the engine's last look at the store and the lock it then takes.
 const home = fs.mkdtempSync(join(tmpdir(), "locks-"));
