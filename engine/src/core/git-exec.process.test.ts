@@ -141,9 +141,10 @@ void test("long PATH launches the resolved git directly on successive calls", (t
   const path = [...Array.from({ length: 64 }, (_, i) => join(cwd, `missing-${i}`)), cwd].join(":");
   const launched: string[] = [];
   const original = spawnSync;
-  const mock = t.mock.method(childProcess, "spawnSync", (file: string, ...rest: unknown[]) => {
+  const mock = t.mock.method(childProcess, "spawnSync", (...args: Parameters<typeof original>) => {
+    const [file] = args;
     launched.push(file);
-    return Reflect.apply(original, childProcess, [file, ...rest]);
+    return original(...args);
   });
   syncBuiltinESMExports();
   try {
