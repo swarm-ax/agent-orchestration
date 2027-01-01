@@ -41,11 +41,15 @@ export type Completion = { result: Output } & Outputs;
 /** Whether a stored result still stands: it, the hold that replaces it, or `undefined` for Python. */
 export type Revalidate = (previous: Output, range: unknown) => Output | undefined;
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
+/** The first run, or the check of a stored result as well. */
+export type Beside = "run" | "always";
 type Options = {
   durable?: Caller | undefined;
   revalidate?: Revalidate | undefined;
   /** Asked only for a key with no receipt, before the store writes: `false` leaves it unused. */
   admit?: (() => boolean) | undefined;
+  /** What also writes in the directory that holds the store, if anything does. */
+  beside?: Beside | undefined;
 };
 export type IdempotencyBackend = (
   root: string,
@@ -69,7 +73,7 @@ const INTERRUPTED =
   "inspect the interrupted mutation and its receipt before retrying with a fresh key";
 const CONFLICT =
   "reuse the original command and arguments for this key or pass a new --idempotency-key";
-const UNREAD =
+export const UNREAD =
   "restore access to the idempotency receipts directory and check the mutation state before retrying";
 export const refused = (message: string): Outcome => ({ code: -32000, message });
 
