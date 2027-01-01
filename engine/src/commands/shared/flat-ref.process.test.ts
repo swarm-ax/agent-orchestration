@@ -118,6 +118,16 @@ void test("reads, help, URLs and forge refs are not refused", () => {
     ["log", "--ref", "http:x"],
   ])
     assert.equal(flatRefRefusal(argv, { cwd: work, env }), undefined, argv.join(" "));
+  for (const bad of [
+    "http:-github.com-owner-repo-pull-42",
+    "HTTPS:-github.com-owner-repo-pull-42",
+    "https:/github.com/owner/repo/pull/42",
+  ])
+    assert.notEqual(
+      flatRefRefusal(["scope", "--base", "main", "--ref", bad], { cwd: work, env }),
+      undefined,
+      bad,
+    );
   assert.equal(safeRef(PR, [work]), PR);
 });
 

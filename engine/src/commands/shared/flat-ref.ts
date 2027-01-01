@@ -8,6 +8,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { fetchedRepositories } from "../ledger/forge-ref.ts";
 import type { Where } from "../ledger/log-repo.ts";
+import { isStoredFlatLabel } from "./scope-url.ts";
 
 const FLAT = pythonRegex(String.raw`^https?:-`, "i");
 const WEB = pythonRegex(String.raw`^\s*https?://`, "i");
@@ -20,11 +21,11 @@ const CREDENTIAL = pythonRegex(String.raw`(?:https?:-|[a-z][a-z0-9+.-]*://)[^\s/
 
 const OPTION = pythonRegex(String.raw`^--[a-z][a-z-]*\Z`);
 
-/** The commands that write ledger rows under `--ref` (`scope` matches Python instead). */
+/** The commands that write ledger rows under `--ref`. */
 const WRITERS = new Set(
   (
     "defer dispatch-check escalate exhaust failure followups handback land-check launch log " +
-    "pause resume review-round select usage"
+    "pause resume review-round scope select usage"
   ).split(" "),
 );
 
@@ -142,7 +143,12 @@ export function flatRefRefusal(
   const flat: { value: string; index: number; prefix: string }[] = [];
   for (let at = start + 1; at < argv.length && argv[at] !== "--"; at++) {
     const ref = valueAt(argv, at, "--ref");
-    if (ref !== undefined && isFlatRef(ref.value)) flat.push(ref);
+    if (
+      ref !== undefined &&
+      isFlatRef(ref.value) &&
+      !(command === "scope" && isStoredFlatLabel(ref.value))
+    )
+      flat.push(ref);
     const dir = valueAt(argv, at, "--repo-dir") ?? valueAt(argv, at, "--repo");
     if (dir !== undefined && dir.value.includes("/"))
       dirs.push({ cwd: resolve(where.cwd, dir.value), env: where.env });
