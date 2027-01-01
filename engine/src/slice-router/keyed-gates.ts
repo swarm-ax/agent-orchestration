@@ -11,13 +11,7 @@ import { detectDiscoveryHarness } from "../host/discovery.ts";
 import { opaqueArgument } from "../host/text.ts";
 import { askNewKey, type KeyedGate, type KeyedRun } from "../rpc-idempotency.ts";
 import { given, stands } from "./keyed-stands.ts";
-import {
-  beforeEffects,
-  recordedOutputs,
-  resetWrite,
-  withBeforeWrite,
-  writeTargets,
-} from "./wrote.ts";
+import { recordedOutputs, rehearse, resetWrite, withBeforeWrite, writeTargets } from "./wrote.ts";
 
 type Ns = Readonly<Record<string, unknown>>;
 type Caller = Parameters<KeyedRun>[2];
@@ -36,15 +30,19 @@ function hiddenHarness({ available, current_harness: harness }: Ns, { env }: Cal
   return !set && detectDiscoveryHarness(env) !== "t3";
 }
 
+/** Whether the receipt store has no part in this answer: a defer, or arguments argparse refuses before
+ * Python looks at the key. */
+export const unkeyed = (answer: ReturnType<KeyedRun> | undefined): boolean =>
+  answer !== undefined &&
+  (answer.status === "defer" || (answer.exitCode === 2 && answer.stderr.startsWith("usage: ")));
+
 /** The first run, behind the reservation its first write publishes. */
 function first(work: () => ReturnType<KeyedRun>, ledger: string): ReturnType<KeyedGate["run"]> {
   resetWrite();
   try {
     const answer = work();
-    if (answer.status === "defer") return undefined;
+    if (answer.status === "defer" || unkeyed(answer)) return undefined;
     const { exitCode: status, stderr } = answer;
-    // argparse refuses before Python looks at the key.
-    if (status === 2 && stderr.startsWith("usage: ")) return undefined;
     const wrote = writeTargets().filter((path) => !path.endsWith(".lock.sqlite"));
     const own = (path: string) => path === ledger || path.startsWith(ledger + ".archive-");
     // A host id is marked before the race for it is decided, and only its creator records it.
@@ -100,12 +98,7 @@ export function gateCall(
     command === "land-check"
       ? landing(argv, ns, caller)
       : (previous) => (stands(command, ns, caller) ? previous : undefined);
-  // Archive reads can publish summaries without taking a ledger lock. Keep the
-  // admission probe read-only and leave the caller's cache policy for execution.
-  const probe = () =>
-    beforeEffects(() =>
-      run(command, argv, { ...caller, env: { ...caller.env, AO_LEDGER_CACHE: "0" } }),
-    );
+  const probe = () => rehearse(() => run(command, argv, caller));
   const refuse = () => {
     throw new Error("a stored result is checked without writing");
   };

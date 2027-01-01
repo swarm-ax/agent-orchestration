@@ -2,6 +2,7 @@
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { mock } from "node:test";
 // Test hooks belong to the worker. A frame temporarily replaces its entire environment.
@@ -100,8 +101,10 @@ if (swap !== undefined) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);
   };
   const open = fs.openSync;
+  // The handler is also asked ahead of admission, when this key has no lock yet: wait for the run.
+  const lock = join(dirname(target), "lock-" + basename(target).slice(0, 3));
   mock.method(fs, "openSync", (path: fs.PathLike, ...args: unknown[]) => {
-    if (path === ledger) {
+    if (path === ledger && fs.existsSync(lock)) {
       if (phase !== "create") pause();
       else if (typeof args[0] === "number" && (args[0] & fs.constants.O_CREAT) !== 0)
         throw new Error("creation failed after reservation");

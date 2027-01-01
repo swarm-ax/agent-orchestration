@@ -27,13 +27,15 @@ function lentByHolder(lockPath: string, env: Env): boolean {
   }
 }
 
+export const PLAN_LOCK = ".items.lock.sqlite";
+
 export function checkLockPath(planPath: string): void {
-  deferOnUnsafeLock(planPath + ".items.lock.sqlite");
+  deferOnUnsafeLock(planPath + PLAN_LOCK);
 }
 
 /** Takes the plan's Items lock, shared with Python, and returns its release. */
 export function holdPlanLock(planPath: string, env: Env = process.env): () => void {
-  const lockPath = `${planPath}.items.lock.sqlite`;
+  const lockPath = planPath + PLAN_LOCK;
   try {
     if (lentByHolder(lockPath, env)) {
       // A free lock means that the parent is gone: take it here. Then check again who is busy.

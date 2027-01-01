@@ -30,7 +30,8 @@ function allows(path: string, mode: number): boolean {
 
 /** Whether Python last swept within the hour. Throws where Python cannot read the mark. */
 export function sweptRecently(stamp: string, now: number): boolean {
-  const age = now - (fs.statSync(stamp, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+  // `now` has whole milliseconds and the mark does not.
+  const age = now - Math.floor(fs.statSync(stamp, { throwIfNoEntry: false })?.mtimeMs ?? 0);
   return age >= 0 && age < 3600000;
 }
 
@@ -57,28 +58,25 @@ function held(path: string): boolean {
   }
 }
 
-/** Whether the sweep ignores or deletes this receipt. Anything else stops it after its mark. */
-function prunable(root: string, name: string, expiry: number): boolean {
+/** Whether the sweep goes through a link: Python follows it, the engine does not. */
+function linked(root: string, name: string, expiry: number): boolean {
   const path = join(root, name);
   const info = fs.statSync(path, { throwIfNoEntry: false });
-  if (!info || info.mtimeMs > expiry) return true;
+  if (!info || info.mtimeMs > expiry) return false;
   const lock = receiptLock(root, name);
-  if (lockFile(lock, true) !== "run") return false;
-  return (entry(path)?.isFile() === true && allows(path, R_OK)) || held(lock);
+  return (
+    lockFile(lock, true) === "python" || (entry(path)?.isSymbolicLink() === true && !held(lock))
+  );
 }
 
-/** A due sweep, walked without writing. Python refuses untouched only before it writes its mark. */
-function sweep(root: string, own: string, expiry: number, writable: boolean): Admission {
-  const stamp = join(root, ".sweep");
-  const lock = lockFile(stamp + ".lock", writable);
+/** A due sweep, walked without writing. What stops it after its mark stops the engine's sweep too. */
+function sweep(root: string, expiry: number, writable: boolean): Admission {
+  const lock = lockFile(join(root, ".sweep.lock"), writable);
   if (lock !== "run") return lock;
   if (!writable) return "refuse";
-  if (entry(stamp)?.isDirectory() === true) return "python";
-  // An unreadable receipt of this key gets one refusal, wherever Python stops.
-  const receipt = join(root, own);
-  if (entry(receipt)?.isFile() === true && !allows(receipt, R_OK)) return "run";
-  const stops = (name: string) => receiptName.test(name) && !prunable(root, name, expiry);
-  return fs.readdirSync(root).some(stops) ? "python" : "run";
+  if (!allows(root, R_OK)) return "run";
+  const names = fs.readdirSync(root).filter((name) => receiptName.test(name));
+  return names.some((name) => linked(root, name, expiry)) ? "python" : "run";
 }
 
 function existing(
@@ -98,11 +96,11 @@ function existing(
   }
   const own = entry(join(root, name + ".json"));
   if (own?.isSymbolicLink() === true) return "python";
-  const swept = recent ? "run" : sweep(root, name + ".json", expiry, writable);
+  const swept = recent ? "run" : sweep(root, expiry, writable);
   if (swept !== "run") return swept;
   const lock = lockFile(receiptLock(root, name), writable);
-  // After a due sweep Python has written its mark, so its refusal is its own.
-  if (lock !== "run") return recent ? lock : "python";
+  // After a due sweep the mark is written first, and the closed lock file refuses then.
+  if (lock !== "run") return recent || lock === "python" ? lock : "run";
   if (!writable && !own) return "refuse";
   const stored = own && standing();
   // Python answers this key from its receipt alone, whatever else is closed.
