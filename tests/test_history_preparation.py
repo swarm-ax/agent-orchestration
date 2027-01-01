@@ -79,7 +79,8 @@ class HistoryPreparation(ReceiptFixture):
             return result, output.getvalue(), self.diagnostics(change)
 
     @contextmanager
-    def prepared(self, change, *, mutate=None, repeat=False, invalidates=None, between=None):
+    def prepared(self, change, *, mutate=None, repeat=False, invalidates=None, between=None, early=None,
+                 inputs=lambda: True, reset_inputs=lambda: None):
         """The consumer seam, with a competitor that runs while the command waits for the lock."""
         self.attempts, self.accepted = 0, False
         lock = orch._reviews_lock
@@ -88,13 +89,16 @@ class HistoryPreparation(ReceiptFixture):
             self.attempts += 1
             self.router.configure_context(
                 orch, base=self.base, head=self.head, repo_dir=str(self.checkout), assets_path=self.assets_path)
-            if between:
+            if between or early:
+                if early and self.attempts == 1:
+                    early()
                 self.router.ensure_bundle(orch, repo="example", path=self.path, reader="dispatch")
-                if self.attempts == 1:
+                if between and self.attempts == 1:
                     between()
             self.cap.prepare_history(orch, self.path, "example", "PR-7", self.assets())
 
         def reset():
+            reset_inputs()
             change._scope_state = None
             change.source_requests.clear()
             vars(change).pop("corrections", None)
@@ -125,7 +129,7 @@ class HistoryPreparation(ReceiptFixture):
                 patch.start()
                 self.addCleanup(patch.stop)
             try:
-                with self.admission.prepared_lock(orch, self.path, inputs=lambda: True, prepare=prepare,
+                with self.admission.prepared_lock(orch, self.path, inputs=inputs, prepare=prepare,
                                                   reset=reset, retry="rerun it", invalidates=invalidates):
                     self.accepted = True
                     yield
@@ -311,6 +315,79 @@ class HistoryPreparation(ReceiptFixture):
                     result = self.read()
                 self.assertEqual(self.attempts, 1)
                 self.assertEqual(result, self.frozen()[0])
+
+    def continuity(self, original, **hooks):
+        """One consumer run from the same ledger, compared with a strict read of the final state."""
+        self.archive.unlink(missing_ok=True)
+        self.ledger.write_bytes(original)
+        self.cold()
+        with redirect_stdout(io.StringIO()), self.command() as change, self.prepared(change, **hooks):
+            result = self.read()
+        self.assertEqual(result, self.frozen()[0])
+        return self.attempts
+
+    def rotate(self, *before, after=()):
+        self.write(*before)
+        self.ledger.rename(self.archive)
+        self.write(*after or ({"event": "usage"},))
+
+    def test_a_row_that_the_projection_already_read_is_not_a_later_duplicate(self):
+        self.review_limit(9)
+        row = review("other-run", ref="PR-30")
+        self.assertEqual(self.continuity(self.ledger.read_bytes(), early=lambda: self.write(row)), 1)
+
+    def test_a_real_later_duplicate_is_not_absorbed(self):
+        self.review_limit(9)
+        row = review("other-run", ref="PR-30")
+        attempts = self.continuity(self.ledger.read_bytes(), early=lambda: self.write(row),
+                                   between=lambda: self.write(row))
+        self.assertEqual(attempts, 2)
+
+    def test_rows_appended_before_a_rotation_are_proven_through_the_archive(self):
+        self.review_limit(9)
+        original, unrelated = self.ledger.read_bytes(), review("u1", ref="PR-30")
+        for name, hook in (("unrelated", "mutate"), ("unrelated, projected first", "between")):
+            with self.subTest(name):
+                rotate = lambda: self.rotate(unrelated, after=(review("u2", ref="PR-31"),))
+                self.assertEqual(self.continuity(original, **{hook: rotate}), 1)
+        with self.subTest("relevant"):
+            self.assertEqual(self.continuity(original, mutate=lambda: self.rotate(review("r9"))), 2)
+
+    def test_a_replaced_prefix_is_not_reused(self):
+        self.review_limit(9)
+
+        def rewrite():
+            data = self.ledger.read_bytes()
+            with open(self.ledger, "r+b") as stream:
+                stream.write(data.replace(b'"r2"', b'"rX"'))
+            self.write({"event": "usage"})
+
+        for name, mutate in (("rewritten in place", rewrite),
+                             ("truncated", lambda: os.truncate(self.ledger, 0))):
+            with self.subTest(name):
+                self.assertEqual(self.continuity(self.ledger.read_bytes(), mutate=mutate), 2)
+
+    def test_a_tip_change_and_a_ledger_change_share_one_repeat_in_either_order(self):
+        self.review_limit(9)
+        original = self.ledger.read_bytes()
+
+        def tip():
+            self.tip += 1
+
+        def ledger():
+            self.write(review("r9"))
+
+        for name, first, second in (("tip first", tip, ledger), ("ledger first", ledger, tip)):
+            with self.subTest(name):
+                self.tip = self.pinned = 0
+                try:
+                    attempts = self.continuity(
+                        original, between=lambda: (first(), second()),
+                        inputs=lambda: self.tip == self.pinned,
+                        reset_inputs=lambda: setattr(self, "pinned", self.tip))
+                except ValueError as exc:
+                    attempts = str(exc)
+                self.assertEqual(attempts, 2)
 
     def test_a_rotation_right_after_the_view_is_absorbed(self):
         self.review_limit(9)
