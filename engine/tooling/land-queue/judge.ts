@@ -1,4 +1,4 @@
-import { observeJobs, type Job, type Results } from "./actions.ts";
+import { failedLeafJobs, observeJobs, type Actions, type Job, type Results } from "./actions.ts";
 import { classifyFailure } from "./classify.ts";
 import type { Deps, Input } from "./coordinator.ts";
 import { fetchBaseAndHeads } from "./git-ops.ts";
@@ -62,8 +62,33 @@ export async function judge(
         steps: observeJobs({ preflight }, preflight === "failure" && !hold ? evidence : []),
         ...(hold && preflight === "failure" && { maxInfraRetries: 0 }),
       });
-  const failed = jobs.map((job) => `- ${job.name}: ${job.steps.map((s) => s.name).join()}`);
-  return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs, jobs };
+  const scopedJobs = blocked ? evidence : jobs;
+  const failedJobs = failedLeafJobs(scopedJobs);
+  const failed = (
+    await Promise.all(failedJobs.map((job, index) => failureDetails(actions, job, index, decision)))
+  ).flat();
+  return { decision, failed, jobUrl: failedJobs[0]?.html_url ?? "", nowMs, jobs: scopedJobs };
+}
+
+async function failureDetails(
+  actions: Actions,
+  job: Job,
+  index: number,
+  decision: FailureDecision,
+): Promise<string[]> {
+  const link = index === 0 ? "" : ` (${job.html_url})`;
+  const heading = `- ${job.name}: ${job.steps.map((step) => step.name).join(", ")}${link}`;
+  const excerpt =
+    decision.action === "eject" && job.id !== undefined && actions.jobFailureExcerpt
+      ? await actions.jobFailureExcerpt(job.id).catch(() => [])
+      : [];
+  return [
+    heading,
+    ...excerpt.map(
+      (line) =>
+        `  - <code>${line.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</code>`,
+    ),
+  ];
 }
 
 export async function wakeAfterBackoff(deps: Deps, input: Input, lines: string[]): Promise<void> {

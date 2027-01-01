@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { createActions } from "./actions.ts";
 import { job, RED } from "./coordinator-harness.process.test.ts";
 import { liveFixture } from "./live-harness.process.test.ts";
 
@@ -128,4 +129,67 @@ void test("annotations without a match read the log and isolate the failing comm
   const log = await f.finalize(10, RED);
   assert.deepEqual(requested, [12]);
   assert.match(log, /bisect attribution: suspect #3/u);
+});
+
+void test("ejection attributes the assertion and link to the failed shard", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  await f.plan(10);
+  const shard = "typescript / ts-process-queue";
+  f.fail(
+    job({
+      name: `${shard} (3/12)`,
+      id: 699,
+      conclusion: "cancelled",
+      steps: [],
+      html_url: "https://github.test/job/699",
+    }),
+    job({ name: "typescript / typescript", id: 218, html_url: "https://github.test/job/218" }),
+    job({
+      name: `${shard} (1/12)`,
+      id: 704,
+      html_url: "https://github.test/job/704",
+      steps: [{ name: "Run process shard", conclusion: "failure" }],
+    }),
+    job({
+      name: `${shard} (2/12)`,
+      id: 782,
+      html_url: "https://github.test/job/782",
+      steps: [{ name: "Run process shard", conclusion: "failure" }],
+    }),
+  );
+  const logs: string[] = [];
+  const actions = createActions("o/r", "token", (url) => {
+    logs.push(url);
+    if (url.endsWith("/782/logs")) return Promise.resolve(new Response(null, { status: 404 }));
+    return Promise.resolve(
+      new Response(
+        [
+          "2027-01-01T19:41:39.0212864Z ✖ F3: concurrent receipt writers append at most one ledger row",
+          "2027-01-01T19:41:39.0460304Z ✖ failing tests:",
+          "2027-01-01T19:41:39.0462042Z ✖ F3: concurrent receipt writers append at most one ledger row",
+          "2027-01-01T19:41:39.0463024Z   AssertionError [ERR_ASSERTION]: handback ledger changed",
+          "2027-01-01T19:41:39.0471704Z test file failed: src/handback-report.process.test.ts (1)",
+          "✔ unrelated passing test\n".repeat(12_000),
+          "##[error]Process completed with exit code 1.",
+        ].join("\n"),
+      ),
+    );
+  });
+  Object.assign(f.deps.actions, { jobFailureExcerpt: actions.jobFailureExcerpt });
+  await f.finalize(10, RED);
+  const body = f.comments[0]?.body ?? "";
+  assert.match(body, /ts-process-queue \(1\/12\): Run process shard/u);
+  assert.match(body, /✖ F3: concurrent receipt writers/u);
+  assert.match(body, /AssertionError \[ERR_ASSERTION\]: handback ledger changed/u);
+  assert.match(body, /Job: https:\/\/github\.test\/job\/704$/u);
+  assert.doesNotMatch(body, /3\/12|typescript \/ typescript|unrelated passing test/u);
+  assert.match(
+    body,
+    /ts-process-queue \(2\/12\): Run process shard \(https:\/\/github\.test\/job\/782\)/u,
+  );
+  assert.deepEqual(logs, [
+    "https://api.github.com/repos/o/r/actions/jobs/704/logs",
+    "https://api.github.com/repos/o/r/actions/jobs/782/logs",
+  ]);
 });

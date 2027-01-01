@@ -3,7 +3,7 @@ import {
   diagnoseDependencyInstall,
   isDependencyInstall,
 } from "./dependency-download.ts";
-import type { FailureAnnotation } from "./failure-paths.ts";
+import { firstTestFailure, type FailureAnnotation } from "./failure-paths.ts";
 import { redact } from "./git-ops.ts";
 import type { StepObservation } from "./types.ts";
 
@@ -37,6 +37,7 @@ type Run = { status: string; run_attempt: number; conclusion?: string | null };
 export type Actions = {
   run: (id: number) => Promise<Run | undefined>;
   badJobs: (id: number) => Promise<Job[]>;
+  jobFailureExcerpt?: (id: number) => Promise<string[]>;
   jobLogTail?: (id: number) => Promise<string>;
 };
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
@@ -101,13 +102,16 @@ export function createActions(slug: string, token: string, transport: Transport 
     }
     return done(true);
   }
-  async function jobLogTail(id: number): Promise<string> {
+  async function jobLog(id: number): Promise<ReadableStream<Uint8Array>> {
     const response = await transport(`${repo}/actions/jobs/${id}/logs`, {
       headers,
       signal: AbortSignal.timeout(30_000),
     });
     if (!response.ok || response.body === null) throw new Error("job log unavailable");
-    const reader = response.body.getReader();
+    return response.body;
+  }
+  async function jobLogTail(id: number): Promise<string> {
+    const reader = (await jobLog(id)).getReader();
     const size = 256 * 1024;
     const tail = new Uint8Array(size);
     let written = 0;
@@ -132,6 +136,7 @@ export function createActions(slug: string, token: string, transport: Transport 
   return {
     run: async (id) => (await get<Run>(`${repo}/actions/runs/${id}`))?.body,
     jobLogTail,
+    jobFailureExcerpt: async (id) => firstTestFailure(await jobLog(id)),
     async badJobs(id) {
       const url = `${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`;
       const page = (await get<{ total_count: number; jobs: RawJob[] }>(url))?.body;
@@ -142,6 +147,12 @@ export function createActions(slug: string, token: string, transport: Transport 
       );
     },
   };
+}
+
+export function failedLeafJobs(jobs: readonly Job[]): Job[] {
+  return jobs.filter(
+    ({ conclusion, name }) => conclusion === "failure" && !AGGREGATES.includes(name),
+  );
 }
 
 function observeJob(suite: string, job: Job): StepObservation {

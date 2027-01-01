@@ -1,5 +1,5 @@
 import type { Job } from "./actions.ts";
-import { AGGREGATES } from "./actions.ts";
+import { failedLeafJobs } from "./actions.ts";
 import { planAttributedBisect } from "./attribution.ts";
 import type { PullFiles } from "./attribution.ts";
 import type { Cycle } from "./certify.ts";
@@ -21,12 +21,13 @@ export async function attributedStep(
 ): Promise<Probe> {
   const { repo, log } = cycle;
   const depth = cycle.input.bisectDepth;
+  const failed = failedLeafJobs(jobs);
   let chosen = step;
   try {
     const evidence = attributionFiles(repo, wal.baseSha, wal.candidateSha, entries, pulls);
-    if (!evidence || jobs.some((job) => job.annotationsUnavailable))
+    if (!evidence || failed.some((job) => job.annotationsUnavailable))
       throw new Error("evidence unavailable");
-    const annotations = jobs.flatMap((job) => job.annotations ?? []);
+    const annotations = failed.flatMap((job) => job.annotations ?? []);
     const attribute = (logTail?: string) =>
       planAttributedBisect(
         extractFailurePaths(annotations, evidence.tree, logTail),
@@ -36,10 +37,7 @@ export async function attributedStep(
       );
     let partition = attribute();
     if (partition.reason === "no-match") {
-      const job = jobs.find(
-        (item) =>
-          item.conclusion === "failure" && item.id !== undefined && !AGGREGATES.includes(item.name),
-      );
+      const job = failed.find((item) => item.id !== undefined);
       if (job?.id !== undefined && cycle.actions.jobLogTail)
         partition = attribute(await cycle.actions.jobLogTail(job.id));
     }

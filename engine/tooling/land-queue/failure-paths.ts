@@ -25,6 +25,35 @@ function clean(text: string): string {
   );
 }
 
+const LOG_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z[ \t]/u;
+const TEST_FAILURE =
+  /^(?:✖\s+(?!failing tests:)|not ok\s+\d+\s+-\s+|FAIL[: ]\s*|test file failed:\s+)/u;
+const ASSERTION = /^(?:AssertionError\b|(?:error|assertion):\s)/iu;
+
+export async function firstTestFailure(body: ReadableStream<Uint8Array>): Promise<string[]> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let partial = "";
+  let test = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      const text = decoder.decode(value, { stream: !done });
+      const lines = (partial + text).split("\n");
+      partial = done ? "" : (lines.pop() ?? "").slice(0, MAX_LINE + 1);
+      for (const raw of lines) {
+        if (raw.length > MAX_LINE) continue;
+        const line = clean(raw).replace(LOG_TIMESTAMP, "").trim();
+        if (test === "" && TEST_FAILURE.test(line)) test = line.slice(0, 400);
+        else if (test !== "" && ASSERTION.test(line)) return [test, line.slice(0, 400)];
+      }
+      if (done) return test === "" ? [] : [test];
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 function resolvePath(raw: string, repoPaths: ReadonlySet<string>): string | null | undefined {
   let path = clean(raw)
     .trim()
