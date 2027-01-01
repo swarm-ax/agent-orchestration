@@ -178,3 +178,96 @@ void test("a local identity survives a project alias without a forge or base", (
   assert.equal(result.rows[0]?.relation, "same");
   assert.deepEqual(result.rows[0].witnesses, ["alias"]);
 });
+
+function classify(q: SubjectSnapshot, ...rows: object[]) {
+  return classifySubject(
+    q,
+    rows.map((r, i) => [i, asPyRow({ ...review, ...r })]),
+  ).rows;
+}
+void test("two fetched paths still require complete identities", () => {
+  const { snapshot } = fixture("forge.example");
+  const fetch = "forge.example/me/demo";
+  const q = { ...snapshot, fetched: new Set([...snapshot.fetched, fetch]) };
+  assert.equal(classify(q, { ref: fetch + "#7" })[0]?.reason, "move");
+});
+for (const repo of ["other", "old"]) {
+  void test("two remote paths need common commits for " + repo, () => {
+    const { snapshot, identity } = fixture("github.com");
+    const fetch = "github.com/me/demo";
+    const q = { ...snapshot, fetched: new Set([...snapshot.fetched, fetch]) };
+    const row = {
+      repo,
+      ref: fetch + "#7",
+      ref_identity: { ...identity, repo_path: "me/demo", proof: { fetch } },
+    };
+    assert.equal(classify(q, row)[0]?.reason, "label_conflict");
+    assert.equal(classify(q, { ...row, head: sha })[0]?.relation, "distinct");
+  });
+}
+void test("opposing routes invalidate a non-shared shorthand cohort", () => {
+  const { snapshot, raw, identity } = fixture("forge.example");
+  const rows = classify(
+    snapshot,
+    { ref: raw, ref_identity: identity },
+    { ref: "https://forge.example/org/demo/merge_requests/7" },
+    { ref: "https://forge.example/org/demo/issues/7" },
+  );
+  assert.equal(rows[0]?.component, "cohort");
+});
+void test("contradictory GitHub route taints other cohort members", () => {
+  const { snapshot, raw, identity } = fixture("github.com");
+  const rows = classify(
+    snapshot,
+    { ref: raw },
+    { ref: "https://github.com/org/demo/issues/7", ref_identity: identity },
+  );
+  assert.equal(rows[0]?.component, "cohort");
+});
+void test("truncated witnesses share locality", () => {
+  const { snapshot } = fixture("github.com");
+  const ref = "x".repeat(64);
+  const raw = ref + "tail";
+  const q = {
+    ...snapshot,
+    raw,
+    identity: asPyRow({ kind: "local", version: 1, namespace: "candidate", local_id: raw }),
+  };
+  const row = { repo: "other", ref };
+  assert.equal(classify(q, row, { ...row, head: sha })[0]?.reason, "label_conflict");
+});
+void test("parent locality feeds the child attempt regardless of order", () => {
+  const { snapshot } = fixture("github.com");
+  const row = { repo: "other", ref: "PR-7" };
+  const parent = { ...row, head: sha, attempt_key: "one" };
+  const child = { ...row, attempt_key: "two" };
+  const amendment_of = classify(snapshot, parent)[0]?.digest;
+  assert.equal(
+    classify(snapshot, child, { ...child, amendment_of }, parent)[0]?.reason,
+    "label_conflict",
+  );
+});
+void test("derive legacy local labels without altering the row", () => {
+  const { snapshot } = fixture("github.com");
+  const raw = "my-topic";
+  const identity = asPyRow({ version: 1, kind: "local", namespace: "candidate", local_id: raw });
+  const item = classify({ ...snapshot, raw, identity }, { ref: raw })[0];
+  assert.equal(item?.relation, "same");
+  assert.equal(item.row.has("ref_identity"), false);
+});
+for (const ref of [
+  "org/demo#7",
+  "forge.example/org/demo.git#7",
+  "forge.example-org-demo#7",
+  "org-demo#7",
+]) {
+  void test("stored shorthand " + ref, () => {
+    const { snapshot, identity } = fixture("forge.example");
+    assert.equal(classify(snapshot, { ref, ref_identity: identity })[0]?.relation, "same");
+  });
+}
+void test("an input projection alone cannot prove shorthand", () => {
+  const { snapshot, identity, raw } = fixture("forge.example");
+  const q = { ...snapshot, raw: "forge.example-org-demo#7" };
+  assert.equal(classify(q, { ref: raw, ref_identity: identity })[0]?.relation, "unresolved");
+});
