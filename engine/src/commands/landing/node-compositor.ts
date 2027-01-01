@@ -155,7 +155,9 @@ export function nodeCompositorPorts(
     prepareReviewsLockDir: (p) => files.makedirs(f.pySplit(lockPath(p))[0]),
     refreshLockedScope: () => false,
     admissionHold: (r) =>
-      plan ? plan.held() : nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
+      plan?.refreshes() === true
+        ? plan.held()
+        : nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
     readReviewEntries: (p) => snap.entries() ?? nr.readLedger(p),
     protocolReminder: (a, pol, entries) => nr.protocolReminder(a, { ...(pol as NodePol) }, entries),
     capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
@@ -334,7 +336,7 @@ export function nodeCompositorPorts(
         p: pol.lp,
         issues,
         check: (row, tail) => {
-          if (plan?.evidence() !== undefined || plan?.started() === true)
+          if (plan?.evidence() !== undefined || plan?.revalidates() === true)
             if (
               row.event === "report" &&
               nr.nonDeciding(f.toPy(row as ld.JsonObject) as f.PyObject)
@@ -346,7 +348,7 @@ export function nodeCompositorPorts(
         },
         checkNames,
         checkRanges: (rows, entries) => {
-          if (plan?.started() === true && !plan.refresh(entries)) return;
+          if (plan?.refreshes() === true && !plan.refresh(entries)) return;
           if (
             pol.binding &&
             plan?.evidence() === undefined &&
@@ -387,6 +389,10 @@ export function nodeCompositorPorts(
       const stop = f.confirmReviewedStatus(adm, a, ad, { ...r1, qualifying, ready });
       return nr.stopHold<NodeGate>(a, pre.gate, stop, "receipt-or-forge", em);
     },
-    approvedLanding: (c, ev, app, cap, em) => nr.nodeApprovedLanding(ctxOf(c), ev, app, cap, em),
+    approvedLanding: (c, ev, app, cap, em) => {
+      const rc = ctxOf(c);
+      if (rc.planAuthors && !rc.publish) rh.defer("plan transfer publication");
+      return nr.nodeApprovedLanding(rc, ev, app, cap, em);
+    },
   };
 }

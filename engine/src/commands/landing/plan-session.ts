@@ -19,6 +19,8 @@ type Settle = {
   retry: () => string;
 };
 
+const deferred = (error: unknown): boolean =>
+  error instanceof Defer || deferralReason(error) !== undefined;
 class PlanChanged extends Defer {}
 class PlanChurn extends Defer {}
 
@@ -29,7 +31,8 @@ export type PlanSession = {
   held: () => string | null;
   evidence: () => PlanEvidence | undefined;
   label: () => string | undefined;
-  started: () => boolean;
+  refreshes: () => boolean;
+  revalidates: () => boolean;
   publisher: (locked: (work: () => void) => boolean) => PublishPlan | undefined;
   settle: (s: Settle, decide: () => number) => number;
 };
@@ -54,12 +57,13 @@ export function planSession(publish: PublishPlan | undefined): PlanSession {
       const wait = `wait for the orch process holding ${error.path}, then rerun`;
       return s.hold("review-ledger", `${HOLD}${wait}; the lock stayed busy`);
     }
+    if (publish === undefined) throw error;
     if (error instanceof PlanChurn)
       return s.hold(
         "review-ledger",
         HOLD + "rerun the command; review ledger changed continuously",
       );
-    if (!(error instanceof Defer) && deferralReason(error) === undefined) throw error;
+    if (!deferred(error)) throw error;
     const changed =
       error instanceof Defer && error.message === INPUTS_CHANGED
         ? "the checkout or landing policy changed during verification"
@@ -80,8 +84,14 @@ export function planSession(publish: PublishPlan | undefined): PlanSession {
       reloads++;
     },
     refresh(entries) {
-      decide(entries, true);
-      if (hold === null && reloads >= LANDING_RECHECK_ATTEMPTS) throw new PlanChurn("plan churn");
+      try {
+        decide(entries, true);
+      } catch (error) {
+        if (publish !== undefined || !deferred(error)) throw error;
+        [hold, bound] = [null, undefined];
+      }
+      if (publish !== undefined && hold === null && reloads >= LANDING_RECHECK_ATTEMPTS)
+        throw new PlanChurn("plan churn");
       return hold === null;
     },
     held: () => hold,
@@ -90,11 +100,11 @@ export function planSession(publish: PublishPlan | undefined): PlanSession {
       const label = bound?.binding.label;
       return label === undefined ? undefined : (cleanRef(label) ?? label);
     },
-    started: () => started,
+    refreshes: () => started && project !== undefined,
+    revalidates: () => started && project !== undefined && publish !== undefined,
     publisher(locked) {
-      if (publish === undefined && bound === undefined) return undefined;
+      if (publish === undefined) return undefined;
       return (path, receipt) => {
-        if (publish === undefined) throw new Defer("plan transfer publication");
         if (!locked(() => publish(path, receipt))) throw new PlanChanged("plan ledger changed");
       };
     },

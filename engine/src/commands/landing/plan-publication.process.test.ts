@@ -14,8 +14,15 @@ import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { tryLockDb } from "../shared/lock-db.ts";
+import { runWithoutPython } from "../shared/standalone.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
-import { cleanRow, github, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
+import {
+  cleanRow,
+  github,
+  makeAdapter,
+  makeRepoFixture,
+  runPy,
+} from "./node-compositor-fixture.test.ts";
 
 const SCRIPTS = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
 const target = "github.com/org/demo#7";
@@ -26,7 +33,7 @@ const HOLD_REASON = pythonRegex(String.raw`"reason": ?"review-ledger"`);
 
 type Row = Readonly<Record<string, unknown>>;
 
-function fixture(t: TestContext, label = "plan-x") {
+function fixture(t: TestContext, label = "plan-x", external = false) {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   const { dir, repo, assets, base, head } = fx;
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -43,7 +50,14 @@ function fixture(t: TestContext, label = "plan-x") {
   const lock = ledger + ".reviews.lock.sqlite";
   const args = ["--ref", target, "--target", target, "--repo", repo, "--risk", "low"];
   args.push("--ledger", ledger, "--assets", assets, "--write-receipt", receipt);
-  args.push("--adapter", "github", "--plan-ref", label);
+  const live = { repo: "github.com/org/demo", target, base, head, base_ref: "main" };
+  const adapter = external
+    ? makeAdapter(
+        join(dir, "adapter"),
+        `open(${JSON.stringify(calls)}, "a").write("live\\n")\nprint(${JSON.stringify(JSON.stringify(live))})`,
+      )
+    : "github";
+  args.push("--adapter", adapter, "--plan-ref", label);
 
   const ref_identity = { kind: "local", version: 1, namespace: "demo", local_id: label };
   const common = { repo: "demo", ref: label, ref_identity };
@@ -74,12 +88,14 @@ function fixture(t: TestContext, label = "plan-x") {
       ]);
   const publishPlan = (path: string, text: string) => writeFileSync(path, text);
   const native = (publish = false, more: Partial<Parameters<typeof landCheckCmd>[1]> = {}) =>
-    landCheckCmd(["land-check", ...args], {
-      cwd: repo,
-      env: { ...env, ...more.env },
-      ...(publish ? { publishPlan } : {}),
-      ...(more.private ? { private: more.private } : {}),
-    });
+    (external ? runWithoutPython : <T>(run: () => T) => run())(() =>
+      landCheckCmd(["land-check", ...args], {
+        cwd: repo,
+        env: { ...env, ...more.env },
+        ...(publish ? { publishPlan } : {}),
+        ...(more.private ? { private: more.private } : {}),
+      }),
+    );
   const python = (more: Record<string, string> = {}) => runPy(args, repo, { ...env, ...more });
   const seedGate = () => {
     reset([], [...start, { ...common, event: "review-cap", decision: "ask" }]);
@@ -211,6 +227,8 @@ for (const label of ["plan-x", "plan_x"])
         assert.deepEqual({ calls: fx.forgeCalls(), files: fx.files() }, expected);
 
         if (label !== "plan-x" || gated) return;
+        fx.reset(rows, rows);
+        const changed = fx.files();
         fx.reset(rows);
         const shipped = nativeAtLock(t, fx, false);
         if (exact || code === 3) {
@@ -218,18 +236,33 @@ for (const label of ["plan-x", "plan_x"])
           assert.deepEqual({ calls: fx.forgeCalls(), files: fx.files() }, expected);
           return;
         }
-        assert.ok(shipped.status === "handled" && shipped.exitCode === 3, JSON.stringify(shipped));
-        assert.ok(shipped.stdout.startsWith("action: hold landing; " + RETRY), shipped.stdout);
-        assert.ok(shipped.stdout.includes("--write-receipt "), shipped.stdout);
-        assert.equal(shipped.stdout.split("\n").length, 2);
-        assert.equal(fx.receiptText(), STALE);
-        assert.match(readFileSync(fx.ledger + ".gates.json", "utf8"), HOLD_REASON);
-        const retry = fx.native();
-        assert.equal(retry.status, "defer", JSON.stringify(retry));
-        assert.equal(fx.python().exitCode, 0);
-        assert.notEqual(fx.receiptText(), STALE);
+        assert.equal(shipped.status, "defer", JSON.stringify(shipped));
+        assert.deepEqual(fx.files(), changed);
+        assert.deepEqual(fx.python(), oracle);
+        assert.deepEqual(fx.files(), expected.files);
       });
     }
+
+for (const [name, arriving, , exact] of AT_LOCK)
+  void test(`a standalone external adapter at the lock: ${name}`, (t) => {
+    const fx = fixture(t, "plan-x", true);
+    const rows = arriving(fx.rows);
+    fx.reset(rows);
+    const oracle = pythonAtLock(fx);
+    const expected = { calls: fx.forgeCalls(), files: fx.files() };
+    fx.reset(rows, rows);
+    const changed = fx.files();
+    fx.reset(rows);
+    const direct = nativeAtLock(t, fx, false);
+    assert.ok(existsSync(fx.done), "the rows did not reach the engine at the lock");
+    if (exact) {
+      assert.deepEqual(direct, { status: "handled", ...oracle });
+      assert.deepEqual({ calls: fx.forgeCalls(), files: fx.files() }, expected);
+    } else {
+      assert.equal(direct.status, "defer", JSON.stringify(direct));
+      assert.deepEqual(fx.files(), changed);
+    }
+  });
 
 void test("a Unicode label defers before any effect, with or without a publisher", (t) => {
   const fx = fixture(t, "t\u00e2che");
@@ -290,6 +323,14 @@ for (const [name, arriving] of [
     assert.ok(direct.status === "handled" && direct.exitCode === 3, JSON.stringify(direct));
     assert.ok(direct.stdout.startsWith("action: hold landing; " + RETRY), direct.stdout);
     assert.equal(fx.receiptText(), STALE);
+
+    const rows = arriving(fx.rows);
+    fx.reset(rows, rows);
+    const changed = fx.files();
+    fx.reset(rows);
+    const shipped = nativeAtLock(t, fx, false);
+    assert.equal(shipped.status, "defer", JSON.stringify(shipped));
+    assert.deepEqual(fx.files(), changed);
   });
 }
 
@@ -347,7 +388,26 @@ for (const label of ["plan-x", "plan_x"])
       const rows = arriving(fx.rows);
       fx.reset(rows);
       changeBeforeReceipt(fx, change);
+      const late = fx.python();
+      assert.ok(existsSync(fx.done), "the rows did not arrive before Python's receipt");
+      assert.equal(late.exitCode, 0, late.stdout + late.stderr);
+      assert.notEqual(fx.receiptText(), STALE);
+      const stale = { calls: fx.forgeCalls(), files: fx.files() };
+
+      if (label === "plan-x") {
+        fx.reset(rows);
+        rmSync(fx.lock);
+        const shipped = fx.native();
+        assert.ok(existsSync(fx.done), "the rows did not arrive before the shipped receipt");
+        assert.deepEqual(shipped, { status: "handled", ...late });
+        assert.deepEqual({ calls: fx.forgeCalls(), files: fx.files() }, stale);
+      }
+
+      fx.reset(rows);
+      rmSync(fx.lock);
       const direct = fx.native(true);
+      assert.ok(direct.status === "handled" && direct.exitCode === code, JSON.stringify(direct));
+      assert.equal(fx.receiptText() === STALE, code === 3);
       const first = { calls: fx.forgeCalls(), files: fx.files() };
       assert.ok(existsSync(fx.done), "the rows did not arrive before the receipt");
       rmSync(join(fx.bin, "git"));
@@ -375,29 +435,34 @@ void test("a ledger that never settles holds after eight decisions", (t) => {
   assert.equal(fx.receiptText(), STALE);
 });
 
-void test("a busy reviews lock holds as Python does", (t) => {
-  const fx = fixture(t);
-  const env = { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" };
-  const busy = <T>(run: () => T): T => {
-    fx.reset([]);
-    const held = tryLockDb(fx.lock);
-    assert.ok(held);
-    try {
-      return run();
-    } finally {
-      held.release();
-    }
-  };
-  const oracle = busy(() => fx.python(env));
-  const wait = `wait for the orch process holding ${fx.lock}, then rerun; the lock stayed busy`;
-  assert.deepEqual(oracle, { exitCode: 3, stdout: `action: hold landing; ${wait}\n`, stderr: "" });
-  const expected = fx.files();
-  const direct = busy(() => fx.native(false, { env }));
-  assert.deepEqual(direct, { status: "handled", ...oracle });
-  assert.deepEqual(fx.files(), expected);
-  assert.match(readFileSync(fx.ledger + ".gates.json", "utf8"), HOLD_REASON);
-  assert.equal(fx.receiptText(), STALE);
-});
+for (const external of [false, true])
+  void test(`a busy reviews lock holds as Python does${external ? " for an external adapter" : ""}`, (t) => {
+    const fx = fixture(t, "plan-x", external);
+    const env = { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" };
+    const busy = <T>(run: () => T): T => {
+      fx.reset([]);
+      const held = tryLockDb(fx.lock);
+      assert.ok(held);
+      try {
+        return run();
+      } finally {
+        held.release();
+      }
+    };
+    const oracle = busy(() => fx.python(env));
+    const wait = `wait for the orch process holding ${fx.lock}, then rerun; the lock stayed busy`;
+    assert.deepEqual(oracle, {
+      exitCode: 3,
+      stdout: `action: hold landing; ${wait}\n`,
+      stderr: "",
+    });
+    const expected = fx.files();
+    const direct = busy(() => fx.native(false, { env }));
+    assert.deepEqual(direct, { status: "handled", ...oracle });
+    assert.deepEqual(fx.files(), expected);
+    assert.match(readFileSync(fx.ledger + ".gates.json", "utf8"), HOLD_REASON);
+    assert.equal(fx.receiptText(), STALE);
+  });
 
 void test("a spent wait-checks deadline holds on the pending checks", (t) => {
   const fx = fixture(t);
