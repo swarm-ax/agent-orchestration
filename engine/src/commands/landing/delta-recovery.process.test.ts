@@ -497,7 +497,7 @@ void test("concurrent dirty append sweep across every new recovery git call", (t
   const startAt = baseline.findIndex((c) => c.includes("--merges"));
   assert.ok(startAt >= 0);
   // Sweep every call from the first `--merges` across the entire pre-lock recovery window.
-  for (let at = startAt; at < Math.min(baseline.length, startAt + 20); at++) {
+  for (let at = startAt; at < baseline.length; at++) {
     rmSync(ledger + ".reviews.lock.sqlite", { force: true });
     rmSync(receipt, { force: true });
     writeFileSync(ledger, before);
@@ -516,6 +516,7 @@ void test("concurrent dirty append sweep across every new recovery git call", (t
       return spawnUtf8Exec(request);
     };
     const actual = landCheckCmd(fx.args, { exec, cwd: fx.repo, env: fx.env });
+    assert.ok(injected);
     assert.notEqual(
       actual.status === "handled" ? actual.exitCode : -1,
       1,
