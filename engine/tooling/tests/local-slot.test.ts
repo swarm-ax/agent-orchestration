@@ -72,10 +72,11 @@ function lock(dir: string, name: string): DatabaseSync {
 }
 
 /** Advances 1 s per sleep and frees `holder` once `wakes` sleeps have passed. */
-function clock(holder: DatabaseSync, wakes: number) {
+function clock(holder: DatabaseSync, wakes: number, lines: string[]) {
   const sleeps: number[] = [];
   return {
     sleeps,
+    emitWait: (line: string) => lines.push(line),
     memory: () => quiet,
     now: () => sleeps.length * 1_000,
     sleep: (ms: number) => {
@@ -143,7 +144,7 @@ for (const [index, [memory, room, busyExtra, reason]] of nativeCases.entries())
         if (base.isOpen) base.close();
         extra?.close();
       });
-      const host = reason === "" ? noWait : clock(base, 6);
+      const host = reason === "" ? noWait : clock(base, 6, lines);
       const readHostFile = () => (memory ? `MemAvailable: ${memory} kB` : "MemFree: 123 kB");
       const slot = acquireVerifySlot("native-build", {
         ...host,
@@ -269,20 +270,21 @@ const notices = [
   ],
 ] as const;
 for (const [kind, file, message] of notices)
-  void test(`${kind} waits, reports the wait once after 5 s and returns it`, (t) => {
+  void test(`${kind} reports the wait on entry and every 30 s`, (t) => {
     const { dir, lines } = sandbox(t, { AO_VERIFY_SLOTS: kind === "verify" ? "1" : "3" });
     acquireVerifySlot(kind, noWait).release();
-    const early = clock(lock(dir, file), 5);
-    const first = acquireVerifySlot(kind, early);
-    assert.equal(first.waitedMs, 5_000);
-    first.release();
-    assert.deepEqual(lines, []);
-    const late = clock(lock(dir, file), 6);
-    const second = acquireVerifySlot(kind, late);
-    assert.equal(second.waitedMs, 6_000);
-    second.release();
-    assert.deepEqual(lines, [message]);
-    for (const ms of [...early.sleeps, ...late.sleeps]) assert.ok(ms >= 150 && ms <= 350);
+    const waiting = clock(lock(dir, file), 61, lines);
+    const slot = acquireVerifySlot(kind, {
+      ...waiting,
+      emitWait: (line) => {
+        waiting.emitWait(line);
+        throw new Error("diagnostics failed");
+      },
+    });
+    assert.equal(slot.waitedMs, 61_000);
+    slot.release();
+    assert.deepEqual(lines, [message, message, message]);
+    for (const ms of waiting.sleeps) assert.ok(ms >= 150 && ms <= 350);
   });
 
 const GiB = 2 ** 30;
@@ -379,6 +381,7 @@ for (const [short, enough, text] of shortages)
         assert.ok(sleeps < 20, "admission must resume");
       },
       memory: () => (sleeps < 7 ? short : enough),
+      emitWait: (line) => lines.push(line),
     });
     slot.release();
     assert.equal(slot.waitedMs, 7_000);
@@ -624,7 +627,7 @@ void test(
       if (running.isOpen) running.close();
     });
     let room = 24 * 2 ** 30 - 1;
-    const host = clock(running, 6);
+    const host = clock(running, 6, lines);
     const slot = acquireVerifySlot("native-build", {
       ...host,
       readHostFile: () => `MemAvailable: ${64 * 2 ** 20} kB`,

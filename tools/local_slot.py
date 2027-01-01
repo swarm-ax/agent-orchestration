@@ -11,6 +11,7 @@ import sys
 import time
 
 from .cgroup_memory import _cgroup_levels, cgroup_headroom, cgroup_memory, read_text
+from .slot_wait_report import queue_wait_notice
 from .test_scratch import is_own, try_lock
 
 HELD_ENV = {"verify": "AO_VERIFY_SLOT_HELD", "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
@@ -162,7 +163,7 @@ def _try_native_slot(directory, count, room):
             candidate.close()
 
 
-def _report_wait(kind, count, share, full, short, block):
+def _wait_message(kind, count, share, full, short, block):
     wanted = ("a free verification slot" if kind == "verify" else
               "a free native-build slot" if count > 1 else f"the {kind} slot")
     reason = (f"memory (cgroup at {int(share * 100)}% of its limit, full avg10={full:g})" if short
@@ -170,7 +171,7 @@ def _report_wait(kind, count, share, full, short, block):
               else f"{wanted} ({count} of {count} busy)")
     override = ("" if short or block is not None else "AO_VERIFY_SLOTS=N or " if kind == "verify" else
                 "AO_NATIVE_BUILD_SLOTS=N or " if count > 1 else "")
-    print(f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override", file=sys.stderr, flush=True)
+    return f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override"
 
 
 def _wait_for_lock(kind, now, sleep, memory, headroom):
@@ -179,7 +180,7 @@ def _wait_for_lock(kind, now, sleep, memory, headroom):
     directory = _directory()
     names = ([f"slot-{index}" for index in range(count)] if kind == "verify" else
              [kind] if kind == "replay" else [])
-    started, noticed = now(), False
+    next_notice = float("-inf")
     while True:
         share, full = memory()
         short = _memory_is_short(share, full)
@@ -192,9 +193,14 @@ def _wait_for_lock(kind, now, sleep, memory, headroom):
             db, block = _try_native_slot(directory, count, headroom())
             if db is not None:
                 return db
-        if not noticed and now() - started >= 5:
-            noticed = True
-            _report_wait(kind, count, share, full, short, block)
+        current = now()
+        if current >= next_notice:
+            next_notice = current + 30
+            try:
+                queue_wait_notice(directory, kind, count, _wait_message(kind, count, share, full, short, block))
+            except Exception:
+                # Reporting is best effort and must never affect admission.
+                pass
         sleep(random.uniform(0.15, 0.35))
 
 

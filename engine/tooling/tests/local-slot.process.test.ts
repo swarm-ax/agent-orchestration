@@ -129,16 +129,24 @@ function start(
   language: Language,
   kind: string,
   mode = "",
+  captureWait = false,
 ) {
   const [command, flags] =
     language === "node" ? [process.execPath, ["--input-type=module", "-e"]] : ["python3", ["-c"]];
   const child = spawn(command, [...flags, workers[language], kind, mode], {
     cwd: repository,
     env,
-    stdio: ["pipe", "pipe", "inherit"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
   t.after(() => child.kill("SIGKILL"));
-  return { child, lines: createInterface({ input: child.stdout })[Symbol.asyncIterator]() };
+  if (!captureWait) child.stderr.resume();
+  return {
+    child,
+    lines: createInterface({ input: child.stdout })[Symbol.asyncIterator](),
+    stderr: !captureWait
+      ? undefined
+      : createInterface({ input: child.stderr })[Symbol.asyncIterator](),
+  };
 }
 type Worker = Pick<ReturnType<typeof start>, "lines">;
 
@@ -151,6 +159,39 @@ async function next(worker: Worker): Promise<string> {
 const exited = async (child: ChildProcess): Promise<void> => {
   if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
 };
+
+for (const [holderLanguage, waiterLanguage] of [
+  ["node", "python"],
+  ["python", "node"],
+] as const)
+  void test(
+    `${waiterLanguage} reports a live ${holderLanguage} holder`,
+    {
+      ...limit,
+      skip: process.platform !== "linux",
+    },
+    async (t) => {
+      const { env } = sandbox(t, 1);
+      const holder = start(t, env, holderLanguage, "verify");
+      assert.equal(await next(holder), "held");
+      const waiter = start(t, env, waiterLanguage, "verify", "", true);
+      assert.equal(await next(waiter), "busy");
+      assert.ok(waiter.stderr);
+      const notice = await waiter.stderr.next();
+      assert.equal(notice.done, false);
+      assert.match(
+        String(notice.value),
+        new RegExp(
+          `^\\[verify-slot\\] waiting for .*; holders: pid ${holder.child.pid} \\(.*process age [0-9]+s\\)$`,
+          "u",
+        ),
+      );
+      holder.child.stdin.end();
+      assert.equal(await next(waiter), "held");
+      waiter.child.stdin.end();
+      assert.equal(await next(waiter), "released");
+    },
+  );
 
 void test(
   "Node and Python contenders share the slots without a double hold or a loss",
@@ -347,3 +388,15 @@ for (const [name, script, stop, status] of [
     await exited(child);
     assert.equal(child.exitCode, status);
   });
+
+void test("the wait report's helper does not outlive its command", () => {
+  const source = new URL("../slot-wait-report.ts", import.meta.url).href;
+  const script = `const { queueWaitNotice } = await import(${JSON.stringify(source)});
+    queueWaitNotice({ directory: ".", kind: "verify", count: 1, line: "late notice" });`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+  });
+  // spawnSync reads stderr to its end: a surviving helper would write the notice there.
+  assert.equal(result.status, 0);
+  assert.doesNotMatch(result.stderr, /late notice/u);
+});

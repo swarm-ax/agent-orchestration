@@ -5,6 +5,7 @@ import io
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -43,6 +44,8 @@ class LocalSlot(unittest.TestCase):
                           AO_NATIVE_BUILD_SLOTS="1")
         self.enterContext(patch.object(local_slot, "_warned", None))
         self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.enterContext(patch.object(local_slot, "queue_wait_notice",
+                                       lambda _directory, _kind, _count, line: print(line, file=sys.stderr)))
 
     def lock(self, name):
         db = sqlite3.connect(self.dir / f"{name}.lock.sqlite", timeout=0, isolation_level=None)
@@ -283,7 +286,7 @@ class LocalSlot(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [])
         self.assertEqual(self.stderr.getvalue(), "")
 
-    def test_wait_is_reported_once_after_five_seconds_and_returned(self):
+    def test_wait_is_reported_on_entry_and_every_thirty_seconds(self):
         for kind, name, message in (
                 ("verify", "slot-0", "a free verification slot (1 of 1 busy); set AO_VERIFY_SLOTS=N or "),
                 ("native-build", "native-build", "the native-build slot (1 of 1 busy); set "),
@@ -291,15 +294,21 @@ class LocalSlot(unittest.TestCase):
             with self.subTest(kind=kind):
                 with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 14.9)):
                     pass
-                for wakes, expected in (
-                        (5, ""), (6, f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override\n")):
-                    self.stderr.seek(0)
-                    self.stderr.truncate()
-                    clock = Clock(self.lock(name), wakes)
-                    with local_slot.verify_slot(kind, now=clock.now, sleep=clock.sleep, memory=lambda: (0, 0)) as waited:
-                        self.assertEqual(waited, wakes)
-                    self.assertEqual(self.stderr.getvalue(), expected)
-                    self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
+                self.stderr.seek(0)
+                self.stderr.truncate()
+                clock = Clock(self.lock(name), 61)
+                with local_slot.verify_slot(kind, now=clock.now, sleep=clock.sleep, memory=lambda: (0, 0)) as waited:
+                    self.assertEqual(waited, 61)
+                expected = f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override\n"
+                self.assertEqual(self.stderr.getvalue(), expected * 3)
+                self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
+
+    def test_reporting_failure_does_not_interrupt_the_wait(self):
+        self.dir.mkdir()
+        clock = Clock(self.lock("slot-0"), 2)
+        with patch.object(local_slot, "queue_wait_notice", side_effect=RuntimeError("diagnostics failed")):
+            with local_slot.verify_slot(now=clock.now, sleep=clock.sleep, memory=lambda: (0, 0)) as waited:
+                self.assertEqual(waited, 2)
 
     def test_short_memory_pauses_admission_until_it_drops(self):
         for short, enough, text in (((0.8, 0), (0.799, 0), "80% of its limit, full avg10=0"),
