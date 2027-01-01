@@ -276,13 +276,11 @@ def redesign_rounds(core, path, assets, repo, ref):
                              strict=True, defer_range_diff_validation=True)
 
 
-def decide(core, a, root, repo, ref, path, assets, options, now, receipt_fields):
+def decide(core, a, root, repo, ref, path, assets, options, now, receipt_fields, stack):
     if any((a.text_only, a.brief, a.self_review, a.run_id, *receipt_fields)):
         core._action("run " + cap_command(core, a, ref, repo, root))
         return 1
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with core._reviews_lock(path):
-        refresh_locked_scope(core)
+    with stack:
         snapshots = []
         rounds, decision, final = history(core, path, repo, ref, assets, snapshots=snapshots)
         correction = core._sibling_module("orch_review_correction")

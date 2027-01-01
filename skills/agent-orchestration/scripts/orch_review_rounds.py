@@ -1,6 +1,9 @@
 """Review evidence, recording, and round limits."""
 
+from contextlib import ExitStack, redirect_stdout
+import io
 import os
+from types import SimpleNamespace
 import shlex
 
 
@@ -240,141 +243,132 @@ def _moved_review(core, peers, record, aliases):
     return None
 
 
-def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, rebase_from, merge_from, catalog, assets, options, command_args, retry):
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    event, run_id, store = record["event"], record["run_id"], core._ledger.backend(path)
-    names = core._repo_identity.checkout_identity(core, repo_dir, base_tip=None, aliases=aliases, revision=(record.get("base") if record.get("_candidate") else record.get("head")) or "HEAD") | {record["repo"]}
-    inv = core._sibling_module("orch_identity_admission").tail_invalidates(core, repos=names, refs=(record["ref"],), nums=core.re.findall(r"\d+", str(record["ref"] or "")), aliases=aliases, assets=assets, runs=(run_id, *(record.get("resolves") or ())))
-    with core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path) as snap:
-        snap.ensure_loaded(store)
-        configure = core._sibling_module("orch_identity_shadow_router").configure_context
-        pinned = (snap, store, lambda: inv, lambda: configure(core, force_refresh=True, repo_name=record["repo"]))
-        with core._reviews_lock(path, None, pinned):
-            core._repo_identity.ref_rows(core, path, record["ref"], names, repo_dir, None, strict=True)
-            names.update(core._alias_repo(name, aliases) for name in tuple(names))
-            peers = {}
-            rows = _review_rows(core, path, record["repo"], record["ref"], event=event, aliases=aliases, strict=True, names=names,
-                                candidate=run_id if event == "review-round" else None, peers=peers)
-            n = next((i for i, row in enumerate(rows, 1) if core._runs.same(row.get("run_id"), run_id)), len(rows) + 1)
-            ci_lines = []
-            failed_checks, ci_fixes = [], []
-            if event == "self-review" and (n <= len(rows) or len(rows) >= self_limit):
-                return len(rows), record, (ci_lines, failed_checks, ci_fixes), (None, 0, None), False, False
-            previous = rows[n - 1] if n <= len(rows) else {}
-            earlier = rows[:n - 1]
-            if previous.get("cap_decision"):
-                core._sibling_module("orch_cap_update").require_coordinates(core, command_args, previous, retry)
-            if record.pop("_candidate", False):
-                core._sibling_module("orch_review_candidate").bind_staged(core, repo_dir, record, previous)
-            elif not previous.get("checkout_head") and (checkout_head := _review_commit(core, repo_dir, "HEAD")):
-                record["checkout_head"] = checkout_head
-            requested = None
-            if rebase_from is not None or merge_from is not None:
-                scope = "merge-resolution" if merge_from is not None else "range-diff"
-                if previous and previous.get("scope") != scope:
-                    raise ValueError(f"pass a new reviewer turn ID for the {scope}")
-                record.update(_rebase_review_range(core, merge_from if merge_from is not None else rebase_from,
-                                                   record, earlier, flag="--merge-from" if merge_from is not None else "--rebase-from"))
-                record["scope"] = scope
-                if merge_from is not None and options.get("chain_automatic_merges"):
-                    requested = _merge_request(core, repo_dir, record, command_args)
-            if peers and (moved := _moved_review(core, peers, record, aliases)):
-                original, prior = moved
-                spelling = "" if core._runs.same(original, run_id) else f" as {original}"
-                classify = (f"classify it with --run-id {original} and --finding-class CLASS; "
-                            if prior.get("result") == "findings" and not prior.get("finding_classes") else "")
-                raise ValueError(f"review turn {run_id} is already recorded{spelling} for {prior.get('repo')} {prior.get('ref')} "
-                                 f"at head {prior.get('head') or '(none)'} with other evidence; {classify}replay it only with that "
-                                 f"record's range and result, or dispatch a fresh reviewer turn and record it with {retry(record, ())}")
+def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, rebase_from, merge_from, catalog, assets, options, command_args, retry, prepared):
+    event, run_id = record["event"], record["run_id"]
+    change = core._refs.current_change()
+    core._sibling_module("orch_review_history").publish_lookup(core, change, prepared)
+    change.checkout_names.update(prepared.lookup.checkout_names)
+    names, peers, rows = prepared.names, prepared.peers, prepared.rows
+    n = next((i for i, row in enumerate(rows, 1) if core._runs.same(row.get("run_id"), run_id)), len(rows) + 1)
+    ci_lines = []
+    failed_checks, ci_fixes = [], []
+    if event == "self-review" and (n <= len(rows) or len(rows) >= self_limit):
+        return len(rows), record, (ci_lines, failed_checks, ci_fixes), (None, 0, None), False, False
+    previous = rows[n - 1] if n <= len(rows) else {}
+    earlier = rows[:n - 1]
+    if previous.get("cap_decision"):
+        core._sibling_module("orch_cap_update").require_coordinates(core, command_args, previous, retry)
+    if record.pop("_candidate", False):
+        core._sibling_module("orch_review_candidate").bind_staged(core, repo_dir, record, previous)
+    elif not previous.get("checkout_head") and (checkout_head := _review_commit(core, repo_dir, "HEAD")):
+        record["checkout_head"] = checkout_head
+    requested = None
+    if rebase_from is not None or merge_from is not None:
+        scope = "merge-resolution" if merge_from is not None else "range-diff"
+        if previous and previous.get("scope") != scope:
+            raise ValueError(f"pass a new reviewer turn ID for the {scope}")
+        record.update(_rebase_review_range(core, merge_from if merge_from is not None else rebase_from,
+                                           record, earlier, flag="--merge-from" if merge_from is not None else "--rebase-from"))
+        record["scope"] = scope
+        if merge_from is not None and options.get("chain_automatic_merges"):
+            requested = _merge_request(core, repo_dir, record, command_args)
+    if peers and (moved := _moved_review(core, peers, record, aliases)):
+        original, prior = moved
+        spelling = "" if core._runs.same(original, run_id) else f" as {original}"
+        classify = (f"classify it with --run-id {original} and --finding-class CLASS; "
+                    if prior.get("result") == "findings" and not prior.get("finding_classes") else "")
+        raise ValueError(f"review turn {run_id} is already recorded{spelling} for {prior.get('repo')} {prior.get('ref')} "
+                         f"at head {prior.get('head') or '(none)'} with other evidence; {classify}replay it only with that "
+                         f"record's range and result, or dispatch a fresh reviewer turn and record it with {retry(record, ())}")
 
-            explicit = record.get("resolves", [])
-            saved = previous.get("resolves") or []
-            added = [run for run in explicit if core._runs.key(run) not in saved]
-            changes = {k: v for k, v in record.items() if k not in ("repo", "resolves", "checkout_head")}
-            if previous and (any(previous.get(k) not in (None, val) for k, val in changes.items())
-                             or (added and any(previous.get(k) != val for k, val in changes.items()))):
-                message = f"use the original result and evidence for review {run_id} or pass a new reviewer turn ID"
-                if explicit:
-                    message += "; record the new report with " + retry(previous, explicit)
-                raise ValueError(message)
-            effective = dict(previous) if previous and added else {**previous, **record}
-            snapshot = None
-            outcomes = []
-            if event == "review-round":
-                if previous.get("cap_cycle") or options.get("post_cap_fix_review") == "once":
-                    target = core._sibling_module("orch_gate_target").gather(core, command_args, repo_dir, assets)
-                    if target != getattr(command_args, "_review_target", None):
-                        raise ValueError("target changed; fetch the current target and rerun review-round")
-                if not previous:
-                    effective.update(_review_history_context(core, path, aliases, record, now, catalog, assets, command_args,
-                                                             ci_lines.append))
-                if record.get("risk") == "high":
-                    effective["risk"] = "high"
-                implementer_runs = (_review_author_runs(core, path, record["ref"], names, aliases, strict=True)
-                                    if explicit or getattr(command_args, "adjudicate", None) or _has_range_diff(effective) else set())
-                if explicit and core._runs.key(run_id) in implementer_runs:
-                    raise ValueError(f"implementer run {run_id} cannot record --resolves; "
-                                     f"request an independent review and record with {retry(effective, explicit)}")
-                delta = effective.get("delta_from")
-                if delta and not _has_range_diff(effective) and not core._review_deltas._has_full_coverage(
-                    list(enumerate(earlier, 1)), effective["base"], delta,
-                ):
-                    raise ValueError(f"record the review of {delta} first with clean-tree evidence on this base, "
-                                     "or record a full review with "
-                                     + retry({**effective, "delta_from": None}, ()))
-                result = effective.get("result") or DEFAULT_REVIEW_RESULT
-                if (result == "clean" and previous and "finding_classes" not in previous
-                        and "finding_classes" in record):
-                    raise ValueError("pass --finding-class for a review with findings")
-                if result == "clean" and any(k not in REVIEW_NONBLOCKING_CLASSES for k in effective.get("finding_classes", {})):
-                    raise ValueError("pass only follow-up or accepted-risk --finding-class for a clean review")
-                effective["result"] = result
-                cap = core._sibling_module("orch_review_cap")
-                if previous:
-                    snapshots = []
-                    snapshot = cap.history(core, path, record["repo"], record["ref"], assets, snapshots=snapshots)
-                    if previous.get("cap_cycle"):
-                        correction = core._sibling_module("orch_review_correction")
-                        current = correction.policy(core, command_args, repo_dir, assets, options)
-                        if not correction.enabled(current):
-                            raise ValueError(correction.DISABLED)
-                        cap.ordinary_budget(core, snapshot[0], current)
-                        cycle = correction.replay_cycle(core, command_args, repo_dir, record["repo"], record["ref"], snapshot[0], snapshots, current)
-                        correction.validate(core, command_args, path, repo_dir, assets, current, effective, cycle)
-                    else:
-                        core._sibling_module("orch_review_carb").check_divergence(core, effective, snapshot[0], options)
-                else:
-                    snapshot = cap.validate_new_round(
-                        core, path, effective, assets, command_args, repo_dir, retry, names, aliases, options,
-                    )
-                adjudicate = core._sibling_module("orch_review_adjudicate")
-                outcomes = adjudicate.prepare_adjudications(
-                    core, command_args, path, repo_dir, effective, previous, options, snapshot, implementer_runs, retry)
-                if outcomes:
-                    effective["_adjudications"] = outcomes
-                    core._sibling_module("orch_review_correction").reconcile_adjudicated_verdict(core, command_args, repo_dir, assets, options, effective, previous)
-                core._sibling_module("orch_review_receipts").validate_review_evidence(
-                    core, effective, n, rows, explicit, repo_dir, catalog, options, path, names,
-                    aliases, implementer_runs, command_args, retry, requested,
-                )
-                if not previous and effective.get("dirty") is True:
-                    core._sibling_module("orch_review_manifest").attach_manifest(core, repo_dir, effective)
-                reporting = core._sibling_module("orch_review_identity_reporting")
-                failed_checks, ci_fixes = reporting._record_review_ci(core, command_args, effective, ci_lines.append)
-                if explicit:
-                    effective["resolves"] = [*saved, *added]
-                if result != "clean":
-                    # A null map lets a later call classify this round with the same ID.
-                    effective.setdefault("finding_classes", None)
-            report = _report_inputs(core, path, record, effective, previous, aliases, assets, snapshot)
-            written = effective != previous
-            if written:
-                if outcomes:
-                    adjudicate.emit(core, path, outcomes, now)
-                _append_review(core, path, effective, previous, added, now)
-            fix_round = bool(event == "review-round" and not previous and earlier
-                             and earlier[-1].get("result") in ("findings", "regression"))
-            return n, effective, (ci_lines, failed_checks, ci_fixes), report, written, fix_round
+    explicit = record.get("resolves", [])
+    saved = previous.get("resolves") or []
+    added = [run for run in explicit if core._runs.key(run) not in saved]
+    changes = {k: v for k, v in record.items() if k not in ("repo", "resolves", "checkout_head")}
+    if previous and (any(previous.get(k) not in (None, val) for k, val in changes.items())
+                     or (added and any(previous.get(k) != val for k, val in changes.items()))):
+        message = f"use the original result and evidence for review {run_id} or pass a new reviewer turn ID"
+        if explicit:
+            message += "; record the new report with " + retry(previous, explicit)
+        raise ValueError(message)
+    effective = dict(previous) if previous and added else {**previous, **record}
+    snapshot = None
+    outcomes = []
+    if event == "review-round":
+        if previous.get("cap_cycle") or options.get("post_cap_fix_review") == "once":
+            target = core._sibling_module("orch_gate_target").gather(core, command_args, repo_dir, assets)
+            if target != getattr(command_args, "_review_target", None):
+                raise ValueError("target changed; fetch the current target and rerun review-round")
+        if not previous:
+            effective.update(_review_history_context(core, path, aliases, record, now, catalog, assets, command_args,
+                                                     ci_lines.append))
+        if record.get("risk") == "high":
+            effective["risk"] = "high"
+        implementer_runs = (_review_author_runs(core, path, record["ref"], names, aliases, strict=True)
+                            if explicit or getattr(command_args, "adjudicate", None) or _has_range_diff(effective) else set())
+        if explicit and core._runs.key(run_id) in implementer_runs:
+            raise ValueError(f"implementer run {run_id} cannot record --resolves; "
+                             f"request an independent review and record with {retry(effective, explicit)}")
+        delta = effective.get("delta_from")
+        if delta and not _has_range_diff(effective) and not core._review_deltas._has_full_coverage(
+            list(enumerate(earlier, 1)), effective["base"], delta,
+        ):
+            raise ValueError(f"record the review of {delta} first with clean-tree evidence on this base, "
+                             "or record a full review with "
+                             + retry({**effective, "delta_from": None}, ()))
+        result = effective.get("result") or DEFAULT_REVIEW_RESULT
+        if (result == "clean" and previous and "finding_classes" not in previous
+                and "finding_classes" in record):
+            raise ValueError("pass --finding-class for a review with findings")
+        if result == "clean" and any(k not in REVIEW_NONBLOCKING_CLASSES for k in effective.get("finding_classes", {})):
+            raise ValueError("pass only follow-up or accepted-risk --finding-class for a clean review")
+        effective["result"] = result
+        cap = core._sibling_module("orch_review_cap")
+        if previous:
+            snapshots = []
+            snapshot = cap.history(core, path, record["repo"], record["ref"], assets, snapshots=snapshots)
+            if previous.get("cap_cycle"):
+                correction = core._sibling_module("orch_review_correction")
+                current = correction.policy(core, command_args, repo_dir, assets, options)
+                if not correction.enabled(current):
+                    raise ValueError(correction.DISABLED)
+                cap.ordinary_budget(core, snapshot[0], current)
+                cycle = correction.replay_cycle(core, command_args, repo_dir, record["repo"], record["ref"], snapshot[0], snapshots, current)
+                correction.validate(core, command_args, path, repo_dir, assets, current, effective, cycle)
+            else:
+                core._sibling_module("orch_review_carb").check_divergence(core, effective, snapshot[0], options)
+        else:
+            snapshot = cap.validate_new_round(
+                core, path, effective, assets, command_args, repo_dir, retry, names, aliases, options,
+            )
+        adjudicate = core._sibling_module("orch_review_adjudicate")
+        outcomes = adjudicate.prepare_adjudications(
+            core, command_args, path, repo_dir, effective, previous, options, snapshot, implementer_runs, retry)
+        if outcomes:
+            effective["_adjudications"] = outcomes
+            core._sibling_module("orch_review_correction").reconcile_adjudicated_verdict(core, command_args, repo_dir, assets, options, effective, previous)
+        core._sibling_module("orch_review_receipts").validate_review_evidence(
+            core, effective, n, rows, explicit, repo_dir, catalog, options, path, names,
+            aliases, implementer_runs, command_args, retry, requested,
+        )
+        if not previous and effective.get("dirty") is True:
+            core._sibling_module("orch_review_manifest").attach_manifest(core, repo_dir, effective)
+        reporting = core._sibling_module("orch_review_identity_reporting")
+        failed_checks, ci_fixes = reporting._record_review_ci(core, command_args, effective, ci_lines.append)
+        if explicit:
+            effective["resolves"] = [*saved, *added]
+        if result != "clean":
+            # A null map lets a later call classify this round with the same ID.
+            effective.setdefault("finding_classes", None)
+    report = _report_inputs(core, path, record, effective, previous, aliases, assets, snapshot)
+    written = effective != previous
+    if written:
+        if outcomes:
+            adjudicate.emit(core, path, outcomes, now)
+        _append_review(core, path, effective, previous, added, now)
+    fix_round = bool(event == "review-round" and not previous and earlier
+                     and earlier[-1].get("result") in ("findings", "regression"))
+    return n, effective, (ci_lines, failed_checks, ci_fixes), report, written, fix_round
 
 
 def _report_inputs(core, path, record, effective, previous, aliases, assets, snapshot):
@@ -573,6 +567,98 @@ def _load_selection(core, a):
             return 1
 
 
+def _prepare_round(core, a, root, stack):
+    """Stage the command's reads. The caller owns the lock through its last effect."""
+    admission = core._sibling_module("orch_identity_admission")
+    router = core._sibling_module("orch_identity_shadow_router")
+    change = core._refs.current_change()
+    ap = core._opt_str(a, "assets") or core.def_assets()
+    path = core._opt_str(a, "ledger") or core.def_ledger(ap)
+    original = admission.checkout_revision(core, a, root, ap)
+    assets = core._assets_at(ap)
+    aliases = core._repo_aliases(assets)
+    repo = core._log_repo(a, aliases, root)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    stack.enter_context(core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path))
+    locality = core._sibling_module("orch_identity_locality_io")
+    objects = {}
+    tail = None
+
+    def inputs():
+        return (admission.checkout_revision(core, a, root, ap) == original
+                and all(locality.batch_check_present_commits(root, commits) == present
+                        for commits, present in objects.values()))
+
+    def prepare():
+        nonlocal tail
+        ref = core._review_checkout_ref(root, a.ref)
+        router.configure_context(core, repo_name=repo, repo_dir=root, assets_path=ap)
+        bundle = router.ensure_bundle(core, reader="review-round", path=path, repo=repo)
+        if not bundle:
+            router._state(change).context["prepared_failure"] = True
+            return None
+        commits = frozenset(sha for item in bundle.snapshot.items for sha in item.entry.commits)
+        objects["bundle"] = commits, bundle.present_commits & commits
+        cap = core._sibling_module("orch_review_cap")
+        if a.cap:
+            cap.prepare_history(core, path, repo, ref, assets)
+            return None
+
+        # Checkout aliases affect both round and cap matching. Stage the observations
+        # separately so neither an admission hold nor a discarded attempt emits them.
+        staged = SimpleNamespace(error=None, peers={})
+        output = io.StringIO()
+        with core._refs.change_input(core, a), redirect_stdout(output):
+            lookup = staged.lookup = core._refs.current_change()
+            lookup.defer_cache = []
+            router._state(lookup).bundle = bundle
+            try:
+                head = _review_commit(core, root, a.head) if a.head else None
+                revision = head or (a.base if a.base and a.head else "HEAD")
+                names = staged.names = core._repo_identity.checkout_identity(
+                    core, root, base_tip=None, aliases=aliases, revision=revision) | {repo}
+                evidence = {}
+                core._repo_identity.ref_rows(core, path, ref, names, root, None, strict=True, evidence=evidence)
+                if evidence:
+                    objects["checkout"] = evidence["commits"], evidence["present"]
+                names.update(core._alias_repo(name, aliases) for name in tuple(names))
+                if not a.self_review:
+                    cap.prepare_history(core, path, repo, ref, assets)
+                    change.prepared_history = lookup.prepared_history
+                    lookup.preparing = True
+                run = a.run_id
+                if a.selection:
+                    # Only the candidate spelling is needed here. Validate the receipt
+                    # and bind the reviewer with the live clock under the lock.
+                    receipts = core._sibling_module("orch_selection_receipts")
+                    run = next((r["worker_run"] for r in receipts._rows(core, path, a.selection)
+                                if r.get("event") == "select" and "worker_run" in r), None)
+                staged.rows = _review_rows(
+                    core, path, repo, ref, event="self-review" if a.self_review else "review-round",
+                    aliases=aliases, strict=True, names=names, candidate=None if a.self_review else run, peers=staged.peers)
+                tail = admission.tail_invalidates(
+                    core, repos=names, refs=(ref,), nums=core.re.findall(r"\d+", ref), aliases=aliases,
+                    assets=assets, runs=(run, a.selection, *(a.resolves or ())))
+            except (OSError, ValueError) as exc:
+                staged.error = exc.with_traceback(None)
+        staged.output = output.getvalue()
+        return staged
+
+    def reset():
+        nonlocal tail
+        tail = None
+        objects.clear()
+        vars(change).clear()
+        vars(change).update(vars(core._refs.Change(core, a)))
+
+    def invalidates(row):
+        return tail is None or tail(row)
+
+    return stack.enter_context(admission.prepared_lock(
+        core, path, inputs=inputs, prepare=prepare, reset=reset,
+        invalidates=None if a.cap else invalidates, retry="identity evidence changed; rerun review-round"))
+
+
 def review_round_cmd(core, a):
     a._coordinates = core._sibling_module("orch_gate_version").Coordinates(a.base, a.head)
     core._begin(a)
@@ -583,7 +669,16 @@ def review_round_cmd(core, a):
         core._action(f"hold review-round; {hold}")
         return 3
     try:
-        return _load_selection(core, a) or _review_round(core, a)
+        with ExitStack() as stack:
+            prepared = None
+            if a.cap or not (a.text_only or a.brief or a.close_and_redesign):
+                prepared = _prepare_round(core, a, root, stack)
+            return _load_selection(core, a) or _review_round(core, a, stack, prepared)
+    except (OSError, UnicodeError) as exc:
+        core._action(str(exc) if getattr(exc, "is_action", False) else "restore ledger access before recording the review round")
+        return 1
+    except ValueError as exc:
+        return _report_review_record_error(core, exc)
     except core._sibling_module("orch_policy_version").SkillVersionHold as exc:
         core._action(f"hold review-round; {exc}")
         return 3
@@ -603,7 +698,7 @@ def _round_policy(core, a, target, root, aliases, repo, assets):
     return policy, options
 
 
-def _review_round(core, a):
+def _review_round(core, a, stack, prepared):
     if (err := core._sibling_module("orch_review_land").validate_land_args(core, a)) is not None:
         return err
     receipt_fields = (getattr(a, "adjudicate", None), a.result, a.reviewer, a.implementer, a.report, a.finding_class,
@@ -665,7 +760,7 @@ def _review_round(core, a):
             ref = core._review_checkout_ref(repo_dir, a.ref)
             if a.cap:
                 return core._sibling_module("orch_review_cap").decide(
-                    core, a, repo_dir, repo, ref, path, assets, options, now, receipt_fields,
+                    core, a, repo_dir, repo, ref, path, assets, options, now, receipt_fields, stack,
                 )
             if inspection:
                 return _inspect_review(core, a, receipt_fields, repo_dir, repo, ref, assets, policy, path, aliases)
@@ -702,7 +797,7 @@ def _review_round(core, a):
                     row["resolves"] = list(dict.fromkeys(a.resolves))
             n, recorded, ci, report, written, fix_round = _record_review(
                 core, path, row, now, self_limit, aliases, repo_dir,
-                rebase_from=a.rebase_from, merge_from=a.merge_from, assets=assets, options=options, command_args=a, retry=retry,
+                rebase_from=a.rebase_from, merge_from=a.merge_from, assets=assets, options=options, command_args=a, retry=retry, prepared=prepared,
                 catalog=lambda: review_catalog if review_catalog is not None else
                 core._range_diff_catalog(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap),
             )
@@ -711,6 +806,7 @@ def _review_round(core, a):
             return 1
         except ValueError as exc:
             return _report_review_record_error(core, exc)
+    stack.close()
     if not written and recorded.get("candidate_sha256") and not recorded.get("unexecuted"):
         core._action("candidate already recorded for this reviewer run")
         return 0

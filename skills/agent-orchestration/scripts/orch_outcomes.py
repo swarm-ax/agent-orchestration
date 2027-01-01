@@ -333,7 +333,15 @@ class Evidence:
 
 def _evidence(core, path, aliases, canonical, now, *, continuation_hours, item=None, usage=None):
     reader = core._sibling_module("orch_selection_history")
-    rows = reader.ranking_rows(core, path, usage=usage, usage_until=now) if usage is not None else reader.ranking_rows(core, path)
+    change = core._refs.current_change() if item else None
+    held = change and getattr(change, "prepared_history", None)
+    if usage is not None:
+        rows = reader.ranking_rows(core, path, usage=usage, usage_until=now)
+    elif held and held.rows is not None and hasattr(change, "prepared_guard"):
+        # A successful strict read also satisfies the best-effort review context.
+        rows = reader.ranking_rows(core, path, strict=True)
+    else:
+        rows = reader.ranking_rows(core, path)
     if item:
         rows = [(pos, row) for pos, row in rows if _item(core, aliases, row) == item
                 or (row["event"] == "select-receipt" and row.get("ref") is None

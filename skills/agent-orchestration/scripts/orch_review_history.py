@@ -149,8 +149,8 @@ def _extend_prepared(core, held):
     return True
 
 
-def _accept_history(core, change, held):
-    """Publish the staged diagnostics as a read at this point would, then return private copies."""
+def publish_lookup(core, change, held):
+    """Publish the staged diagnostics at the original read site."""
     if lookup := held.lookup:
         while lookup.defer_cache:
             lookup.defer_cache.pop(0)()
@@ -177,4 +177,8 @@ def _accept_history(core, change, held):
             router._record_reader(state, name)
     if held.error is not None:
         raise held.error
+
+
+def _accept_history(core, change, held):
+    publish_lookup(core, change, held)
     return tuple([copy.copy(row) for row in part] for part in held.parts)

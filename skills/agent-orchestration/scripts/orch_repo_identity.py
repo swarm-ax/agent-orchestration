@@ -23,7 +23,7 @@ def alias_closure(aliases):
     return result
 
 
-def ref_rows(core, path, ref, names, repo_dir, events, *, strict=False):
+def ref_rows(core, path, ref, names, repo_dir, events, *, strict=False, evidence=None):
     """Expand identity from rows whose full commit IDs exist in this object store."""
     import os
     import subprocess
@@ -44,6 +44,8 @@ def ref_rows(core, path, ref, names, repo_dir, events, *, strict=False):
             present = {line.split()[0] for line in proc.stdout.splitlines() if line.endswith(" commit")}
         except OSError:
             present = set()
+        if evidence is not None:
+            evidence.update(commits=commits, present=present)
         for _, row in rows:
             if any(isinstance(value := row.get(field), str) and value in present for field in fields) and isinstance(row.get("repo"), str):
                 names.add(core._repo_key(row["repo"]))
