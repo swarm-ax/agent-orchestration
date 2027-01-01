@@ -6,7 +6,7 @@ import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../shared/result.ts";
 import { writeApprovalLists } from "./approvals-edit.ts";
 import type { probeClock } from "./probe-clock.ts";
-import { backstopReached, bindResets, type PendingGrant } from "./probe-reset.ts";
+import { backstopReached, bindResets, type PendingGrant, type PendingList } from "./probe-reset.ts";
 import type { ProbeEmit } from "./probe-sample-helpers.ts";
 import { updateTopUpdated } from "./provider-edit.ts";
 
@@ -84,7 +84,7 @@ export function planProbeApprovals(
   preserveFast: (target: string) => boolean,
 ): ApprovalPlan {
   const updates = new Map<string, YamlValue[]>();
-  const pending = new Map<string, (PendingGrant | YamlValue)[]>();
+  const pending = new Map<string, PendingList>();
   const notices: string[] = [];
   let emergency: ReturnType<typeof emergencyTarget> | undefined;
   function validTarget(target: YamlValue | undefined, fast: boolean): target is string {
@@ -97,8 +97,9 @@ export function planProbeApprovals(
     const list = preference(assets, key);
     if (!Array.isArray(list)) continue;
     const fast = key === "approved_fast";
-    const grants = new Map<YamlMap, PendingGrant>();
-    const keep = list.filter((entry) => {
+    const grants = new Map<number, PendingGrant>();
+    const keep: YamlValue[] = [];
+    const retain = (entry: YamlValue): boolean => {
       if (!(entry instanceof Map) || !entry.has("until")) return true;
       const until = entry.get("until");
       const deadline = approvalDeadline(until);
@@ -116,7 +117,7 @@ export function planProbeApprovals(
           );
           return false;
         }
-        grants.set(entry, {
+        grants.set(keep.length, {
           entry,
           target,
           model: fast ? undefined : emergency?.model(target),
@@ -127,20 +128,20 @@ export function planProbeApprovals(
       if (!deadline || (fast && preserveFast(target))) return true;
       notices.push(`expired approval: ${key} ${target} (until ${deadline.iso})`);
       return false;
-    });
+    };
+    for (const entry of list) if (retain(entry)) keep.push(entry);
     if (keep.length !== list.length) updates.set(key, keep);
-    if (grants.size)
-      pending.set(
-        key,
-        keep.map((e) => (e instanceof Map ? (grants.get(e) ?? e) : e)),
-      );
+    if (grants.size) pending.set(key, { keep, grants });
   }
   return {
     notices,
     resets: pending.size > 0,
     apply: (lines: string[]): string[] => {
-      if (pending.size)
-        writeApprovalLists(lines, new Map([...pending.keys()].map((key) => [key, []])));
+      if (pending.size) {
+        const preview = new Map<string, YamlValue[]>();
+        for (const [key, list] of Array.from(pending)) preview.set(key, list.keep);
+        writeApprovalLists(lines, preview);
+      }
       return updates.size
         ? updateTopUpdated(writeApprovalLists(lines, updates), clock.seconds)
         : lines;

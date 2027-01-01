@@ -24,6 +24,7 @@ import { updateTopUpdated } from "./provider-edit.ts";
 type Clock = ReturnType<typeof probeClock>;
 type Scopes = ReturnType<typeof approvalScopes>;
 type Reading = { key: string; pool: string; reset: bigint | undefined; used: number | undefined };
+export type PendingList = { keep: YamlValue[]; grants: Map<number, PendingGrant> };
 export type PendingGrant = {
   entry: YamlMap;
   target: string;
@@ -155,7 +156,7 @@ function bind(
 }
 
 export function bindResets(
-  pending: Map<string, (PendingGrant | YamlValue)[]>,
+  pending: Map<string, PendingList>,
   lines: string[],
   catalog: YamlMap,
   observed: ReadonlySet<string>,
@@ -165,11 +166,12 @@ export function bindResets(
   if (!pending.size) return lines;
   const assets = admitAssetsMapping(lines.join("\n"), undefined, { probe: true });
   const updates = new Map<string, YamlValue[]>();
-  for (const [key, list] of pending) {
+  for (const [key, list] of Array.from(pending)) {
     const after: YamlValue[] = [];
-    for (const item of list) {
-      if (item === null || typeof item !== "object" || !("entry" in item)) {
-        after.push(item);
+    for (const [index, value] of list.keep.entries()) {
+      const item = list.grants.get(index);
+      if (item === undefined) {
+        after.push(value);
         continue;
       }
       const result = bind(item, assets, catalog, observed, clock);
