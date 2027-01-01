@@ -361,21 +361,26 @@ for (const external of [false, true])
   });
 
 for (const external of [false, true])
-  void test(`the receipt replaces the old one once, under both locks, with no command or wait between${external ? " for an external adapter" : ""}`, (t) => {
+  void test(`the receipt replaces the old one once, under both locks, with just the final Git probe${external ? " for an external adapter" : ""}`, (t) => {
     const fx = fixture(t, "plan-x", external);
     fx.reset([]);
     // Every git and forge command reports whether the ledger writer lock was free when it ran.
     const log = join(fx.work, "../commands");
-    const probe = `import sqlite3, sys
+    const probe = `import sqlite3, sys, json
 try:
     db = sqlite3.connect(sys.argv[1], timeout=0)
     db.execute("BEGIN EXCLUSIVE")
     db.rollback()
     print("free")
 except sqlite3.Error:
-    print("held")`;
+    try:
+        other = sqlite3.connect(sys.argv[2], timeout=0)
+        other.execute("BEGIN EXCLUSIVE")
+        print("writer-only")
+    except sqlite3.Error:
+        print(json.dumps(sys.argv[3:]))`;
     const write = fx.ledger + ".write.lock.sqlite";
-    const check = `[ ! -e '${write}' ] || python3 -c '${probe}' '${write}' >> '${log}'`;
+    const check = `[ ! -e '${write}' ] || python3 -c '${probe}' '${write}' '${fx.lock}' "$@" >> '${log}'`;
     writeFileSync(write, "", { mode: 0o600 });
     writeFileSync(join(fx.bin, "git"), `#!/bin/sh\n${check}\nPATH="\${PATH#*:}" exec git "$@"\n`, {
       mode: 0o755,
@@ -410,7 +415,10 @@ except sqlite3.Error:
     };
     const locks: boolean[][] = [];
     const renamed = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
-      if (args[1] === fx.receipt) locks.push([held(fx.lock), held(write)]);
+      if (args[1] === fx.receipt) {
+        locks.push([held(fx.lock), held(write)]);
+        fs.appendFileSync(log, "rename\n");
+      }
       rename(...args);
     });
     const wait = t.mock.method(Atomics, "wait", () => "timed-out");
@@ -432,5 +440,57 @@ except sqlite3.Error:
         "external adapter did not log a lock probe",
       );
     }
-    assert.ok(commands.every((state) => state === "free" || state === "adapter:free"));
+    const trace = commands.filter((state) => state !== "free" && state !== "adapter:free");
+    assert.equal(trace.length, 2);
+    assert.deepEqual(JSON.parse(trace[0] ?? ""), [
+      "--no-replace-objects",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      "refs/remotes/origin/main^{commit}",
+    ]);
+    assert.deepEqual(commands.slice(-2), [trace[0], "rename"]);
   });
+
+void test("a stalled last Git read is killed and both locks are released", (t) => {
+  const fx = fixture(t);
+  fx.reset([]);
+  const writer = fx.ledger + ".write.lock.sqlite";
+  writeFileSync(
+    join(fx.bin, "git"),
+    `#!/bin/sh
+case "$*" in
+  *'refs/remotes/origin/main^{commit}')
+    if test -e '${writer}'; then
+      exec python3 -c 'import signal,sqlite3,os,sys
+try:
+    db=sqlite3.connect(sys.argv[1],timeout=0)
+    db.execute("BEGIN EXCLUSIVE")
+except sqlite3.Error:
+    open(sys.argv[2],"w").write(str(os.getpid()))
+    signal.pause()
+os.environ["PATH"]=os.environ["PATH"].split(":",1)[1]
+os.execvp("git",["git"]+sys.argv[3:])' '${writer}' '${fx.done}' "$@"
+    fi;;
+esac
+PATH="\${PATH#*:}" exec git "$@"
+`,
+    { mode: 0o755 },
+  );
+  const result = fx.native();
+  assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+  assert.match(result.stdout, /changed before writing.*retry with/);
+  assert.equal(fx.receiptText(), STALE);
+  const pid = Number(readFileSync(fx.done, "utf8"));
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  for (const path of [fx.lock, writer]) {
+    const lock = tryLockDb(path);
+    assert.ok(lock);
+    lock.release();
+  }
+});
