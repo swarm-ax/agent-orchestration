@@ -334,10 +334,9 @@ for (const [label, damage] of Object.entries(INCOHERENT))
     assert.equal(effects(), 2);
   });
 
-void test("an empty file from a killed first call becomes the store", async () => {
+void test("a published empty file is never initialized", async () => {
   writeFileSync(root, "", { mode: 0o600 });
-  assert.equal((await call(keyed(friction))).status, 0);
-  assert.equal(bodies().length, 1);
+  await refusedStore();
 });
 
 void test("an unusable lock is refused before the mutation", async () => {
@@ -408,4 +407,18 @@ void test("file-flock is the default, and only sqlite selects SQLite", async () 
   assert.equal(existsSync(root), false);
   rpc(false, frame(log()));
   assert.ok(existsSync(receipt()));
+});
+
+void test("the normal entry point replays a legacy receipt beside foreign sidecars", () => {
+  const request = frame(log());
+  const first = rpc(false, request);
+  const paths = [root + "-journal", root + "-wal", root + "-shm"];
+  for (const path of paths) writeFileSync(path, "foreign", { mode: 0o600 });
+  const snapshot = () => paths.map((path) => [statSync(path).ino, statSync(path).mode, read(path)]);
+  const before = snapshot();
+  const inode = statSync(root).ino;
+  assert.equal(rpc(false, request), first);
+  assert.equal(statSync(root).ino, inode);
+  assert.deepEqual(snapshot(), before);
+  assert.equal(effects(), 1);
 });
