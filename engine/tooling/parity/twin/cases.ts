@@ -154,7 +154,7 @@ export function runCases(
             const [after, next] = [ev.snapshot(copy.root, before), readLedger(copy.root)];
             const prefixOk = next.subarray(0, prev.length).equals(prev);
             const raw = prefixOk ? next.subarray(prev.length).toString("utf8") : "";
-            const added = raw.split("\n").filter(Boolean);
+            const added = raw === "" ? [] : raw.split("\n");
             const hasMark = fs.existsSync(mark);
             const defer = isEng
               ? ev.detectDefer(ran.exit, ran.stdout, ran.stderr, hasMark)

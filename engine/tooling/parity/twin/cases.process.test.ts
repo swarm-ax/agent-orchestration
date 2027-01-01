@@ -25,6 +25,11 @@ elif cmd == "ledger-case":
     p = os.path.expanduser("~/.config/agent-orchestration/ledger.jsonl")
     open(p, "a").write('{"event":"complete","idempotency_key":"' + "a"*32 + '"}\\n')
     print("logged")
+elif cmd == "ledger2-case":
+    p = os.path.expanduser("~/.config/agent-orchestration/ledger.jsonl")
+    row = '{"event":"complete","idempotency_key":"' + "a"*32 + '"}\\n'
+    open(p, "a").write(row + row)
+    print("logged2")
 `;
 
 const BROKEN_CANDIDATE = `import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -72,13 +77,25 @@ if (cmd === "pass-case") {
     : mode === "zero-key"
       ? '{"event":"complete","idempotency_key":"' + "0".repeat(32) + '"}\\n'
       : '{"event":"' + (mode === "bad-ledger" ? "wrong" : "complete") + '","idempotency_key":"' + "b".repeat(32) + '"}\\n';
-  if (mode === "rewrite-existing" || (mode === "rewrite-retry" && existsSync(marker))) {
+  const retry = existsSync(marker);
+  if (mode === "rewrite-existing" || (mode === "rewrite-retry" && retry)) {
     writeFileSync(lp, readFileSync(lp, "utf8").replace("seed", "SEED") + row);
   } else {
     writeFileSync(marker, "1");
-    appendFileSync(lp, row);
+    const extra = mode === "blank-line" || (mode === "blank-line-retry" && retry) ? "\\n" : "";
+    const out = mode === "no-newline" || (mode === "no-newline-retry" && retry) ? row.slice(0, -1) : row + extra;
+    appendFileSync(lp, out);
   }
   process.stdout.write("logged\\n");
+} else if (cmd === "ledger2-case") {
+  const lp = join(cfg, "ledger.jsonl");
+  const marker = join(process.env.TMPDIR, "seen-ledger2");
+  const row = '{"event":"complete","idempotency_key":"' + "b".repeat(32) + '"}\\n';
+  const retry = existsSync(marker);
+  writeFileSync(marker, "1");
+  const mid = mode === "blank-between" || (mode === "blank-between-retry" && retry) ? "\\n" : "";
+  appendFileSync(lp, row + mid + row);
+  process.stdout.write("logged2\\n");
 }
 `;
 
@@ -134,6 +151,12 @@ const ledgerCase: TwinCase = {
   name: "ledger-case",
   expected: "pass",
   argv: ["ledger-case"],
+  setup: { config: { "assets.yaml": MINIMAL_ASSETS, "ledger.jsonl": '{"event":"seed"}\n' } },
+};
+const ledger2Case: TwinCase = {
+  name: "ledger2-case",
+  expected: "pass",
+  argv: ["ledger2-case"],
   setup: { config: { "assets.yaml": MINIMAL_ASSETS, "ledger.jsonl": '{"event":"seed"}\n' } },
 };
 const gitCase: TwinCase = {
@@ -226,6 +249,15 @@ void test("broken candidate fixture catches ledger prefix, key, and key-order di
       runOne(ledgerCase, { BROKEN_MODE: "rewrite-retry" })?.failure ?? "",
       /^retry: .*existing ledger rows modified/u,
     );
+    for (const [c, m, re] of [
+      [ledgerCase, "blank-line", /ledger rows/u],
+      [ledgerCase, "blank-line-retry", /^retry: .*ledger rows/u],
+      [ledger2Case, "blank-between", /ledger rows/u],
+      [ledger2Case, "blank-between-retry", /^retry: .*ledger rows/u],
+      [ledgerCase, "no-newline", /ledger rows/u],
+      [ledgerCase, "no-newline-retry", /^retry: .*ledger rows/u],
+    ] as const)
+      assert.match(runOne(c, { BROKEN_MODE: m })?.failure ?? "", re, m);
     const saved = {
       GIT_DIR: process.env.GIT_DIR,
       GIT_WORK_TREE: process.env.GIT_WORK_TREE,

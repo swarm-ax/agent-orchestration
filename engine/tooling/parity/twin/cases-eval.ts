@@ -112,7 +112,8 @@ export function diffOutcome(
 
 const deferWrote = (o: RunOutcome): string => {
   const f = o.touched.length > 0 ? `files=${o.touched.join(",")}` : "";
-  const l = o.ledgerAdded.length > 0 ? `ledger=+${o.ledgerAdded.length}` : "";
+  const rows = o.ledgerAdded.filter(Boolean).length || (o.ledgerAdded.length > 0 ? 1 : 0);
+  const l = rows > 0 ? `ledger=+${rows}` : "";
   const g = o.forgeCalls.length > 0 ? `forge=${o.forgeCalls.length}` : "";
   return [o.deferReason === "write-guard" ? "write-guard" : "", f, l, g].filter(Boolean).join(", ");
 };

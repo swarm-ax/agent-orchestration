@@ -173,4 +173,30 @@ void test("parseForgeLog, detectDefer, and diffOutcome handle edge cases", () =>
 
   const engDiffForge = run({ ...engSame, forgeCalls: [["pr", "merge"]] });
   assert.match(diffOutcome(py, engDiffForge, null, new Set(), false)[0] ?? "", /^forge calls/u);
+
+  const row =
+    '{"ts":"2026-12-24T12:00:00Z","event":"log","idempotency_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}';
+  const pyNl = run({ ledgerAdded: [row, ""] });
+  const engSameNl = run({
+    ledgerAdded: [row.replace("aaaa", "bbbb").replace(/a{32}/u, "b".repeat(32)), ""],
+  });
+  assert.deepEqual(diffOutcome(pyNl, engSameNl, null, new Set(), false), []);
+  assert.match(
+    diffOutcome(pyNl, run({ ledgerAdded: [row, "", ""] }), null, new Set(), false)[0] ?? "",
+    /^ledger rows/u,
+  );
+  assert.match(
+    diffOutcome(pyNl, run({ ledgerAdded: [row] }), null, new Set(), false)[0] ?? "",
+    /^ledger rows/u,
+  );
+  assert.match(
+    diffOutcome(
+      run({ ledgerAdded: [row, row, ""] }),
+      run({ ledgerAdded: [row, "", row, ""] }),
+      null,
+      new Set(),
+      false,
+    )[0] ?? "",
+    /^ledger rows/u,
+  );
 });
