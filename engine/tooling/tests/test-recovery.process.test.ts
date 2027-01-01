@@ -41,10 +41,14 @@ const schedule = globalThis.setTimeout;
 let expired = 0;
 globalThis.setTimeout = (callback, ms, ...args) => {
   if (ms !== 180_000) return schedule(callback, ms, ...args);
+  let since = 0;
   const poll = setInterval(() => {
     const marker = "hung.process.test.ts.ready";
     const ready = present(marker) ? text(marker, "utf8").split("]\\n").length - 1 : 0;
     if (ready <= expired) return;
+    // The coordinator still has to read what the fixture printed before it is stopped.
+    since ||= Date.now();
+    if (Date.now() - since < 2_000) return;
     expired += 1;
     clearInterval(poll);
     callback(...args);
