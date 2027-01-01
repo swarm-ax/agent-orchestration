@@ -42,7 +42,7 @@ function fixture(t: TestContext, external = false) {
   const [bin, work, out] = [join(dir, "bin"), join(dir, "work"), join(dir, "out")];
   mkdirSync(bin);
   writeFileSync(assets, "  landing:\n    merge_queue: off\n", { flag: "a" });
-  const calls = join(dir, "calls");
+  const [calls, adapterCalls] = [join(dir, "calls"), join(dir, "adapter-calls")];
   const env = {
     ...github({ ...fx, bin, calls }, false, true),
     AO_NO_DAEMON: "1",
@@ -52,7 +52,10 @@ function fixture(t: TestContext, external = false) {
   const args = ["--repo", repo, "--ledger", ledger, "--assets", assets, "--write-receipt", receipt];
   const live = { repo: "github.com/org/demo", target: TARGET, base, head, base_ref: "main" };
   const adapter = external
-    ? makeAdapter(join(dir, "adapter"), `print(json.dumps(${JSON.stringify(live)}))`)
+    ? makeAdapter(
+        join(dir, "adapter"),
+        `open(${JSON.stringify(adapterCalls)}, "a").write("call\\n")\nprint(json.dumps(${JSON.stringify(live)}))`,
+      )
     : "github";
   args.push("--target", TARGET, "--adapter", adapter);
   args.push("--ref", TARGET, "--risk", "low", "--plan-ref", "plan-x");
@@ -72,6 +75,7 @@ function fixture(t: TestContext, external = false) {
       mkdirSync(each);
     }
     git(repo, ["update-ref", REF, base]);
+    writeFileSync(adapterCalls, "");
     writeFileSync(receipt, STALE);
     writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
   };
@@ -85,7 +89,16 @@ function fixture(t: TestContext, external = false) {
     (external ? runWithoutPython : <T>(run: () => T) => run())(() =>
       landCheckCmd(["land-check", ...args], { cwd: repo, env }),
     );
-  return { config: join(repo, ".git/config"), native, python, receipt, repo, reset, tip };
+  return {
+    config: join(repo, ".git/config"),
+    adapterCalls: () => readFileSync(adapterCalls, "utf8"),
+    native,
+    python,
+    receipt,
+    repo,
+    reset,
+    tip,
+  };
 }
 
 // The effect guard stamps the refs and then reads the Git configuration. Nothing later reads it,
@@ -139,6 +152,7 @@ for (const external of [false, true])
         reset();
         const clean = observed(t, fx, () => undefined, fx.native);
         assert.deepEqual(clean.result, { status: "handled", ...admitted });
+        if (external) assert.ok(fx.adapterCalls().length > 0, "external adapter was not invoked");
         assert.ok(clean.last > 0);
         assert.notEqual(readFileSync(fx.receipt, "utf8"), STALE);
 
@@ -151,6 +165,7 @@ for (const external of [false, true])
         };
         const { result } = observed(t, fx, fetch, fx.native);
         assert.ok(moved);
+        if (external) assert.ok(fx.adapterCalls().length > 0, "external adapter was not invoked");
         assert.deepEqual(result, { status: "handled", ...oracle });
         assert.equal(readFileSync(fx.receipt, "utf8"), STALE);
       });

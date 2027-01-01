@@ -51,6 +51,7 @@ export type Fixture = Readonly<
     onSecondRead: (script: string) => void;
     files: () => (readonly [string, string])[];
     forgeCalls: () => string;
+    adapterCalls: () => string;
     receiptText: () => string;
     reset: (arriving: readonly Row[], initial?: readonly Row[]) => void;
     seedGate: () => void;
@@ -61,7 +62,12 @@ export function fixture(t: TestContext, label = "plan-x", external = false): Fix
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   const { dir, repo, assets, base, head } = fx;
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const [bin, work, calls] = [join(dir, "bin"), join(dir, "work"), join(dir, "calls")];
+  const [bin, work, calls, adapterCalls] = [
+    join(dir, "bin"),
+    join(dir, "work"),
+    join(dir, "calls"),
+    join(dir, "adapter-calls"),
+  ];
   const [next, done] = [join(dir, "next"), join(dir, "done")];
   mkdirSync(bin);
   const env = {
@@ -83,6 +89,7 @@ export function fixture(t: TestContext, label = "plan-x", external = false): Fix
         `if os.path.getsize(${JSON.stringify(calls)}) and os.path.exists(${JSON.stringify(second)}):
     import subprocess
     subprocess.run(["sh", ${JSON.stringify(second)}], stdin=subprocess.DEVNULL)
+open(${JSON.stringify(adapterCalls)}, "a").write("call\\n")
 open(${JSON.stringify(calls)}, "a").write("live\\n")
 print(open(${JSON.stringify(answer)}).read())`,
       )
@@ -102,6 +109,7 @@ print(open(${JSON.stringify(answer)}).read())`,
     for (const path of [work, next, done]) rmSync(path, { recursive: true, force: true });
     mkdirSync(work);
     writeFileSync(calls, "");
+    writeFileSync(adapterCalls, "");
     writeFileSync(receipt, STALE);
     writeFileSync(lock, "", { mode: 0o600 });
     writeFileSync(ledger, dump(initial));
@@ -138,6 +146,7 @@ print(open(${JSON.stringify(answer)}).read())`,
   };
   const receiptText = () => readFileSync(receipt, "utf8");
   const forgeCalls = () => readFileSync(calls, "utf8");
+  const readAdapterCalls = () => readFileSync(adapterCalls, "utf8");
   const paths = { work, answer, second, assets, bin, done, ledger, lock, next, repo };
   const rows = { common, implementation, review, start };
   return {
@@ -148,6 +157,7 @@ print(open(${JSON.stringify(answer)}).read())`,
     onSecondRead,
     files,
     forgeCalls,
+    adapterCalls: readAdapterCalls,
     native,
     python,
     receiptText,

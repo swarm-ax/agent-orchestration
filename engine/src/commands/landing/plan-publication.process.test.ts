@@ -233,6 +233,7 @@ for (const external of [false, true])
       rmSync(fx.lock);
       const direct = fx.native();
       assert.ok(direct.status === "handled" && direct.exitCode === code, JSON.stringify(direct));
+      if (external) assert.ok(fx.adapterCalls().length > 0, "external adapter was not invoked");
       assert.equal(fx.receiptText() === STALE, code === 3);
       const first = { calls: fx.forgeCalls(), files: fx.files() };
       assert.ok(existsSync(fx.done), "the rows did not arrive before the receipt");
@@ -265,6 +266,7 @@ for (const external of [false, true])
 [ $(wc -l < '${fx.done}') -gt 12 ] || mv '${fx.ledger}.new' '${fx.ledger}'`);
     const result = fx.native();
     assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+    if (external) assert.ok(fx.adapterCalls().length > 0, "external adapter was not invoked");
     assert.ok(result.stdout.includes("review ledger changed continuously"), result.stdout);
     assert.equal(readFileSync(fx.done, "utf8").split("\n").length - 1, 8);
     assert.equal(fx.receiptText(), STALE);
@@ -277,6 +279,7 @@ for (const external of [false, true])
     changeBeforeReceipt(fx, "churn");
     const result = fx.native();
     assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+    if (external) assert.ok(fx.adapterCalls().length > 0, "external adapter was not invoked");
     assert.match(
       result.stdout,
       pythonRegex("review ledger changed continuously; rerun orch.py land-check .*--write-receipt"),
@@ -385,16 +388,16 @@ except sqlite3.Error:
         db = sqlite3.connect(${JSON.stringify(write)}, timeout=0)
         db.execute("BEGIN EXCLUSIVE")
         db.rollback()
-        open(${JSON.stringify(log)}, "a").write("free\\n")
+        open(${JSON.stringify(log)}, "a").write("adapter:free\\n")
     except sqlite3.Error:
-        open(${JSON.stringify(log)}, "a").write("held\\n")\n`;
-      writeFileSync(
-        adapter,
-        readFileSync(adapter, "utf8").replace(
-          "req = json.load(sys.stdin)\n",
-          `req = json.load(sys.stdin)\n${pyCheck}`,
-        ),
+        open(${JSON.stringify(log)}, "a").write("adapter:held\\n")\n`;
+      const source = readFileSync(adapter, "utf8");
+      const patched = source.replace(
+        "req = json.load(sys.stdin)\n",
+        `req = json.load(sys.stdin)\n${pyCheck}`,
       );
+      assert.notEqual(patched, source, "adapter lock probe injection did not match");
+      writeFileSync(adapter, patched);
     } else {
       const gh = join(fx.bin, "gh");
       writeFileSync(gh, readFileSync(gh, "utf8").replace("#!/bin/sh\n", `#!/bin/sh\n${check}\n`));
@@ -423,5 +426,11 @@ except sqlite3.Error:
     assert.equal(wait.mock.callCount(), 0);
     const commands = readFileSync(log, "utf8").trim().split("\n");
     assert.ok(commands.length > 10);
-    assert.ok(commands.every((state) => state === "free"));
+    if (external) {
+      assert.ok(
+        commands.some((state) => state.startsWith("adapter:")),
+        "external adapter did not log a lock probe",
+      );
+    }
+    assert.ok(commands.every((state) => state === "free" || state === "adapter:free"));
   });
