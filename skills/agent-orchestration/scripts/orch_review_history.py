@@ -92,8 +92,7 @@ def prepare_history(core, path, repo, ref, assets):
         state.context["prepared_failure"] = True
     held.end = _continuous(core, held, state)
     bundle = state.bundle
-    held.invalidates = (core._sibling_module("orch_scope")._scope_tail(core, change, bundle.snapshot, aliases)
-                        if bundle else lambda row: True)
+    held.invalidates = router.prepared_evidence(core, change, aliases)[1] if bundle else lambda row: True
     held.extend = lambda manifest: _extend_prepared(core, held, manifest)
     if held.error is None:
         output = io.StringIO()
