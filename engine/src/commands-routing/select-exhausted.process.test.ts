@@ -305,11 +305,14 @@ void test("what is not modelled stays with Python, and nothing is written", () =
   const sonnet = ["- id: claude", "  status: ok", ...spent("codex", later)];
   const lowest = call("implementer", `${SONNET},${SOL}`, "hard/high");
   defers(
-    "a below-tier stage",
+    "an item nobody can take, which records a gate",
     { providers: sonnet, args: item(lowest) },
     "no offer meets the tier",
   );
-  defers("untracked stage", { providers: sonnet, args: lowest }, "no offer meets the tier");
+  same("untracked", { providers: sonnet, args: lowest }, (got) => {
+    assert.equal(got.exit, 2, got.stdout);
+    assert.deepEqual([got.rows, got.gates], [[], undefined]);
+  });
   defers(
     "nothing to wait for",
     { providers: sonnet, args: item(call("implementer", SONNET, "hard/high")) },

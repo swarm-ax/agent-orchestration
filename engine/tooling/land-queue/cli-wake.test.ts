@@ -32,6 +32,15 @@ void test("enqueue, normal or urgent, wakes an idle queue or queues behind a run
     }
 });
 
+void test("a waiting backoff timer does not swallow enqueue or withdraw wakes", async () => {
+  const q = queue({ timerWaiting: true });
+  assert.equal(await q.run(...enqueue), 0);
+  assert.equal(q.posts(), 1);
+  const withdrawing = queue({ timerWaiting: true, pulls: [pull(5, ["land"]), pull(6, ["land"])] });
+  assert.equal(await withdrawing.run("withdraw", "5"), 0);
+  assert.equal(withdrawing.posts(), 1);
+});
+
 void test("enqueue leaves an unstarted run to read the label", async () => {
   for (const waiting of ["queued", "pending", "waiting", "requested"])
     for (const argv of [enqueue, [...enqueue, "--urgent"]]) {

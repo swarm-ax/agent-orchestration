@@ -36,6 +36,7 @@ export type Setup = Partial<{
   env: Readonly<Record<string, string | undefined>>;
   onWake: () => void;
   statuses: string[];
+  timerWaiting: boolean;
   fail: "GET" | "POST";
   pulls: PullSnapshot[];
   wal: QueueWal | null | undefined;
@@ -52,6 +53,7 @@ type QueueFixture = {
 
 export function queue({
   statuses = [],
+  timerWaiting = false,
   fail,
   pulls = [pull(5)],
   wal,
@@ -61,7 +63,9 @@ export function queue({
   const requests: string[] = [];
   const lines: string[] = [];
   const bodies: unknown[] = [];
-  const runs = statuses.map((status) => ({ status }));
+  const runs = statuses.map((status) => ({ status, display_title: "ao-land-queue 42-1" }));
+  if (timerWaiting)
+    runs.unshift({ status: "waiting", display_title: "ao-land-queue-backoff w42-1" });
   const actions = createGitHub({
     repo: "o/r",
     token: TOKEN,
@@ -75,7 +79,7 @@ export function queue({
         return Promise.resolve(new Response(JSON.stringify({ workflow_runs: runs })));
       onWake?.();
       bodies.push(JSON.parse(init.body as string));
-      runs.push({ status: "queued" });
+      runs.push({ status: "queued", display_title: "ao-land-queue 43-1" });
       return Promise.resolve(new Response(null, { status: 204 }));
     },
   });

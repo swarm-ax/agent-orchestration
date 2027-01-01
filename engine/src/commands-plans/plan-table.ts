@@ -1,9 +1,10 @@
+import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pyStrip } from "./types.ts";
 
 // The Markdown reading `orch_plans.py` does for `plan-check`: sections, fenced blocks and the
-// Items table. Text is ASCII or the opaque set here (the caller defers otherwise), so Python's
-// `str` rules match.
+// Items table. `unfenced` and `stateSpan` read any text as Python's `str` does. The rest takes ASCII
+// or the opaque set (the caller defers otherwise).
 
 const heading = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*$`);
 const stateName = pythonRegex(String.raw`^current state(?:\s*\(.*\))?:?$`);
@@ -37,7 +38,7 @@ export function unfenced(lines: readonly string[]): string[] {
       found !== undefined &&
       found[0] === open[0] &&
       found.length >= open.length &&
-      pyStrip(pyStrip(line).slice(found.length)) === "";
+      strip(strip(line).slice(found.length)) === "";
     if (open !== undefined) {
       if (closes) open = undefined;
       out.push("");

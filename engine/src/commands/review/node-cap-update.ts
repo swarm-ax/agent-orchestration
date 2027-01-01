@@ -249,7 +249,7 @@ function selectedUpdate(
   );
   if (authorRuns().has(String(rev.runKey(row.run_id)))) return false;
   const { ap, catPath } = authors.resolveCatalogPaths(ctx);
-  const catalog = models.loadCatalog(catPath, ap);
+  const catalog = models.loadTextCatalog(catPath, ap);
   const resolveName = (v: unknown) => models.resolveModel(catalog, v)[0];
   const reviewer = resolveName(row.model);
   const author = h.isStr(row.implementer) ? resolveName(row.implementer) : undefined;

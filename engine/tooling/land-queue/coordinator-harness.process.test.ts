@@ -126,6 +126,10 @@ export function fixture(t: TestContext): Fixture {
     openPulls: () => Promise.resolve(structuredClone(pulls)),
     findDispatchedRun: () => Promise.resolve([...runs.keys()][0]),
     cancelRun: (id) => assert.fail(`shadow mode cancelled run ${id}`),
+    dispatchWorkflow: (_file, _ref, { batchId }) => {
+      effects.push(`dispatch ${batchId}`);
+      return Promise.resolve(undefined);
+    },
     rerunFailedJobs: (id) => {
       effects.push(`rerun ${id}`);
       return rerunError ? Promise.reject(rerunError) : Promise.resolve();

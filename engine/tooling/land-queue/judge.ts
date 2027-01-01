@@ -66,6 +66,27 @@ export async function judge(
   return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs, jobs };
 }
 
+export async function wakeAfterBackoff(deps: Deps, input: Input, lines: string[]): Promise<void> {
+  if (deps.backoffWake !== true) return;
+  const batchId = `w${input.runId}-${input.runAttempt}`;
+  try {
+    await deps.github.dispatchWorkflow(
+      WORKFLOW,
+      MAIN,
+      { batchId },
+      {
+        batch_id: batchId,
+        backoff_wake: "true",
+        lane: String(input.lane),
+      },
+    );
+  } catch (error) {
+    lines.push(
+      `- could not schedule the backoff wake: ${String(error)}; to wake manually: gh workflow run ${WORKFLOW} --ref ${MAIN} -f lane=${input.lane}`,
+    );
+  }
+}
+
 export async function finalizeFailedBatch(
   stored: QueueWal | null,
   input: Input,

@@ -11,6 +11,7 @@ import {
   parseResults,
   recover,
   replanAfterFailure,
+  wakeAfterBackoff,
   type Verdict,
 } from "./judge.ts";
 import * as live from "./live.ts";
@@ -27,10 +28,14 @@ const LIVE = "land/batch-";
 const BATCH_ID_RE = /^[A-Za-z0-9][\w-]{0,63}$/u;
 export type Deps = {
   repo: string;
-  github: Pick<GitHub, "openPulls" | "findDispatchedRun" | "rerunFailedJobs" | "cancelRun">;
+  github: Pick<
+    GitHub,
+    "openPulls" | "findDispatchedRun" | "rerunFailedJobs" | "cancelRun" | "dispatchWorkflow"
+  >;
   actions: Actions;
   now: () => number;
   sealEnabled?: boolean;
+  backoffWake?: boolean;
 };
 type Ids = "batchId" | "candidateSha" | "expectedBaseSha" | "expectedProbeTree";
 export type Input = Record<"runId" | "runAttempt" | "bisectDepth", number> &
@@ -242,7 +247,9 @@ export async function finalizeShadowCycle(
         ? ["BACKOFF", { notBeforeMs: decision.notBeforeMs }]
         : ["RETRY once, on the next queue turn", { infraRetries: infraRetries + 1 }];
     state.writeWalCas(repo, REMOTE, { ...wal, ...change, updatedAt: nowMs }, refSha);
-    return [`${verdict}: ${decision.failureClass} in ${name}; no pull is blamed`];
+    const lines = [`${verdict}: ${decision.failureClass} in ${name}; no pull is blamed`];
+    if (decision.action === "backoff") await wakeAfterBackoff(deps, input, lines);
+    return lines;
   }
   const passed = decision.action === "pass";
   const bisect = passed ? [] : bisectLines(repo, wal, bisectDepth);
@@ -266,6 +273,7 @@ export const sharedSteps = {
   replanAfterFailure,
   selectPulls,
   treeOf,
+  wakeAfterBackoff,
 };
 export function parseCommand(
   argv: readonly string[],
@@ -333,6 +341,7 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
   const deps: live.LiveDeps = {
     repo: process.cwd(),
     sealEnabled: env["LAND_QUEUE_SEAL"] === "true",
+    backoffWake: env["LAND_QUEUE_BACKOFF_WAKE"] === "true",
     now: Date.now,
     steps: sharedSteps,
     github,
