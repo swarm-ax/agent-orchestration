@@ -50,6 +50,7 @@ type Checked = {
   catalog: Yaml;
   local: LocalCatalog | undefined;
   approvalProviders: string[];
+  approvalWindows: string[];
 };
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
 
@@ -61,7 +62,7 @@ function checkDiagnostics(
   catalog: Yaml,
   full: boolean,
   { path, tzpath }: CheckReport,
-): string[] {
+): Pick<Checked, "approvalProviders" | "approvalWindows"> {
   const report = assetReport(assets, checked, example, catalog, path, full, tzpath);
   if (!plainAssets(report.projected, example, catalog, true))
     deferNow(
@@ -69,7 +70,7 @@ function checkDiagnostics(
     );
   if (report.retro.length > 0) finish(1, report.retro);
   if (report.errors.length > 0) finish(1, report.errors);
-  return report.approvalProviders;
+  return report;
 }
 
 /**
@@ -98,16 +99,17 @@ export function checkedAssets(
   const example = bundledExample();
   if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
   if (!plainBaseCatalog(shipped, routingNow)) deferNow("the catalog needs Python's report");
-  let approvalProviders: string[] = [];
-  if (check !== undefined)
-    approvalProviders = checkDiagnostics(assets, checked, example, catalog, every, check);
-  else if (!plainAssets(checked, example, catalog))
+  const { approvalProviders, approvalWindows } =
+    check === undefined
+      ? { approvalProviders: [], approvalWindows: [] }
+      : checkDiagnostics(assets, checked, example, catalog, every, check);
+  if (check === undefined && !plainAssets(checked, example, catalog))
     deferNow(
       transferring(assets) ? "repository transfers" : "the assets file needs the full check",
     );
   if (routingNow !== undefined && local === undefined && !routingCatalogFresh(shipped, routingNow))
     deferNow("a catalog index is stale");
-  return { assets, catalog, local, approvalProviders };
+  return { assets, catalog, local, approvalProviders, approvalWindows };
 }
 
 /** Python caps these notes together. */
@@ -128,7 +130,7 @@ function cleanCheck(
   const catalogFlag = flags.get("--catalog");
   const catalogPath =
     catalogFlag === undefined ? skillFile("catalog.yaml") : fromCwd(ctx.cwd, catalogFlag);
-  const { assets, catalog, local, approvalProviders } = checkedAssets(
+  const { assets, catalog, local, approvalProviders, approvalWindows } = checkedAssets(
     full,
     now,
     every,
@@ -170,6 +172,7 @@ function cleanCheck(
     ...noteLines([...discovery, ...stale, ...lineage], every || stale.length === 0),
     ...driftLines,
     ...warnings,
+    ...approvalWindows,
     ...tiers.notes,
     ...policy.repairs,
   ];

@@ -5,8 +5,12 @@
 import { AppendFailed } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter, type ReviewWrite } from "../commands/review/review-append.ts";
-import { readRegularFile } from "../regular-file.ts";
-import { saveGovernanceCache, type TailInvalidates } from "./dispatch-ledger.ts";
+import type { StorageAssets } from "../commands/review/review-storage.ts";
+import {
+  dispatchAssetsBytes,
+  saveGovernanceCache,
+  type TailInvalidates,
+} from "./dispatch-ledger.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import {
   action,
@@ -26,10 +30,11 @@ import {
   metered,
   reviewsLockBudget,
   ReviewsLockTimeoutError,
+  underWriteLock,
 } from "./verdict-lock.ts";
 import { boundRow, checkRow, shadowMark, type Plan } from "./verdict-rows.ts";
 
-export { prepareDispatchGate } from "./verdict-gate.ts";
+export { checkHeldGateWrite, prepareDispatchGate } from "./verdict-gate.ts";
 
 const MAX_ATTEMPTS = 3;
 const RETRY_HOLD = "__tail_changed__";
@@ -48,6 +53,7 @@ type Committed = {
   notes: string[];
 };
 type LoopOutcome = DispatchResult | Committed;
+type DispatchWriter = { write: ReviewWrite; storage: StorageAssets };
 
 function adviceLabel({ ref, identity }: Plan["subject"]): string {
   if (!ref.includes("://")) return ref;
@@ -72,18 +78,18 @@ const missingTurn = (p: Plan): DispatchResult =>
   ]);
 
 function makeWriter(
-  { assets, assetsPath }: ReadyAttempt["accepted"],
+  { assets, assetsPath, journal }: ReadyAttempt["accepted"],
   real: string,
   env: DispatchEnv,
   writes = true,
-): ReviewWrite {
-  const write = reviewWriter(
-    real,
-    { map: assets, text: readRegularFile(assetsPath, "utf8") },
-    { env: env.env ?? {}, skillVersion: skillVersion() },
-  );
+): DispatchWriter {
+  const storage = {
+    map: assets,
+    text: dispatchAssetsBytes(journal, assetsPath)?.toString("utf8") ?? "",
+  };
+  const write = reviewWriter(real, storage, { env: env.env ?? {}, skillVersion: skillVersion() });
   if (writes) write.check();
-  return write;
+  return { write, storage };
 }
 
 const verifyJournal = (cur: ReadyAttempt): boolean =>
@@ -91,7 +97,10 @@ const verifyJournal = (cur: ReadyAttempt): boolean =>
 
 const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
   cur.plan.bound !== undefined
-    ? verifyJournal(cur)
+    ? // A replayed correction claim is the one Python answers without reaching `bind`.
+      cur.plan.replayed === true
+      ? verifyJournal(cur)
+      : underWriteLock(cur.accepted.view.real, () => verifyJournal(cur))
     : w(
         cur.plan.receipt === null ? (cur.plan.claim ?? tailChanged()) : boundRow(cur.plan),
         () => (verifyJournal(cur) ? undefined : RETRY_HOLD),
@@ -101,7 +110,7 @@ const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
 
 function bind(
   cur: ReadyAttempt,
-  write: ReviewWrite,
+  { write, storage }: DispatchWriter,
   env: WriteEnv,
   hooks: DispatchHooks | undefined,
   beforeVerify?: () => void,
@@ -113,6 +122,7 @@ function bind(
   }
   const notes = commitDispatchGate(
     cur,
+    storage,
     env,
     () => {
       beforeVerify?.();
@@ -156,7 +166,7 @@ function serialized(
 
 function directCheck(
   cur: ReadyAttempt,
-  write: ReviewWrite,
+  { write, storage }: DispatchWriter,
   env: WriteEnv,
   hooks?: DispatchHooks,
 ): Committed | undefined {
@@ -179,7 +189,7 @@ function directCheck(
       return true;
     }
   };
-  const notes = commitDispatchGate(cur, env, append, hooks?.beforeGateLock);
+  const notes = commitDispatchGate(cur, storage, env, append, hooks?.beforeGateLock);
   return notes === undefined
     ? undefined
     : { status: "done", current: cur, write, notes, checkFailed };

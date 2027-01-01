@@ -11,7 +11,12 @@ import { resolve } from "node:path";
 import { ASSETS_ENV } from "../../core/assets.ts";
 import { messageOf, removeScratch } from "../../installer/files.ts";
 import { checkoutRoot } from "../selection/io.ts";
-import { locateInstalled, locateSwarmready, type Located } from "./swarmready-bin.ts";
+import {
+  locateInstalled,
+  locateSwarmready,
+  requireVerified,
+  type Located,
+} from "./swarmready-bin.ts";
 import {
   call,
   type Answer,
@@ -223,13 +228,9 @@ function prepare(request: RetireRequest): Prepared {
     const line = `${prefix} retirement disabled; set ${offBy} to advise to enable it`;
     return { report: { ...stopped(line), disabled: true } };
   }
-  const finish = (located: Located): RetireReport => {
+  const finish = (found: Located): RetireReport => {
+    const located = requireVerified(found, request.mode);
     if (!located.ok) return stopped(located.message);
-    // An unknown binary may only answer a manual query.
-    if (located.unverified === true && (request.mode === "auto" || request.operation === "retire"))
-      return stopped(
-        `${prefix} AO_SWARMREADY_BIN has no verifiable version, so nothing is retired; unset it or point it at a released swarmready, then rerun`,
-      );
     const dir = createScratch();
     try {
       const run: Run = {
