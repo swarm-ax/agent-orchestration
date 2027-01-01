@@ -61,11 +61,15 @@ function formatAction(
   refresh: PlanRefresh | undefined,
 ): string {
   const actions: string[] = [];
-  if (!seen && !refreshed && refresh !== undefined) {
-    actions.push(
-      "record the current state: fill <item-id> and <current-state>, then run " +
-        `orch.py item ${shellQuote(refresh.path)} '<item-id>' --state '<current-state>'${contextFlags}`,
-    );
+  if (refresh !== undefined) {
+    if (refresh.key === undefined) {
+      actions.push(refresh.action);
+    } else if (!seen && !refreshed) {
+      actions.push(
+        "record the current state: fill <item-id> and <current-state>, then run " +
+          `orch.py item ${shellQuote(refresh.path)} '<item-id>' --state '<current-state>'${contextFlags}`,
+      );
+    }
   }
   if (!seen && !silent) {
     actions.push(`report once in ${language}`);
@@ -83,9 +87,29 @@ function reportingCaller(env: LedgerEnv, checkout: string | undefined) {
   );
 }
 
+function planRefresh(
+  flags: Parameters<typeof text>[0],
+  env: LedgerEnv & { env: NonNullable<LedgerEnv["env"]> },
+  ctx: ReturnType<typeof reportContext>,
+  options: { kind: string; when: number; fixedClock: boolean; checkout: string | undefined },
+): PlanRefresh | undefined {
+  const hasItem = flags.has("--item");
+  const hasState = flags.has("--state");
+  const item = hasItem ? text(flags, "--item") : undefined;
+  const state = hasState ? text(flags, "--state") : undefined;
+  const plan = text(flags, "--plan");
+  if (
+    (hasItem || hasState) &&
+    !(item !== undefined && item !== "" && state !== undefined && state !== "" && plan !== "")
+  )
+    refuse("pass --plan, --item and --state together for an item update");
+  if (plan === "") return undefined;
+  return reportPlan(env, ctx, plan, { ...options, item, state });
+}
+
 export function runReport(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    const unported = "--available --item --state --full";
+    const unported = "--available --full";
     const { flags, env, given } = parseLocated(REPORT, argv, input, unported);
     if (flags.has("--repo") && flags.has("--repo-dir")) deferNow("repeated checkout needs Python");
     const checkout = text(flags, "--repo") || text(flags, "--repo-dir") || undefined;
@@ -108,15 +132,12 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
       ]);
     const silent =
       kind === "no-reply" || ((kind === "ack" || kind === "resource-release") && !ctx.acks);
-    const plan = text(flags, "--plan");
-    const refresh =
-      plan === ""
-        ? undefined
-        : reportPlan({ ...env, env: caller }, ctx, plan, {
-            kind,
-            when: now === "" ? wall.getTime() : Date.parse(ts),
-            fixedClock: now !== "",
-          });
+    const refresh = planRefresh(flags, { ...env, env: caller }, ctx, {
+      kind,
+      when: now === "" ? wall.getTime() : Date.parse(ts),
+      fixedClock: now !== "",
+      checkout,
+    });
     const ledger = reportLedger(text(flags, "--ledger"), assets, env.cwd);
     const contextFlags =
       keptAssets(given) + (checkout === undefined ? "" : ` --repo ${shellQuote(checkout)}`);

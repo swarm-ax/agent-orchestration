@@ -131,15 +131,101 @@ await runCases([
   c("a duplicate event still validates its plan", [report()], {
     home: { "ledger.jsonl": '{"event":"report","repo":"work","ref":"e1"}\n' },
   }),
-  d(
-    "incomplete item updates stay with the Python validator",
-    [[...report(), "--state", "done"]],
-    withPlan(),
+  c(
+    "incomplete item updates are rejected before touching the ledger",
+    [
+      [...report(), "--state", "done"],
+      [...report(), "--item", "g1"],
+      ["report", "--event", "e1", "--kind", "update", "--item", "g1"],
+      ["report", "--event", "e1", "--kind", "update", "--state", "done"],
+    ],
+    withPlan(plan + table + "| g1 | Plant | active | no |\n"),
+  ),
+  c(
+    "an explicit item update emits orch.py item without a refresh marker",
+    [
+      [...report(), "--item", "g1", "--state", "done"],
+      [...report(), "--item", "g1", "--state", "done"],
+      [...report("e2"), "--item", "Plant", "--state", "done"],
+    ],
+    withPlan(plan + table + "| g1 | Plant | active | no |\n"),
+  ),
+  c(
+    "an explicit item update matching the current state falls through to stale refresh",
+    [[...report(), "--item", "g1", "--state", "in progress"]],
+    {
+      ...withPlan(plan + table + "| g1 | Plant | in progress | no |\n"),
+      has: staleKey,
+    },
+  ),
+  c(
+    "an explicit item update on a paused stale plan still emits orch.py item",
+    [[...report(), "--item", "g1", "--state", "done"]],
+    withPlan(
+      plan + table + "| g1 | Plant | active | no |\n" + '<!-- orch:paused {"plan":"waiting"} -->\n',
+    ),
+  ),
+  c(
+    "missing, ambiguous, invalid-state and new-title item updates match Python",
+    [
+      [...report(), "--item", "g999", "--state", "done"],
+      [...report(), "--item", "g1", "--state", "not-a-state"],
+      [...report(), "--item", "Plant new tree", "--state", "done"],
+    ],
+    withPlan(plan + table + "| g1 | Plant | active | no |\n"),
   ),
   d(
-    "an explicit item update remains a separate route",
-    [[...report(), "--item", "g1", "--state", "done"]],
-    withPlan(),
+    "control characters in item selector defer at the shared flag reader",
+    [[...report(), "--item", "g1\nline", "--state", "done"]],
+    withPlan(plan + table + "| g1 | Plant | active | no |\n"),
+  ),
+  c(
+    "ambiguous item selector is rejected before touching the ledger",
+    [[...report(), "--item", "Plant", "--state", "done"]],
+    withPlan(plan + table + "| g1 | Plant | active | no |\n| g2 | Plant | active | no |\n"),
+  ),
+  c(
+    "item update with explicit assets and repo-dir repeats relative flags",
+    [
+      ({ home }) => [
+        ...report(),
+        "--item",
+        "g1",
+        "--state",
+        "done",
+        "--repo-dir",
+        "other checkout",
+        "--assets",
+        join(home, "assets.yaml"),
+      ],
+    ],
+    {
+      ...withPlan(plan + table + "| g1 | Plant | active | no |\n"),
+      work: { "other checkout/.agents/orchestration.md": "- Repo-name: reporting\n" },
+    },
+  ),
+  d(
+    "item update with a selector starting with a dash defers at the shared flag reader",
+    [[...report(), "--item=-weird", "--state", "done"]],
+    withPlan(plan + table + "| g1 | Plant | active | no |\n"),
+  ),
+  c(
+    "item update with a plan slug colliding with a subcommand uses a path",
+    [[...report("e1", "sync"), "--item", "g1", "--state", "done"]],
+    {
+      home: { "plans/sync.md": plan + table + "| g1 | Plant | active | no |\n" },
+      setup: ({ home }: Box) => utimesSync(join(home, "plans/sync.md"), OLD, OLD),
+    },
+  ),
+  c(
+    "item update rejects a plan on an ack before touching the ledger",
+    [[...report("e1", "garden", NOW, "ack"), "--item", "g1", "--state", "done"]],
+    withPlan(plan + table + "| g1 | Plant | active | no |\n"),
+  ),
+  d(
+    "non-ASCII item selector defers before any report writes",
+    [[...report(), "--item", "pl\u00e1nt", "--state", "done"]],
+    withPlan(plan + table + "| g1 | Plant | active | no |\n"),
   ),
   d("forge reconciliation defers before any report writes", [report()], {
     ...withPlan(),

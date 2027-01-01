@@ -11,7 +11,7 @@ import type { Plan, PlansEnv } from "./plan-file.ts";
 import { nextItemId, unescape, type Layout, type Row } from "./table.ts";
 
 export const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
-const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-\d+)?\Z`, "i");
+export const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-\d+)?\Z`, "i");
 export const PLAN_LINE_MAX = 350;
 const SLASHES = pythonRegex("/+$");
 const SPACE_OR_SEP = pythonRegex(String.raw`[\s,|]`);

@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
 
-import { validPrefixes } from "../commands/plans/state-prefixes.ts";
 import { itemsLayout, OWNER, stateKind } from "../commands/plans/table.ts";
 import { preference, preferenceInt } from "../core/assets.ts";
 import { pauseView } from "../plan-catalog/pauses.ts";
-import { defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
 import { systemOffset } from "./report-clock.ts";
 import type { ReportContext } from "./report-host.ts";
-import { readReportingPlan, type PlanInputs } from "./report-plan-file.ts";
+import { readReportingPlan, resolvePlanPrefixes, type PlanInputs } from "./report-plan-file.ts";
+import { resolveReportItemAction } from "./report-plan-item.ts";
 import { deferNow, refuse } from "./types.ts";
 
-export type PlanRefresh = { path: string; key: string };
+export type PlanRefresh = { path: string; key: string } | { action: string; key: undefined };
 
 function nudgeDay(zone: unknown, when: number, caller: PlanInputs["env"]): string {
   if (typeof zone !== "string" || zone === "UTC") return new Date(when).toISOString().slice(0, 10);
@@ -25,22 +24,30 @@ export function reportPlan(
   env: PlanInputs,
   ctx: ReportContext,
   name: string,
-  options: { kind: string; when: number; fixedClock: boolean },
+  options: {
+    kind: string;
+    when: number;
+    fixedClock: boolean;
+    item?: string | undefined;
+    state?: string | undefined;
+    checkout?: string | undefined;
+  },
 ): PlanRefresh | undefined {
-  const { kind, when, fixedClock } = options;
+  const { kind, when, fixedClock, item, state, checkout } = options;
   if (kind !== "update") refuse("use --plan with a reporting update");
   const { path, mtime, text, plan } = readReportingPlan(env, name);
   if (ctx.boardPolicy || preference(ctx.assets, "board.reconcile") === true)
     deferNow("reporting plan Board policy or reconciliation needs Python");
+  const prefixes = resolvePlanPrefixes(preference(ctx.assets, "board.state_prefixes"));
+  const layout = itemsLayout(plan);
+  if (item !== undefined && state !== undefined) {
+    const action = resolveReportItemAction(env, path, layout, prefixes, item, state, checkout);
+    if (action !== undefined) return { action, key: undefined };
+  }
   const { keys } = pauseView(text);
   if (keys.includes("plan")) return undefined;
   if (keys.length !== 0) deferNow("reporting plan has scoped pauses");
-  const configured = preference(ctx.assets, "board.state_prefixes");
-  const valid = validPrefixes(configured);
-  if (configured !== undefined && valid === undefined)
-    deferNow("board.state_prefixes needs Python");
-  const prefixes = fold(valid ?? defaultStatePrefixes);
-  const rows = itemsLayout(plan)?.rows ?? [];
+  const rows = layout?.rows ?? [];
   const active =
     rows.length === 0 ||
     rows.some(
