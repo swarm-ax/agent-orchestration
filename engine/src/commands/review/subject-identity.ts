@@ -79,9 +79,24 @@ function locality(
   return { local: witnesses.length > 0, denyOnly: witnesses.length > 0 && !strong, witnesses };
 }
 
+function rowSource(row: PyObject, position: number, digest: string) {
+  const decoded = scope.decodeRow(row);
+  if (
+    decoded?.[0] === "legacy" &&
+    Array.from(decoded[2]).length < 64 &&
+    cleanRef(decoded[2]) === decoded[2]
+  ) {
+    const [, namespace, local_id] = decoded;
+    const copy = new Map(row);
+    copy.set("ref_identity", scope.asPyRow({ version: 1, kind: "local", namespace, local_id }));
+    return derive(copy, () => scope.decodeRow(copy), { position, digest });
+  }
+  return derive(row, () => decoded, { position, digest });
+}
+
 function observe(q: SubjectSnapshot, req: SourceRow, [position, row]: Entry) {
   const digest = scope.rowDigest(row);
-  const source = derive(row, () => scope.decodeRow(row), { position, digest });
+  const source = rowSource(row, position, digest);
   const project = scope.canonProj(source.project, q.aliases);
   const [hit, prefix] = scope.directHit(req, source);
   const url = q.raw.includes("://") && (q.raw.includes("?") || q.raw.includes("#"));
@@ -89,6 +104,9 @@ function observe(q: SubjectSnapshot, req: SourceRow, [position, row]: Entry) {
   const linked = q.linked?.get(position);
   const direct = hit || projected || (row.get("event") === "escalate" && row.get("ref") === q.raw);
   const tokens = source.keys.filter((k) => k.startsWith("item:") && req.keys.includes(k));
+  if (projected || (hit && prefix)) tokens.push("__prefix__");
+  else if (hit && tokens.length === 0)
+    tokens.push(...source.keys.filter((k) => k.startsWith("spelling:") && req.keys.includes(k)));
   const evidence = { position, row, digest, source, project, direct, tokens };
   const attempt = first(row, attemptKeys);
   const conflict = pyTruthy(row.get("parent_conflict"));
@@ -110,13 +128,28 @@ function observe(q: SubjectSnapshot, req: SourceRow, [position, row]: Entry) {
 }
 type Observation = ReturnType<typeof observe>;
 
-// Only direct evidence can be inherited. A second hop would bridge unrelated attempts.
+// Resolve one parent against direct evidence before indexing attempts.
+function resolveParents(rows: Observation[]) {
+  const parents = new Map<string, Observation | null>();
+  const bound = new Set<Observation>();
+  for (const r of rows) parents.set(r.digest, parents.has(r.digest) ? null : { ...r });
+  for (const r of rows) {
+    const p = parents.get(r.parent ?? "");
+    if (!p || p.conflict || r.conflict || r.project === undefined || p.project !== r.project)
+      continue;
+    if (p.direct && p.position !== r.position) bound.add(r);
+    if (!r.local && p.local && p.tokens.some((t) => r.tokens.includes(t))) {
+      r.local = true;
+      r.denyOnly = p.denyOnly;
+      r.witnesses = p.witnesses;
+    }
+  }
+  return bound;
+}
 function indexEvidence(rows: Observation[]) {
   const groups = new Map<string, Locality>();
-  const parents = new Map<string, Observation | null>();
   const key = (r: Observation, t: string, a?: string) => JSON.stringify([r.project, t, a]);
   for (const r of rows) {
-    parents.set(r.digest, parents.has(r.digest) ? null : { ...r });
     if (!r.local || r.conflict || r.project === undefined || r.linkedOnly) continue;
     for (const token of r.tokens)
       for (const attempt of new Set([undefined, r.attempt])) {
@@ -126,42 +159,70 @@ function indexEvidence(rows: Observation[]) {
         groups.set(k, { local: true, denyOnly: r.denyOnly && (prev?.denyOnly ?? true), witnesses });
       }
   }
-  return (r: Observation) => {
-    if (r.conflict || r.project === undefined) return false;
-    const p = parents.get(r.parent ?? "");
-    const parent = p && !p.conflict && p.project === r.project && p.direct ? p : undefined;
-    if (!r.local) {
-      const inherited =
-        parent?.local === true && parent.tokens.some((t) => r.tokens.includes(t))
-          ? parent
-          : r.tokens.map((t) => groups.get(key(r, t, r.attempt))).find((g) => g !== undefined);
-      if (inherited) {
-        r.local = true;
-        r.denyOnly = inherited.denyOnly;
-        r.witnesses = inherited.witnesses;
-      }
+  for (const r of rows) {
+    if (r.local || r.conflict) continue;
+    for (const token of r.tokens) {
+      const group = groups.get(key(r, token, r.attempt));
+      if (!group) continue;
+      r.denyOnly = (!r.local || r.denyOnly) && group.denyOnly;
+      r.local = true;
+      r.witnesses = Array.from(new Set([...r.witnesses, ...group.witnesses]));
     }
-    return parent !== undefined;
-  };
+  }
 }
 
-function shorthand(s: SourceRow) {
-  const d = s.derivation;
+function matchesSpelling(s: SourceRow, host: string, path: string, item: string, stored: boolean) {
+  function fold(value: string) {
+    const i = value.indexOf("/");
+    if (host === "github.com") return value.toLowerCase();
+    return i < 0 ? value : value.slice(0, i).toLowerCase() + value.slice(i);
+  }
+  const repo = host + "/" + path;
+  const bases = [repo, repo + ".git", path].map((v) => v + "#" + item);
+  const exact = bases.map(fold);
+  const allowed = new Set(exact);
+  for (const base of bases) {
+    const label = cleanRef(base);
+    if (label !== null && label.length < 64) allowed.add(fold(label));
+  }
+  const labels = s.keys.filter((k) => k.startsWith("spelling:")).map((k) => fold(k.slice(9)));
   return (
-    verifiedPath(s) &&
-    d.item.ok &&
-    !d.kind.ok &&
-    d.kind.code === "unverified" &&
-    d.kind.safeHint === undefined &&
-    s.keys.includes("spelling:" + endpoint(s) + "#" + d.item.value)
+    labels.length > 0 &&
+    (stored || labels.some((v) => exact.includes(v))) &&
+    labels.every((v) => allowed.has(v))
   );
 }
+function shorthand(s: SourceRow) {
+  const d = s.derivation;
+  if (
+    !verifiedPath(s) ||
+    !d.item.ok ||
+    d.kind.ok ||
+    d.kind.code !== "unverified" ||
+    d.kind.safeHint !== undefined
+  )
+    return false;
+  const shapes = d.witnesses.map((w) => w.source.shape);
+  const input = shapes.includes("input.hash");
+  if (!input && !shapes.includes("legacy.hash")) return false;
+  const forbidden = ["web", "flattened", "candidate", "transport", "pr", "short", "local"];
+  if (shapes.some((v) => forbidden.some((f) => v.endsWith("." + f)))) return false;
+  return (
+    d.authority.ok &&
+    d.path.ok &&
+    matchesSpelling(s, d.authority.value, d.path.value, d.item.value, !input)
+  );
+}
+
 function failure(s: SourceRow) {
   const d = s.derivation;
   if (d.kind.ok && d.kind.value === "local") return undefined;
   for (const k of ["authority", "path", "item"] as const) if (!d[k].ok) return k;
   if (scope.routeBad(s)) return "route";
-  if (!d.kind.ok && !shorthand(s)) return verifiedPath(s) ? "kind" : "route";
+  if (!d.kind.ok && !shorthand(s)) {
+    if (!verifiedPath(s)) return "route";
+    return d.route.ok ? "kind" : "shorthand";
+  }
   return undefined;
 }
 
@@ -182,7 +243,7 @@ function decide(q: SubjectSnapshot, req: SourceRow, r: Observation, parent: bool
   const other = req.project !== undefined && r.project !== undefined && req.project !== r.project;
   if (other && !r.local) return distinct("outside_no_locality");
   if (req.project === undefined || r.project === undefined) return unresolved("project");
-  const separated = comparePaths(q, req, r.source);
+  const separated = comparePaths(q, req, r);
   if (separated?.relation === "distinct") return separated;
   if (other) return unresolved("project", "label_conflict");
   if (separated) return separated;
@@ -199,24 +260,54 @@ function compareProof(q: SubjectSnapshot, req: SourceRow, r: Observation) {
   return unresolved("kind");
 }
 
-function comparePaths(q: SubjectSnapshot, req: SourceRow, source: SourceRow) {
+function comparePaths(q: SubjectSnapshot, req: SourceRow, r: Observation) {
+  const source = r.source;
   const [a, b] = [endpoint(req), endpoint(source)];
   if (a === undefined || b === undefined) return undefined;
   const left = req.derivation.item;
   const right = source.derivation.item;
   const differentHost = scope.epOf(req)[0] !== scope.epOf(source)[0];
-  if (
-    failure(req) === undefined &&
-    failure(source) === undefined &&
-    left.ok &&
-    right.ok &&
-    (differentHost || left.value !== right.value)
-  )
+  const complete = failure(req) === undefined && failure(source) === undefined;
+  if (complete && left.ok && right.ok && (differentHost || left.value !== right.value))
     return distinct("different_identity");
   if (a === b || differentHost) return undefined;
-  return q.fetched.has(a) && q.fetched.has(b)
+  return complete &&
+    (req.project === r.project || r.witnesses.includes("commit")) &&
+    q.fetched.has(a) &&
+    q.fetched.has(b)
     ? distinct("independent_remotes")
     : unresolved("path", "move");
+}
+
+function cohortMember(req: SourceRow, r: Observation) {
+  const [host] = scope.epOf(req);
+  const item = req.derivation.item;
+  const d = r.source.derivation;
+  if (!item.ok || !r.tokens.includes("item:" + item.value)) return false;
+  if (r.project === undefined ? endpoint(req) !== endpoint(r.source) : r.project !== req.project)
+    return false;
+  return (
+    (!d.authority.ok || d.authority.value === host) && (!d.item.ok || d.item.value === item.value)
+  );
+}
+function contradiction(req: SourceRow, rows: Observation[]) {
+  const shared = scope.epOf(req)[0] === "github.com";
+  if (!shared && !shorthand(req)) return false;
+  const routes = new Set<string>();
+  for (const r of rows) {
+    if (!cohortMember(req, r)) continue;
+    const d = r.source.derivation;
+    const facts = [d.authority, d.path, d.item, d.route, d.kind];
+    if (
+      scope.routeBad(r.source) ||
+      facts.some((f) => !f.ok && (f.code === "contradictory" || f.code === "ambiguous"))
+    )
+      return true;
+    if (d.authority.ok && d.path.ok && facts.some((f) => !f.ok && f.code === "malformed"))
+      return true;
+    if (d.route.ok) routes.add(d.route.value === "issues" ? "issue" : "pr");
+  }
+  return !shared && routes.size > 1;
 }
 
 /** Keep original positions, digests and rows for exact-run and amendment accounting. */
@@ -240,18 +331,16 @@ export function classifySubject(
         !skip.has(row.get("event")) && row.get("component") !== "skill:agent-orchestration",
     )
     .map((e) => observe(q, request, e));
-  const inherit = indexEvidence(observed);
-  const cohort = observed.some((r) => {
-    const item = r.source.derivation.item;
-    return (
-      r.project === project && r.tokens.length > 0 && !item.ok && item.code === "contradictory"
-    );
-  });
-  const shared = scope.epOf(request)[0] === "github.com" || shorthand(request);
+  const parents = resolveParents(observed);
+  indexEvidence(observed);
+  const cohort = contradiction(request, observed);
   const rows = observed.map((r) => {
-    const parent = inherit(r);
+    const parent = parents.has(r);
     const decision = decide(q, request, r, parent);
-    const conflict = cohort && shared && decision.reason === "verified";
+    const comparable =
+      decision.reason === "verified" ||
+      (decision.component === "kind" && failure(r.source) === undefined);
+    const conflict = cohort && comparable;
     return { ...r, ...(conflict ? unresolved("cohort", "contradictory") : decision) };
   });
   return { request, project, verified, base: q.base, rows };
