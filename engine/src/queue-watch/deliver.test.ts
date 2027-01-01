@@ -483,16 +483,48 @@ void test("a later sibling's forge read can invalidate an earlier pending ID and
   assert.equal(record(2)?.delivered[0]?.notice.id, held.id);
 });
 
+void test("a slow sibling forge read cannot make an earlier observation deliverable after it expires", async (t) => {
+  const { f, end, run, record, messages } = fixture(t);
+  const first = end();
+  const second = end("closed", { pr: 2 });
+  let merged = false;
+  let clock = START + 60_000;
+  f.forge = (pr) => {
+    if (pr === 2) {
+      merged = true;
+      f.time((clock += 3000));
+    }
+    return reply({ ...pull, number: pr, merged: pr === 1 && merged });
+  };
+  await run();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.includes(second.id), true);
+  assert.equal(messages[0].includes(first.id), false);
+  assert.equal(record()?.pending[0]?.id, first.id);
+  await run();
+  assert.equal(messages.length, 1);
+  assert.equal(record(), undefined);
+});
+
 void test("the byte limit defers excess notices with their fact keys intact", async (t) => {
-  const { end, run, record, messages } = fixture(t);
+  const { f, end, run, record, events, messages } = fixture(t);
   const watches = Array.from({ length: 25 }, (_, i) =>
     end("closed", { pr: i + 1, inspect: "é".repeat(250) }),
   );
+  f.safety = { target: "question", listener: "none" };
+  await run();
+  assert.equal(record()?.pending[0]?.held?.reason, "question");
+  f.safety = { target: "clear", listener: "none" };
   await run();
   assert.equal(messages.length, 1);
   assert.ok(new TextEncoder().encode(messages[0]).byteLength <= 16 * 1024);
   const deferred = watches.filter(({ pr }) => record(pr)?.pending.length === 1);
   assert.ok(deferred.length > 0 && deferred.length < watches.length);
+  assert.equal(
+    events.filter((event) => event === "forge").length,
+    watches.length - deferred.length,
+  );
+  for (const { pr } of deferred) assert.equal(record(pr)?.pending[0]?.held, undefined);
   await run();
   assert.equal(messages.length, 2);
   for (const { id, pr } of watches) {

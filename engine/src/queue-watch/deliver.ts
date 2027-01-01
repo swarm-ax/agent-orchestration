@@ -19,11 +19,14 @@ type ReadSafety = (thread: string) => Safety | null;
 type Send = (thread: string, text: string) => Promise<boolean>;
 type Result = { error: string; pauseMs: number };
 type Entry = { path: string; notice: Notice };
-type Checked = Entry & { start: Input; forge: Input["forge"] };
+type Prepared = Entry & { start: Input; section: string; bytes: number };
+type Checked = Prepared & { forge: Input["forge"]; observedAt: number };
 type Decision = ReturnType<typeof decideNotice>;
 
 const HEADER = "Automatic tool notice. This answers no question.";
 const MESSAGE_BYTES = 16 * 1024;
+const PAYLOAD_BYTES = MESSAGE_BYTES - Buffer.byteLength(HEADER);
+const FORGE_FRESH_MS = 1000;
 const INSPECT_BYTES = 512;
 const HOST = "github.com"; // ghTransport pins this host and removes GH_HOST.
 const STATE_ERROR =
@@ -85,12 +88,12 @@ function observeSafety(readSafety: ReadSafety, thread: string): Safety {
 }
 
 function planBatch(current: Checked[], safety: Safety, time: number) {
-  let error = "";
   const deferred: { notice: Notice; decision: Decision }[] = [];
   const sending: Notice[] = [];
   let text = HEADER;
-  let bytes = Buffer.byteLength(text);
-  for (const { notice, start, forge } of current) {
+  for (const { notice, start, forge, section, observedAt } of current) {
+    const age = time - observedAt;
+    if (age < 0 || age >= FORGE_FRESH_MS) continue;
     const decision = decideNotice({
       ...start,
       ...safety,
@@ -102,17 +105,11 @@ function planBatch(current: Checked[], safety: Safety, time: number) {
       deferred.push({ notice, decision });
       continue;
     }
-    if (start.fact === null) continue;
-    const section = "\n\n" + messageOf(start.fact, notice.inspect);
-    const sectionBytes = Buffer.byteLength(section);
-    if (Buffer.byteLength(HEADER) + sectionBytes > MESSAGE_BYTES) error = SIZE_ERROR;
-    if (bytes + sectionBytes > MESSAGE_BYTES) continue;
     text += section;
-    bytes += sectionBytes;
     sending.push(notice);
   }
 
-  return { text, sending, deferred, error };
+  return { text, sending, deferred };
 }
 
 /** Runs one delivery pass at a time for the service that owns this evaluator. */
@@ -148,7 +145,7 @@ export function createDelivery(
     failures.set(notice.id, { delay, until: now() + delay, error });
   };
 
-  const check = async ({ path, notice }: Entry): Promise<Checked | string> => {
+  const prepare = ({ path, notice }: Entry, remaining: number): Prepared | string => {
     const detectedAt = Date.parse(notice.detectedAt);
     const fact = factOf(notice);
     const start: Input = {
@@ -180,7 +177,16 @@ export function createDelivery(
     const retry = failures.get(notice.id);
     if (retry !== undefined && retry.until > now()) return retry.error;
 
-    return { path, notice, start, forge: await readForge(notice) };
+    if (fact === null) return "";
+    const section = "\n\n" + messageOf(fact, notice.inspect);
+    const bytes = Buffer.byteLength(section);
+    if (bytes > remaining) {
+      // The local hold cleared. Keep any forge hold until a fresh read can resolve it.
+      if (notice.held !== undefined && notice.held.reason !== "forge")
+        setNoticeHold(dir, notice, local, start.now);
+      return bytes > PAYLOAD_BYTES ? SIZE_ERROR : "";
+    }
+    return { path, notice, start, section, bytes };
   };
 
   const settle = (notice: Notice, decision: Decision, time: number): void => {
@@ -235,16 +241,33 @@ export function createDelivery(
     return error;
   };
 
-  const deliverThread = async (thread: string, entries: Entry[]): Promise<string> => {
+  const checkThread = async (entries: Entry[]) => {
     let error = "";
+    let remaining = PAYLOAD_BYTES;
     const checked: Checked[] = [];
     for (const entry of entries) {
-      if (signal?.aborted === true) return error;
-      const result = await check(entry).catch(() => STATE_ERROR);
-      if (typeof result !== "string") checked.push(result);
-      else if (result !== "") error = result;
+      if (signal?.aborted === true) break;
+      const first = checked[0];
+      if (first !== undefined && now() - first.observedAt >= FORGE_FRESH_MS) break;
+      try {
+        const prepared = prepare(entry, remaining);
+        if (typeof prepared === "string") {
+          if (prepared !== "") error = prepared;
+          continue;
+        }
+        const forge = await readForge(prepared.notice);
+        if (forge !== "unknown" && forge !== "merged") remaining -= prepared.bytes;
+        checked.push({ ...prepared, forge, observedAt: now() });
+      } catch {
+        error = STATE_ERROR;
+      }
     }
+    return { checked, error };
+  };
 
+  const deliverThread = async (thread: string, entries: Entry[]): Promise<string> => {
+    const { checked, error: checkError } = await checkThread(entries);
+    let error = checkError;
     const current: Checked[] = [];
     for (const entry of checked) {
       try {
@@ -256,11 +279,10 @@ export function createDelivery(
     }
     if (current.length === 0 || signal?.aborted === true) return error;
 
-    const time = now();
     // Read question safety after every forge and pending-record read for this thread.
     const safety = observeSafety(readSafety, thread);
+    const time = now();
     const batch = planBatch(current, safety, time);
-    if (batch.error !== "") error = batch.error;
     if (batch.sending.length > 0) {
       const problem = await sendBatch(thread, batch.text, batch.sending, time);
       if (problem !== "") error = problem;
