@@ -3,7 +3,7 @@
 // Answers read-only without a write lock or plans scan when every affected thread already has an
 // unapproved-fast-tier friction row and no approved_fast grants could match.
 import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, lstatSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { strip as pyStrip } from "../../core/yaml.ts";
@@ -117,8 +117,18 @@ export type TierCheckContext = {
   checkTiers: () => void;
   flagUnapprovedFast?: boolean | undefined;
   hasApprovedFast?: boolean | undefined;
-  hasLocalTierQuirks?: boolean | undefined;
 };
+
+function localTierQuirks(folder: string | undefined): boolean {
+  if (folder === undefined) return false;
+  const localPath = join(folder, "catalog.local.yaml");
+  if (!existsSync(localPath)) return false;
+  try {
+    return readFileSync(localPath, "utf8").includes("standard_service_tiers");
+  } catch {
+    return true;
+  }
+}
 
 function writeLockUnusable(folder: string | undefined): boolean {
   if (folder === undefined) return false;
@@ -141,7 +151,7 @@ export function resolveFastTierNotes(context: TierCheckContext, state: FastTierS
   if (!state.tiered) return [];
   context.checkTiers();
   if (context.flagUnapprovedFast === false) return [];
-  if (context.hasLocalTierQuirks === true && (state.hasFlex || state.affected.size > 0)) {
+  if ((state.hasFlex || state.affected.size > 0) && localTierQuirks(context.folder)) {
     deferNow("local quirks change the standard tiers");
   }
   if (state.needsPython) deferNow("a fast service tier needs Python");

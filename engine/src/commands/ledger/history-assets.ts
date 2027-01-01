@@ -1,6 +1,5 @@
 // What `history` takes from assets.yaml: the pending follow-ups and the repository aliases, and only
 // from a file whose providers `_provider_choice_errors` cannot warn about.
-import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { hasDroppedGitStateEnv, parseAssets, preference, type YamlMap } from "../../core/entry.ts";
@@ -31,8 +30,6 @@ export type HistoryAssets = {
   flagUnapprovedFast?: boolean | undefined;
   /** Whether `preferences.approved_fast` is absent/empty (`false`) or may hold grants (`true`). */
   hasApprovedFast?: boolean | undefined;
-  /** Whether `catalog.local.yaml` mentions `standard_service_tiers`. */
-  hasLocalTierQuirks?: boolean | undefined;
 };
 
 function isPlainIntText(text: string): boolean {
@@ -92,16 +89,6 @@ function followupsOf(assets: YamlMap, source: string): HistoryAssets["followups"
     if (kindText === undefined) return deferNow("followup kind needs Python");
     return [{ ref: cleanRef(refText) ?? "item", kind: kindText }];
   });
-}
-
-function localTierQuirks(folder: string): boolean {
-  const localPath = join(folder, "catalog.local.yaml");
-  if (!existsSync(localPath)) return false;
-  try {
-    return readFileSync(localPath, "utf8").includes("standard_service_tiers");
-  } catch {
-    return true;
-  }
 }
 
 function hasApprovedFastGrants(assets: YamlMap): boolean {
@@ -193,7 +180,6 @@ export function historyAssets(
     checkTiers,
     flagUnapprovedFast: resolveFlagUnapprovedFast(fields, assets),
     hasApprovedFast: hasApprovedFastGrants(assets),
-    hasLocalTierQuirks: localTierQuirks(dirname(path)),
     assets,
     rotateAt,
     text,
