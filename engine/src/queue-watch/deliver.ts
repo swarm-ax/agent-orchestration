@@ -1,3 +1,5 @@
+import { Buffer } from "node:buffer";
+
 import { parsePulls, pullDetailPath, requestState } from "./check.ts";
 import type { Reply, Transport } from "./github.ts";
 import { decideNotice } from "./notice-decision.ts";
@@ -16,12 +18,20 @@ type Safety = Pick<Input, "target" | "listener"> & Partial<Pick<Input, "proof">>
 type ReadSafety = (thread: string) => Safety | null;
 type Send = (thread: string, text: string) => Promise<boolean>;
 type Result = { error: string; pauseMs: number };
+type Entry = { path: string; notice: Notice };
+type Checked = Entry & { start: Input; forge: Input["forge"] };
+type Decision = ReturnType<typeof decideNotice>;
 
+const HEADER = "Automatic tool notice. This answers no question.";
+const MESSAGE_BYTES = 16 * 1024;
+const INSPECT_BYTES = 512;
 const HOST = "github.com"; // ghTransport pins this host and removes GH_HOST.
 const STATE_ERROR =
   "queue notice state unavailable; action: check queue-watch status and state permissions";
 const SEND_ERROR =
   "queue notice delivery unconfirmed; action: check the thread and queue-watch status";
+const SIZE_ERROR =
+  "queue notice exceeds the delivery size limit; action: check queue-watch state and thread identity";
 const UNREADABLE: Safety = { target: "snapshot-unreadable", listener: "unknown" };
 
 function factOf(notice: Notice): Fact | null {
@@ -42,11 +52,10 @@ function messageOf(
   inspect: string,
 ): string {
   return [
-    "Automatic tool notice. This answers no question.",
     `Queue-watch outcome: ${outcome} for https://${host}/${repo}/pull/${pr}.`,
     "Before acting, confirm that the watched head is still current.",
     `Fact key: ${JSON.stringify([thread, host, repo, pr, head, visit, outcome])}`,
-    inspect === ""
+    inspect === "" || Buffer.byteLength(inspect) > INSPECT_BYTES
       ? "Inspect the pull request at the URL above."
       : `Watch inspect command: ${inspect}`,
   ].join("\n");
@@ -73,6 +82,37 @@ function observeSafety(readSafety: ReadSafety, thread: string): Safety {
   } catch {
     return UNREADABLE;
   }
+}
+
+function planBatch(current: Checked[], safety: Safety, time: number) {
+  let error = "";
+  const deferred: { notice: Notice; decision: Decision }[] = [];
+  const sending: Notice[] = [];
+  let text = HEADER;
+  let bytes = Buffer.byteLength(text);
+  for (const { notice, start, forge } of current) {
+    const decision = decideNotice({
+      ...start,
+      ...safety,
+      forge,
+      now: time,
+      proof: safety.proof ?? null,
+    });
+    if (decision.action !== "send") {
+      deferred.push({ notice, decision });
+      continue;
+    }
+    if (start.fact === null) continue;
+    const section = "\n\n" + messageOf(start.fact, notice.inspect);
+    const sectionBytes = Buffer.byteLength(section);
+    if (Buffer.byteLength(HEADER) + sectionBytes > MESSAGE_BYTES) error = SIZE_ERROR;
+    if (bytes + sectionBytes > MESSAGE_BYTES) continue;
+    text += section;
+    bytes += sectionBytes;
+    sending.push(notice);
+  }
+
+  return { text, sending, deferred, error };
 }
 
 /** Runs one delivery pass at a time for the service that owns this evaluator. */
@@ -108,7 +148,7 @@ export function createDelivery(
     failures.set(notice.id, { delay, until: now() + delay, error });
   };
 
-  const evaluate = async (path: string, notice: Notice): Promise<string> => {
+  const check = async ({ path, notice }: Entry): Promise<Checked | string> => {
     const detectedAt = Date.parse(notice.detectedAt);
     const fact = factOf(notice);
     const start: Input = {
@@ -140,45 +180,87 @@ export function createDelivery(
     const retry = failures.get(notice.id);
     if (retry !== undefined && retry.until > now()) return retry.error;
 
-    const forge = await readForge(notice);
-    const pending = readRecord(path)?.pending.find(({ id }) => id === notice.id);
-    if (pending === undefined || signal?.aborted === true) return "";
+    return { path, notice, start, forge: await readForge(notice) };
+  };
 
-    const time = now();
-    const text = fact === null ? "" : messageOf(fact, pending.inspect);
-    const safety = observeSafety(readSafety, pending.thread);
-    const decision = decideNotice({
-      ...start,
-      ...safety,
-      forge,
-      now: time,
-      proof: safety.proof ?? null,
-    });
+  const settle = (notice: Notice, decision: Decision, time: number): void => {
     switch (decision.action) {
       case "hold":
-        if (decision.reason === "forge") backOff(pending, "");
-        else failures.delete(pending.id);
-        setNoticeHold(dir, pending, decision, time);
+        if (decision.reason === "forge") backOff(notice, "");
+        else failures.delete(notice.id);
+        setNoticeHold(dir, notice, decision, time);
         break;
       case "drop":
-        dropNotice(dir, pending, time);
+        dropNotice(dir, notice, time);
         break;
       case "suppress":
-        markDelivered(dir, pending, time);
+        markDelivered(dir, notice, time);
         break;
       case "send":
-        if ((await send(pending.thread, text).catch(() => false)) === true) {
-          failures.delete(pending.id);
-          accepted.set(pending.id, pending);
-          recordAcceptance(pending, time);
-        } else {
-          backOff(pending, SEND_ERROR);
-          setNoticeHold(dir, pending, decision, time);
-          return SEND_ERROR;
-        }
+        backOff(notice, SEND_ERROR);
+        setNoticeHold(dir, notice, decision, time);
         break;
     }
-    return "";
+  };
+
+  const deliverThread = async (thread: string, entries: Entry[]): Promise<string> => {
+    let error = "";
+    const checked: Checked[] = [];
+    for (const entry of entries) {
+      if (signal?.aborted === true) return error;
+      const result = await check(entry).catch(() => STATE_ERROR);
+      if (typeof result !== "string") checked.push(result);
+      else if (result !== "") error = result;
+    }
+
+    const current: Checked[] = [];
+    for (const entry of checked) {
+      try {
+        const notice = readRecord(entry.path)?.pending.find(({ id }) => id === entry.notice.id);
+        if (notice !== undefined) current.push({ ...entry, notice });
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
+    if (current.length === 0 || signal?.aborted === true) return error;
+
+    const time = now();
+    // Read question safety after every forge and pending-record read for this thread.
+    const safety = observeSafety(readSafety, thread);
+    const batch = planBatch(current, safety, time);
+    if (batch.error !== "") error = batch.error;
+    if (batch.sending.length > 0) {
+      let sent = false;
+      try {
+        sent = await send(thread, batch.text);
+      } catch {
+        // The transport did not confirm delivery.
+      }
+      if (!sent) error = SEND_ERROR;
+      // Remember every ID before attempting any writes. A failed mark must not replay the batch.
+      if (sent) {
+        for (const notice of batch.sending) {
+          failures.delete(notice.id);
+          accepted.set(notice.id, notice);
+        }
+      }
+      for (const notice of batch.sending) {
+        try {
+          if (sent) recordAcceptance(notice, time);
+          else settle(notice, { action: "send", reason: "unconfirmed" }, time);
+        } catch {
+          error = STATE_ERROR;
+        }
+      }
+    }
+    for (const { notice, decision } of batch.deferred) {
+      try {
+        settle(notice, decision, time);
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
+    return error;
   };
 
   const pass = async (): Promise<Result> => {
@@ -197,17 +279,23 @@ export function createDelivery(
         records.flatMap(({ record }) => record?.pending.map(({ id }) => id) ?? []),
       );
       for (const id of failures.keys()) if (!pending.has(id)) failures.delete(id);
+      const threads = new Map<string, Entry[]>();
       for (const { path, record } of records) {
         if (record === undefined) {
           error = STATE_ERROR;
           continue;
         }
         for (const notice of record.pending) {
-          if (signal?.aborted === true) return { error, pauseMs: reader.pause() };
           if (accepted.has(notice.id)) continue;
-          const problem = await evaluate(path, notice).catch(() => STATE_ERROR);
-          if (problem !== "") error = problem;
+          const entries = threads.get(notice.thread);
+          if (entries === undefined) threads.set(notice.thread, [{ path, notice }]);
+          else entries.push({ path, notice });
         }
+      }
+      for (const [thread, entries] of threads) {
+        if (signal?.aborted === true) break;
+        const problem = await deliverThread(thread, entries).catch(() => STATE_ERROR);
+        if (problem !== "") error = problem;
       }
     } catch {
       error = STATE_ERROR;

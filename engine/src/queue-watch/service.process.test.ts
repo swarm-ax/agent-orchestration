@@ -218,6 +218,28 @@ void test("delivery opts in, holds without a database or during a question, and 
   assert.equal(existsSync(f.sent), false);
 });
 
+void test("one service pass sends one message with both ready PRs to the same thread", (t) => {
+  const f = deliveryFixture(t, 'cat >>"$HOME/sent"\nprintf "\\n" >>"$HOME/sent"');
+  const detected = Date.now() - 60_000;
+  const watch = addWatch(f.dir, { ...WATCH, pr: 2, head: HEAD }, detected);
+  assert.equal(endWatch(f.dir, watch, { outcome: "closed", url: "" }, detected), true);
+  const secondPull = JSON.stringify({ ...PR, number: 2, merged: false });
+  const gh = GH_DELIVERY.replace(";; *)", `;; */pulls/2*) body='${secondPull}';; *)`);
+  writeFileSync(join(f.home, "gh"), `#!/bin/sh\n${gh}\n`);
+  f.enable();
+  f.createDatabase(false);
+  const run = f.run(["serve", "--once"]);
+  assert.equal(run.status, 0, run.stderr);
+  const lines = readFileSync(f.sent, "utf8").split("\n");
+  assert.equal(lines.filter((line) => line.startsWith("Automatic tool notice.")).length, 1);
+  assert.equal(lines.filter((line) => line.startsWith("Fact key: ")).length, 2);
+  const records = readRecords(f.dir);
+  assert.equal(records.length, 2);
+  assert.ok(
+    records.every(({ record }) => record?.pending.length === 0 && record.delivered.length === 1),
+  );
+});
+
 void test("opted-in delivery with no T3 leaves the notice untouched and stays quiet", (t) => {
   const f = deliveryFixture(t);
   f.enable();
