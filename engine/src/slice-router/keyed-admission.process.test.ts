@@ -40,14 +40,18 @@ const files = () => (existsSync(store) ? readdirSync(store).sort() : undefined);
 const preflight = [...adapted, "--write-receipt", join(state, "pr.json")];
 const queue = [...adapted, "--receipt", join(state, "pr.json"), "--operation", "queue"];
 
-/** Another key's expired result that only its owner may read: Python's sweep stops there. */
+/** Another key's expired result. */
+function expired(digest: string) {
+  const path = join(store, digest + ".json");
+  writeFileSync(path, '{"fingerprint": "f", "result": {"status": 0, "stdout": "", "stderr": ""}}');
+  utimesSync(path, 1, 1);
+  return path;
+}
+/** One that nobody may read: Python's sweep stops there. */
 function unreadable() {
   mkdirSync(store, { recursive: true });
   rmSync(join(store, ".sweep"), { force: true });
-  const path = join(store, "ab".repeat(32) + ".json");
-  writeFileSync(path, "{}");
-  utimesSync(path, 1, 1);
-  chmodSync(path, 0);
+  chmodSync(expired("ab".repeat(32)), 0);
 }
 function untouched(args: readonly string[], key = "k") {
   const before = { files: files(), rows: written(), operations: operations().length };
@@ -62,17 +66,21 @@ for (const [name, args, stored] of [
 ] as const)
   void test(`${name} answers like Python, twice, when its sweep cannot read an expired result`, () => {
     if (args === preflight) approve();
-    const [theirs, ours] = [true, false].map((python) => {
+    // With a hand-over, the second would say so and the third would name AO_ALLOW_PYTHON.
+    const [theirs, ours, alone] = [true, false, false].map((python, i) => {
       rmSync(store, { recursive: true, force: true });
       if (stored) assert.equal(call(true, keyed(args)).status, 0);
       unreadable();
+      for (const digit of "123") expired(digit.repeat(64));
       const rows = written();
       return [1, 2].map(() => {
-        const { status, stdout } = call(python, keyed(args));
+        const env = i === 2 ? { AO_ALLOW_PYTHON: "0" } : {};
+        const { status, stdout } = call(python, keyed(args), env);
         return { status, stdout, files: files(), rows: written() - rows };
       });
     });
     assert.deepEqual(ours, theirs);
+    assert.deepEqual(alone, theirs);
     assert.deepEqual([theirs?.[0]?.status, theirs?.[0]?.rows, theirs?.[1]?.status], [1, 0, 0]);
     const told = theirs?.[0]?.stdout ?? "";
     assert.ok(told.startsWith("action: restore access to the idempotency receipts"));

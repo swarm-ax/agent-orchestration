@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   openSync,
   readlinkSync,
   readSync,
@@ -274,9 +275,11 @@ export function editPlan(
       return deferNow("plan directory cannot be opened for sync");
     }
   }
-  // A closed directory takes no new lock and no new plan. Said before the lock, it leaves a keyed
-  // call to Python before its store changes. An edit with its own commit answers for the plan.
-  if ((preview.lines !== undefined && preview.commit === undefined) || isAbsent(path + PLAN_LOCK)) {
+  // A closed directory takes no new plan and no lock that SQLite still has to write. Said before the
+  // lock, it leaves a keyed call to Python before its store changes. An edit with its own commit
+  // answers for the plan.
+  const lock = lstatSync(path + PLAN_LOCK, { throwIfNoEntry: false });
+  if ((preview.lines !== undefined && preview.commit === undefined) || (lock?.size ?? 0) === 0) {
     try {
       accessSync(dirname(path), constants.W_OK | constants.X_OK);
     } catch {

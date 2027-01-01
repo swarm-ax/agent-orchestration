@@ -30,6 +30,10 @@ const otherLock = "lock-" + other.slice(0, 3);
 assert.equal(sibling.slice(0, 3), own.slice(0, 3));
 const receipt = (stdout: string, more = {}) =>
   JSON.stringify({ fingerprint: "f", result: { status: 0, stdout, stderr: "" }, ...more });
+const huge = receipt("").replace('"status":0', `"status":${"9".repeat(30)}`);
+// Whether Python reads these depends on its version and settings.
+const digits = receipt("", { n: 0 }).replace('"n":0', `"n":${"9".repeat(700)}`);
+const nested = receipt("", { n: 0 }).replace('"n":0', `"n":${"[".repeat(300)}${"]".repeat(300)}`);
 const day = 86400;
 const now = Date.now() / 1000;
 
@@ -44,12 +48,12 @@ class Store {
   at(name: string) {
     return join(this.root, name);
   }
-  put(name: string, text = "", time = now, mode = 0o600) {
+  put(name: string, text: string | Uint8Array = "", time = now, mode = 0o600) {
     fs.writeFileSync(this.at(name), text);
     fs.utimesSync(this.at(name), time, time);
     if (mode !== 0o600) this.shut(this.at(name), mode);
   }
-  old(name: string, text = receipt(""), mode = 0o600) {
+  old(name: string, text: string | Uint8Array = receipt(""), mode = 0o600) {
     this.put(name, text, 1, mode);
   }
   shut(path: string, mode: number) {
@@ -64,6 +68,15 @@ class Store {
     fs.rmSync(this.at(name), { force: true });
     fs.mkdirSync(this.at(name));
     fs.utimesSync(this.at(name), time, time);
+  }
+  /** An old socket or pipe. */
+  special(name: string, kind: "socket" | "pipe") {
+    fs.rmSync(this.at(name), { force: true });
+    const make = kind === "pipe" ? "os.mkfifo(n)" : "socket.socket(socket.AF_UNIX).bind(n)";
+    const code = `import os, socket, sys; n = sys.argv[1]; ${make}`;
+    const done = spawnSync("python3", ["-Ic", code, name], { cwd: this.root });
+    assert.equal(done.status, 0);
+    fs.utimesSync(this.at(name), 1, 1);
   }
   /** This process keeps the lock until it ends. */
   hold(name: string) {
@@ -194,6 +207,17 @@ const states: Record<string, State> = {
     },
     stored: "refuse",
   },
+  "this key's receipt an old socket, sweep due": {
+    build: (s) => s.special(own + ".json", "socket"),
+    stored: "same",
+  },
+  "this key's receipt a socket, just swept": {
+    build: (s) => {
+      s.recent();
+      s.special(own + ".json", "socket");
+    },
+    stored: "same",
+  },
   "this key's result behind a link": {
     build: (s) => {
       s.put("target", receipt("stored"));
@@ -282,9 +306,61 @@ const states: Record<string, State> = {
     s.old(other + ".json", '{"fingerprint": "f"}'),
   ),
   "another receipt a directory": both("same", (s) => s.dirAt(other + ".json", 1)),
-  "another receipt linking to itself": both("python", (s) => s.link(other + ".json")),
-  "another receipt linking to an expired one": both("python", (s) => {
+  "another receipt a socket": both("same", (s) => s.special(other + ".json", "socket")),
+  "another receipt empty": both("same", (s) => s.old(other + ".json", "")),
+  "another receipt not UTF-8": both("same", (s) => s.old(other + ".json", Uint8Array.of(255))),
+  "another receipt with a result of another shape": both("same", (s) =>
+    s.old(other + ".json", receipt("").replace('"status":0', '"status":true')),
+  ),
+  "another receipt that is a list": both("same", (s) => s.old(other + ".json", "[]")),
+  "another receipt with a relative ledger": both("same", (s) =>
+    s.old(other + ".json", receipt("", { ledger: "ledger.jsonl" })),
+  ),
+  "another receipt without a fingerprint": both("same", (s) =>
+    s.old(other + ".json", receipt("").replace('"fingerprint"', '"print"')),
+  ),
+  "another receipt whose result is a list": both("same", (s) =>
+    s.old(other + ".json", '{"fingerprint": "f", "result": []}'),
+  ),
+  "another receipt whose result has no output": both("same", (s) =>
+    s.old(other + ".json", receipt("").replace('"stdout"', '"text"')),
+  ),
+  "another result with a huge status": both("same", (s) => s.old(other + ".json", huge)),
+  "another receipt with a number of 700 digits": both("python", (s) =>
+    s.old(other + ".json", digits),
+  ),
+  "another receipt nested 300 deep": both("python", (s) => s.old(other + ".json", nested)),
+  "another receipt nested 300 deep whose lock is held": both("same", (s) => {
+    s.old(other + ".json", nested);
+    s.hold(otherLock);
+  }),
+  "another receipt linking to itself": both("same", (s) => s.link(other + ".json")),
+  "another receipt linking to itself whose lock is held": both("same", (s) => {
+    s.link(other + ".json");
+    s.hold(otherLock);
+  }),
+  "another receipt linking below a file": both("same", (s) => {
     s.old("target");
+    s.link(other + ".json", "target/x");
+  }),
+  "another receipt linking to a live one": both("same", (s) => {
+    s.put("target", receipt(""));
+    s.link(other + ".json", "target");
+  }),
+  "another receipt linking to an expired one": both("same", (s) => {
+    s.old("target");
+    s.link(other + ".json", "target");
+  }),
+  "another receipt linking to an expired one closed": both("same", (s) => {
+    s.old("target", "", 0);
+    s.link(other + ".json", "target");
+  }),
+  "another receipt linking to an old directory": both("same", (s) => {
+    s.dirAt("target", 1);
+    s.link(other + ".json", "target");
+  }),
+  "another receipt linking to an old socket": both("same", (s) => {
+    s.special("target", "socket");
     s.link(other + ".json", "target");
   }),
   "another receipt linking to an expired one whose lock is held": both("same", (s) => {
@@ -293,6 +369,30 @@ const states: Record<string, State> = {
     s.hold(otherLock);
   }),
   "another receipt linking to nothing": both("same", (s) => s.link(other + ".json", "target")),
+
+  // What was cleaned before the refusal stays cleaned.
+  ...Object.fromEntries(
+    Object.entries<(s: Store, name: string) => void>({
+      closed: (s, name) => s.old(name, "", 0),
+      "a directory": (s, name) => s.dirAt(name, 1),
+      "a socket": (s, name) => s.special(name, "socket"),
+      "a link to a closed one": (s, name) => {
+        s.old("target", "", 0);
+        s.link(name, "target");
+      },
+      "a link to itself": (s, name) => s.link(name),
+    }).map(([name, stop]) => [
+      `one of seven expired results ${name}`,
+      both("same", (s) => {
+        for (const digit of "123567") s.old(digit.repeat(64) + ".json");
+        stop(s, "4".repeat(64) + ".json");
+      }),
+    ]),
+  ),
+  "another result expired and this key's lock a directory": both("same", (s) => {
+    s.old(other + ".json");
+    s.dirAt(ownLock);
+  }),
 
   "this key's lock behind a link": both("python", (s) => {
     s.recent();
@@ -331,6 +431,10 @@ const states: Record<string, State> = {
     s.old(other + ".json");
   }),
   "a sweep mark linking to itself": both("refuse", (s) => s.link(".sweep")),
+  "a sweep mark linking below a file": both("refuse", (s) => {
+    s.old("target");
+    s.link(".sweep", "target/x");
+  }),
   "a sweep mark linking to nothing": both("same", (s) => s.link(".sweep", "target")),
   "an old directory as the sweep mark": both("same", (s) => s.dirAt(".sweep", 1)),
   "an old closed sweep mark": both("same", (s) => s.old(".sweep", "", 0)),
@@ -438,6 +542,43 @@ for (const [i, { name, state, stored, way }] of cells.entries())
     assert.deepEqual(again, [answers[i + 2 * cells.length], twice[i]?.tree()]);
   });
 
+for (const [i, { name, state, stored, way }] of cells.entries())
+  if (stored && answers[i]?.answer === CLOSED)
+    void test(`a stored result is not checked with ${name}`, () => {
+      const store = build(`checked-${i}`, state, stored);
+      const answer = engine(store, { revalidate: () => assert.fail("checked") });
+      const left = way === "python";
+      assert.deepEqual(
+        [answer, store.tree()],
+        [left ? undefined : answers[i], left ? found[i] : single[i]?.tree()],
+      );
+    });
+
+for (const [i, { name, state, stored, way }] of cells.entries())
+  if (way === "refuse")
+    void test(`${stored ? "a replay" : "a first run"} with ${name} is refused before the handler is asked`, () => {
+      const store = build(`asked-${i}`, state, stored);
+      const answer = engine(store, { admit: () => assert.fail("asked") });
+      assert.deepEqual([answer, store.tree()], [answers[i], found[i]]);
+    });
+
+for (const [far, near] of [
+  [other, sibling],
+  [sibling, other],
+] as const)
+  void test(`the first receipt in the directory decides who answers: ${far.slice(0, 3)}`, () => {
+    const store = build(`order-${far}`, { build: () => undefined }, false);
+    store.old(far + ".json", digits);
+    store.special(near + ".json", "socket");
+    const before = store.tree();
+    const dir = fs.opendirSync(store.root);
+    const first = dir.readSync()?.name;
+    dir.closeSync();
+    const answer = engine(store);
+    if (first === far + ".json") assert.deepEqual([answer, store.tree()], [undefined, before]);
+    else assert.deepEqual(answer, { answer: CLOSED, runs: 0 });
+  });
+
 /** What another process does to a store the engine has already read, and before it takes a lock. */
 const races: Record<string, { before?: State["build"]; change: State["build"] }> = {
   "nothing changes": { change: () => undefined },
@@ -451,6 +592,26 @@ const races: Record<string, { before?: State["build"]; change: State["build"] }>
   "an expired result becomes unreadable": {
     before: (s) => s.old(other + ".json"),
     change: (s) => s.shut(s.at(other + ".json"), 0),
+  },
+  "an expired result becomes a socket": {
+    before: (s) => s.old(other + ".json"),
+    change: (s) => s.special(other + ".json", "socket"),
+  },
+  "an expired result gets a huge status": {
+    before: (s) => s.old(other + ".json"),
+    change: (s) => s.old(other + ".json", huge),
+  },
+  "an expired result becomes a link to another": {
+    before: (s) => s.old("target"),
+    change: (s) => s.link(other + ".json", "target"),
+  },
+  "an expired result becomes a link to a closed one": {
+    before: (s) => s.old("target", "", 0),
+    change: (s) => s.link(other + ".json", "target"),
+  },
+  "an expired result becomes a link to a directory": {
+    before: (s) => s.dirAt("target", 1),
+    change: (s) => s.link(other + ".json", "target"),
   },
   "an expired result's lock becomes a directory": {
     before: (s) => s.old(other + ".json"),
@@ -498,8 +659,11 @@ for (const [name, change] of Object.entries({
   "this key's lock becomes a link": (s: Store) => s.link(ownLock, "elsewhere"),
   "this key's lock becomes a pipe": (s: Store) => {
     s.recent();
-    assert.equal(spawnSync("mkfifo", [s.at(ownLock)]).status, 0);
+    s.special(ownLock, "pipe");
   },
+  // Python waits for ever to open a pipe.
+  "an old receipt becomes a pipe": (s: Store) => s.special(other + ".json", "pipe"),
+  "an old receipt nests 300 deep": (s: Store) => s.old(other + ".json", nested),
 }))
   void test(`nothing runs and nothing is left to Python when, once its store was read, ${name}`, () => {
     const store = build(name, { build: () => undefined }, false);
@@ -523,10 +687,10 @@ for (const [name, state, stored, options] of [
     { revalidate: () => undefined },
   ],
   [
-    "a stored result to check without its lock file",
+    "a stored result without its lock file that cannot be checked",
     () => undefined,
     true,
-    { revalidate: () => assert.fail("checked") },
+    { revalidate: () => undefined },
   ],
 ] as const)
   void test(`${name} is Python's before the due sweep changes the store`, () => {
@@ -534,6 +698,46 @@ for (const [name, state, stored, options] of [
     const before = store.tree();
     assert.deepEqual([engine(store, options), store.tree()], [undefined, before]);
   });
+
+void test("a stored result without its lock file is checked once and gets the file like Python", () => {
+  const i = cells.findIndex(({ name, stored }) => stored && name === "an empty store");
+  const store = build("no lock file", { build: () => undefined }, true);
+  let checks = 0;
+  const revalidate = (previous: { status: number; stdout: string; stderr: string }) => {
+    checks += 1;
+    return previous;
+  };
+  const answer = engine(store, { revalidate });
+  assert.deepEqual([answer, store.tree(), checks], [answers[i], single[i]?.tree(), 1]);
+});
+
+for (const kind of [own, other])
+  void test(`an old pipe as the receipt of ${kind === own ? "this" : "another"} key is refused at once`, () => {
+    const store = build(`pipe-${kind}`, { build: (s) => s.special(kind + ".json", "pipe") }, false);
+    assert.deepEqual(engine(store), { answer: CLOSED, runs: 0 });
+  });
+
+void test("an old receipt that links to a device is Python's before the store changes", (t) => {
+  const store = build("device", { build: (s) => s.link(other + ".json", "/dev/null") }, false);
+  const before = store.tree();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 1e12 });
+  assert.deepEqual([engine(store), store.tree()], [undefined, before]);
+});
+
+void test("a receipt that changes between two tries of the handler asks for a retry", () => {
+  const store = build("between", { build: (s) => s.recent() }, false);
+  let runs = 0;
+  const ledger = join(store.dir, "ledger.jsonl");
+  const outcome = fileFlock(store.root, "k", 7, { fingerprint: "f", ledger }, () => {
+    runs += 1;
+    store.link(own + ".json", "target");
+    return undefined;
+  });
+  assert.ok(
+    outcome && "message" in outcome && outcome.message.startsWith("retry the same command"),
+  );
+  assert.equal(runs, 1);
+});
 
 void test("a result that appears and cannot be checked asks for a retry and runs nothing", () => {
   const store = build("appears", { build: () => undefined }, false);

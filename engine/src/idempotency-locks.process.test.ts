@@ -161,6 +161,15 @@ void test("a checked result that disappears before its lock is taken runs in a c
   assert.deepEqual(call("gone", steps, check), { ...ran, kept: false });
 });
 
+void test("a reserved key is read after the cleaning, when its command may have finished", () => {
+  const steps = (root: string) => {
+    stored(root);
+    fs.writeFileSync(join(root, own + ".json"), '{"fingerprint": "f"}');
+    return [nothing, nothing, () => fs.writeFileSync(join(root, own + ".json"), receipt)];
+  };
+  assert.deepEqual(call("reserved", steps, check), { answer: "stored", runs: 0, kept: false });
+});
+
 void test("a checked result whose lock closes before the cleaning is left to Python", () => {
   const steps = (root: string) => {
     stored(root);

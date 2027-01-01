@@ -6,32 +6,28 @@ import { join } from "node:path";
 import {
   admission,
   flock,
+  isExpired,
+  isFinished,
+  readReceipt,
   receiptLock,
-  receiptName,
+  receipts,
   sweptRecently,
 } from "./idempotency-admission.ts";
 import { DurableError } from "./idempotency-durable.ts";
 import {
   attempt,
-  parseReceipt,
-  PythonReceipt,
   refused,
   settle,
   standing,
   UNREAD,
-  UnreadReceipt,
   type Completion,
   type IdempotencyBackend,
   type Outcome,
-  type Receipt,
 } from "./idempotency-receipt.ts";
 import { BACKEND_ENV, sqliteReceipts } from "./idempotency-sqlite.ts";
-import { readRegularFile } from "./regular-file.ts";
 
 export type { Completion, Revalidate } from "./idempotency-receipt.ts";
 export { encode, isDurableFailure } from "./idempotency-receipt.ts";
-
-const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** Another process held the lock for the whole wait. */
 class Busy extends Error {}
@@ -74,34 +70,12 @@ function publish(path: string, text: string) {
     throw error;
   }
 }
-function read(path: string): Receipt | undefined {
-  let bytes: Buffer;
-  try {
-    const info = fs.lstatSync(path, { throwIfNoEntry: false });
-    if (info && !info.isFile() && !info.isDirectory()) throw new PythonReceipt();
-    bytes = readRegularFile(path);
-  } catch (error) {
-    if (error instanceof PythonReceipt) throw error;
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new UnreadReceipt();
-  }
-  return parseReceipt(decoder.decode(bytes));
-}
 /** Deletes an expired result unless another process holds its lock. */
 function prune(root: string, name: string, expiry: number): void {
   const path = join(root, name);
-  const expired = () =>
-    (fs.statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) <= expiry;
-  if (!expired()) return;
+  if (!isExpired(path, expiry)) return;
   locked(receiptLock(root, name), false, () => {
-    let receipt: Receipt | undefined;
-    try {
-      receipt = read(path);
-    } catch (error) {
-      if (error instanceof UnreadReceipt) throw error;
-      return; // An invalid sibling cannot authorize a retry, and stays.
-    }
-    if (receipt?.result !== undefined && expired()) fs.rmSync(path, { force: true });
+    if (isFinished(path) && isExpired(path, expiry)) fs.rmSync(path, { force: true });
   });
 }
 
@@ -117,7 +91,7 @@ function sweep(root: string, expiry: number): void {
     return true;
   });
   if (due !== true) return;
-  for (const name of fs.readdirSync(root)) if (receiptName.test(name)) prune(root, name, expiry);
+  for (const name of receipts(root)) prune(root, name, expiry);
 }
 
 /** The refusal for a store that failed once this call had changed it: Python may not take over. */
@@ -148,10 +122,10 @@ export const fileFlock: IdempotencyBackend = (
     expiry = now - days * 86400000;
   const { admit, beside } = options;
   /** `sweeps`: nothing is left to Python from here, and the store is cleaned first. */
-  const turn: { sweeps: boolean; ran: boolean; fault?: unknown } = { sweeps: false, ran: false };
+  const turn: { sweeps: boolean; fault?: unknown } = { sweeps: false };
   const slot = {
     path,
-    read: () => read(path),
+    read: () => readReceipt(path),
     written: () => fs.statSync(path).mtimeMs,
     write: (text: string) => {
       try {
@@ -175,6 +149,8 @@ export const fileFlock: IdempotencyBackend = (
   const clean = (outcome: Outcome): Outcome => {
     try {
       sweep(root, expiry);
+      // Like Python, a replay leaves the lock file of its key.
+      if (!fs.existsSync(own)) locked(own, true, () => undefined);
       return outcome;
     } catch (error) {
       return failed(error);
@@ -184,7 +160,8 @@ export const fileFlock: IdempotencyBackend = (
     fs.accessSync(flock, fs.constants.X_OK);
     const stands = () => standing(slot, expiry, reservation.fingerprint);
     const way = admission(root, name, now, expiry, beside, stands);
-    if (way !== "run") return way === "refuse" ? refused(UNREAD) : undefined;
+    if (way === "refuse") return refused(UNREAD);
+    if (way === "python") return undefined;
     const receipt = fs.lstatSync(path, { throwIfNoEntry: false });
     // A first run that is Python's is known before the store changes.
     const first = () => {
@@ -193,18 +170,20 @@ export const fileFlock: IdempotencyBackend = (
     };
     const kind = receipt ? stands() : "rerun";
     if (kind === "rerun") return first();
-    if (kind === "settled" || !options.revalidate) {
+    if (way === "stop" || kind === "settled" || !options.revalidate) {
       turn.sweeps = true;
       return undefined;
     }
-    // The check of a result may still leave it to Python, so it comes before the cleaning, and it may
-    // not create the lock file.
-    if (!fs.existsSync(own)) return undefined;
     const again = { needed: false };
-    const answer = use(() => {
+    const rerun = () => {
       again.needed = true;
       return undefined;
-    }, false);
+    };
+    // The check of a result may still leave it to Python, so it comes before the cleaning and creates
+    // no lock file. Without one nobody holds the key, and the call only reads its receipt.
+    const answer = fs.existsSync(own)
+      ? use(rerun, false)
+      : attempt((state) => settle(slot, expiry, reservation, rerun, options, state));
     if (again.needed) return first();
     return answer && clean(answer);
   });
@@ -217,16 +196,16 @@ export const fileFlock: IdempotencyBackend = (
   }
   // A handler leaves a call to Python when another command moves its files. Nothing was reserved, so
   // it runs again here instead.
-  const run = () => {
-    turn.ran = true;
-    return invoke();
-  };
   const since = performance.now();
   for (const pause of [...PAUSES, 0]) {
-    const outcome = use(run, true);
+    const tried = { ran: false };
+    const outcome = use(() => {
+      tried.ran = true;
+      return invoke();
+    }, true);
     if (outcome) return outcome;
     if (turn.fault !== undefined) return failed(turn.fault);
-    if (!turn.ran) return refused(CHANGED);
+    if (!tried.ran) return refused(CHANGED);
     if (performance.now() - since > PATIENCE) break;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
   }

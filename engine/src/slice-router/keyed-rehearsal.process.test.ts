@@ -97,14 +97,19 @@ void test("rehearsing a plan edit that writes nothing asks whether its lock can 
   writeFileSync(plan, PLAN);
   const refused = handled(1, ["action: nothing to change"]);
   const host = { cwd: fx.repo, env, assetsPath: fx.assets, home: fx.dir, repoRoot: fx.repo };
-  const edit = () => rehearse(() => editPlan(host, plan, () => ({ result: refused })));
+  const edit = () => editPlan(host, plan, () => ({ result: refused }));
   chmodSync(plans, 0o500);
   try {
-    assert.throws(edit, { message: "plan directory cannot be written" });
+    assert.throws(() => rehearse(edit), { message: "plan directory cannot be written" });
     chmodSync(plans, 0o700);
+    // A killed process can leave the lock file empty, and SQLite still has to write it.
     writeFileSync(plan + ".items.lock.sqlite", "", { mode: 0o600 });
     chmodSync(plans, 0o500);
+    assert.throws(() => rehearse(edit), { message: "plan directory cannot be written" });
+    chmodSync(plans, 0o700);
     assert.deepEqual(edit(), refused);
+    chmodSync(plans, 0o500);
+    assert.deepEqual(rehearse(edit), refused);
   } finally {
     chmodSync(plans, 0o700);
   }

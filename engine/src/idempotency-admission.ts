@@ -4,15 +4,28 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { Beside, Standing } from "./idempotency-receipt.ts";
+import { Defer } from "./commands/review/report-text.ts";
+import {
+  isInvalid,
+  parseReceipt,
+  PythonReceipt,
+  PythonResult,
+  UnreadReceipt,
+  type Beside,
+  type Receipt,
+  type Standing,
+} from "./idempotency-receipt.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
-/** `run` may use the store, `refuse` is Python's refusal before its first write, `python` is its call. */
-export type Admission = "run" | "refuse" | "python";
+/**
+ * `run` may use the store, `python` is Python's call. `refuse` is its refusal before its first write
+ * and `stop` the same refusal once the sweep has written its mark.
+ */
+export type Admission = "run" | "refuse" | "stop" | "python";
 
 export const flock = "/usr/bin/flock";
 
-export const receiptName = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
+const receiptName = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
 const { R_OK, W_OK, X_OK } = fs.constants;
 /** Permanent lock files are shared by prefix so their count stays bounded. */
 export const receiptLock = (root: string, name: string): string =>
@@ -28,11 +41,78 @@ function allows(path: string, mode: number): boolean {
   }
 }
 
+/** `os.path.getmtime` in milliseconds, or `undefined` for its FileNotFoundError. Throws like Python. */
+function changed(path: string): number | undefined {
+  try {
+    return fs.statSync(path).mtimeMs;
+  } catch (error) {
+    // `throwIfNoEntry` would also hide a link below a file, which stops Python.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/**
+ * The receipts in the order of `os.scandir`, which `readdirSync` sorts. What a sweep has deleted
+ * when a receipt stops it depends on that order.
+ */
+export function receipts(root: string): string[] {
+  const names: string[] = [];
+  const dir = fs.opendirSync(root);
+  try {
+    for (let next = dir.readSync(); next; next = dir.readSync())
+      if (receiptName.test(next.name)) names.push(next.name);
+  } finally {
+    dir.closeSync();
+  }
+  return names;
+}
+
 /** Whether Python last swept within the hour. Throws where Python cannot read the mark. */
 export function sweptRecently(stamp: string, now: number): boolean {
   // `now` has whole milliseconds and the mark does not.
-  const age = now - Math.floor(fs.statSync(stamp, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+  const age = now - Math.floor(changed(stamp) ?? 0);
   return age >= 0 && age < 3600000;
+}
+export const isExpired = (path: string, expiry: number): boolean =>
+  (changed(path) ?? Infinity) <= expiry;
+
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+/** `_read_receipt`. Only Python reads a device, or a link unless the caller `follows` it. */
+export function readReceipt(path: string, follows = false): Receipt | undefined {
+  let bytes: Buffer;
+  try {
+    if (!follows && fs.lstatSync(path).isSymbolicLink()) throw new PythonReceipt();
+    // Python waits for ever to open a pipe. Here it is as unreadable as a socket or a directory.
+    const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      const info = fs.fstatSync(fd);
+      if (info.isCharacterDevice()) throw new PythonReceipt();
+      if (!info.isFile()) throw new UnreadReceipt();
+      bytes = fs.readFileSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    if (error instanceof PythonReceipt) throw error;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new UnreadReceipt();
+  }
+  return parseReceipt(decoder.decode(bytes));
+}
+
+/**
+ * Whether the sweep may delete this expired receipt: it holds a result. One that Python skips as
+ * invalid stays. Throws for every other one, so that no unknown entry is passed over.
+ */
+export function isFinished(path: string): boolean {
+  try {
+    return readReceipt(path, true)?.result !== undefined;
+  } catch (error) {
+    if (error instanceof PythonResult) return true;
+    if (isInvalid(error)) return false;
+    throw error;
+  }
 }
 
 /** Opening `path` with `a+b`: what Python does before it holds a lock. */
@@ -58,25 +138,38 @@ function held(path: string): boolean {
   }
 }
 
-/** Whether the sweep goes through a link: Python follows it, the engine does not. */
-function linked(root: string, name: string, expiry: number): boolean {
+/** What the sweep meets in one receipt. */
+function swept(root: string, name: string, expiry: number): Admission {
   const path = join(root, name);
-  const info = fs.statSync(path, { throwIfNoEntry: false });
-  if (!info || info.mtimeMs > expiry) return false;
   const lock = receiptLock(root, name);
-  return (
-    lockFile(lock, true) === "python" || (entry(path)?.isSymbolicLink() === true && !held(lock))
-  );
+  try {
+    if (!isExpired(path, expiry)) return "run";
+  } catch {
+    return "stop";
+  }
+  const way = lockFile(lock, true);
+  if (way !== "run") return way === "refuse" ? "stop" : way;
+  try {
+    isFinished(path);
+    return "run";
+  } catch (error) {
+    if (held(lock)) return "run";
+    return error instanceof PythonReceipt || error instanceof Defer ? "python" : "stop";
+  }
 }
 
-/** A due sweep, walked without writing. What stops it after its mark stops the engine's sweep too. */
+/** A due sweep, walked without writing. */
 function sweep(root: string, expiry: number, writable: boolean): Admission {
-  const lock = lockFile(join(root, ".sweep.lock"), writable);
+  const stamp = join(root, ".sweep");
+  const lock = lockFile(stamp + ".lock", writable);
   if (lock !== "run") return lock;
   if (!writable) return "refuse";
-  if (!allows(root, R_OK)) return "run";
-  const names = fs.readdirSync(root).filter((name) => receiptName.test(name));
-  return names.some((name) => linked(root, name, expiry)) ? "python" : "run";
+  if (entry(stamp)?.isDirectory() === true || !allows(root, R_OK)) return "stop";
+  for (const name of receipts(root)) {
+    const way = swept(root, name, expiry);
+    if (way !== "run") return way;
+  }
+  return "run";
 }
 
 function existing(
@@ -96,11 +189,10 @@ function existing(
   }
   const own = entry(join(root, name + ".json"));
   if (own?.isSymbolicLink() === true) return "python";
-  const swept = recent ? "run" : sweep(root, expiry, writable);
-  if (swept !== "run") return swept;
+  const way = recent ? "run" : sweep(root, expiry, writable);
+  if (way !== "run") return way;
   const lock = lockFile(receiptLock(root, name), writable);
-  // After a due sweep the mark is written first, and the closed lock file refuses then.
-  if (lock !== "run") return recent || lock === "python" ? lock : "run";
+  if (lock !== "run") return recent || lock === "python" ? lock : "stop";
   if (!writable && !own) return "refuse";
   const stored = own && standing();
   // Python answers this key from its receipt alone, whatever else is closed.
