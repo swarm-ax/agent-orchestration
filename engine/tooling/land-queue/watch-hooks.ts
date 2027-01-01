@@ -9,8 +9,10 @@ import { waitForQueue, type WaitDeps } from "./wait.ts";
 
 type Identity = { kind: "unknown" } | { kind: "thread"; thread: string; dir: string };
 type HookCaller = { repo: string; env: Env };
-export type WatchedWaitDeps = Omit<WaitDeps, "starting" | "queued" | "exited"> & HookCaller;
+export type WatchedWaitDeps = Omit<WaitDeps, "notifyByService" | "starting" | "queued" | "exited"> &
+  HookCaller;
 type Routes = { kind: "enqueue"; head: string } | { kind: "withdraw" };
+const QUEUE_LABELS = [DEFAULT_CONFIG.landLabel, DEFAULT_CONFIG.urgentLabel];
 const REGISTER_ACTION = "run orch queue-watch status and keep cli.ts wait running";
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 
@@ -28,7 +30,7 @@ function register(repo: string, pr: number, head: string, thread: string) {
     pr,
     head,
     thread,
-    labels: [DEFAULT_CONFIG.landLabel, DEFAULT_CONFIG.urgentLabel],
+    labels: QUEUE_LABELS,
     inspect: `node engine/tooling/land-queue/cli.ts wait ${pr} --head ${head}`,
   };
 }
@@ -125,6 +127,30 @@ async function healthyDelivery(env: Env): Promise<boolean> {
   }
 }
 
+async function registeredDelivery(
+  caller: HookCaller,
+  at: Awaited<ReturnType<typeof session>>,
+  pulls: Parameters<NonNullable<WaitDeps["notifyByService"]>>[0],
+): Promise<boolean> {
+  if (at === undefined) return false;
+  const { dir, thread, store } = at;
+  try {
+    if (stat(join(dir, "enabled"))?.isFile() !== true || !(await healthyDelivery(caller.env)))
+      return false;
+    return pulls.every(({ number: pr, headSha, labels }) => {
+      const watch = store.readWatch(dir, { repo: caller.repo, pr });
+      return (
+        watch?.thread === thread &&
+        watch.head === headSha &&
+        watch.labels.every((label) => QUEUE_LABELS.includes(label)) &&
+        labels.some((label) => watch.labels.includes(label.toLowerCase()))
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
 export function watchedWait(
   args: readonly string[],
   deps: WatchedWaitDeps,
@@ -138,6 +164,7 @@ export function watchedWait(
     args,
     {
       ...deps,
+      notifyByService: (pulls) => registeredDelivery(deps, initial, pulls),
       starting: async (prs) => {
         try {
           initial = await session(deps, true);

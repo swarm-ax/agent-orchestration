@@ -1,4 +1,4 @@
-import { parsePulls, pullDetailPath, requestState } from "./check.ts";
+import { isRequeued, parsePulls, pullDetailPath, requestState } from "./check.ts";
 import type { Reply, Transport } from "./github.ts";
 import { decideNotice } from "./notice-decision.ts";
 import {
@@ -61,6 +61,7 @@ function forgeState(reply: Reply | undefined, notice: Notice): Input["forge"] {
     if (pull === undefined || (pull.merged !== false && pull.merged_at !== null)) return "unknown";
     if (pull.state === "open" && notice.outcome === "closed") return "reopened";
     if (notice.head !== null && pull.head.sha !== notice.head) return "head-changed";
+    if (isRequeued(pull, notice)) return "requeued";
     return "current";
   } catch {
     return "unknown";
@@ -150,7 +151,8 @@ export function createDelivery(
     const decision = decideNotice({
       ...start,
       ...safety,
-      forge,
+      // An unavailable forge read cannot establish that a dequeued notice became obsolete.
+      forge: forge === "unknown" && pending.outcome === "dequeued" ? "current" : forge,
       now: time,
       proof: safety.proof ?? null,
     });

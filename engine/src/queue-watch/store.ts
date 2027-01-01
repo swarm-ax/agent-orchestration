@@ -47,6 +47,8 @@ export type Notice = {
   url: string;
   inspect: string;
   detectedAt: string;
+  /** The labels that were absent at dequeue. Older notices may omit them. */
+  labels?: string[];
   held?: NoticeHold;
 };
 export type PullRecord = {
@@ -147,6 +149,7 @@ const isNotice = (name: string, notice: Notice): boolean =>
   isAbout(name, notice) &&
   isText(notice.outcome, notice.url) &&
   isTime(notice.detectedAt) &&
+  (notice.labels === undefined || (Array.isArray(notice.labels) && isText(...notice.labels))) &&
   validHold(notice.held);
 
 const textOf = (record: PullRecord): string => `${JSON.stringify(record)}\n`;
@@ -197,8 +200,8 @@ export function readRecord(path: string): PullRecord | undefined {
   return record;
 }
 
-/** Reads the current identity after a compare-and-swap, without scanning other files. */
-export function readWatch(dir: string, { repo, pr }: Watch): Watch | null {
+/** Reads the active watch without scanning other files. */
+export function readWatch(dir: string, { repo, pr }: Pick<Watch, "repo" | "pr">): Watch | null {
   return readRecord(recordPath(dir, repo, pr))?.watch ?? null;
 }
 
@@ -331,7 +334,9 @@ export function endWatch(
       const { id, repo, pr, head, thread, inspect } = held;
       const { outcome, url } = result;
       const detectedAt = new Date(now).toISOString();
-      record.pending.push({ id, repo, pr, head, thread, outcome, url, inspect, detectedAt });
+      const notice: Notice = { id, repo, pr, head, thread, outcome, url, inspect, detectedAt };
+      if (outcome === "dequeued") notice.labels = held.labels;
+      record.pending.push(notice);
     }
     return true;
   });

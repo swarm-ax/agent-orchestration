@@ -131,7 +131,7 @@ void test("a question opened during the fresh forge observation holds a dequeued
 
 void test("batch and listener margins, unknown forge and missing safety leave the notice pending", async (t) => {
   const { f, end, run, record, events, time } = fixture(t);
-  end();
+  end("closed");
   time(START + 9999);
   await run();
   assert.equal(events.length, 0);
@@ -197,6 +197,45 @@ void test("manual add and wait registrations do not imply a new queue visit", as
     assert.equal(record()?.delivered[0]?.notice.id, notice.id);
     assert.equal(record()?.watch?.id, watch.id);
   }
+});
+
+void test("only a fresh same-head queue label makes a dequeued notice obsolete", async (t) => {
+  const labels = [{ name: "Custom-Queue" }];
+  for (const [name, outcome, data, status, sends] of [
+    ["same visit head, label restored", "dequeued", { labels }, 200, 0],
+    ["other label", "dequeued", { labels: [{ name: "land" }] }, 200, 1],
+    ["other head", "dequeued", { labels, head: { sha: "b".repeat(40) } }, 200, 1],
+    ["closed", "dequeued", { labels, state: "closed" }, 200, 1],
+    ["missing head in notice", "dequeued", { labels }, 200, 1],
+    ["failed lookup", "dequeued", {}, 503, 1],
+    ["malformed labels", "dequeued", { labels: null }, 200, 1],
+    ["other outcome", "closed", { labels }, 200, 1],
+  ] as const) {
+    const { f, end, run, messages, record } = fixture(t);
+    const watch = end(outcome, {
+      head: name === "missing head in notice" ? null : HEAD,
+      labels: ["custom-queue"],
+    });
+    f.forge = () => reply({ ...pull, ...data }, status);
+    await run();
+    assert.equal(messages.length, sends, name);
+    assert.equal(record()?.pending.length ?? 0, 0, name);
+    assert.equal(record()?.delivered[0]?.notice.id, sends === 0 ? undefined : watch.id, name);
+  }
+});
+
+void test("a legacy dequeued notice without queue labels stays deliverable", async (t) => {
+  const { f, dir, end, run, messages, record } = fixture(t);
+  const watch = end();
+  const saved = record();
+  const pending = saved?.pending[0];
+  assert.ok(pending);
+  delete pending.labels;
+  writeFileSync(recordPath(dir, watch.repo, watch.pr), JSON.stringify(saved) + "\n");
+  f.forge = () => reply({ ...pull, labels: [{ name: "land" }] });
+  await run();
+  assert.equal(messages.length, 1);
+  assert.equal(record()?.delivered[0]?.notice.id, watch.id);
 });
 
 void test("actual re-enqueue removes all pending notices and keeps distinct visits on the same head", async (t) => {
@@ -404,7 +443,7 @@ void test("local holds leave the shared forge budget available to watch PRs", as
 
 void test("unknown forge backs off without suppressing the local question check", async (t) => {
   const { f, end, run, events, record, time } = fixture(t);
-  end();
+  end("closed");
   f.forge = () => reply({}, 500);
   await run();
   assert.equal(record()?.pending[0]?.held?.reason, "forge");
