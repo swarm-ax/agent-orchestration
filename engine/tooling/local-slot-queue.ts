@@ -8,9 +8,18 @@ import { refuse, tryLock } from "./scratch-dir.ts";
 // admission and cleanup. Each numbered ticket has a kernel-released lifetime lock, even after
 // admission. A holder.json marks admission and is used only for diagnostics.
 type Holder = { slot: string; pid: number; command: string; started: number };
-type Status = { position: number; holders: Holder[] };
+type Block = "memory" | "concurrent" | "";
+type Waiter = { pid: number; command: string; limit: number; heartbeat: number; blocked: Block };
+type Status = {
+  position: number;
+  holders: Holder[];
+  reserved: number;
+  firstBuild: number;
+  stale: Waiter[];
+};
+const STALE_MS = 2_000;
 type SlotQueue = {
-  attempt<T>(report: boolean, work: (status: Status) => T): T;
+  attempt<T>(report: boolean, work: (status: Status, update: (blocked: Block) => void) => T): T;
   admit(slot: string): void;
   sample(): number;
   leave(release?: () => void): void;
@@ -39,16 +48,17 @@ function tickets(directory: string): number[] {
     .toSorted((a, b) => a - b);
 }
 
-function holderAt(entry: string): Holder | undefined {
+function readRecord<T>(path: string): T | undefined {
   try {
-    return JSON.parse(readText(join(entry, "holder.json"))) as Holder;
+    return JSON.parse(readText(path)) as T;
   } catch {
     return undefined;
   }
 }
 
 function inspect(directory: string, own: number, report: boolean): Status {
-  const status: Status = { position: 1, holders: [] };
+  const status: Status = { position: 1, holders: [], reserved: 0, firstBuild: 0, stale: [] };
+  const now = Date.now();
   for (const number of tickets(directory)) {
     if (number === own) continue;
     if (!report && number > own) break;
@@ -61,11 +71,18 @@ function inspect(directory: string, own: number, report: boolean): Status {
       rmSync(entry, { recursive: true });
       continue;
     }
-    const holder = holderAt(entry);
+    const holder = readRecord<Holder>(join(entry, "holder.json"));
     if (holder !== undefined) status.holders.push(holder);
     else if (number < own) {
-      status.position++;
-      if (!report) break;
+      const waiter = readRecord<Waiter>(join(entry, "waiter.json"));
+      if (waiter === undefined) continue;
+      if (Math.abs(now - waiter.heartbeat) >= STALE_MS) status.stale.push(waiter);
+      else if (waiter.blocked !== "memory") {
+        status.position++;
+        if (waiter.blocked === "concurrent")
+          status.firstBuild = Math.max(status.firstBuild, waiter.limit);
+        else status.reserved = Math.max(status.reserved, waiter.limit);
+      }
     }
   }
   return status;
@@ -81,12 +98,19 @@ function commandName(): string {
   return script === undefined || inline ? executable : `${executable} ${basename(script)}`;
 }
 
-export function enterSlotQueue(pool: string, kind: string): SlotQueue {
+export function enterSlotQueue(pool: string, kind: string, limit: number): SlotQueue {
   const directory = join(pool, `.queue-${kind}`);
   if (lstatSync(directory, { throwIfNoEntry: false }) === undefined)
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   const info = lstatSync(directory);
   if (!info.isDirectory() || info.uid !== process.getuid?.()) refuse(directory, "directory");
+  const waiter: Waiter = {
+    pid: process.pid,
+    command: commandName(),
+    limit,
+    heartbeat: 0,
+    blocked: "",
+  };
   const ticket = gate(directory, () => {
     const number = (tickets(directory).at(-1) ?? 0) + 1;
     const entry = join(directory, String(number));
@@ -94,13 +118,28 @@ export function enterSlotQueue(pool: string, kind: string): SlotQueue {
     const path = join(entry, "owner.sqlite");
     const owner = tryLock(path);
     if (owner === undefined) refuse(path, "lock");
-    return { number, entry, owner };
+    try {
+      waiter.heartbeat = Date.now();
+      writeFileSync(join(entry, "waiter.json"), JSON.stringify(waiter), { mode: 0o600 });
+      return { number, entry, owner };
+    } catch (error) {
+      owner.close();
+      throw error;
+    }
   });
   const { number, entry, owner } = ticket;
   let started: number | undefined;
   return {
-    attempt<T>(report: boolean, work: (status: Status) => T): T {
-      return gate(directory, () => work(inspect(directory, number, report)));
+    attempt<T>(report: boolean, work: (status: Status, update: (blocked: Block) => void) => T): T {
+      return gate(directory, () =>
+        work(inspect(directory, number, report), (blocked) => {
+          const now = Date.now();
+          if (blocked === waiter.blocked && Math.abs(now - waiter.heartbeat) < 500) return;
+          waiter.heartbeat = now;
+          waiter.blocked = blocked;
+          writeFileSync(join(entry, "waiter.json"), JSON.stringify(waiter), { mode: 0o600 });
+        }),
+      );
     },
     admit(slot: string): void {
       const holder = { slot, pid: process.pid, command: commandName(), started: Date.now() };
@@ -125,6 +164,9 @@ export function enterSlotQueue(pool: string, kind: string): SlotQueue {
               },
             );
         });
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error)) throw error;
+        process.stderr.write(`[verify-slot] queue cleanup: ${error.message}\n`);
       } finally {
         if (owner.isOpen) owner.close();
       }
@@ -169,5 +211,9 @@ export function describeSlotWait(
     eta = `; estimated wait ~${seconds}s (based on the last completed hold)`;
   }
   const detail = holders.length ? holders.join(", ") : "none";
-  return `queue position ${status.position}; ${busy} eligible slots busy; holders: ${detail}${eta}`;
+  const stale = status.stale.map(
+    (waiter) => `pid ${waiter.pid} (${JSON.stringify(waiter.command)})`,
+  );
+  const skipped = stale.length ? `; no recent heartbeat: ${stale.join(", ")}` : "";
+  return `queue position ${status.position}; ${busy} eligible slots busy; holders: ${detail}${skipped}${eta}`;
 }

@@ -122,10 +122,12 @@ def _native_lock(index):
     return f"native-build-{index}.lock.sqlite" if index else "native-build.lock.sqlite"
 
 
-def _try_native_slot(directory, count, room):
+def _try_native_slot(directory, count, first_slot, first_build, room):
     """Give one native build a slot at once and each further one only with memory to spare."""
     # Slot 0 first and outside the try: without it the caller runs without a slot and says why.
-    index = 0
+    index = first_slot
+    if index >= count:
+        return None, None
     candidate = try_lock(os.path.join(directory, _native_lock(index)))
     try:
         while candidate is None and index + 1 < count:
@@ -143,6 +145,8 @@ def _try_native_slot(directory, count, room):
                 others += 1
             else:
                 other.close()
+        if not others and first_build:
+            return None, None
         if others:
             available = _native_host_capacity()
             if isinstance(available, str):
@@ -170,10 +174,10 @@ def _wait_reason(kind, share, full, short, block):
     return wanted if block is None else f"{wanted} (other native builds are running: {block})"
 
 
-def _try_slot(kind, directory, names, count, headroom):
+def _try_slot(kind, directory, names, count, reserved, first_build, headroom):
     if kind == "native-build":
-        return _try_native_slot(directory, count, headroom())
-    for name in names:
+        return _try_native_slot(directory, count, reserved, first_build, headroom())
+    for name in names[reserved:]:
         db = try_lock(os.path.join(directory, name))
         if db is not None:
             return db, None
@@ -196,28 +200,30 @@ def _wait_for_lock(kind, now, sleep, memory, headroom):
     names = [f"slot-{i}.lock.sqlite" if kind == "verify" else _native_lock(i) if kind == "native-build"
              else "replay.lock.sqlite" for i in range(count)]
     eligible = set(names)
-    queue = SlotQueue(directory, kind)
+    queue = SlotQueue(directory, kind, count)
     next_notice = float("-inf")
     try:
         while True:
             report = now() >= next_notice
             notice = None
             with queue.attempt(report) as status:
-                if status[0] == 1 or report:
-                    share, full = memory()
-                    short = _memory_is_short(share, full)
-                    db, block = (_try_slot(kind, directory, names, count, headroom)
-                                 if status[0] == 1 and not short else (None, None))
-                    if db is not None:
-                        try:
-                            path = db.execute("PRAGMA database_list").fetchone()[2]
-                            queue.admit(os.path.basename(path))
-                        except BaseException:
-                            db.close()
-                            raise
-                        return queue, db
-                    if report:
-                        notice = _wait_notice(kind, directory, eligible, queue, status, share, full, short, block)
+                share, full = memory()
+                short = _memory_is_short(share, full)
+                _, _, reserved, first_build, _ = status
+                db, block = (_try_slot(kind, directory, names, count, reserved, first_build, headroom)
+                             if not short else (None, None))
+                if db is not None:
+                    try:
+                        path = db.execute("PRAGMA database_list").fetchone()[2]
+                        queue.admit(os.path.basename(path))
+                    except BaseException:
+                        db.close()
+                        raise
+                    return queue, db
+                concurrent = block is not None and block.startswith(("host MemAvailable", "less than "))
+                queue.update("memory" if short else "concurrent" if concurrent else "")
+                if report:
+                    notice = _wait_notice(kind, directory, eligible, queue, status, share, full, short, block)
             if notice is not None:
                 print(notice, file=sys.stderr, flush=True)
                 next_notice = now() + 15

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { getPriority } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -79,7 +79,7 @@ def pause(_):
     said = True
     time.sleep(0.02)
 kind, mode = sys.argv[1:]
-host = {"sleep": pause, "memory": lambda: (0, 0), "headroom": lambda: float("inf")}
+host = {"sleep": pause, "memory": lambda: (0, 0), "headroom": lambda: float(os.environ.get("TEST_HEADROOM", "inf"))}
 with verify_slot(kind, **host):
     if mode == "orphan":
         table = "/proc/self/fd"
@@ -266,6 +266,78 @@ void test(
     assert.equal(await next(nextInLine), "held");
     nextInLine.child.stdin.end();
     assert.equal(await next(nextInLine), "released");
+  },
+);
+
+for (const mode of ["narrow", "stopped"] as const)
+  void test(
+    `a Node waiter can pass a ${mode} Python ticket without removing it`,
+    limit,
+    async (t) => {
+      const { dir, env } = sandbox(t, 1);
+      const holder = start(t, env, "node", "verify", "legacy");
+      assert.equal(await next(holder), "held");
+      const first = start(t, env, "python", "verify");
+      assert.equal(await next(first), "busy");
+      if (mode === "stopped") {
+        first.child.kill("SIGSTOP");
+        const entry = join(dir, ".queue-verify", "1");
+        if (readdirSync(entry).includes("waiter.json")) {
+          // Advance the heartbeat age without adding a real-time sleep.
+          const record = join(entry, "waiter.json");
+          const waiter = JSON.parse(readFileSync(record, "utf8")) as { heartbeat: number };
+          writeFileSync(record, JSON.stringify({ ...waiter, heartbeat: Date.now() - 3_000 }));
+        }
+      }
+      const second = start(
+        t,
+        { ...env, AO_VERIFY_SLOTS: mode === "narrow" ? "2" : "1" },
+        "node",
+        "verify",
+      );
+      if (mode === "stopped") {
+        assert.equal(await next(second), "busy");
+        assert.ok(
+          (await next({ lines: second.notices })).includes(
+            `no recent heartbeat: pid ${first.child.pid}`,
+          ),
+        );
+        holder.child.stdin.end();
+        assert.equal(await next(holder), "released");
+      }
+      assert.equal(await next(second), "held");
+      if (mode === "stopped") first.child.kill("SIGCONT");
+      second.child.stdin.end();
+      assert.equal(await next(second), "released");
+      if (mode === "narrow") {
+        holder.child.stdin.end();
+        assert.equal(await next(holder), "released");
+      }
+      assert.equal(await next(first), "held");
+      first.child.stdin.end();
+      assert.equal(await next(first), "released");
+    },
+  );
+
+void test(
+  "another native build can pass a ticket with insufficient concurrent headroom",
+  { ...limit, skip: process.platform !== "linux" },
+  async (t) => {
+    const { env } = sandbox(t, 1);
+    Object.assign(env, { AO_NATIVE_BUILD_SLOTS: "2", TEST_HOST_MEM_KIB: String(48 * 2 ** 20) });
+    const holder = start(t, env, "node", "native-build", "legacy");
+    assert.equal(await next(holder), "held");
+    const blocked = start(t, { ...env, TEST_HEADROOM: "0" }, "python", "native-build");
+    assert.equal(await next(blocked), "busy");
+    const ready = start(t, env, "node", "native-build");
+    assert.equal(await next(ready), "held");
+    ready.child.stdin.end();
+    assert.equal(await next(ready), "released");
+    holder.child.stdin.end();
+    assert.equal(await next(holder), "released");
+    assert.equal(await next(blocked), "held");
+    blocked.child.stdin.end();
+    assert.equal(await next(blocked), "released");
   },
 );
 

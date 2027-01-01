@@ -133,11 +133,14 @@ const nativeLock = (index: number) =>
 function tryNativeSlot(
   directory: string,
   count: number,
+  reserved: number,
+  firstBuild: number,
   room: number,
   read = readText,
 ): { db?: DatabaseSync; block?: string } {
   // Slot 0 first and outside the try: without it the caller runs without a slot and says why.
-  let index = 0;
+  let index = reserved;
+  if (index >= count) return {};
   let candidate = tryLock(join(directory, nativeLock(index)));
   try {
     while (candidate === undefined && ++index < count)
@@ -152,6 +155,7 @@ function tryNativeSlot(
       if (other === undefined) others++;
       else other.close();
     }
+    if (others === 0 && firstBuild > 0) return {};
     if (others > 0) {
       const available = nativeHostCapacity(read);
       if (typeof available === "string") return { block: available };
@@ -159,10 +163,10 @@ function tryNativeSlot(
       if (available < needed * 2 ** 20)
         return { block: `host MemAvailable below ${needed} GiB for concurrent native builds` };
       // A build that has just started has not used its share of the cgroup limit yet.
-      const reserved = 12 * (others + 1);
-      if (room < reserved * 2 ** 30)
+      const neededRoom = 12 * (others + 1);
+      if (room < neededRoom * 2 ** 30)
         return {
-          block: `less than ${reserved} GiB left in the cgroup for concurrent native builds`,
+          block: `less than ${neededRoom} GiB left in the cgroup for concurrent native builds`,
         };
     }
     const db = candidate;
@@ -188,11 +192,20 @@ function trySlot(
   directory: string,
   names: string[],
   count: number,
+  reserved: number,
+  firstBuild: number,
   host: SlotHost,
 ): { db?: DatabaseSync; block?: string } {
   if (kind === "native-build")
-    return tryNativeSlot(directory, count, host.headroom?.() ?? Infinity, host.readHostFile);
-  for (const name of names) {
+    return tryNativeSlot(
+      directory,
+      count,
+      reserved,
+      firstBuild,
+      host.headroom?.() ?? Infinity,
+      host.readHostFile,
+    );
+  for (const name of names.slice(reserved)) {
     const db = tryLock(join(directory, name));
     if (db !== undefined) return { db };
   }
@@ -215,18 +228,18 @@ function waitForLock(kind: SlotKind, host: SlotHost): () => void {
         : "replay.lock.sqlite",
   );
   const eligible = new Set(names);
-  const queue = enterSlotQueue(directory, kind);
+  const queue = enterSlotQueue(directory, kind, count);
   let nextNotice = -Infinity;
   try {
     for (;;) {
       const report = host.now() >= nextNotice;
       let notice: string | undefined;
-      const db = queue.attempt(report, (status) => {
-        if (status.position > 1 && !report) return undefined;
+      const db = queue.attempt(report, (status, update) => {
         const memory = host.memory();
         const short = memoryIsShort(memory);
-        const result =
-          status.position === 1 && !short ? trySlot(kind, directory, names, count, host) : {};
+        const result = !short
+          ? trySlot(kind, directory, names, count, status.reserved, status.firstBuild, host)
+          : {};
         if (result.db !== undefined) {
           try {
             queue.admit(basename(result.db.location() ?? ""));
@@ -236,6 +249,14 @@ function waitForLock(kind: SlotKind, host: SlotHost): () => void {
             throw error;
           }
         }
+        update(
+          short
+            ? "memory"
+            : result.block?.startsWith("host MemAvailable") === true ||
+                result.block?.startsWith("less than ") === true
+              ? "concurrent"
+              : "",
+        );
         if (report) {
           const existing = readdirSync(directory)
             .filter(

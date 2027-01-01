@@ -298,6 +298,12 @@ class LocalSlot(unittest.TestCase):
                     self.assertNotIn("estimated wait", line)
                 self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
 
+    def test_missing_queue_only_warns_when_releasing_a_successful_hold(self):
+        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)):
+            shutil.rmtree(self.dir / ".queue-verify")
+        self.assertIn("[verify-slot] queue cleanup:", self.stderr.getvalue())
+        self.free("slot-0")
+
     def test_short_memory_pauses_admission_until_it_drops(self):
         for short, enough, text in (((0.8, 0), (0.799, 0), "80% of its limit, full avg10=0"),
                                     ((0.1, 15), (0.1, 14.99), "10% of its limit, full avg10=15")):

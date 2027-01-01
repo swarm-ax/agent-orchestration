@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import stat
 import sys
 import time
@@ -30,7 +31,8 @@ def _tickets(directory):
 
 
 def _inspect(directory, own, report):
-    position, holders = 1, []
+    position, holders, reserved, first_build, stale = 1, [], 0, 0, []
+    now = time.time_ns() // 1_000_000
     for number in _tickets(directory):
         if number == own:
             continue
@@ -47,11 +49,17 @@ def _inspect(directory, own, report):
         holder = read_text(entry / "holder.json")
         if holder:
             holders.append(json.loads(holder))
-        elif number < own:
-            position += 1
-            if not report:
-                break
-    return position, holders
+        elif number < own and (record := read_text(entry / "waiter.json")):
+            waiter = json.loads(record)
+            if abs(now - waiter["heartbeat"]) >= 2_000:
+                stale.append(waiter)
+            elif waiter["blocked"] != "memory":
+                position += 1
+                if waiter["blocked"] == "concurrent":
+                    first_build = max(first_build, waiter["limit"])
+                else:
+                    reserved = max(reserved, waiter["limit"])
+    return position, holders, reserved, first_build, stale
 
 
 def _command_name():
@@ -61,11 +69,12 @@ def _command_name():
 
 
 class SlotQueue:
-    def __init__(self, pool, kind):
+    def __init__(self, pool, kind, limit):
         self.directory = Path(pool) / f".queue-{kind}"
         self.directory.mkdir(mode=0o700, exist_ok=True)
         if not is_own(self.directory, stat.S_ISDIR):
             raise PermissionError(f"{self.directory} is not a directory of this user")
+        self.waiter = dict(pid=os.getpid(), command=_command_name(), limit=limit, heartbeat=0, blocked="")
         with _gate(self.directory):
             self.number = max(_tickets(self.directory), default=0) + 1
             self.entry = self.directory / str(self.number)
@@ -74,12 +83,24 @@ class SlotQueue:
             self.owner = try_lock(path)
             if self.owner is None:
                 raise PermissionError(f"{path} is not a lock of this user")
+            try:
+                self.update("")
+            except BaseException:
+                self.owner.close()
+                raise
         self.started = None
 
     @contextmanager
     def attempt(self, report):
         with _gate(self.directory):
             yield _inspect(self.directory, self.number, report)
+
+    def update(self, blocked):
+        now = time.time_ns() // 1_000_000
+        if blocked == self.waiter["blocked"] and abs(now - self.waiter["heartbeat"]) < 500:
+            return
+        self.waiter.update(heartbeat=now, blocked=blocked)
+        (self.entry / "waiter.json").write_text(json.dumps(self.waiter), encoding="utf-8")
 
     def admit(self, slot):
         holder = dict(slot=slot, pid=os.getpid(), command=_command_name(), started=time.time_ns() // 1_000_000)
@@ -100,12 +121,14 @@ class SlotQueue:
                 if self.started is not None and release is not None:
                     duration = round((time.monotonic() - self.started) * 1_000)
                     (self.directory / "duration").write_text(f"[{duration}]\n", encoding="utf-8")
+        except (OSError, sqlite3.Error) as error:
+            print(f"[verify-slot] queue cleanup: {error}", file=sys.stderr, flush=True)
         finally:
             self.owner.close()
 
 
 def describe_slot_wait(pool, names, eligible, status, sample):
-    position, known = status
+    position, known, _, _, stale = status
     now = time.time_ns() // 1_000_000
     remaining, holders = [], []
     busy = 0
@@ -131,4 +154,7 @@ def describe_slot_wait(pool, names, eligible, status, sample):
         seconds = math.ceil((sorted(remaining)[index] + waves * sample) / 1_000)
         eta = f"; estimated wait ~{seconds}s (based on the last completed hold)"
     detail = ", ".join(holders) or "none"
-    return f"queue position {position}; {busy} eligible slots busy; holders: {detail}{eta}"
+    skipped = ", ".join(f"pid {waiter['pid']} ({json.dumps(waiter['command'], ensure_ascii=False)})"
+                        for waiter in stale)
+    skipped = f"; no recent heartbeat: {skipped}" if skipped else ""
+    return f"queue position {position}; {busy} eligible slots busy; holders: {detail}{skipped}{eta}"
