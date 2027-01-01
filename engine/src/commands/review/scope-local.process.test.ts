@@ -57,4 +57,23 @@ void test("another base does not resolve a shared commit with the checkout", () 
   });
   fx.runParity("same project on earlier base", [fx.writerScopeRow(label)], { repo });
   fx.runParity("independent earlier range", [fx.writerScopeRow(label, independent)], { repo });
+  for (const pathRef of [
+    "./plans/100%-done.md",
+    "plans/50%25.md",
+    "./a%2012",
+    "./pr%2D12",
+    "acme/widget%2312",
+  ]) {
+    fx.runParity(pathRef, [fx.writerScopeRow(pathRef, shared)], { repo });
+    fx.runParity(pathRef, [fx.writerScopeRow(pathRef, independent)]);
+  }
+  fx.runParity("shared numeric token", [fx.writerScopeRow("./12%", shared)], {
+    repo,
+    expectDefer: true,
+    expectPyCode: 3,
+  });
+  fx.runParity("independent numeric token", [fx.writerScopeRow("./12%", independent)], {
+    expectDefer: true,
+    expectPyCode: 0,
+  });
 });

@@ -38,7 +38,7 @@ type ScopeTarget = {
 };
 
 export interface ScopeRelation {
-  local(entry: PyObject, project: string): LocalEvidence;
+  local(entry: PyObject, project: string, collides: boolean): LocalEvidence;
   observe(entry: PyObject): void;
   ignoreOther(entry: PyObject): boolean;
   settled(): boolean;
@@ -284,7 +284,8 @@ export function createScopeRelation(
   const local = localEvidence(row, r.itemId, names, aliases, ctx);
   let sawOld = false;
   return {
-    local: (entry, project) => local(entry, pyToPlain(entry) as Record<string, unknown>, project),
+    local: (entry, project, collides) =>
+      local(entry, pyToPlain(entry) as Record<string, unknown>, project, collides),
     observe(entry) {
       if (oldRow === undefined) return;
       if (entry.get("event") === "review-round" || PARENT_KEYS.some((key) => entry.has(key)))

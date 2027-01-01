@@ -51,13 +51,14 @@ function check(
   name: string,
   history: object[],
   expected: TwinCase["expected"] = "answer",
+  cache = false,
 ): TwinCase {
   return {
     name,
     git: true,
     ledgerLocks: true,
     // Identity cache timestamps and inode numbers differ across copies.
-    ledgerCache: false,
+    ...(cache ? {} : { ledgerCache: false as const }),
     expected,
     argv: [
       "scope",
@@ -92,6 +93,20 @@ function check(
   };
 }
 export const cases = [
+  check("percent-path", [
+    { ...local("100%-done.md"), ref: "100--done.md", base: "c".repeat(40) },
+    repeat,
+  ]),
+  check("percent-escape", [
+    { ...local("50%25.md"), ref: "50-25.md", base: "c".repeat(40), head: "d".repeat(40) },
+    repeat,
+  ]),
+  check("percent-number", [{ ...local("7%"), ref: "7", base: "c".repeat(40) }], defer, true),
+  check(
+    "percent-independent",
+    [{ ...local("7%"), ref: "7", base: "c".repeat(40), head: "d".repeat(40) }],
+    defer,
+  ),
   check("foreign-short", [local("pr-007")], defer),
   check("foreign-number", [local("7")], defer),
   check("foreign-other-number", [local("pr-008"), repeat]),

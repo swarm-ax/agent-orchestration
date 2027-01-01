@@ -197,10 +197,10 @@ function localDisposition(
   base: string | undefined,
   c: Ctx,
 ) {
-  const evidence = project === null ? undefined : c.related?.local(entry, project);
+  const collides = matchesLabel(entry, localId, c);
+  const evidence = project === null ? undefined : c.related?.local(entry, project, collides);
   if (evidence === "uncertain") return "identity";
   if (evidence === "not-plan" && entry.get("ref") === localId) return "skip";
-  const collides = matchesLabel(entry, localId, c);
   if (collides && evidence === undefined && project !== c.row.repo) return "identity";
   // A different base rules out plan overlap, but not a project conflict.
   if (base !== undefined && base !== c.row.base)
