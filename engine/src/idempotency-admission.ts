@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 
+import { MIGRATING_SUFFIX } from "./idempotency-migrate.ts";
 import type { Beside, Standing } from "./idempotency-receipt.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
@@ -125,6 +126,7 @@ export function admission(
   standing: () => Standing,
 ): Admission {
   try {
+    if (entry(`${root}${MIGRATING_SUFFIX}`) !== undefined) return "refuse";
     const info = entry(root);
     if (!info) {
       if (allows(dirname(root), W_OK | X_OK)) return "run";

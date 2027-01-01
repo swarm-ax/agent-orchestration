@@ -13,7 +13,6 @@ import { bridge, env, home, key, options, root } from "./rpc-key-fixture.ts";
 const DEFERRED = 97;
 const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
 const preload = new URL("./rpc-key-preload.ts", import.meta.url).href;
-const backend = new URL("./receipt-backend-hook.ts", import.meta.url).href;
 export const lock = `${root}.lock.sqlite`;
 type Extra = Record<string, string>;
 type Done = { status: number | null; stdout: string; stderr: string };
@@ -36,7 +35,7 @@ export function start(python: boolean, args: readonly string[], extra: Extra = {
   const vars = { ...env, AO_ENGINE: "ts", AO_IDEMPOTENCY_BACKEND: "sqlite", ...extra };
   const child = python
     ? spawn("python3", ["-IB", bridge, "--cli", ...args], { ...options, env: vars })
-    : spawn(process.execPath, ["--import", backend, ...pause, cli, ...args], {
+    : spawn(process.execPath, [...pause, cli, ...args], {
         ...options,
         env: { ...vars, PATH: `${stub}:${env.PATH}` },
       });

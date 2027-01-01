@@ -11,6 +11,7 @@ import {
   sweptRecently,
 } from "./idempotency-admission.ts";
 import { DurableError } from "./idempotency-durable.ts";
+import { isCommonStorePresent } from "./idempotency-migrate.ts";
 import {
   attempt,
   parseReceipt,
@@ -28,8 +29,8 @@ import {
 import { BACKEND_ENV, sqliteReceipts } from "./idempotency-sqlite.ts";
 import { readRegularFile } from "./regular-file.ts";
 
-export type { Completion, Revalidate } from "./idempotency-receipt.ts";
-export { encode, isDurableFailure } from "./idempotency-receipt.ts";
+/** @public */
+export { isDurableFailure } from "./idempotency-receipt.ts";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -133,6 +134,7 @@ const PATIENCE = 5000;
 
 // The caller supplies the canonical scope, validated retention and Python argument fingerprint.
 // Undefined alone permits fallback, and only while this call has changed nothing in the store.
+/** @public */
 export const fileFlock: IdempotencyBackend = (
   root,
   key,
@@ -243,4 +245,9 @@ export function receiptBackend(env: NodeJS.ProcessEnv): IdempotencyBackend {
   if (name === "file-flock") return fileFlock;
   if (name === "sqlite") return sqliteReceipts;
   return () => refused(`set ${BACKEND_ENV} to file-flock or sqlite, or unset it, and retry`);
+}
+
+export function selectReceiptBackend(env: NodeJS.ProcessEnv, root: string): IdempotencyBackend {
+  if (env[BACKEND_ENV] !== undefined) return receiptBackend(env);
+  return isCommonStorePresent(root) ? sqliteReceipts : fileFlock;
 }

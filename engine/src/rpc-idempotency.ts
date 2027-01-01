@@ -7,11 +7,13 @@ import { assetsPath } from "./core/assets.ts";
 import { durability, physical } from "./idempotency-durable.ts";
 import {
   encode,
-  fileFlock,
   isDurableFailure,
+  sqliteReceipts,
   type Completion,
+  type IdempotencyBackend,
+  type Outcome,
   type Revalidate,
-} from "./idempotency-store.ts";
+} from "./idempotency-sqlite.ts";
 import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-key-validation.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
 import {
@@ -129,6 +131,8 @@ const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
   return dispatchSliceC(command, args, { cwd, route });
 };
 
+export type BackendSelector = (env: NodeJS.ProcessEnv, root: string) => IdempotencyBackend;
+
 /** `cli` is the direct CLI's own dispatch; without it the call comes from an RPC worker. Both paths
  * can pass a gate with its own handler. */
 export function keyedMutation(
@@ -138,7 +142,8 @@ export function keyedMutation(
   key: string,
   cli?: KeyedRun,
   gate?: KeyedGate,
-): ReturnType<typeof fileFlock> {
+  selectBackend?: BackendSelector,
+): Outcome {
   try {
     const parsed: KeyedArgs | undefined = gate
       ? { ns: gate.ns, clean: argv }
@@ -185,7 +190,8 @@ export function keyedMutation(
       : () =>
           parsed.refusal !== undefined ||
           rehearse(() => run(command, parsed.clean, { ...caller, env }))?.status !== "defer";
-    return fileFlock(
+    const backend = selectBackend ? selectBackend(caller.env, root) : sqliteReceipts;
+    return backend(
       root,
       key,
       Number(days),

@@ -3,9 +3,11 @@
 // so whichever store comes first owns it and the other one fails before its mutation: Python's
 // `os.makedirs` raises FileExistsError, and this store refuses a directory.
 import { createHash } from "node:crypto";
-import { closeSync, constants, openSync, readSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
+import * as migrate from "./idempotency-migrate.ts";
 import {
   attempt,
   parseReceipt,
@@ -16,54 +18,30 @@ import {
 import { deadline, ensurePrivateFile, locked } from "./index-store/locks.ts";
 import { openWithJournalRetry } from "./projection/sqlite.ts";
 
+export { encode, isDurableFailure } from "./idempotency-receipt.ts";
+export type { Completion, IdempotencyBackend, Outcome, Revalidate } from "./idempotency-receipt.ts";
+
 export const BACKEND_ENV = "AO_IDEMPOTENCY_BACKEND";
 // As long as file-flock waits. One lock serves every key, held until the mutation ends.
 const LOCK_WAIT = { timeout: 20000, min: 5, max: 25 };
-const SCHEMA_VERSION = 1;
-const TABLE = `CREATE TABLE receipts (
-    name TEXT PRIMARY KEY,
-    body TEXT NOT NULL,
-    finished INTEGER NOT NULL CHECK (finished IN (0, 1)),
-    written_ms INTEGER NOT NULL
-  ) STRICT`;
 const FOREIGN = "not a receipt store of this version";
-
-/**
- * Refuses a foreign file from its header alone: opening a WAL database could checkpoint it, and this
- * store never uses WAL. An empty file is a store whose first call died before creating the table.
- */
-function checkHeader(path: string): void {
-  const header = Buffer.alloc(100);
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  let size = 0;
-  try {
-    size = readSync(fd, header, 0, 100, 0);
-  } finally {
-    closeSync(fd);
-  }
-  if (size === 0) return;
-  const magic = header.toString("latin1", 0, 15) === "SQLite format 3";
-  const rollback = header[18] === 1 && header[19] === 1;
-  if (size < 100 || !magic || !rollback || header.readUInt32BE(60) !== SCHEMA_VERSION)
-    throw new Error(FOREIGN);
-}
 
 /** Creates the table in an empty database, or requires exactly the table this version creates. */
 function ownSchema(db: DatabaseSync): void {
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
   const objects = db.prepare("SELECT sql FROM sqlite_schema ORDER BY rowid").all();
   if (version === 0 && objects.length === 0) {
-    db.exec(`BEGIN IMMEDIATE; ${TABLE}; PRAGMA user_version=${SCHEMA_VERSION}; COMMIT;`);
+    db.exec(
+      `BEGIN IMMEDIATE; ${migrate.RECEIPTS_TABLE}; PRAGMA user_version=${migrate.SCHEMA_VERSION}; COMMIT;`,
+    );
     return;
   }
-  // SQLite keeps the text of CREATE TABLE. The second object is the key's index, which has none.
-  if (version !== SCHEMA_VERSION || objects.length !== 2 || objects[0]?.sql !== TABLE)
-    throw new Error(FOREIGN);
+  if (!migrate.hasOwnSchema(db)) throw new Error(FOREIGN);
 }
 
 function openReceipts(path: string): DatabaseSync {
   ensurePrivateFile(path);
-  checkHeader(path);
+  if (!migrate.checkSqliteHeader(path, true)) throw new Error(FOREIGN);
   return openWithJournalRetry(path, 1000, (db) => {
     db.exec("PRAGMA busy_timeout=5000");
     ownSchema(db);
@@ -75,7 +53,7 @@ function openReceipts(path: string): DatabaseSync {
 }
 
 /** How far a call got. A stop at any of them wrote nothing, and each needs another next step. */
-type Progress = { step: "lock" | "store" | "stored result" | "write" | "deferral" };
+type Progress = { step: "lock" | "store" | "stored result" | "write" | "deferral" | "legacy-busy" };
 const wrote = ({ step }: Progress): boolean => step === "write";
 
 function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress) {
@@ -138,15 +116,25 @@ export const sqliteReceipts: IdempotencyBackend = (
   invoke,
   options = {},
 ) => {
-  if (statSync(root, { throwIfNoEntry: false })?.isDirectory() === true)
-    return refused(`unset ${BACKEND_ENV} and retry: ${root} holds receipts Python shares`);
   const name = createHash("sha256").update(key).digest("hex");
   const expiry = Date.now() - days * 86400000;
   const lock = `${root}.lock.sqlite`;
   const reached: Progress = { step: "lock" };
-  const outcome = attempt((state) =>
-    locked(lock, deadline(LOCK_WAIT), () => {
+  const stopFor = (reason: "busy" | "damaged" | "deferral") => {
+    reached.step = reason === "busy" ? "legacy-busy" : reason === "deferral" ? "deferral" : "store";
+    return undefined;
+  };
+  const outcome = attempt((state) => {
+    if (lstatSync(lock, { throwIfNoEntry: false }) === undefined) {
+      const pre = migrate.prepareCommonStore(root, name, options.admit, true);
+      if (!pre.ok) return stopFor(pre.reason);
+    }
+    if (lstatSync(dirname(root), { throwIfNoEntry: false }) === undefined)
+      mkdirSync(dirname(root), { mode: 0o700, recursive: true });
+    return locked(lock, deadline(LOCK_WAIT), () => {
       reached.step = "store";
+      const ready = migrate.prepareCommonStore(root, name, options.admit);
+      if (!ready.ok) return stopFor(ready.reason);
       const db = openReceipts(root);
       const run = () => {
         reached.step = "store";
@@ -163,11 +151,15 @@ export const sqliteReceipts: IdempotencyBackend = (
       } finally {
         db.close();
       }
-    }),
-  );
+    });
+  });
   if (outcome !== undefined) return outcome;
   if (reached.step === "lock")
     return refused(`check ${lock} and retry with the same idempotency key: it is busy or unusable`);
+  if (reached.step === "legacy-busy")
+    return refused(
+      `wait for active keyed operations using ${root} to finish and retry the same command`,
+    );
   if (reached.step === "stored result")
     return refused(
       "inspect the recorded result and the current gate state, then decide again with a new --idempotency-key: only Python can check whether this stored success still stands, and it cannot use SQLite receipts",

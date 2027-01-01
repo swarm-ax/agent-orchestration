@@ -1,4 +1,9 @@
-import { keyedCommands, keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
+import {
+  keyedCommands,
+  keyedMutation,
+  type BackendSelector,
+  type KeyedRun,
+} from "../rpc-idempotency.ts";
 import { gateCall, keyedGates, unkeyed } from "./keyed-gates.ts";
 import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
@@ -37,6 +42,7 @@ export function runKeyed(
   argv: readonly string[],
   dispatch: Dispatch,
   context: Parameters<Dispatch>[2],
+  selectBackend?: BackendSelector,
 ): ReturnType<Dispatch> | undefined {
   const { cwd, route } = context;
   const isGate = keyedGates.has(command);
@@ -65,7 +71,8 @@ export function runKeyed(
       if (route.allowPython === false) deferred = seen;
       return false;
     });
-  const reply = keyedMutation(command, rest, caller, key, run, gate && { ...gate, admit });
+  const gateOpt = gate && { ...gate, admit };
+  const reply = keyedMutation(command, rest, caller, key, run, gateOpt, selectBackend);
   if (reply === undefined) return deferred;
   if (!("result" in reply))
     return { status: "handled", exitCode: 1, stdout: `action: ${reply.message}\n`, stderr: "" };
