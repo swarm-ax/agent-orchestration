@@ -106,9 +106,9 @@ function collectAffected(state: FastTierState, isFast: (s: TierShape) => boolean
   const affected = new Map<string, number>();
   for (const { shape, threads } of state.groups.values()) {
     if (!isFast(shape)) continue;
-    for (const [thread, count] of threads) {
+    for (const thread of threads.keys()) {
       const key = createHash("sha256").update(thread).digest("hex");
-      affected.set(key, (affected.get(key) ?? 0) + count);
+      affected.set(key, (affected.get(key) ?? 0) + (threads.get(thread) ?? 0));
     }
   }
   return affected;
@@ -149,9 +149,9 @@ export function resolveFastTierNotes(
   if (affected.size === 0) return skip();
   if (source.hasApprovedFast) deferNow(reason);
   let runs = 0;
-  for (const [key, count] of affected) {
+  for (const key of affected.keys()) {
     if (!state.seenThreads.has(key)) deferNow(reason);
-    runs += count;
+    runs += affected.get(key) ?? 0;
   }
   beforeLock?.();
   try {
