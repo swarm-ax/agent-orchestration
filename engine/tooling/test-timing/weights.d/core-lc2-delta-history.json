@@ -1,6 +1,7 @@
 {
   "src/commands/landing/delta-graphs.process.test.ts": 17.8,
   "src/commands/landing/delta-history.process.test.ts": 11.8,
+  "src/commands/landing/delta-recovery.process.test.ts": 13.7,
   "src/commands/landing/delta-holds.process.test.ts": 46.2,
   "src/commands/landing/delta-scopes.process.test.ts": 4.9
 }
