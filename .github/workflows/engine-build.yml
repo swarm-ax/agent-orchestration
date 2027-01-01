@@ -213,6 +213,7 @@ jobs:
           SOURCE_HASH: ${{ inputs.source_hash }}
           TARGET_SHA: ${{ inputs.sha }}
         run: |
+          node engine/tooling/release/glibc-floor.ts "$ASSETS"
           # Schema 2 retains the historical run ID field for the producing workflow.
           tag="engine-src-$SOURCE_HASH"
           node engine/tooling/release/content-manifest.ts "$SOURCE_HASH" "$TARGET_SHA" "$GITHUB_RUN_ID" \

@@ -89,12 +89,21 @@ async function download({ asset, version, options }: Job): Promise<Uint8Array> {
   throw new InstallError("sha_mismatch", `${url} does not match its pinned size and SHA-256`);
 }
 
+class NativeStartError extends InstallError {
+  constructor(binary: string, detail: string) {
+    super("skew", `${binary} --self-check failed: ${detail}`);
+  }
+}
+
 function nativeSelfCheck(binary: string): unknown {
   const timeout = 10_000;
   const run = spawnSync(binary, ["--self-check"], { encoding: "utf8", timeout });
   if (["EACCES", "EPERM"].includes(codeOf(run.error)) || run.signal === "SIGKILL")
     throw new InstallError("blocked", `The host refused to run ${binary}`);
-  if (run.status !== 0) throw run.error ?? new Error(`exit status ${run.status}`);
+  if (run.status !== 0) {
+    const detail = run.error?.message ?? (run.stderr.trim() || `exit status ${run.status}`);
+    throw new NativeStartError(binary, detail);
+  }
   return JSON.parse(run.stdout);
 }
 
@@ -174,11 +183,15 @@ function dropEmpty(dirs: string[]): void {
   }
 }
 
+function jobLink(job: Job): string {
+  return `${job.version}/${job.target}-${job.sha256.slice(0, 12)}`;
+}
+
 async function installLocked(cache: string, job: Job): Promise<Installed> {
   if (job.options.pins !== undefined)
     checkPin(job.options.pins, job.version, job.target, job.sha256);
   const active = currentLink(cache);
-  const link = `${job.version}/${job.target}-${job.sha256.slice(0, 12)}`;
+  const link = jobLink(job);
   const versionDir = join(cache, job.version);
   const dir = join(cache, link);
   const path = join(dir, "orch");
@@ -217,6 +230,24 @@ function recorded<T extends Outcome>(cache: string, job: Job, result: T): T & Re
   }
 }
 
+async function installPreferred(cache: string, job: Job, platform: string) {
+  const target = job.target.replace("-gnu", "-musl");
+  const asset = target === job.target ? undefined : job.manifest.assets.get(target);
+  const musl = asset === undefined ? undefined : { ...job, target, asset, sha256: asset.sha256 };
+  // Recheck the active fallback instead of retrying the GNU download for the same release.
+  const preferred = musl !== undefined && currentLink(cache) === jobLink(musl) ? musl : job;
+  try {
+    return recorded(cache, preferred, await installLocked(cache, preferred));
+  } catch (error) {
+    if (!(error instanceof NativeStartError) || musl === undefined || preferred === musl)
+      return recorded(cache, preferred, fallback(error, platform));
+    const result = await installLocked(cache, musl).catch((muslError: unknown) =>
+      fallback(muslError, platform),
+    );
+    return recorded(cache, musl, result);
+  }
+}
+
 export async function install(
   raw: unknown,
   options: InstallOptions = {},
@@ -236,10 +267,7 @@ export async function install(
       throw new InstallError("lock_busy", `Another install is running in ${cache}`);
     const { version } = manifest;
     const job = { version, target, sha256: asset.sha256, manifest, asset, options };
-    const result = await installLocked(cache, job).catch((error: unknown) =>
-      fallback(error, host.platform),
-    );
-    return recorded(cache, job, result);
+    return await installPreferred(cache, job, host.platform);
   } catch (error) {
     return fallback(error, host.platform);
   } finally {

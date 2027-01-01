@@ -192,6 +192,7 @@ await test("inputDigest changes when lockfile, bundler config, build script, or 
     "tooling/build-identity.ts",
     "tooling/native-build.ts",
     "tooling/native-build-lowering.ts",
+    "tooling/native-build-targets.ts",
     "tooling/parity/scriptc-map-iter-guard.ts",
     "tsconfig.json",
     "pnpm-workspace.yaml",

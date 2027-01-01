@@ -10,7 +10,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 
 import {
@@ -27,21 +26,13 @@ import {
   withBuildOutput,
 } from "./native-build-cache.ts";
 import { readLowering, STREAM_FLAGS_ACTION } from "./native-build-lowering.ts";
+import { crossTargetOptions, isTarget, targets, type Target } from "./native-build-targets.ts";
 import { guardNativeIr, INTL_ACTION } from "./parity/scriptc-map-iter-guard.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 
 const BUILD_SCRATCH_BYTES = 400 * 2 ** 20;
 const CHECK_SCRATCH_BYTES = 64 * 2 ** 20;
 
-const targets = {
-  "linux-x64-gnu": "x86_64-linux-gnu.2.34",
-  "linux-x64-musl": "x86_64-linux-musl",
-  "linux-arm64-gnu": "aarch64-linux-gnu.2.34",
-  "linux-arm64-musl": "aarch64-linux-musl",
-  "darwin-arm64": "aarch64-macos",
-};
-
-type Target = keyof typeof targets;
 type Diagnostic = {
   severity: string;
   scope?: string;
@@ -52,10 +43,6 @@ type Diagnostic = {
   column?: number;
   hint?: string;
 };
-
-function isTarget(value: string): value is Target {
-  return Object.hasOwn(targets, value);
-}
 
 function hostTarget(): Target {
   const libc = process.report.getReport() as { header: { glibcVersionRuntime?: string } };
@@ -387,11 +374,7 @@ async function main(): Promise<void> {
         await guard;
       }
       if (output !== undefined) {
-        if (target !== host) {
-          const require = createRequire(new URL("./cross/package.json", import.meta.url));
-          const pack = dirname(require.resolve(`@scriptc/runtime-${target}/runtime-pack.json`));
-          Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
-        }
+        if (target !== host) Object.assign(env, crossTargetOptions(target));
         const stamp = resolveBuildStamp(before);
         // Another build trusts a lowered file, so its path gets only a program that passed the guard.
         const lowered = join(state, "lowered");
