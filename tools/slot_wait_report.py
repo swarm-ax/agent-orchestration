@@ -1,4 +1,4 @@
-"""Best-effort diagnostics for local slots, mirrored by engine/tooling/slot-wait-report.ts."""
+"""Best-effort diagnostics for local slots, mirroring the engine's slot-wait-report.ts."""
 
 import os
 import re
