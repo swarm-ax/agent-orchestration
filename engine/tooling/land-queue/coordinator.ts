@@ -338,15 +338,16 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
   env["GIT_CONFIG_VALUE_0"] = `AUTHORIZATION: basic ${basic}`;
   const github = createGitHub({ repo: slug, token });
   const actionsToken = need("ACTIONS_TOKEN");
+  const actionsGitHub = createGitHub({ repo: slug, token: actionsToken });
   const deps: live.LiveDeps = {
     repo: process.cwd(),
     sealEnabled: env["LAND_QUEUE_SEAL"] === "true",
     backoffWake: env["LAND_QUEUE_BACKOFF_WAKE"] === "true",
     now: Date.now,
     steps: sharedSteps,
-    github,
+    github: { ...github, checkRunsRest: (head) => actionsGitHub.checkRunsRest(head) },
     actions: createActions(slug, actionsToken),
-    actionsStatus: createGitHub({ repo: slug, token: actionsToken }),
+    actionsStatus: actionsGitHub,
     runUrl: `https://github.com/${slug}/actions/runs/${runId}`,
     workflowSha: env["GITHUB_SHA"] ?? "",
     clean: (text) => scrub(text, secrets),
