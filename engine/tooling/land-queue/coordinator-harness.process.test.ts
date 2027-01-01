@@ -125,6 +125,14 @@ export function fixture(t: TestContext): Fixture {
   const allowed: Deps["github"] = {
     openPulls: () => Promise.resolve(structuredClone(pulls)),
     findDispatchedRun: () => Promise.resolve([...runs.keys()][0]),
+    cancelRun: (id) => {
+      effects.push(`cancel ${id}`);
+      return Promise.resolve();
+    },
+    dispatchWorkflow: (_file, _ref, { batchId }) => {
+      effects.push(`dispatch ${batchId}`);
+      return Promise.resolve(undefined);
+    },
     rerunFailedJobs: (id) => {
       effects.push(`rerun ${id}`);
       return rerunError ? Promise.reject(rerunError) : Promise.resolve();

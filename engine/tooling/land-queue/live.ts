@@ -374,7 +374,10 @@ export async function finalizeLiveCycle(
   if (decision.action === "pass") return log;
   else if (decision.action === "bisect" || decision.action === "eject")
     await reject(cycle, wal, refSha, verdict);
-  else {
+  else if ((await steps.queuedMembers(deps.github, wal)).includes(false)) {
+    log.push(`REPLAN on the next turn: the queued heads no longer match batch ${batchId}`);
+    await dispatchNext(cycle, { lane: String(input.lane) });
+  } else {
     const backoff = decision.action === "backoff";
     const change =
       decision.action === "backoff"
@@ -386,7 +389,8 @@ export async function finalizeLiveCycle(
     save(cycle, { ...wal, ...change, updatedAt: nowMs }, refSha);
     const verb = backoff ? "BACKOFF" : "RETRY on the next turn";
     log.push(`${verb}: ${decision.failureClass} in batch ${batchId}; no pull is blamed`);
-    if (!backoff) await dispatchNext(cycle, own.lane === undefined ? {} : { lane: `${own.lane}` });
+    if (backoff) await steps.wakeAfterBackoff(deps, input, log);
+    else await dispatchNext(cycle, own.lane === undefined ? {} : { lane: `${own.lane}` });
   }
   // A failed job is what lets the next turn rerun this one.
   if (unpublished !== undefined)

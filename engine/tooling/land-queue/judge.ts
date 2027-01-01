@@ -1,6 +1,9 @@
 import { observeJobs, type Job, type Results } from "./actions.ts";
 import { classifyFailure } from "./classify.ts";
 import type { Deps, Input } from "./coordinator.ts";
+import { fetchBaseAndHeads } from "./git-ops.ts";
+import { GitHubError } from "./github.ts";
+import { isQueueLabel, keyOf, MAIN, REMOTE, SHADOW, WORKFLOW } from "./live.ts";
 import * as state from "./state.ts";
 import type { ActiveWal, QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG as CONFIG, type FailureDecision } from "./types.ts";
@@ -126,4 +129,71 @@ export function parseResults(
     ? (Object.fromEntries(entries) as Results)
     : ({ [failedSuite]: "failure" } as Results);
   return { ...(full ? {} : { failedSuite }), results };
+}
+
+// An external probe ancestor is not owned by this batch.
+export async function queuedMembers(github: Deps["github"], wal: ActiveWal): Promise<boolean[]> {
+  const open = await github.openPulls();
+  const queued = new Set(open.filter((pull) => pull.labels.some(isQueueLabel)).map(keyOf));
+  return wal.pulls.filter((pull) => pull.external !== true).map((pull) => queued.has(keyOf(pull)));
+}
+
+export async function recover(
+  deps: Deps,
+  wal: ActiveWal,
+  runId: number,
+  prefix = SHADOW,
+): Promise<string | undefined> {
+  const { repo, github, actions, now } = deps;
+  const mode = prefix === SHADOW ? "shadow" : "live";
+  if (!wal.tempBranch.startsWith(prefix)) return `batch ${wal.batchId} is not a ${mode} batch`;
+  const match = { batchId: wal.batchId, sinceMs: wal.updatedAt - 60_000 };
+  const prior = wal.validationRunId ?? (await github.findDispatchedRun(WORKFLOW, MAIN, match));
+  const run = prior === undefined || prior === runId ? undefined : await actions.run(prior);
+  const queued = await queuedMembers(github, wal);
+  if (run && run.status !== "completed") {
+    if (prior !== undefined && prior === wal.validationRunId && !queued.includes(true)) {
+      await github.cancelRun(prior);
+      // Normal cancellation can leave the publisher running. Keep its WAL until completion.
+      return `batch ${wal.batchId}: requested cancellation of run ${prior}; waiting for completion`;
+    }
+    return `batch ${wal.batchId} still runs in ${prior}`;
+  }
+  if (queued.length === 0 || queued.includes(false)) return undefined;
+  if ((wal.notBeforeMs ?? 0) > now()) return `batch ${wal.batchId} is backing off`;
+  const { kind } = state.reconcileWal(repo, fetchBaseAndHeads(repo, REMOTE, MAIN, []), wal);
+  const spent = !run || run.run_attempt >= wal.attempt + wal.infraRetries;
+  if (kind !== "resume-batch" || spent || prior === undefined) return undefined;
+  return rerun(github, prior, wal.batchId);
+}
+
+async function rerun(github: Deps["github"], runId: number, batchId: string) {
+  try {
+    await github.rerunFailedJobs(runId);
+  } catch (error) {
+    if (error instanceof GitHubError && error.status >= 400 && error.status < 500) return undefined;
+    throw error;
+  }
+  return `batch ${batchId}: asked run ${runId} to rerun its failed jobs`;
+}
+
+export async function wakeAfterBackoff(deps: Deps, input: Input, lines: string[]): Promise<void> {
+  if (deps.backoffWake !== true) return;
+  const batchId = `w${input.runId}-${input.runAttempt}`;
+  try {
+    await deps.github.dispatchWorkflow(
+      WORKFLOW,
+      MAIN,
+      { batchId },
+      {
+        batch_id: batchId,
+        backoff_wake: "true",
+        lane: String(input.lane),
+      },
+    );
+  } catch (error) {
+    lines.push(
+      `- could not schedule the backoff wake: ${String(error)}; to wake manually: gh workflow run ${WORKFLOW} --ref ${MAIN} -f lane=${input.lane}`,
+    );
+  }
 }

@@ -411,7 +411,7 @@ void test("a stack deeper than the cap does not block the next pull request", as
 
 void test("a batch planned by a later run attempt still gets its one retry", async (t) => {
   const f = fixture(t);
-  f.open(1, { labels: [] });
+  f.open(1);
   await f.plan(10, [1], 0, { runAttempt: 2 });
   assert.equal(f.active().attempt, 2);
   f.fail(OOM);
@@ -420,9 +420,8 @@ void test("a batch planned by a later run attempt still gets its one retry", asy
   await f.plan(11);
   assert.deepEqual(f.effects, ["rerun 10"]);
   f.runs.set(10, { status: "completed", run_attempt: 3 });
-  await f.plan(12);
+  assert.equal((await f.plan(12)).outputs["batch_id"], "s12");
   assert.deepEqual(f.effects, ["rerun 10"]);
-  assert.equal(f.wal()?.batchId, null);
 });
 
 void test("the command writes the job outputs and never prints the token", (t) => {

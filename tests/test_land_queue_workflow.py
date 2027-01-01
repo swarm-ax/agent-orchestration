@@ -57,11 +57,26 @@ class LandQueueWorkflow(unittest.TestCase):
         triggers = self.text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch", "schedule"])
         self.assertEqual(re.findall(r"(?m)^      (\w+):", triggers), ["batch_id", "pr_numbers", "bisect_depth",
-                                                                      "base_sha", "probe_tree", "lane"])
+                                                                      "base_sha", "probe_tree", "lane", "backoff_wake"])
         self.assertIn('      lane: { type: string, default: "0", description: "Physical validation lane (0 or 1)" }\n', triggers)
         self.assertIn('[{ cron: "2-57/5 * * * *" }]', triggers)
-        self.assertIn(f'\nconcurrency: {{ group: "ao-land-queue-lane-{LANE}", cancel-in-progress: false }}\n', self.text)
+        self.assertIn("format('ao-land-queue-lane-{0}', inputs.lane == '1' && '1' || '0')", self.text)
+        self.assertIn("\n  queue: max\n", self.text.split("\nconcurrency:\n", 1)[1].split("\npermissions:", 1)[0])
         self.assertEqual(self.text.count("cancel-in-progress: true"), 0)
+
+    def test_backoff_wake_uses_a_detached_environment_timer(self):
+        wake = self.jobs["wake-after-backoff"]
+        self.assertIn("inputs.backoff_wake == 'true'", condition(wake))
+        self.assertIn("vars.LAND_QUEUE_BACKOFF_WAKE == 'true'", condition(wake))
+        for guard in ENABLED:
+            self.assertIn(guard, condition(wake))
+        self.assertIn("github.ref == 'refs/heads/main'", condition(wake))
+        self.assertIn("    environment: land-queue-backoff\n", wake)
+        self.assertIn("    permissions: { actions: write }\n", wake)
+        self.assertEqual(scripts(wake), [' gh workflow run land-queue.yml --ref main -f lane="$LANE"\n'])
+        self.assertNotRegex(wake, r"needs:|sleep|checkout|\$\{\{ secrets\.")
+        self.assertIn("inputs.backoff_wake != 'true'", condition(self.jobs["plan"]))
+        self.assertIn("format('ao-land-queue-wake-{0}', github.run_id)", self.text)
 
     def test_only_control_jobs_share_the_state_group(self):
         """Simultaneous failures cannot evict a waiting judge or plan; validation stays parallel."""
@@ -72,14 +87,14 @@ class LandQueueWorkflow(unittest.TestCase):
                 self.assertEqual(body.count(state), int(name in (*CONTROL, *EARLY)))
 
     def test_every_control_job_gets_a_lane_of_zero_or_one(self):
-        self.assertEqual(self.text.count("inputs.lane"), 4)
+        self.assertEqual(self.text.count("inputs.lane"), 5)
         for name in ("plan", "finalize"):
             self.assertIn(f"          LANE: {LANE}\n", self.jobs[name])
         for name in CONTROL:
             self.assertIn('--lane="$LANE"', coordinator(self.jobs[name]))
 
     def test_job_graph(self):
-        self.assertEqual(set(self.jobs), {*CONTROL, *PREFLIGHT, *SUITES, "engine-build", *EARLY})
+        self.assertEqual(set(self.jobs), {*CONTROL, *PREFLIGHT, *SUITES, "engine-build", *EARLY, "wake-after-backoff"})
         for name in FINAL:
             dependencies = ("plan", *PREFLIGHT, *SUITES)
             if name == "certify-and-land":
@@ -154,7 +169,7 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertNotIn("force-cancel", self.text)
 
     def test_the_kill_switch_and_the_mode_choose_exactly_one_final_job(self):
-        self.assertEqual(condition(self.jobs["plan"]), " && ".join((*ENABLED, "github.ref == 'refs/heads/main'")))
+        self.assertEqual(condition(self.jobs["plan"]), " && ".join((*ENABLED, "github.ref == 'refs/heads/main'", "inputs.backoff_wake != 'true'")))
         self.assertIn(f"      mode: {LIVE}\n", self.jobs["plan"])
         self.assertIn(f"          MODE: {LIVE}\n", self.jobs["plan"])
         planned = "always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' && "
@@ -263,6 +278,7 @@ class LandQueueWorkflow(unittest.TestCase):
             **dict.fromkeys(PREFLIGHT, "{ contents: read }"),
             **dict.fromkeys((*EARLY, "finalize"), "{ actions: read, checks: read, contents: read }"),
             "certify-and-land": "{ actions: read, checks: read, contents: read, statuses: write }",
+            "wake-after-backoff": "{ actions: write }",
         })
         self.assertEqual(self.text.count("statuses: write"), 2)
 
@@ -274,7 +290,10 @@ class LandQueueWorkflow(unittest.TestCase):
             "statuses": "read",
             "actions": "write", "contents": "write", "workflows": "write",
             "pull-requests": "${{ vars.LAND_QUEUE_LIVE == 'true' && 'write' || 'read' }}"})
-        self.assertEqual(granted["finalize"], {"contents": "write", "pull-requests": "read"})
+        self.assertEqual(granted["finalize"], {
+            "actions": "${{ vars.LAND_QUEUE_BACKOFF_WAKE == 'true' && 'write' || '' }}",
+            "contents": "write", "pull-requests": "read",
+        })
         self.assertEqual(granted["certify-and-land"], dict.fromkeys(
             ("actions", "contents", "pull-requests", "statuses", "workflows"), "write"))
 
