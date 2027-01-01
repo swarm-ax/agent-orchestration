@@ -545,7 +545,6 @@ for (const value of ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", '"NaN"']
     const { box, pdir, assets, env } = makeBox();
     try {
       putDecisionPlan(pdir, "p", value);
-      const finite = value.startsWith('"');
       const base = ["--plans-dir", pdir, "--now", NOW];
       const page = ["--json", "--fields", "needs_owner", ...base];
       const host = { cwd: box, assetsPath: assets, home: box, env };
@@ -555,8 +554,8 @@ for (const value of ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", '"NaN"']
       const projection: unknown = JSON.parse(py.stdout);
       assert.ok(projection !== null && typeof projection === "object" && "data" in projection);
       assert.deepEqual(projection.data, { needs_owner: 0 });
-      assert.equal(ts.status, finite ? "handled" : "defer", JSON.stringify(ts));
-      if (ts.status === "handled") assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      assert.equal(ts.stdout, py.stdout);
 
       const target = join(box, "out.json");
       const publish = ["--publish", target, ...base];
@@ -578,7 +577,7 @@ for (const value of ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", '"NaN"']
   });
 }
 
-void test("board defers a non-finite decision beyond the page before reconciliation or publication", () => {
+void test("board only rejects non-finite decisions when the page encodes them", () => {
   const { box, pdir, assets, env } = makeBox();
   try {
     for (const name of ["p", "q", "r"])
@@ -595,21 +594,30 @@ void test("board defers a non-finite decision beyond the page before reconciliat
     assert.equal(py.status, 0, py.stderr);
     assert.ok(py.stdout.includes('"plan":"p"'), py.stdout);
     assert.ok(!py.stdout.includes('"plan":"r"'), py.stdout);
-    for (const extra of [[], ["--reconcile"], ["--reconcile", "--publish", target]]) {
-      const ts = runBoard([...args, ...extra], host);
-      assert.equal(ts.status, "defer", JSON.stringify(ts));
-      assert.equal(existsSync(calls), false);
-      assert.equal(existsSync(target), false);
-    }
-    assert.equal(runPy([...args, "--reconcile"], box, vars).status, 0);
-    const callsBefore = readFileSync(calls, "utf8");
+    const compare = (flags: string[], status: number) => {
+      writeFileSync(calls, "");
+      const ts = runBoard(flags, host);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      const tsCalls = readFileSync(calls, "utf8");
+      const tsFile = existsSync(target) ? readFileSync(target, "utf8") : undefined;
+      writeFileSync(calls, "");
+      const py = runPy(flags, box, vars);
+      assert.equal(py.status, status, py.stdout + py.stderr);
+      assert.deepEqual([ts.exitCode, ts.stdout, ts.stderr], [py.status, py.stdout, py.stderr]);
+      assert.equal(tsCalls, readFileSync(calls, "utf8"));
+      if (flags.includes("--reconcile")) assert.ok(tsCalls.length > 0);
+      if (flags.includes("--publish")) {
+        assert.ok(tsFile?.includes("NaN"));
+        assert.equal(tsFile, readFileSync(target, "utf8"));
+      }
+    };
+    compare(args, 0);
+    compare([...args, "--reconcile"], 0);
 
     putDecisionPlan(pdir, "p", "NaN");
     const firstPage = ["--json", "--reconcile", "--plans-dir", pdir, "--now", NOW];
-    assert.equal(runBoard(firstPage, host).status, "defer");
-    assert.equal(readFileSync(calls, "utf8"), callsBefore);
-    assert.equal(runPy(firstPage, box, vars).status, 1);
-    assert.ok(readFileSync(calls, "utf8").length > callsBefore.length);
+    compare(firstPage, 1);
+    compare([...firstPage, "--publish", target], 1);
   } finally {
     rmSync(box, { recursive: true, force: true });
   }

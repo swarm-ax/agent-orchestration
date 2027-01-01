@@ -1,6 +1,6 @@
 import { preference } from "../../core/assets.ts";
 import type { AssetsView } from "../../host/types.ts";
-import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
+import { handled, type SelectionResult } from "../selection/types.ts";
 import { blake2b8Hex } from "./blake2b8.ts";
 import { reviewAdvisories } from "./board-advisories.ts";
 import {
@@ -241,31 +241,15 @@ export function withBoardJsonErrors(run: () => SelectionResult): SelectionResult
   }
 }
 
-function preflightItem(json: boolean, row: BoardStatus["rows"][number]): void {
-  const history = decisionHistory(row);
-  if (!json || history.length === 0) return;
-  try {
-    boardJsonOutput(history);
-  } catch (error) {
-    // Python evaluates the requested page after reconciliation, so preflight cannot report its error.
-    if (error instanceof BoardFloatError) deferNow("board JSON decision history needs Python");
-    throw error;
-  }
-}
-
 /** Validate every exported row on the read-only snapshot, before reconciliation,
  * nudge claims or owner delivery can acquire locks or persist state. */
-export function preflightBoardItems(
-  plans: readonly BoardStatus["plan"][],
-  json: boolean,
-  mine?: string,
-): boolean {
+export function preflightBoardItems(plans: readonly BoardStatus["plan"][], mine?: string): boolean {
   let visible = false;
   for (const plan of plans) {
     if (!plan.span || plan.closed || (mine !== undefined && plan.owner !== mine)) continue;
     visible = true;
     planTimestamp(plan.mtime);
-    for (const row of plan.rows ?? []) preflightItem(json, row);
+    for (const row of plan.rows ?? []) decisionHistory(row);
   }
   return visible;
 }
