@@ -168,7 +168,13 @@ const isoTimes = {
 // refusal has no item, ledger, or receipt and never acquires an item write lock.
 export const cases = [
   ...Object.entries({ ...legacyTimes, ...isoTimes }).flatMap(([name, value]) => [
-    fullQuota(`provider resets_at ${name}`, pool("resets_at", value)),
+    fullQuota(
+      `provider resets_at ${name}`,
+      pool("resets_at", value),
+      name === "epoch number" || name === "boolean"
+        ? { exit: 1, reason: "a reset that is not text" }
+        : "answer",
+    ),
     fullQuota(`group windows resets_at ${name}`, group("windows", `[{resets_at: ${value}}]`)),
   ]),
   ...Object.entries(isoTimes).flatMap(([name, value]) => [
