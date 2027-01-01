@@ -203,6 +203,38 @@ export function createDelivery(
     }
   };
 
+  const sendBatch = async (
+    thread: string,
+    text: string,
+    notices: Notice[],
+    time: number,
+  ): Promise<string> => {
+    let error = "";
+    let sent = false;
+    try {
+      sent = await send(thread, text);
+    } catch {
+      // The transport did not confirm delivery.
+    }
+    if (!sent) error = SEND_ERROR;
+    // Remember every ID before attempting any writes. A failed mark must not replay the batch.
+    if (sent) {
+      for (const notice of notices) {
+        failures.delete(notice.id);
+        accepted.set(notice.id, notice);
+      }
+    }
+    for (const notice of notices) {
+      try {
+        if (sent) recordAcceptance(notice, time);
+        else settle(notice, { action: "send", reason: "unconfirmed" }, time);
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
+    return error;
+  };
+
   const deliverThread = async (thread: string, entries: Entry[]): Promise<string> => {
     let error = "";
     const checked: Checked[] = [];
@@ -230,28 +262,8 @@ export function createDelivery(
     const batch = planBatch(current, safety, time);
     if (batch.error !== "") error = batch.error;
     if (batch.sending.length > 0) {
-      let sent = false;
-      try {
-        sent = await send(thread, batch.text);
-      } catch {
-        // The transport did not confirm delivery.
-      }
-      if (!sent) error = SEND_ERROR;
-      // Remember every ID before attempting any writes. A failed mark must not replay the batch.
-      if (sent) {
-        for (const notice of batch.sending) {
-          failures.delete(notice.id);
-          accepted.set(notice.id, notice);
-        }
-      }
-      for (const notice of batch.sending) {
-        try {
-          if (sent) recordAcceptance(notice, time);
-          else settle(notice, { action: "send", reason: "unconfirmed" }, time);
-        } catch {
-          error = STATE_ERROR;
-        }
-      }
+      const problem = await sendBatch(thread, batch.text, batch.sending, time);
+      if (problem !== "") error = problem;
     }
     for (const { notice, decision } of batch.deferred) {
       try {
