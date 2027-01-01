@@ -57,7 +57,7 @@ function inferredFamily(pool: YamlMap): Key {
   return null;
 }
 
-/** `_provider_quirk(catalog, assets, provider, field, backend=backend)`. */
+/** `_provider_quirk(catalog, assets, provider, field, backend=backend, family=family)`. */
 export function providerQuirk(
   catalog: YamlMap,
   config: YamlMap | undefined,
@@ -65,6 +65,7 @@ export function providerQuirk(
   canonical: string,
   field: string,
   backend?: string,
+  family?: string,
 ): YamlValue | undefined | typeof UNPROVEN {
   const pool = config ?? new Map([["id", provider]]);
   const id = pool.get("id");
@@ -83,6 +84,7 @@ export function providerQuirk(
     named,
     named === null ? null : inferredFamily(new Map([["id", named]])),
     inferredFamily(pool),
+    family !== undefined && family !== "" ? family : null,
   ];
   const quirks = catalog.get("quirks");
   if (!(quirks instanceof Map)) return undefined;

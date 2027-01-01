@@ -277,6 +277,24 @@ void test("history --usage --last 125000 handles 125000 tiny usage rows under a 
   });
 });
 
+void test("history --usage --last 300000 handles 300000 standard rows under a 64 MB heap cap", () => {
+  const row = JSON.stringify({
+    event: "usage",
+    provider: "codex",
+    service_tier: "standard",
+    tier_thread: "t-1",
+  });
+  const rows = (row + "\n").repeat(300_000);
+  withLedger({ [active]: rows }, (cwd, assetsPath, env) => {
+    const args = ["--usage", "--last", "300000"];
+    const actual = runInCappedHeap(args, cwd, assetsPath, env);
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 0);
+    assert.ok(actual.stdout.endsWith("ok: 300000 usage row(s)\n"), actual.stdout);
+    assert.equal(actual.stdout.includes("note:"), false);
+  });
+});
+
 const deferPriorityCases: [string, string[], string, string][] = [
   [
     "large usd before fast tier",
