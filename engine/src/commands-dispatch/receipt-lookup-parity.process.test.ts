@@ -81,7 +81,20 @@ type Case = {
   reason?: string;
   oracleSays?: string;
   noPython?: boolean;
+  /** Pins the oracle's wall clock, whose current local offset `orch.py` reads even with `--now`. */
+  oracleClock?: string;
 };
+
+const PINNED_CLOCK = `import datetime, os, runpy, sys
+instant = datetime.datetime.fromisoformat(sys.argv[1])
+class Pinned(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return instant.astimezone(tz)
+datetime.datetime = Pinned
+sys.argv = sys.argv[2:]
+sys.path[0] = os.path.dirname(sys.argv[0])
+runpy.run_path(sys.argv[0], run_name="__main__")`;
 
 const entryUrl = new URL("./entry.ts", import.meta.url).href;
 const runInTz = (args: string[], env: Record<string, string | undefined>, cwd: string) => {
@@ -228,6 +241,8 @@ const cases: Case[] = [
   {
     name: "--now naive with non-TZif file TZ=iso3166.tab defers cleanly",
     tz: "iso3166.tab",
+    // Python raises on 1 January with this TZ (offset -24 h).
+    oracleClock: NOW,
     now: "2026-03-02T12:00:00",
     home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-02T12:00:00Z" })) },
     defers: true,
@@ -549,7 +564,8 @@ for (const spec of cases) {
             })
           : runInTz(args, env, work);
       assert.deepEqual([tree(home), tree(work)], before, "the port must not write");
-      const expected = spawnSync("python3", [orch, "dispatch-check", ...args], {
+      const clock = spec.oracleClock === undefined ? [] : ["-c", PINNED_CLOCK, spec.oracleClock];
+      const expected = spawnSync("python3", [...clock, orch, "dispatch-check", ...args], {
         cwd: work,
         encoding: "utf8",
         input: "",
