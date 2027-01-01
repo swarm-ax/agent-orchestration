@@ -431,6 +431,7 @@ ENGINE_STANDALONE = {
         "rpc-executor",
         "rpc-idempotency",
         "rpc-key-validation",
+        "rpc-parity.fixture",
         "rpc-worker",
         "tools-cli",
         "tools-cli-diff",
