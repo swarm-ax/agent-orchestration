@@ -270,8 +270,8 @@ def _identity_file_stamp(name):
         return None
 
 
-def _asset_values(core, name, stamps):
-    """Return the assets values that scope preparation reads. The ledger write reads its storage settings live.
+def _asset_values(core, name, stamps, *, tips):
+    """Cache the parsed admission settings by file identity within one command.
 
     Parse the file again only when its stamp changes. Preparation reports a read error, so None later means drift.
     """
@@ -281,7 +281,7 @@ def _asset_values(core, name, stamps):
             raw = core._read_assets(name)
             view = core._asset_view(raw)
             review = core._review_options(view, {})
-            stamps[stamp] = (core._repo_aliases(view), review["max_rounds"], review["round_counting"],
+            stamps[stamp] = (core._repo_aliases(view), policy_revision(raw) if tips else None, review["max_rounds"], review["round_counting"],
                              core._sibling_module("orch_identity_locality_io").read_base_repo_transfers(core, raw))
         except Exception:
             return None
@@ -295,28 +295,92 @@ def checkout_revision(core, a, root, assets, stamps, *, tips=True):
     Pass `tips=False` only when the command reads the merge-base, which the caller must check, and never the base tip or a ref name.
     """
     core._landing_base._clear_git_cache(core)
-    values = _asset_values(core, assets, stamps)
+    values = _asset_values(core, assets, stamps, tips=tips)
+    if tips and values is None:
+        raise ValueError(_DRIFT)
+    if not root:
+        return values, None
     try:
-        remotes = frozenset(repo for _, repo in core._forge.fetch_repositories(core, root))
-    except (OSError, ValueError):
-        remotes = frozenset()
-    try:
-        declared = core._project_options(root).get("Repo-name")
+        policy = core._project_options(root)
     except core._policy_module.PolicyReadError as error:
-        declared = type(error)
+        if tips:
+            raise ValueError(_DRIFT) from None
+        policy = {"Repo-name": type(error)}
     project = core._log_repo(None, values[0] if values else {}, root)
 
-    def resolve(name):
-        return (tips and core._git(root, "symbolic-ref", "--quiet", "--", name),
-                core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}"))
+    def commit(name):
+        return core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}")
 
-    names = ["HEAD", *((core._opt_str(a, "base"), core._opt_str(a, "head")) if tips else ())]
-    if tips and not any(names[1:]):
-        names.append("refs/remotes/origin/HEAD")
-        rc, refs = core._git(root, "for-each-ref", "--format=%(refname)", "refs/remotes")
-        if not rc:
-            names.extend(ref for ref in refs.splitlines() if ref.endswith("/HEAD"))
-    return values, remotes, declared, project, tuple((name, resolve(name)) for name in names if name)
+    if not tips:
+        try:
+            remotes = frozenset(repo for _, repo in core._forge.fetch_repositories(core, root))
+        except (OSError, ValueError):
+            remotes = frozenset()
+        return values, remotes, policy.get("Repo-name"), project, commit("HEAD")
+
+    rc, listing = core._git(root, "remote")
+    if rc:
+        if rc == 128 and "not a git repository" in listing and not os.path.lexists(os.path.join(root, ".git")):
+            return values, policy, project
+        raise ValueError(_DRIFT)
+
+    def read(*args, missing=False):
+        status, out = core._git(root, *args)
+        if status == 1 and missing and not out:
+            return None
+        if status:
+            raise ValueError(_DRIFT)
+        return out.strip()
+
+    remotes = tuple((name, read("remote", "get-url", "--", name)) for name in listing.splitlines())
+
+    def resolve(name):
+        # Preserve the symbolic chain even when two branches currently point at the same commit.
+        chain = []
+        ref = name
+        while ref == "HEAD" or ref.startswith("refs/"):
+            ref = read("symbolic-ref", "--quiet", "--no-recurse", "--", ref, missing=True)
+            if not ref:
+                break
+            if ref in chain:
+                raise ValueError(_DRIFT)
+            chain.append(ref)
+        status, oid = commit(name)
+        if status and (status != 1 or oid):
+            raise ValueError(_DRIFT)
+        return tuple(chain), oid
+
+    names = {"HEAD"}
+    change = core._refs.current_change()
+    scope = core._sibling_module("orch_identity_shadow_router")._state(change)
+    ctx = scope.context
+    names.update(change.argv_options.get(key) for key in ("base", "head"))
+    names.update(ctx.get(key) for key in ("base", "head", "base_tip"))
+    branch = ctx.get("base_ref")
+    forge = ()
+    if path := core._opt_str(a, "forge_state"):
+        try:
+            state = core._read_json(os.path.expanduser(path))
+            forge = tuple(state.get(k) for k in ("repo", "target", "base_ref", "base", "head", "linked_issues"))
+            branch = branch or state.get("base_ref")
+        except (OSError, ValueError, AttributeError):
+            raise ValueError(_DRIFT) from None
+    if branch:
+        names.update(f"refs/remotes/{remote}/{branch}" for remote, _ in remotes)
+    if not branch or not (ctx.get("base") or ctx.get("head")):
+        refs = read("for-each-ref", "--format=%(refname)", "refs/remotes")
+        names.update(ref for ref in refs.splitlines() if ref.endswith("/HEAD"))
+        names.update(f"refs/remotes/{remote}/HEAD" for remote, _ in remotes)
+    names.discard(None)
+    commits = {name for name in names if core.COMMIT_SHA.fullmatch(name.lower())}
+    bundle = scope.bundle
+    consulted = scope.effects.get("consulted", frozenset()) if bundle else frozenset()
+    locality = core._sibling_module("orch_identity_locality_io")
+    present = locality.batch_check_present_commits(root, commits | consulted)
+    if bundle and present & consulted != bundle.present_commits & consulted:
+        raise ValueError(_DRIFT)
+    return values, remotes, policy, project, forge, present & commits, tuple(
+        (name, resolve(name)) for name in sorted(names - commits) if name)
 
 
 @contextmanager
@@ -398,36 +462,28 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
             del change.prepared_guard
 
 
+_DRIFT = "identity evidence changed before admission; repeat the original command"
+
+
 def revision(core, path, root, assets):
-    return core._ledger.backend(path).stream_revision(path), _checkout_stamps(root, assets)
+    change = core._refs.current_change()
+    # Prepared scope owns its narrower merge-base comparison and writer guard.
+    checkout = None
+    if change.args.cmd != "scope":
+        state = core._sibling_module("orch_identity_shadow_router")._state(change)
+        checkout = checkout_revision(core, change.args, root, assets, state.effects.setdefault("asset_cache", {}))
+    return core._ledger.backend(path).stream_revision(path), checkout
 
 
-def _checkout_stamps(root, assets):
-    paths = [assets]
-    if root:
-        from pathlib import Path
-
-        checkout = Path(root)
-        gitdir = checkout / ".git"
-        paths.extend((checkout / "AGENTS.md", checkout / ".agents/orchestration.md"))
-        if gitdir.is_file():
-            paths.append(gitdir)
-            gitdir = checkout / gitdir.read_text().strip().removeprefix("gitdir: ")
-        common = gitdir
-        if (gitdir / "commondir").is_file():
-            paths.append(gitdir / "commondir")
-            common = gitdir / (gitdir / "commondir").read_text().strip()
-        paths.extend((gitdir / "HEAD", gitdir / "config.worktree", common / "config", common / "packed-refs"))
-        for ref in (gitdir / "HEAD", common / "refs/remotes/origin/HEAD"):
-            paths.append(ref)
-            if ref.is_file():
-                target = ref.read_text().strip()
-                if target.startswith("ref: refs/") and ".." not in target:
-                    paths.append(common / target[5:])
-    return tuple(_identity_file_stamp(p) for p in paths)
+def refresh_revision(core, path, root, assets, original):
+    current = revision(core, path, root, assets)
+    if current[1] != original[1]:
+        raise ValueError(_DRIFT)
+    return current
 
 
-def validate_effect(core, *, live=None):
+def validate_effect(core, *, live=None, verified_base=None):
+    """Only verify_live_range may prove that a queue's new base is equivalent to its admitted base."""
     router = core._sibling_module("orch_identity_shadow_router")
     change = core._refs.current_change()
     if not change or not change.admission or not change.raw:
@@ -436,7 +492,6 @@ def validate_effect(core, *, live=None):
     if not state.bundle:
         if hold := decide_admission(core, repo=None, path=None, reader="scope"):
             raise ValueError(hold)
-        return
     path, root, assets, original = state.effects["revision"]
     if guard := getattr(change, "prepared_guard", None):
         guard()
@@ -447,7 +502,9 @@ def validate_effect(core, *, live=None):
     links = state.context.get("linked_issue_live_links")
     drift = live is not None and (
         (request.supplied_head and live.get("head") != request.supplied_head)
-        or (links is not None and "linked_issues" in live and tuple(live["linked_issues"]) != tuple(links))
+        or (state.context.get("base_tip") and (verified_base or live.get("base")) != state.context["base_tip"])
+        or any(state.context.get(key) and live.get(key) != state.context[key] for key in ("base_ref", "target"))
+        or (links is not None and tuple(live.get("linked_issues", ())) != tuple(links))
     )
     if current == original and not drift:
         return
@@ -467,10 +524,11 @@ def validate_effect(core, *, live=None):
                          "implementation", "review-round", "review-cap", "self-review", "select", "complete", "select-receipt",
                      ))
 
-    if (drift or not updated or current[1][1:] != original[1][1:] or policy != state.effects["policy"]
+    if (drift or not updated or current[1] != original[1] or current != state.effects["revision"][3]
+            or policy != state.effects["policy"] or revision(core, path, root, assets) != current
             or evidence(before.snapshot) != evidence(updated.snapshot)
             or before.transfers != updated.transfers or before.fetch_remotes != updated.fetch_remotes):
-        raise ValueError("identity evidence changed before admission; repeat the original command")
+        raise ValueError(_DRIFT)
 
 
 _TAIL_IRRELEVANT = frozenset(("usage", "gate", "quota-sample"))

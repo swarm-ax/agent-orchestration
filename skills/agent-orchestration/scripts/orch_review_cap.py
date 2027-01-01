@@ -196,8 +196,8 @@ def refresh_locked_scope(core, invalidates=None):
     state = router._active_state(core)
     if state and state.bundle:
         ledger, checkout, assets_path, revision = state.effects["revision"]
-        if (current := core._sibling_module("orch_identity_admission").revision(core, ledger, checkout, assets_path)) != revision:
-            if invalidates and current[1] == revision[1] and core._ledger.backend(ledger)._unaffected(revision[0], current[0], ledger, invalidates, validate=True):
+        if (current := core._sibling_module("orch_identity_admission").refresh_revision(core, ledger, checkout, assets_path, revision)) != revision:
+            if invalidates and core._ledger.backend(ledger)._unaffected(revision[0], current[0], ledger, invalidates, validate=True):
                 state.effects["revision"] = (ledger, checkout, assets_path, current)
                 return False
             core._sibling_module("orch_ledger_snapshot").invalidate_active(ledger)

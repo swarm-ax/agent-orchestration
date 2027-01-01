@@ -624,7 +624,7 @@ def execute_queue_or_merge(
             raise ValueError(f"{exc}; rerun {fresh_receipt}") from None
         if recheck_hold := recheck_ledger_before_execution(core, a, ledger_path):
             return ("recheck-hold", recheck_hold)
-        core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
+        core._sibling_module("orch_identity_admission").validate_effect(core, live=live, verified_base=current["base"])
         core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
             core, a, reader="landing_preflight", current=current, recheck_live=live, active_allow=True,
         )

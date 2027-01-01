@@ -174,11 +174,12 @@ def ensure_bundle(
             raise ValueError("strict shadow ledger stream invalid")
         scope_io = core._sibling_module("orch_identity_scope_io")
         eff_assets_path = _resolve_assets_path(core, change, ctx, assets_path)
+        eff_ledger = _resolve_ledger_path(core, change, ctx, path)
+        eff_repo_dir = _resolve_repo_dir(core, change, ctx, repo_dir)
+        rev = core._sibling_module("orch_identity_admission").revision(core, eff_ledger, eff_repo_dir, eff_assets_path)
         eff_raw_assets = raw_assets if raw_assets is not None else ctx.get("raw_assets")
         if eff_raw_assets is None and eff_assets_path and os.path.exists(eff_assets_path):
             eff_raw_assets = core._sibling_module("orch_assets").load_file(eff_assets_path)
-        eff_ledger = _resolve_ledger_path(core, change, ctx, path)
-        eff_repo_dir = _resolve_repo_dir(core, change, ctx, repo_dir)
         eff_repo = _resolve_repo_name(core, change, ctx, repo)
         eff_remotes = ctx.get("fetch_remotes")
         if eff_remotes is None:
@@ -202,7 +203,6 @@ def ensure_bundle(
             getattr(change.args, "cmd", None) == "land-check"
             and eff_repo is None and not core._opt_str(change.args, "target")
         )
-        rev = core._sibling_module("orch_identity_admission").revision(core, eff_ledger, eff_repo_dir, eff_assets_path)
         bundle = scope_io.project_ledger_scope(
             core, raw_ref=raw_ref, repo_name=eff_repo, repo_dir=eff_repo_dir,
             explicit_checkout=change.explicit,
@@ -224,6 +224,8 @@ def ensure_bundle(
             catalog=core._opt_str(change.args, "catalog") or core.DEF_CATALOG,
             load_corrections=True, pre_derived_request=change.source_requests.get(eff_repo),
         )
+        if eff_repo_dir and rev[1] is not None:
+            state.effects["consulted"] = scope_io.consulted_commits(core, bundle.snapshot, core._repo_aliases(assets_view))
         state.effects["revision"] = eff_ledger, eff_repo_dir, eff_assets_path, rev
         state.effects["policy"] = core._sibling_module("orch_identity_admission").policy_revision(eff_raw_assets)
         state.bundle = bundle
@@ -623,7 +625,7 @@ def observe_landing_preflight(core, a, repo_dir: str, item, current: Mapping, ba
         linked = tuple(vars(a).get("_linked_issues") or current.get("linked_issues") or ())
         configure_context(
             core, operation="land", repo_dir=repo_dir, base=base, head=current.get("head"),
-            base_tip=current.get("base"), target=item.ref if item is not None else core._opt_str(a, "target"),
+            base_tip=current.get("base"), base_ref=current.get("base_ref"), target=item.ref if item is not None else core._opt_str(a, "target"),
             d1a=d1a if source in _LIVE_ADAPTER_SOURCES else None,
             linked_issue_live_links=linked if source in _LIVE_ADAPTER_SOURCES else None,
             linked_issue_live_source=source if source in _LIVE_ADAPTER_SOURCES else None,

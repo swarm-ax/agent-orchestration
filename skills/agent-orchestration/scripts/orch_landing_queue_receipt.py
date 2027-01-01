@@ -278,7 +278,7 @@ def queue_with_executable(core, a, current, live, saved, decision, attestation, 
             merged_result_check=merged_result_check, adapter=a.adapter, item=item,
             expected_policy_blob=expected_policy_blob, retry_exc=module.LandingRetry,
         )
-        core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
+        core._sibling_module("orch_identity_admission").validate_effect(core, live=live, verified_base=current["base"])
         pending = module.check_adapter_pending(live, regime=regime)
         if before_mutate is not None:
             before_mutate()

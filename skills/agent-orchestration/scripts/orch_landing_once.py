@@ -224,7 +224,7 @@ def _execute_one_call(core, a, current, use_queue, attestation, gate, inputs=Non
         core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
             core, a, reader="landing_once", current=current, recheck_live=live, active_allow=True,
         )
-        core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
+        core._sibling_module("orch_identity_admission").validate_effect(core, live=live, verified_base=current["base"])
         retry_removed = vars(a).get("retry_removed")
         marker = landing_base.read_attempt_marker(core, marker_path)
         if marker is not None:
