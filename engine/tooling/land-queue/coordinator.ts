@@ -347,6 +347,10 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
     github,
     actions: createActions(slug, actionsToken),
     actionsStatus: createGitHub({ repo: slug, token: actionsToken }),
+    ...(env["AO_PR_RECOVERY"] !== "off" && {
+      reportGreenPair: (pair) =>
+        appendFileSync(need("GITHUB_OUTPUT"), `green_pair=${JSON.stringify(pair)}\n`),
+    }),
     runUrl: `https://github.com/${slug}/actions/runs/${runId}`,
     workflowSha: env["GITHUB_SHA"] ?? "",
     clean: (text) => scrub(text, secrets),

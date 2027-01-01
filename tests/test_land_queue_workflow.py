@@ -92,7 +92,7 @@ class LandQueueWorkflow(unittest.TestCase):
         state = "    concurrency: { group: ao-land-queue-state, queue: max }\n"
         for name, body in self.jobs.items():
             with self.subTest(job=name):
-                self.assertEqual(body.count("concurrency:"), int(name in (*CONTROL, *EARLY)))
+                self.assertEqual(body.count("concurrency:"), int(name in (*CONTROL, *EARLY, "record-green-bisection")))
                 self.assertEqual(body.count(state), int(name in (*CONTROL, *EARLY)))
 
     def test_every_control_job_gets_a_lane_of_zero_or_one(self):
@@ -103,7 +103,8 @@ class LandQueueWorkflow(unittest.TestCase):
             self.assertIn('--lane="$LANE"', coordinator(self.jobs[name]))
 
     def test_job_graph(self):
-        self.assertEqual(set(self.jobs), {*CONTROL, *PREFLIGHT, *SUITES, "engine-build", *EARLY, "wake-after-backoff"})
+        self.assertEqual(set(self.jobs), {*CONTROL, *PREFLIGHT, *SUITES, "engine-build", *EARLY, "wake-after-backoff",
+                                          "record-green-bisection"})
         for name in FINAL:
             dependencies = ("plan", *PREFLIGHT, *SUITES)
             if name == "certify-and-land":
@@ -279,7 +280,7 @@ class LandQueueWorkflow(unittest.TestCase):
         for name in ("on-fail-engine-build", "certify-and-land"):
             self.assertNotIn("engine_upload", self.jobs[name])
 
-    def test_only_the_live_job_token_can_write_and_only_statuses(self):
+    def test_write_permissions_are_scoped_to_their_jobs(self):
         granted = {name: re.search(r"(?m)^    permissions: (\{.*?\})", body)[1] for name, body in self.jobs.items()}
         reads = "{ actions: read, contents: read }"
         self.assertEqual(granted, {
@@ -288,6 +289,7 @@ class LandQueueWorkflow(unittest.TestCase):
             **dict.fromkeys((*EARLY, "finalize"), "{ actions: read, checks: read, contents: read }"),
             "certify-and-land": "{ actions: read, checks: read, contents: read, statuses: write }",
             "wake-after-backoff": "{ actions: write }",
+            "record-green-bisection": "{ actions: read, checks: read, contents: read, issues: write }",
         })
         self.assertEqual(self.text.count("statuses: write"), 2)
 

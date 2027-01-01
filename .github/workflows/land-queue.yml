@@ -290,6 +290,7 @@ jobs:
           permission-pull-requests: read
       - name: Judge the shadow batch
         env: &verdict
+          AO_PR_RECOVERY: ${{ vars.AO_PR_RECOVERY }}
           LAND_QUEUE_BACKOFF_WAKE: ${{ vars.LAND_QUEUE_BACKOFF_WAKE }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ACTIONS_TOKEN: ${{ github.token }}
@@ -327,6 +328,8 @@ jobs:
       HASH_DEFECT: ${{ needs.plan.outputs.hash_defect }}
       PREBUILT_ARTIFACT: ${{ needs.engine-build.outputs.artifact }}
       PREBUILT_DIGEST: ${{ needs.engine-build.outputs.digest }}
+    outputs:
+      green_pair: ${{ steps.certify.outputs.green_pair }}
     steps:
       - *checkout
       - *node
@@ -345,6 +348,7 @@ jobs:
           permission-statuses: write
           permission-workflows: write
       - name: Certify and land the batch
+        id: certify
         env: *verdict
         run: >-
           node engine/tooling/land-queue/coordinator.ts finalize --mode=live --batch-id="$BATCH_ID"
@@ -354,3 +358,21 @@ jobs:
           --lane="$LANE" --engine-build="$ENGINE_BUILD_RESULT" --engine-publish="$ENGINE_PUBLISH"
           --source-hash="$SOURCE_HASH" --hash-defect="$HASH_DEFECT"
           --prebuilt-artifact="$PREBUILT_ARTIFACT" --prebuilt-digest="$PREBUILT_DIGEST"
+
+  record-green-bisection:
+    needs: certify-and-land
+    if: >-
+      !cancelled() && vars.AO_PR_RECOVERY != 'off' &&
+      needs.certify-and-land.outputs.green_pair != '' && github.ref == 'refs/heads/main'
+    concurrency: { group: swarmready-ci-recovery-report, queue: max }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: read, checks: read, contents: read, issues: write }
+    steps:
+      - *checkout
+      - *node
+      - name: Record the failed batch whose probes passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GREEN_PAIR: ${{ needs.certify-and-land.outputs.green_pair }}
+        run: node engine/tooling/land-queue/flaky-rule-gap.ts
