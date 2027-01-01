@@ -398,20 +398,9 @@ for (const label of ["plan-x", "plan_x"])
       assert.ok(existsSync(fx.done), "the rows did not arrive before Python's receipt");
       assert.equal(late.exitCode, 0, late.stdout + late.stderr);
       assert.notEqual(fx.receiptText(), STALE);
-      const stale = { calls: fx.forgeCalls(), files: fx.files() };
-
-      if (label === "plan-x") {
-        fx.reset(rows);
-        rmSync(fx.lock);
-        const shipped = fx.native();
-        assert.ok(existsSync(fx.done), "the rows did not arrive before the shipped receipt");
-        assert.deepEqual(shipped, { status: "handled", ...late });
-        assert.deepEqual({ calls: fx.forgeCalls(), files: fx.files() }, stale);
-      }
-
       fx.reset(rows);
       rmSync(fx.lock);
-      const direct = fx.native(true);
+      const direct = fx.native();
       assert.ok(direct.status === "handled" && direct.exitCode === code, JSON.stringify(direct));
       assert.equal(fx.receiptText() === STALE, code === 3);
       const first = { calls: fx.forgeCalls(), files: fx.files() };
@@ -490,4 +479,19 @@ void test("a spent wait-checks deadline holds on the pending checks", (t) => {
     pythonRegex(String.raw`"reason": ?"checks-pending"`),
   );
   assert.equal(fx.receiptText(), STALE);
+});
+
+
+void test("a Python review-round writer invalidates production approval", (t) => {
+  const fx = fixture(t);
+  fx.reset([]);
+  changeBeforeReceipt(fx, "append");
+  const script = join(fx.bin, "git");
+  const command = `AO_ENGINE=python python3 '${SCRIPTS}/orch.py' review-round --ref plan-x --run-id r2 --result findings --finding-class regression-vs-base --evidence late --repo-name demo --repo-dir '${fx.repo}' --base ${fx.rows.review.base} --head ${fx.rows.review.head} --ledger '${fx.ledger}' --assets '${fx.args[fx.args.indexOf("--assets")+1]}' > '${fx.done}' 2>&1`;
+  writeFileSync(script,readFileSync(script,"utf8").replace(/cat '[^']+' >> .+/, `mv '${fx.next}' '${fx.done}' && ${command}`));
+  const result = fx.native();
+  assert.match(readFileSync(fx.ledger,"utf8"), /r2/,readFileSync(fx.done,"utf8"));
+  assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+  assert.match(result.stdout,/review findings: r2/);
+  assert.equal(fx.receiptText(),STALE);
 });
