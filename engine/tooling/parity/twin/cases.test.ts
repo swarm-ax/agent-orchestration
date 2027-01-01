@@ -21,6 +21,7 @@ const run = (over: Partial<RunOutcome> = {}): RunOutcome => ({
   stdout: "ok\n",
   stderr: "",
   touched: [],
+  ledgerPrefixOk: true,
   ledgerAdded: [],
   forgeCalls: [],
   ...over,
@@ -131,11 +132,44 @@ void test("parseForgeLog, detectDefer, and diffOutcome handle edge cases", () =>
   });
   const engSame = run({
     ledgerAdded: [
-      '{"idempotency_key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","event":"log","ts":"2026-12-24T12:00:00Z"}',
+      '{"ts":"2026-12-24T12:00:00Z","event":"log","idempotency_key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}',
     ],
     forgeCalls: [["pr", "view"]],
   });
   assert.deepEqual(diffOutcome(py, engSame, null, new Set(), false), []);
+
+  const engReordered = run({
+    ...engSame,
+    ledgerAdded: [
+      '{"idempotency_key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","event":"log","ts":"2026-12-24T12:00:00Z"}',
+    ],
+  });
+  assert.match(diffOutcome(py, engReordered, null, new Set(), false)[0] ?? "", /^ledger rows/u);
+
+  const engWhitespace = run({
+    ...engSame,
+    ledgerAdded: [
+      '{"ts": "2026-12-24T12:00:00Z","event":"log","idempotency_key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}',
+    ],
+  });
+  assert.match(diffOutcome(py, engWhitespace, null, new Set(), false)[0] ?? "", /^ledger rows/u);
+
+  const engZeroKey = run({
+    ...engSame,
+    ledgerAdded: [
+      '{"ts":"2026-12-24T12:00:00Z","event":"log","idempotency_key":"00000000000000000000000000000000"}',
+    ],
+  });
+  assert.match(
+    diffOutcome(py, engZeroKey, null, new Set(), false)[0] ?? "",
+    /invalid idempotency_key/u,
+  );
+
+  const engPrefixChanged = run({ ...engSame, ledgerPrefixOk: false });
+  assert.match(
+    diffOutcome(py, engPrefixChanged, null, new Set(), false)[0] ?? "",
+    /existing ledger rows modified/u,
+  );
 
   const engDiffForge = run({ ...engSame, forgeCalls: [["pr", "merge"]] });
   assert.match(diffOutcome(py, engDiffForge, null, new Set(), false)[0] ?? "", /^forge calls/u);

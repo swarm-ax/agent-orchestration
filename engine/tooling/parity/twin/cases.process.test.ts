@@ -27,7 +27,7 @@ elif cmd == "ledger-case":
     print("logged")
 `;
 
-const BROKEN_CANDIDATE = `import { appendFileSync, writeFileSync } from "node:fs";
+const BROKEN_CANDIDATE = `import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 const cmd = process.argv[2];
@@ -40,8 +40,7 @@ if (cmd === "pass-case") {
   }
   if (mode === "lose-retry") {
     const marker = join(process.env.TMPDIR, "seen");
-    const fs = await import("node:fs");
-    if (fs.existsSync(marker)) process.exit(1);
+    if (existsSync(marker)) process.exit(1);
     writeFileSync(marker, "1");
   }
   process.stdout.write("valid\\n");
@@ -66,7 +65,19 @@ if (cmd === "pass-case") {
   }
   process.stdout.write("checked\\n");
 } else if (cmd === "ledger-case") {
-  appendFileSync(join(cfg, "ledger.jsonl"), JSON.stringify({ event: mode === "bad-ledger" ? "wrong" : "complete", idempotency_key: "b".repeat(32) }) + "\\n");
+  const lp = join(cfg, "ledger.jsonl");
+  const marker = join(process.env.TMPDIR, "seen-ledger");
+  const row = mode === "reorder-keys"
+    ? '{"idempotency_key":"' + "b".repeat(32) + '","event":"complete"}\\n'
+    : mode === "zero-key"
+      ? '{"event":"complete","idempotency_key":"' + "0".repeat(32) + '"}\\n'
+      : '{"event":"' + (mode === "bad-ledger" ? "wrong" : "complete") + '","idempotency_key":"' + "b".repeat(32) + '"}\\n';
+  if (mode === "rewrite-existing" || (mode === "rewrite-retry" && existsSync(marker))) {
+    writeFileSync(lp, readFileSync(lp, "utf8").replace("seed", "SEED") + row);
+  } else {
+    writeFileSync(marker, "1");
+    appendFileSync(lp, row);
+  }
   process.stdout.write("logged\\n");
 }
 `;
@@ -123,7 +134,13 @@ const ledgerCase: TwinCase = {
   name: "ledger-case",
   expected: "pass",
   argv: ["ledger-case"],
-  setup: { config: { "assets.yaml": MINIMAL_ASSETS } },
+  setup: { config: { "assets.yaml": MINIMAL_ASSETS, "ledger.jsonl": '{"event":"seed"}\n' } },
+};
+const gitCase: TwinCase = {
+  name: "git-case",
+  expected: "pass",
+  argv: ["pass-case"],
+  setup: { git: true, config: { "assets.yaml": MINIMAL_ASSETS } },
 };
 
 function withBrokenFixture(
@@ -173,7 +190,6 @@ void test("broken candidate fixture fires valid-answer-lost and false-pass condi
       /^retry: valid answer lost/u,
     );
     assert.match(runOne(forgeCase, { BROKEN_MODE: "skip-forge" })?.failure ?? "", /forge calls/u);
-    assert.match(runOne(ledgerCase, { BROKEN_MODE: "bad-ledger" })?.failure ?? "", /ledger rows/u);
     const falsePass = runOne(
       holdCase,
       { BROKEN_MODE: "false-pass" },
@@ -188,6 +204,72 @@ void test("broken candidate fixture fires valid-answer-lost and false-pass condi
       undefined,
     );
   });
+});
+
+void test("broken candidate fixture catches ledger prefix, key, and key-order diffs and isolates git", () => {
+  if (!bwrapWorks()) return;
+  withBrokenFixture((runOne) => {
+    assert.match(runOne(ledgerCase, { BROKEN_MODE: "bad-ledger" })?.failure ?? "", /ledger rows/u);
+    assert.match(
+      runOne(ledgerCase, { BROKEN_MODE: "reorder-keys" })?.failure ?? "",
+      /ledger rows/u,
+    );
+    assert.match(
+      runOne(ledgerCase, { BROKEN_MODE: "zero-key" })?.failure ?? "",
+      /invalid idempotency_key/u,
+    );
+    assert.match(
+      runOne(ledgerCase, { BROKEN_MODE: "rewrite-existing" })?.failure ?? "",
+      /existing ledger rows modified/u,
+    );
+    assert.match(
+      runOne(ledgerCase, { BROKEN_MODE: "rewrite-retry" })?.failure ?? "",
+      /^retry: .*existing ledger rows modified/u,
+    );
+    const saved = {
+      GIT_DIR: process.env.GIT_DIR,
+      GIT_WORK_TREE: process.env.GIT_WORK_TREE,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+    };
+    process.env.GIT_DIR = "/nonexistent/git-dir";
+    process.env.GIT_WORK_TREE = "/nonexistent/work-tree";
+    process.env.GIT_CONFIG_GLOBAL = "/nonexistent/gitconfig";
+    try {
+      assert.equal(runOne(gitCase, { BROKEN_MODE: "ok" })?.failure, undefined);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+});
+
+void test("CLI prints actionable errors for bad rows file and unknown --case", () => {
+  const cwd = join(import.meta.dirname, "../../..");
+  const badRows = spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, "cases.ts"), "--rows", "tooling/parity/twin/rows/missing.ts"],
+    { cwd, encoding: "utf8", timeout: 20_000 },
+  );
+  assert.equal(badRows.status, 2);
+  assert.match(badRows.stderr, /^error: cannot load .*missing\.ts; action:/u);
+  assert.doesNotMatch(badRows.stderr, /UnhandledPromiseRejection|\n\s+at /u);
+
+  const badCase = spawnSync(
+    process.execPath,
+    [
+      join(import.meta.dirname, "cases.ts"),
+      "--rows",
+      "tooling/parity/twin/rows/smoke.ts",
+      "--case",
+      "no-such-case",
+    ],
+    { cwd, encoding: "utf8", timeout: 20_000 },
+  );
+  assert.equal(badCase.status, 2);
+  assert.match(badCase.stderr, /^error: no matching cases selected; action:/u);
+  assert.doesNotMatch(badCase.stderr, /UnhandledPromiseRejection|\n\s+at /u);
 });
 
 void test("broken candidate fixture fires deferral-wrote condition across file, ledger, and forge", () => {

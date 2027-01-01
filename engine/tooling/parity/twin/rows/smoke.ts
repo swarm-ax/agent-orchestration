@@ -1,6 +1,5 @@
-// Twin-copy case-table rows (#618). Lanes (#3623, #3611, #3638 successor, ...) add their own
-// small TS file under `engine/tooling/parity/twin/rows/<lane>.ts` exporting `cases` (no harness
-// edits) and run before review round 1:
+// Twin-copy case-table rows (#618). Lanes add `engine/tooling/parity/twin/rows/<lane>.ts`
+// exporting `cases` (no harness edits) and run:
 //   pnpm -C engine exec node tooling/parity/twin/cases.ts --rows tooling/parity/twin/rows/<lane>.ts --base origin/main
 import { MINIMAL_ASSETS, type CaseSetup, type ExpectedClass, type TwinCase } from "../cases.ts";
 
@@ -19,6 +18,10 @@ const r = (name: string, expected: ExpectedClass, setup: CaseSetup, cmd: string)
   argv: cmd.split(" "),
 });
 
+const F_CMD =
+  "land-check --ref github.com/acme/widget#42 --risk low --repo-dir {work} --adapter github --operation merge";
+const L_CMD = `log --event complete --repo widget --ref item-1 --role implementer --outcome ok --ledger {config}/ledger.jsonl --now ${N}`;
+
 export const cases: readonly TwinCase[] = [
   // Row group (`item`): (1) motivating change: state update writes plans/p.md;
   // (2) neighbour that must still pass: done transition with --note;
@@ -27,17 +30,7 @@ export const cases: readonly TwinCase[] = [
   r("item-note", "pass", P, `item p item-1 --state=done --note=ok --now ${N}`),
   r("item-hold", "hold", P, `item p missing --state=done --now ${N}`),
   // Proof rows for forge calls, ledger append, and non-mutating defer.
-  r(
-    "forge-probe",
-    "hold",
-    L,
-    "land-check --ref github.com/acme/widget#42 --risk low --repo-dir {work} --adapter github --operation merge",
-  ),
-  r(
-    "ledger-row",
-    "pass",
-    C,
-    `log --event complete --repo widget --ref item-1 --role implementer --outcome ok --ledger {config}/ledger.jsonl --now ${N}`,
-  ),
+  r("forge-probe", "hold", L, F_CMD),
+  r("ledger-row", "pass", C, L_CMD),
   r("defer-clean", "defer", C, "review-round --dirty --ref item-7 --run-id pass-1 --repo x"),
 ];
