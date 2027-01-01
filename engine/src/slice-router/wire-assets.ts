@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
 
 import { inspectProbeArgv } from "../commands/assets/probe-argv.ts";
+import { localProbeAccount, probeRawPath } from "../commands/assets/probe-paths.ts";
 import { canonicalHelp } from "../commands/shared/canonical-help.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
 import {
@@ -67,16 +68,24 @@ export function readFile(path: string): Uint8Array | undefined {
   }
 }
 
-export function knownAssetsPath(env: Env): string | undefined {
+type Argv = readonly string[];
+export function knownAssetsPath(env: Env, probeCwd?: string, argv?: Argv): string | undefined {
   const home = env.HOME ?? "";
-  return home === "" && (env[ASSETS_ENV] ?? "") === "" ? undefined : assetsPath(env, home);
+  const configured =
+    home === "" && (env[ASSETS_ENV] ?? "") === "" ? undefined : assetsPath(env, home);
+  if (probeCwd === undefined) return configured;
+  const probe = configured === undefined && argv !== undefined ? inspectProbeArgv(argv) : undefined;
+  const path = probe?.status === "parsed" ? probe.flags.get("--assets") : configured;
+  return typeof path === "string" ? probeRawPath(probeCwd, path) : undefined;
 }
 
 export function wireAssets(
   path: string | undefined,
   read: ReadBytes,
+  command?: string,
 ): { assets: unknown } | { error: string } {
-  if (path === undefined) return { assets: {} };
+  if (path === undefined)
+    return command === "probe" ? { error: "probe needs the caller assets path" } : { assets: {} };
   try {
     const loaded = loadAssets(path, read);
     return loaded.ok ? { assets: plain(loaded.assets) } : { error: loaded.message };
@@ -106,9 +115,10 @@ export function optedIn(
   env: Env,
   read: ReadBytes,
   options: RuntimeOptions,
+  probeCwd?: string,
 ): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
   if (env.AO_ENGINE === "python") return undefined;
-  const path = knownAssetsPath(env);
+  const path = knownAssetsPath(env, probeCwd);
   if (path === undefined || encodingProblem(argv, env) !== undefined) return undefined;
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return undefined;
@@ -128,10 +138,13 @@ export function routeContext(
   probeBridge?: RouteContext["probeBridge"],
 ): RouteContext {
   const { defaultEngine, allowPython, lastPython, selectCapture } = options;
+  const probeIdentity =
+    options.env === undefined && options.cwd === undefined ? localProbeAccount : undefined;
   return {
     assets,
     env,
     ...(probeBridge === undefined ? {} : { probeBridge }),
+    ...(probeIdentity === undefined ? {} : { probeIdentity }),
     ...(defaultEngine === undefined ? {} : { defaultEngine }),
     ...(allowPython === undefined ? {} : { allowPython }),
     ...(lastPython === undefined ? {} : { lastPython }),

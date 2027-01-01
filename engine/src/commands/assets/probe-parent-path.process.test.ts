@@ -167,21 +167,10 @@ void test("capability evidence reads assets, ledger and Codex home through paren
   assert.ok(stdout.includes("pool-a"), stdout);
 });
 
-// The OS follows the link before `..`, while Python's ledger path drops both segments.
-void test("a parent segment after a link or a missing folder defers without writing", (t) => {
-  const prepare = (home: string): void => {
-    fs.mkdirSync(join(home, "far/cfg"), { recursive: true });
-    fs.mkdirSync(join(home, "far/deep"));
-    fs.writeFileSync(join(home, "far/cfg/assets.yaml"), ASSETS);
-    fs.symlinkSync("../far/deep", join(home, "work/link"));
-  };
-  for (const path of [
-    "link/../cfg/assets.yaml",
-    "missing/../../cfg/assets.yaml",
-    "missing/deep/../assets.yaml",
-  ])
+void test("a parent segment after a missing folder defers without writing", (t) => {
+  for (const path of ["missing/../../cfg/assets.yaml", "missing/deep/../assets.yaml"])
     for (const args of [["--init"], ["--provider", "codex"], ["--capabilities"]]) {
-      const { before, result } = run(t, "ts", { args: [...args, "--assets", path], prepare });
+      const { before, result } = run(t, "ts", { args: [...args, "--assets", path] });
       assert.equal(result.exitCode, 1, path);
       assert.equal(result.stdout, "", path);
       assert.ok(result.stderr.includes("is not ported to the engine"), result.stderr);

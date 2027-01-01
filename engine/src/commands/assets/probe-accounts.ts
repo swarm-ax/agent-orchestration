@@ -1,13 +1,14 @@
-import { lstatSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { lstatSync } from "node:fs";
+import { dirname } from "node:path";
 
 import type { YamlMap } from "../../core/yaml.ts";
+import { opened } from "../board/tick-pools.ts";
+import { pyJoin } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
 import { hasInvalidGroupValues } from "./probe-inert.ts";
+import { probeAccountSetting, type ProbeCaller } from "./probe-paths.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
-
-type Env = Readonly<Record<string, string | undefined>>;
 
 const hasLocks = (group: YamlMap): boolean => {
   const locks = group.get("exhausted_models");
@@ -25,7 +26,7 @@ function checkGroups(pool: YamlMap): void {
 }
 
 // Absence of the account directory proves the sampling result without opening a credential.
-function checkCapabilityPool(pool: YamlMap, env: Env, home?: string): void {
+function checkCapabilityPool(pool: YamlMap, caller: ProbeCaller): void {
   const id = pool.get("id");
   if (typeof id !== "string" || pool.has("probe") || pool.get("status") === "exhausted")
     deferNow("provider sampling needs Python");
@@ -33,27 +34,24 @@ function checkCapabilityPool(pool: YamlMap, env: Env, home?: string): void {
   const kind = id.toLowerCase();
   if (kind === "antigravity") deferNow("provider sampling needs Python");
   if (kind !== "codex" && kind !== "claude") return;
+  const harness = detectHarness(caller.env);
   if (
-    home === undefined ||
-    !isAbsolute(home) ||
-    env.CODEX_HOME !== undefined ||
-    env.CLAUDE_CONFIG_DIR !== undefined ||
-    detectHarness(env) === undefined ||
-    detectHarness(env) === "codex" ||
+    harness === undefined ||
+    harness === "codex" ||
     pool.has("pay_per_use") ||
     pool.get("policy") === "avoid"
   )
     deferNow("provider sampling needs Python");
-  const dir = `${home}/.${kind}`;
+  const dir = caller.userPath(probeAccountSetting(kind, undefined, caller.env)).raw;
   if (lstatSync(dir, { throwIfNoEntry: false })) deferNow("configured provider needs Python");
 }
 
-export function checkUnscopedCapabilityProviders(assets: YamlMap, env: Env, home: string): void {
+export function checkUnscopedCapabilityProviders(assets: YamlMap, caller: ProbeCaller): void {
   const providers = assets.get("providers");
   if (Array.isArray(providers))
     for (const pool of providers) {
       if (!(pool instanceof Map)) deferNow("provider layout needs Python");
-      checkCapabilityPool(pool, env, home);
+      checkCapabilityPool(pool, caller);
     }
 }
 
@@ -64,7 +62,8 @@ function readFastTierBytes(
   path: string,
 ): { kind: "missing" } | { kind: "error" } | { kind: "ok"; bytes: Buffer } {
   try {
-    return { kind: "ok", bytes: readFileSync(path) };
+    const bytes = opened(path, true);
+    return bytes === undefined ? { kind: "missing" } : { kind: "ok", bytes };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     return code === "ENOENT" || code === "ENOTDIR" ? { kind: "missing" } : { kind: "error" };
@@ -73,7 +72,7 @@ function readFastTierBytes(
 
 function hasLocalCatalogQuirks(assetsPath: string | undefined): boolean {
   if (assetsPath === undefined) return false;
-  const localPath = join(dirname(resolve(assetsPath)), "catalog.local.yaml");
+  const localPath = pyJoin(dirname(assetsPath), "catalog.local.yaml");
   if (lstatSync(localPath, { throwIfNoEntry: false }) === undefined) return false;
   const read = readFastTierBytes(localPath);
   if (read.kind === "missing") return false;
@@ -134,10 +133,9 @@ export function hasFastTierDefault(
   backend: "codex" | "claude",
   assetsPath?: string,
 ): boolean {
-  if (hasLocalCatalogQuirks(assetsPath)) return true;
   const read = readFastTierBytes(path);
   if (read.kind === "missing") return false;
-  if (read.kind === "error") return true;
+  if (read.kind === "error" || hasLocalCatalogQuirks(assetsPath)) return true;
   if (backend === "claude") return claudeFastMode(read.bytes) !== false;
   try {
     return hasCodexFastTier(UTF8_FATAL.decode(read.bytes));

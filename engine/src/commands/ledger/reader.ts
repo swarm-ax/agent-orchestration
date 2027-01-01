@@ -292,14 +292,16 @@ export function* streamLedgerLines(
 }
 
 /** `os.path.realpath` of a ledger that is no link itself; `undefined` when its folder is missing. */
-export function located(path: string, fail: Fail): string | undefined {
+export function located(path: string, fail: Fail, rawParent = false): string | undefined {
+  const parent = dirname(path);
   try {
-    return join(realpathSync(dirname(path)), basename(path));
+    return join(rawParent ? realpathSync.native(parent) : realpathSync(parent), basename(path));
   } catch (error) {
     const code = codeOf(error);
-    return code === "ENOENT"
-      ? undefined
-      : fail("unreachable", `the ledger cannot be reached (${code})`);
+    if (code !== "ENOENT") return fail("unreachable", `the ledger cannot be reached (${code})`);
+    if (rawParent && parent.split("/").includes(".."))
+      return fail("defer", "unresolved ledger parent");
+    return undefined;
   }
 }
 

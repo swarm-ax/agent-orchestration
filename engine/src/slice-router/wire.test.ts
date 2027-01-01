@@ -115,6 +115,34 @@ await test("the default engine, a python pin and bad settings never load a handl
   }
 });
 
+await test("probe requires the caller assets path before selecting an engine", async (t) => {
+  for (const allowPython of [true, false]) {
+    await t.test(allowPython ? "Python fallback" : "TypeScript-only", async () => {
+      const { log, options } = harness({ allowPython, defaultEngine: "ts", env: { PATH: "" } });
+      const result = await runPorted(["probe", "--capabilities"], options);
+      assert.equal(result, allowPython ? undefined : 1);
+      assert.deepEqual([log.reads, log.loads, log.out], [0, 0, ""]);
+    });
+  }
+});
+
+await test("TypeScript-only probe checks the pins in its explicit assets when HOME is missing", async () => {
+  const reads: string[] = [];
+  const { log, options } = harness({
+    allowPython: false,
+    defaultEngine: "ts",
+    env: { PATH: "" },
+    read: (path) => {
+      reads.push(path);
+      return engine("python")();
+    },
+  });
+  const argv = ["probe", "--capabilities", "--assets", "other.yaml", "--ass=pinned.yaml"];
+  assert.equal(await runPorted(argv, options), 1);
+  assert.deepEqual(reads, ["/work/pinned.yaml"]);
+  assert.equal(log.loads, 0);
+});
+
 await test("AO_ENGINE opts in without an assets file, and a lossy argument is left to the bridge", async () => {
   const optIn = harness({
     read: () => undefined,

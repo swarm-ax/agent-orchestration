@@ -1,12 +1,11 @@
-import { isAbsolute } from "node:path";
-
 import { parseAssets, preference } from "../../core/assets.ts";
 import { rotateAt } from "../ledger/log-assets.ts";
 import { checkRotationSegments } from "../ledger/rotate-segment.ts";
 import * as store from "../ledger/store.ts";
 import { deferNow, deferralReason } from "../shared/result.ts";
 import { checkProbeLayout, checkProbeMarkers } from "./probe-ledger-layout.ts";
-import { callerPath, type QuotaSampleRow, type Env } from "./probe-live-args.ts";
+import type { QuotaSampleRow, Env } from "./probe-live-args.ts";
+import { admitPath, probePath } from "./probe-paths.ts";
 import { sampleBatch } from "./probe-quota-batch.ts";
 import { checkHost, checkWriter, hostEnv } from "./probe-quota-target.ts";
 
@@ -46,20 +45,15 @@ export function preflightQuotaHistory(
   sink?: (rows: Rows) => void,
 ): (samples: Rows) => void {
   const { ledger, cwd, iso, min } = input;
-  if (
-    !isAbsolute(cwd) ||
-    !ledger ||
-    ledger.endsWith("/") ||
-    ledger.startsWith("//") ||
-    ledger.includes("\0") ||
-    ledger.includes("\ufffd")
-  )
-    deferNow("ledger path needs Python");
-  const path = callerPath(cwd, ledger);
-  const limit = rotation(input, path);
-  checkProbeMarkers(path, input.splitPolicy ?? "refuse");
+  if (!cwd.startsWith("/") || ledger === "") deferNow("ledger path needs Python");
+  const path = probePath(cwd, ledger).raw;
+  const bindLedger = (keepAccess = false) =>
+    admitPath(path, undefined, { followLeaf: false, keepAccess });
+  const destination = bindLedger();
+  const limit = rotation(input, destination);
+  checkProbeMarkers(destination, input.splitPolicy ?? "refuse");
   if (!Number.isSafeInteger(min) || min < 0) deferNow("quota sampling interval needs Python");
-  const real = checkLayout(path, limit);
+  const real = checkLayout(destination, limit);
   const env = hostEnv(input.env, cwd);
   checkHost(env, real);
   const host = store.prepareHostId(env);
@@ -71,7 +65,7 @@ export function preflightQuotaHistory(
     if (attempted) throw new Error("quota history publication already attempted");
     attempted = true;
     if (samples.length === 0) return;
-    if (checkLayout(path, limit) !== real) deferNow("quota history path changed");
+    if (checkLayout(bindLedger(true), limit) !== real) deferNow("quota history path changed");
     checkHost(env, real);
     if (sink) return sink(samples);
     store.prepareLedgerDir(real);
@@ -80,7 +74,7 @@ export function preflightQuotaHistory(
       real,
       () => {
         try {
-          if (checkLayout(path, limit) !== real) deferNow("quota history path changed");
+          if (checkLayout(bindLedger(true), limit) !== real) deferNow("quota history path changed");
           checkHost(env, real);
           const current = host.value === undefined ? host : store.prepareHostId(env);
           return batch(samples)(current.ensure());
