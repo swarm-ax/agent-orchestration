@@ -104,7 +104,7 @@ const cases: Case[] = [
   d("report --now without a value", [[...report(), "--now"]]),
   d("report --assets without a value", [[...report(), "--assets"]]),
   d("report --assets blank", [report("--assets", " ")]),
-  d("report --plan", [report("--plan", "p")]),
+  c("report --plan rejects a missing plan", [report("--plan", "p")]),
   d("report --repo", [report("--repo", ".")]),
   d("report --full", [report("--full")]),
   // ledger-check
