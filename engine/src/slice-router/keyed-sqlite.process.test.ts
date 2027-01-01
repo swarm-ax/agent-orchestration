@@ -44,7 +44,7 @@ import {
   root,
   run as rpc,
   state,
-} from "../../tooling/tests/rpc-key-fixture.ts";
+} from "../../tooling/tests/native-keyed-fixture.ts";
 import { sqliteReceipts } from "../idempotency-sqlite.ts";
 import { receiptBackend, fileFlock } from "../idempotency-store.ts";
 

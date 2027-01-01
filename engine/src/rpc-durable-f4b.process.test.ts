@@ -16,7 +16,7 @@ import {
   read,
   receipt,
   state,
-} from "../tooling/tests/rpc-key-fixture.ts";
+} from "../tooling/tests/native-keyed-fixture.ts";
 import { appendLine } from "./commands/ledger/store.ts";
 import { workerProcess } from "./daemon-worker.ts";
 

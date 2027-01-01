@@ -5,6 +5,7 @@ import { buffer } from "node:stream/consumers";
 
 import { checkRpcEngine, refuseBytes, rpcDispatch, settings } from "./daemon-rpc.ts";
 import { dispatch } from "./dispatcher.ts";
+import { guardedRequest, pythonBlocked, rpcAdvice } from "./rpc-keyed-guard.ts";
 import { emitReply, lossyEnvironment } from "./rpc-wire.ts";
 import { routeCommand, runtimeSettings } from "./slice-router/router.ts";
 import {
@@ -107,6 +108,7 @@ export async function nodeRpc(): Promise<number | undefined> {
   });
   if (state.invalidEngine !== undefined) return refuseBytes(input, state.invalidEngine);
   if (reply === undefined) {
+    if (guardedInput(input) && pythonBlocked(process.env)) return refuseBytes(input, rpcAdvice);
     if (noPython)
       return refuseBytes(
         input,
@@ -116,4 +118,12 @@ export async function nodeRpc(): Promise<number | undefined> {
   }
   if (reply !== "") emitReply(reply + "\n");
   return process.exitCode === 1 ? 1 : 0;
+}
+
+function guardedInput(input: Buffer): boolean {
+  try {
+    return guardedRequest(JSON.parse(input.toString("utf8")));
+  } catch {
+    return false;
+  }
 }

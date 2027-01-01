@@ -31,6 +31,7 @@ import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-led
 import { interpreter, interpreterAt, interpreterId } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
 import { daemonBackend, permitsLine, workerProcess } from "./daemon-worker.ts";
+import { guardedRequest, rpcAdvice, vetoedFrame } from "./rpc-keyed-guard.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
@@ -503,6 +504,8 @@ async function runServer(
       if (reply !== undefined) return await reply;
       const slow = classifyLane(batch) === "slow-io";
       const python = args.pins && !permitsLine(line, batch);
+      if (args.backend === "python" && guardedRequest(batch) && vetoedFrame(line))
+        return rpcErrorReply(batch, line, -32000, rpcAdvice);
       if (!slow && !python) {
         const primary = await dispatcher.dispatch(line, batch);
         if (primary !== undefined) return primary;

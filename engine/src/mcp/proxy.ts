@@ -4,6 +4,7 @@ import process from "node:process";
 import { bridgeArgs } from "../bridge-script.ts";
 import { PYTHON_UNAVAILABLE } from "../daemon-path.ts";
 import { permitsRequest, requestEngineError } from "../rpc-backend.ts";
+import { guardedRequest, pythonBlocked, rpcAdvice } from "../rpc-keyed-guard.ts";
 import { selfEntry } from "../self-entry.ts";
 import { ToolInputError } from "./ops.ts";
 import type { Send } from "./tools.ts";
@@ -81,11 +82,16 @@ function pythonSend(
   python: () => string | undefined,
 ): Send {
   return async (request) => {
+    const path = env.AO_ALLOW_PYTHON === "0" ? undefined : python();
+    if (
+      guardedRequest(request) &&
+      (path === undefined || (path === "python3" && pythonBlocked(env)))
+    )
+      return { jsonrpc: "2.0", id: 1, error: { code: -32000, message: rpcAdvice } };
     if (env.AO_ALLOW_PYTHON === "0")
       throw new ToolInputError(
         "This call requires Python; action: use a TypeScript-supported command or unset AO_ALLOW_PYTHON",
       );
-    const path = python();
     if (path === undefined)
       return { jsonrpc: "2.0", id: 1, error: { code: -32000, message: PYTHON_UNAVAILABLE } };
     const { output } = await runChild(deadline, env, false, path)(request);

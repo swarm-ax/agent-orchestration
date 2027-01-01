@@ -282,7 +282,7 @@ void test("forced usage color stays on Python unless NO_COLOR is nonempty", () =
   }
 });
 
-void test("keyed log and item mutations run without Python and replay across runtimes", () => {
+void test("keyed log and item mutations require Python and replay across runtimes", () => {
   const logCall = [
     call(1, "orch_mutate", {
       op: "log",
@@ -293,13 +293,11 @@ void test("keyed log and item mutations run without Python and replay across run
       idempotency_key: key,
     }),
   ];
-  const tsLog = runSession(logCall, isolated);
-  if (!existsSync("/usr/bin/flock")) {
-    assert.equal(tsLog.replies.get(1)?.isError, true);
-    assert.equal(effects(), 0);
-    assert.equal(existsSync(receipt()), false);
-    return;
-  }
+  const blocked = runSession(logCall, isolated);
+  assert.equal(blocked.replies.get(1)?.isError, true);
+  assert.equal(effects(), 0);
+  assert.equal(existsSync(receipt()), false);
+  const tsLog = runSession(logCall, { AO_ENGINE: "ts" });
   assert.equal(tsLog.status, 0, tsLog.stderr);
   assert.equal(tsLog.replies.get(1)?.isError, false);
   assert.equal(effects(), 1);
@@ -319,7 +317,8 @@ void test("keyed log and item mutations run without Python and replay across run
       idempotency_key: "mcp-item-key",
     }),
   ];
-  const tsItem = runSession(itemCall, isolated);
+  assert.equal(runSession(itemCall, isolated).replies.get(2)?.isError, true);
+  const tsItem = runSession(itemCall, { AO_ENGINE: "ts" });
   assert.equal(tsItem.status, 0, tsItem.stderr);
   assert.equal(tsItem.replies.get(2)?.isError, false);
   assert.ok(readFileSync(plan, "utf8").includes("in progress"));

@@ -40,7 +40,7 @@ import {
   state,
   root,
   run,
-} from "../tooling/tests/rpc-key-fixture.ts";
+} from "../tooling/tests/native-keyed-fixture.ts";
 import { tree } from "./slice-router/host-shape/tree.ts";
 
 function worker(python: boolean, args: string[], extra = {}) {
