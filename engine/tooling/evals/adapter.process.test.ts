@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn, type ChildProcess } from "../process-timeout.fixture.ts";
 import { grade } from "./grade.ts";
 import { processAgent, type Mode } from "./run.ts";
 import { loadScenarios } from "./scenarios.ts";

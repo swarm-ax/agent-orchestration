@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
@@ -8,7 +7,7 @@ import test, { type TestContext } from "node:test";
 
 import { client, direct, isolate, mutation, query } from "../tooling/daemon-fixture.ts";
 import { burst, overheadLimitMs, hostFsyncPairMs } from "../tooling/daemon-perf-bench.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../tooling/process-timeout.fixture.ts";
 import { runtimePath, socketPath } from "./daemon-client.ts";
 
 function write(dir: string, index: number, name = "ledger") {

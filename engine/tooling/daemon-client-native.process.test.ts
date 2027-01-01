@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   copyFileSync,
@@ -18,7 +17,7 @@ import { after, before, test } from "node:test";
 
 import { frames } from "../src/daemon-frames.ts";
 import { direct, query } from "./daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn, spawnSync } from "./process-timeout.fixture.ts";
 import { socketTempPrefix } from "./socket-temp.ts";
 
 const dir = realpathSync(mkdtempSync(socketTempPrefix("ao-native-client-")));

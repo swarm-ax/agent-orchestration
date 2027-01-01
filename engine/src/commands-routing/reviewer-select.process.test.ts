@@ -1,6 +1,5 @@
 // Differential of the whole reviewer `select` of an item: stdout, exit code and the ledger rows of
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -17,7 +16,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 // orch.py and `runSelect` on copies of one sandbox. A deferred call writes nothing.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect, type RoutingEnv } from "./entry.ts";

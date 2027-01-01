@@ -1,6 +1,5 @@
 // Recheck late receipts and admission inputs under the reviews and writer locks without changing the other writer's ledger.
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   copyFileSync,
@@ -17,7 +16,12 @@ import {
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawn,
+  spawnSync,
+} from "../../../tooling/process-timeout.fixture.ts";
 import { stateTree } from "../../slice-router/host-shape/tree.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import {

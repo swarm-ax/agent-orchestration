@@ -206,3 +206,5 @@ else {
   socket.on("connect", () => (socket.destroy(), reply())).on("error", reply);
 }
 `;
+
+export { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";

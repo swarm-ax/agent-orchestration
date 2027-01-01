@@ -1,6 +1,5 @@
 // #617 twin replay T2: the engine side of the twin decides as the CLI does. For each listed form,
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -20,7 +19,7 @@ import test from "node:test";
 // exactly where the CLI runs Python, it never runs Python itself (not even on a `review-round` the
 // CLI follows with Python), and where it answers, the CLI prints the same output with the same exit
 // code.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../process-timeout.fixture.ts";
 import { testCliEntry } from "../../test-cli-entry.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
 import { Normalizer } from "./normalize.ts";

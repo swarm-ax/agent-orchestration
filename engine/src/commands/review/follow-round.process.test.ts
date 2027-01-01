@@ -17,14 +17,13 @@ import { test } from "node:test";
 // `_log_repo` do, marks the ledger, lets Python run, and bridges what Python appended. Anything it
 // could read otherwise returns `undefined` before Python starts, so `main` runs Python alone as it
 // does today. A stand-in for Python appends the rows Python would.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import {
   listRecentPrLineage,
   openSafeLineageReader,
   openStateStore,
 } from "../../state-store/entry.ts";
 import { gitEnv, temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
-import { runPython } from "./cra5a-fixtures.process.test.ts";
+import { PROCESS_HANG_TIMEOUT_MS, runPython } from "./cra5a-fixtures.process.test.ts";
 import type { Row } from "./entry.ts";
 import { followRound } from "./follow-round.ts";
 import { gitIn, pr, v4 } from "./round-e2e-harness.process.test.ts";

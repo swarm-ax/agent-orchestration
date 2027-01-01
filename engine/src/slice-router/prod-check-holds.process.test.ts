@@ -1,12 +1,11 @@
 // The four `prod-check` holds against literal results of `orch_gate_policy.prod_check_cmd` (#2876).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { afterEach, mock } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../tooling/process-timeout.fixture.ts";
 import { tryLockDb } from "../commands/shared/lock-db.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { dispatchSliceC } from "./slice-c.ts";

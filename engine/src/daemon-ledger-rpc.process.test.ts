@@ -6,8 +6,7 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
 
-import { client, isolate } from "../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, client, isolate } from "../tooling/daemon-fixture.ts";
 import { boot } from "./index-store/boot.ts";
 import { build } from "./index-store/generation.ts";
 

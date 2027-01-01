@@ -7,8 +7,12 @@ import test, { type TestContext } from "node:test";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
-import { client as udsClient, isolate, mutation } from "../../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  client as udsClient,
+  isolate,
+  mutation,
+} from "../../tooling/daemon-fixture.ts";
 import { record } from "../contracts.ts";
 import { runtimePath, socketPath } from "../daemon-checkout.ts";
 

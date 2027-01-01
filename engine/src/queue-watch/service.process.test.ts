@@ -1,4 +1,3 @@
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -7,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { CLI, fixture, until } from "./service.fixture.ts";
 import { addWatch, endWatch, readRecords, tryLock } from "./store.ts";
 
@@ -326,35 +326,39 @@ void test("opted-in delivery with no T3 leaves the notice untouched and stays qu
   assert.equal(existsSync(f.sent), false);
 });
 
-void test("the installed version changes during a send", { timeout: PROCESS_HANG_TIMEOUT_MS }, async (t) => {
-  const f = deliveryFixture(
-    t,
-    'cat >"$HOME/sending"\nwhile [ ! -e "$HOME/finish" ]; do sleep 0.05; done\nmv "$HOME/sending" "$HOME/sent"',
-  );
-  f.enable();
-  f.env.AO_SKILL_DIR = f.home;
-  const skill = join(f.home, "SKILL.md");
-  writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
-  const stderr: string[] = [];
-  const child = f.start(CLI, stderr);
-  const exited = once(child, "close");
-  await until(() => f.record()?.pending[0]?.held?.reason === "snapshot-unreadable");
-  f.createDatabase(false);
-  const watchPath = readRecords(f.dir)[0]?.path;
-  assert.ok(watchPath !== undefined);
-  writeFileSync(watchPath, readFileSync(watchPath));
-  await until(() => existsSync(join(f.home, "sending")));
-  writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
-  renameSync(skill + ".new", skill);
-  assert.equal(f.record()?.pending.length, 1);
-  writeFileSync(join(f.home, "finish"), "");
-  assert.deepEqual(await exited, [0, null]);
-  assert.equal(f.record()?.delivered.length, 1);
-  assert.equal(
-    stderr.join(""),
-    "queue-watch: installed skill version changed; exiting for supervisor restart\n",
-  );
-});
+void test(
+  "the installed version changes during a send",
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
+  async (t) => {
+    const f = deliveryFixture(
+      t,
+      'cat >"$HOME/sending"\nwhile [ ! -e "$HOME/finish" ]; do sleep 0.05; done\nmv "$HOME/sending" "$HOME/sent"',
+    );
+    f.enable();
+    f.env.AO_SKILL_DIR = f.home;
+    const skill = join(f.home, "SKILL.md");
+    writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
+    const stderr: string[] = [];
+    const child = f.start(CLI, stderr);
+    const exited = once(child, "close");
+    await until(() => f.record()?.pending[0]?.held?.reason === "snapshot-unreadable");
+    f.createDatabase(false);
+    const watchPath = readRecords(f.dir)[0]?.path;
+    assert.ok(watchPath !== undefined);
+    writeFileSync(watchPath, readFileSync(watchPath));
+    await until(() => existsSync(join(f.home, "sending")));
+    writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
+    renameSync(skill + ".new", skill);
+    assert.equal(f.record()?.pending.length, 1);
+    writeFileSync(join(f.home, "finish"), "");
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(f.record()?.delivered.length, 1);
+    assert.equal(
+      stderr.join(""),
+      "queue-watch: installed skill version changed; exiting for supervisor restart\n",
+    );
+  },
+);
 
 // An idle queue still needs a compatible snapshot before relying on delivery.
 void test("idle delivery health requires a real compatible T3 snapshot", (t) => {

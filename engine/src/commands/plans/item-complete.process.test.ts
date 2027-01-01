@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -16,7 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, execFile } from "../../../tooling/process-timeout.fixture.ts";
 import { runPlansItem } from "./entry.ts";
 import { type Case, NOW, plan, row, runCases } from "./item-harness.process.test.ts";
 

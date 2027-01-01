@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,7 +7,7 @@ import { appendQuotaSamples } from "../../src/commands/assets/probe-sample-sink.
 import { importAntigravity } from "../../src/commands/ops/usage-antigravity.ts";
 import { runUsage } from "../../src/commands/ops/usage.ts";
 import { resetWrite } from "../../src/slice-router/wrote.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, execFileSync } from "../process-timeout.fixture.ts";
 import { now, stamp, version, type Box } from "./host-id-ledger-writers.fixture.ts";
 
 export const usageWriters = {

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
@@ -20,7 +19,7 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 
 import { client, direct, isolate, query } from "../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn, spawnSync } from "../tooling/process-timeout.fixture.ts";
 import {
   remote as localRemote,
   socketPath,
@@ -564,7 +563,10 @@ for line in sys.stdin.buffer:
   let preBuf = "";
   const preLines: string[] = [];
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timeout reading preSocket: " + preBuf)), PROCESS_HANG_TIMEOUT_MS);
+    const timer = setTimeout(
+      () => reject(new Error("timeout reading preSocket: " + preBuf)),
+      PROCESS_HANG_TIMEOUT_MS,
+    );
     preSocket.on("data", (chunk) => {
       preBuf += String(chunk);
       let nl = preBuf.indexOf("\n");

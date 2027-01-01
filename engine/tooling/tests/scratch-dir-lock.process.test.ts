@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import childProcess, { spawnSync, type SpawnOptions } from "node:child_process";
 import { chmodSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -7,7 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  default as childProcess,
+  spawnSync,
+  type SpawnOptions,
+} from "../process-timeout.fixture.ts";
 import { withScratchDir } from "../scratch-dir.ts";
 import { scratchRoot } from "../scratch-root.ts";
 

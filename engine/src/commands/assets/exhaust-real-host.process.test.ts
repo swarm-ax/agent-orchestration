@@ -1,13 +1,12 @@
 // Differential tests for sampled quota, manual reset, capacity and reset messages (#618).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust, type ExhaustEnv } from "./entry-k5.ts";
 import { assetsLockPath } from "./lock.ts";

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +7,7 @@ import process from "node:process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../process-timeout.fixture.ts";
 import { testCliEntry, UNBUNDLED_CLI_ENTRY } from "../test-cli-entry.ts";
 
 function runUnbundled(

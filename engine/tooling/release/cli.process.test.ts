@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../process-timeout.fixture.ts";
 import { releaseCommit } from "./commit.ts";
 import { Busy, githubActions } from "./forge.ts";
 import { planRelease } from "./plan.ts";

@@ -1,6 +1,5 @@
 // #617 B7a P10a: review-round activation under `ts` only, wire-node fallback to followRound,
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -16,7 +15,11 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 // and explicit proof that a `hybrid` call NEVER writes with both engines.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawnSync,
+} from "../../tooling/process-timeout.fixture.ts";
 import {
   NODE_SLICES,
   PORTED_COMMANDS,

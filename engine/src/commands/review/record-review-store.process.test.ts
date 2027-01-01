@@ -1,6 +1,5 @@
 // A recorded turn on a real ledger: the lock order (the reviews lock first, the ledger's writers' lock
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs, {
   existsSync,
   mkdirSync,
@@ -20,7 +19,7 @@ import { after, test } from "node:test";
 
 // only around the admission and the write), the admission hold, and the deferrals that leave the
 // ledger as it was. Another process probes the writers' lock at each step that must hold it.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { LedgerAccessError, ledgerEntries, recordReview, reviewWriter } from "./entry.ts";
 import type { RecordInput, RecordPorts, Row } from "./entry.ts";
 import { A, B, capRecorder, recorder } from "./record-harness.process.test.ts";

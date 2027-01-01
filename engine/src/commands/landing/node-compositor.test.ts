@@ -8,11 +8,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, tmpdir } from "../../../tooling/process-timeout.fixture.ts";
 import { runGit, spawnExec, type Exec, type ExecOutcome } from "../../core/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { landCheckCmd, nodeCompositorPorts, type NodeLandingEnv } from "./entry-p9b.ts";

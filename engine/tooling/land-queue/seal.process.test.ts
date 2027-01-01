@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { isSealCommit, runEngineMarker } from "../engine-marker.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, execFileSync, spawnSync } from "../process-timeout.fixture.ts";
 import { candidateSourceHash } from "./engine-publication.ts";
 import { planBatch } from "./planner.ts";
 import { independentSuffix } from "./probes.ts";

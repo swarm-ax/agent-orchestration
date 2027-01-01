@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -8,7 +7,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { after } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn, spawnSync } from "../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
 const home = mkdtempSync(join(tmpdir(), "orch-main-home-"));

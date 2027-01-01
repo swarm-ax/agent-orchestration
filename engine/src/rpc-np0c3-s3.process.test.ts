@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -17,7 +16,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn, spawnSync } from "../tooling/process-timeout.fixture.ts";
 
 const cli = new URL("./cli.ts", import.meta.url).pathname;
 const mainUrl = new URL("./main.ts", import.meta.url).href;

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   existsSync,
@@ -15,7 +14,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawn,
+  spawnSync,
+} from "../../tooling/process-timeout.fixture.ts";
 import {
   assets,
   cwd,

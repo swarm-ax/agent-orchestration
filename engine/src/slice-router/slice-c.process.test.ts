@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   lstatSync,
@@ -27,7 +26,11 @@ import {
   LEDGER,
   planCases,
 } from "../../tooling/parity/slice-c-plan-cases.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawnSync,
+} from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   SLICE_C_COMMANDS,

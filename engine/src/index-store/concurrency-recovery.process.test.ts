@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -13,7 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawn,
+  spawnSync,
+} from "../../tooling/process-timeout.fixture.ts";
 import { appendLocked, ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { runPlansItem } from "../commands/plans/item.ts";
 import { ledgerEntries } from "../commands/review/ledger-read.ts";

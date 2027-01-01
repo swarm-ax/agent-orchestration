@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs, { existsSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, execFileSync } from "../../../tooling/process-timeout.fixture.ts";
 import { spawnExec } from "../../core/entry.ts";
 import { replayObjects } from "./admission-io.ts";
 import { nodeTempTree } from "./forge/entry.ts";

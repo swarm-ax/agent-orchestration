@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type AddressInfo } from "node:net";
@@ -7,7 +6,7 @@ import process from "node:process";
 import test from "node:test";
 
 import { client, isolate } from "../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn, spawnSync } from "../tooling/process-timeout.fixture.ts";
 import { checkoutIdentity } from "./daemon-client.ts";
 import { LanePool } from "./daemon-lanes.ts";
 
@@ -121,7 +120,10 @@ async function startReadyServer(t: test.TestContext): Promise<{
       const existing = events.shift();
       if (existing !== undefined) return Promise.resolve(existing);
       return new Promise<ReadyEvent>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("timed out waiting for ready")), PROCESS_HANG_TIMEOUT_MS);
+        const timer = setTimeout(
+          () => reject(new Error("timed out waiting for ready")),
+          PROCESS_HANG_TIMEOUT_MS,
+        );
         waiters.push((event) => {
           clearTimeout(timer);
           resolve(event);

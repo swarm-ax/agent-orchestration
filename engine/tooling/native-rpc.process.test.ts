@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -17,7 +16,7 @@ import { test, type TestContext } from "node:test";
 import { remote, checkoutIdentity, singleLine, socketPath } from "../src/daemon-client.ts";
 import { frames } from "../src/daemon-frames.ts";
 import { helloMismatch, direct, isolate, mutation, query } from "./daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn } from "./process-timeout.fixture.ts";
 
 const binary = process.argv[2];
 const raw = query(1);

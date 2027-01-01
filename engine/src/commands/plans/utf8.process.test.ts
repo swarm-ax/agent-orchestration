@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   lstatSync,
   mkdirSync,
@@ -15,7 +14,12 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawn,
+  spawnSync,
+} from "../../../tooling/process-timeout.fixture.ts";
 import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlanCheck } from "../../commands-plans/entry.ts";
 import {

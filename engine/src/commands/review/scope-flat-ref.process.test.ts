@@ -1,12 +1,15 @@
 // Enumerated `isFlatRef` inputs for `scope`: only exact stored flattened labels skip the guard.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawnSync,
+} from "../../../tooling/process-timeout.fixture.ts";
 import { executeRpc } from "../../rpc-executor.ts";
 import { tree } from "../../slice-router/host-shape/tree.ts";
 import { flatRefRefusal, isFlatRef } from "../shared/flat-ref.ts";

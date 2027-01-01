@@ -1,6 +1,5 @@
 // Differential parity of the ported `check` against `python3 -I orch.py check`: what the port
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -18,7 +17,7 @@ import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 // handles must match byte for byte apart from TS retirement warnings.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { parseYaml, type YamlMap } from "../../core/entry.ts";
 import { plainAssets } from "./check-data.ts";
 import { runOpsCommand } from "./entry.ts";

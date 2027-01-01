@@ -1,6 +1,5 @@
 // Differential parity for shared reader `plans/records.ts` (PR 5c-2):
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -19,7 +18,7 @@ import { test } from "node:test";
 //   (milestone dicts with non-string values / integer keys; launch/complete carrying milestone keys)
 // - defer-plan, tick-single-plan, and pause-scan handle `ref ` pauses and foreign Ref cells
 //   natively via pauseMatcher / pauseScope / matchingPauseScope instead of deferring.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { loadSelectedPlan } from "../../commands-routing/defer-plan.ts";
 import { requireNoPause } from "../../commands-routing/pause-scan.ts";
 import { runTickCommand } from "../board/tick.ts";

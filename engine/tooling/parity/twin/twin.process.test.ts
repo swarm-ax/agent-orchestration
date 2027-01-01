@@ -1,6 +1,5 @@
 // #617 twin replay T3a: the report over synthetic transcripts whose calls carry sentinel values.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -23,7 +22,7 @@ import test from "node:test";
 // deferred. Given a native binary, or `--chain`, its report says so. A call of exactly
 // `--self-check` is counted as excluded, not replayed. Its only stderr line, at the end of so few
 // calls, is its progress: counts and seconds by phase.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../process-timeout.fixture.ts";
 import { bwrapWorks, REFUSAL } from "./box.ts";
 import { snapshot, touched } from "./tree.ts";
 import { run } from "./twin.ts";

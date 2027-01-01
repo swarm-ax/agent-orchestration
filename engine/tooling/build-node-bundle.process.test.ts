@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -19,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { fakeZig, ENGINE_INPUT_FILES, resolveBuildStamp } from "./engine-inputs.fixture.ts";
 import { computeSourceHash, snapshotAtCommit } from "./engine-source-hash.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, execFileSync, spawnSync } from "./process-timeout.fixture.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
 const engineRoot = join(repoRoot, "engine");

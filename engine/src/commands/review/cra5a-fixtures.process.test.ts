@@ -178,3 +178,5 @@ export function pinUuid(t: TestContext): void {
     syncBuiltinESMExports();
   });
 }
+
+export { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";

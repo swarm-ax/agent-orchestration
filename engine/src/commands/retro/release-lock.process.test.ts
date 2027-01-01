@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import fs, {
   chmodSync,
   lstatSync,
@@ -29,7 +28,12 @@ import {
   type Box,
   type Segments,
 } from "../../../tooling/process-fixtures/retro-release.fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawn,
+  spawnSync,
+  type SpawnSyncReturns,
+} from "../../../tooling/process-timeout.fixture.ts";
 import { safeEndStdin, waitForClose } from "../../../tooling/test-child.ts";
 import { busy } from "../../index-store/locks.ts";
 

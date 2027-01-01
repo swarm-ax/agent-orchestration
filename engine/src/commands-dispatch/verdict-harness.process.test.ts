@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -14,7 +13,11 @@ import { join, relative } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawnSync,
+  type SpawnSyncReturns,
+} from "../../tooling/process-timeout.fixture.ts";
 import { holdLockDb } from "../commands/shared/lock-db.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";

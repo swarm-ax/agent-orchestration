@@ -1,6 +1,4 @@
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
 import fs, {
   chmodSync,
   lstatSync,
@@ -20,6 +18,11 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawnSync,
+} from "../../../tooling/process-timeout.fixture.ts";
 import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlansDecide, runPlansItem, type PlansEnv } from "./entry.ts";
 
@@ -651,75 +654,91 @@ for (const c of cases) {
   });
 }
 
-await test("umask 022, 077 and 000 match orch.py lockfile modes", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
-  for (const mask of [0o022, 0o077, 0o000]) {
-    const old = process.umask(mask);
-    const [box, refBox] = [build(item("m", [])), build(item("m", []))];
-    try {
-      const py = spawnSync(orch.file, [...orch.lead, "item", "p.md", "a", "--note", "u", ...NOW], {
-        cwd: refBox.work,
-        encoding: "utf8",
-        env: {
-          HOME: refBox.home,
-          PATH,
-          AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
-          _AO_HANDED_OFF: "1",
-        },
-      });
-      const ts = runPlansItem(["p.md", "a", "--note", "u", ...NOW], envOf(box));
-      assert.equal(ts.status, "handled");
-      assert.equal(ts.exitCode, py.status);
-      assert.deepEqual(tree(box.work), tree(refBox.work));
-    } finally {
-      process.umask(old);
-      release(box.dir);
-      release(refBox.dir);
-    }
-  }
-});
-
-await test("item and decide lock without python3 on PATH", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
-  for (const path of [undefined, "bin", "/nonexistent"]) {
-    const box = build(item("path", []));
-    try {
-      const env = envOf(box, { PATH: path });
-      assert.equal(runPlansItem(["p.md", "a", "--note", "x", ...NOW], env).status, "handled");
-      const decided = runPlansDecide(["p.md", "b", "yes", "--source", "t-9", ...NOW], env);
-      assert.equal(decided.status, "handled", JSON.stringify(decided));
-    } finally {
-      release(box.dir);
-    }
-  }
-});
-
-await test("post-write failure returns loud handled(1), never defer", { timeout: PROCESS_HANG_TIMEOUT_MS }, (t) => {
-  for (const [cmd, args] of [
-    ["item", ["p.md", "a", "--note", "after", ...NOW]],
-    ["decide", ["p.md", "b", "after", "--source", "t-9", ...NOW]],
-  ] as const) {
-    const box = build({ name: cmd, cmd, args: [...args], files: { "p.md": base } });
-    const path = join(box.work, "p.md");
-    const sync = fs.fsyncSync;
-    let failedAfterReplace = false;
-    const fault = t.mock.method(fs, "fsyncSync", (fd: number) => {
-      if (fs.fstatSync(fd).isDirectory() && readFileSync(path, "utf8") !== base) {
-        failedAfterReplace = true;
-        throw new Error("injected plan directory sync failure");
+await test(
+  "umask 022, 077 and 000 match orch.py lockfile modes",
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
+  () => {
+    for (const mask of [0o022, 0o077, 0o000]) {
+      const old = process.umask(mask);
+      const [box, refBox] = [build(item("m", [])), build(item("m", []))];
+      try {
+        const py = spawnSync(
+          orch.file,
+          [...orch.lead, "item", "p.md", "a", "--note", "u", ...NOW],
+          {
+            cwd: refBox.work,
+            encoding: "utf8",
+            env: {
+              HOME: refBox.home,
+              PATH,
+              AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
+              _AO_HANDED_OFF: "1",
+            },
+          },
+        );
+        const ts = runPlansItem(["p.md", "a", "--note", "u", ...NOW], envOf(box));
+        assert.equal(ts.status, "handled");
+        assert.equal(ts.exitCode, py.status);
+        assert.deepEqual(tree(box.work), tree(refBox.work));
+      } finally {
+        process.umask(old);
+        release(box.dir);
+        release(refBox.dir);
       }
-      sync(fd);
-    });
-    syncBuiltinESMExports();
-    try {
-      const res = invoke(cmd, [...args], envOf(box));
-      assert.equal(res.status, "handled", JSON.stringify(res));
-      assert.equal(res.exitCode, 1);
-      assert.ok(res.stdout.startsWith("error: p.md was updated but"));
-      assert.equal(failedAfterReplace, true);
-      assert.notEqual(readFileSync(path, "utf8"), base);
-    } finally {
-      fault.mock.restore();
-      syncBuiltinESMExports();
-      release(box.dir);
     }
-  }
-});
+  },
+);
+
+await test(
+  "item and decide lock without python3 on PATH",
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
+  () => {
+    for (const path of [undefined, "bin", "/nonexistent"]) {
+      const box = build(item("path", []));
+      try {
+        const env = envOf(box, { PATH: path });
+        assert.equal(runPlansItem(["p.md", "a", "--note", "x", ...NOW], env).status, "handled");
+        const decided = runPlansDecide(["p.md", "b", "yes", "--source", "t-9", ...NOW], env);
+        assert.equal(decided.status, "handled", JSON.stringify(decided));
+      } finally {
+        release(box.dir);
+      }
+    }
+  },
+);
+
+await test(
+  "post-write failure returns loud handled(1), never defer",
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
+  (t) => {
+    for (const [cmd, args] of [
+      ["item", ["p.md", "a", "--note", "after", ...NOW]],
+      ["decide", ["p.md", "b", "after", "--source", "t-9", ...NOW]],
+    ] as const) {
+      const box = build({ name: cmd, cmd, args: [...args], files: { "p.md": base } });
+      const path = join(box.work, "p.md");
+      const sync = fs.fsyncSync;
+      let failedAfterReplace = false;
+      const fault = t.mock.method(fs, "fsyncSync", (fd: number) => {
+        if (fs.fstatSync(fd).isDirectory() && readFileSync(path, "utf8") !== base) {
+          failedAfterReplace = true;
+          throw new Error("injected plan directory sync failure");
+        }
+        sync(fd);
+      });
+      syncBuiltinESMExports();
+      try {
+        const res = invoke(cmd, [...args], envOf(box));
+        assert.equal(res.status, "handled", JSON.stringify(res));
+        assert.equal(res.exitCode, 1);
+        assert.ok(res.stdout.startsWith("error: p.md was updated but"));
+        assert.equal(failedAfterReplace, true);
+        assert.notEqual(readFileSync(path, "utf8"), base);
+      } finally {
+        fault.mock.restore();
+        syncBuiltinESMExports();
+        release(box.dir);
+      }
+    }
+  },
+);

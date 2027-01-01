@@ -1,6 +1,5 @@
 // Installs the Node bundle with the real launcher, away from the checkout (#3379).
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
@@ -10,7 +9,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { bundleSource } from "./build-node-bundle.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn } from "./process-timeout.fixture.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const engineRoot = join(repoRoot, "engine");

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +7,12 @@ import { text } from "node:stream/consumers";
 import { test, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawn,
+  spawnSync,
+} from "../../tooling/process-timeout.fixture.ts";
 import * as store from "./store.ts";
 import type { Notice, Watch } from "./store.ts";
 

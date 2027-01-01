@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +11,12 @@ import {
   parseSignatures,
 } from "@swarm-ax/swarmready-tools/ci-recovery";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawn,
+  spawnSync,
+} from "../process-timeout.fixture.ts";
 import { scratchRoot } from "../scratch-root.ts";
 import failureReporter, { type FailureEvent } from "../test-failure-reporter.ts";
 

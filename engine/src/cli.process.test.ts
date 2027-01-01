@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
@@ -17,7 +16,7 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn, spawnSync } from "../tooling/process-timeout.fixture.ts";
 import { testCliEntry, UNBUNDLED_CLI_ENTRY } from "../tooling/test-cli-entry.ts";
 import { assertReviewRoundWithoutPython } from "../tooling/test-review-round.ts";
 

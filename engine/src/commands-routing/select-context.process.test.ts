@@ -4,13 +4,13 @@ import { appendFileSync, existsSync, rmSync, readFileSync, writeFileSync } from 
 import test from "node:test";
 
 import {
+  PROCESS_HANG_TIMEOUT_MS,
   fixture,
   jsonLine,
   provenRound,
   pythonSelect,
   taken,
 } from "../../tooling/parity/select-journal-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runOrchPython } from "../../tooling/python-oracle-worker.ts";
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";

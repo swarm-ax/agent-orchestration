@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -16,7 +15,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawn,
+  spawnSync,
+} from "../../../tooling/process-timeout.fixture.ts";
 import { comparable, putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";

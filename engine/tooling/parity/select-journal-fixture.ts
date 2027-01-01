@@ -140,3 +140,5 @@ export function withdrawHold(b: Box): void {
   writeFileSync(b.env.assetsPath, lines.join("\n"));
   rmSync(b.ledger + ".gates.json", { force: true });
 }
+
+export { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";

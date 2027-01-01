@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -19,7 +18,12 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../../src/lifecycle-supervisor.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawn,
+  spawnSync,
+} from "../process-timeout.fixture.ts";
 import { SCRATCH_ENV_VARS, tryLock, withScratchDir } from "../scratch-dir.ts";
 
 type CaseRow = {

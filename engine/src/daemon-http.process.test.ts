@@ -6,8 +6,14 @@ import { request } from "node:http";
 import process from "node:process";
 import test from "node:test";
 
-import { client, direct, isolate, mutation, query } from "../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  client,
+  direct,
+  isolate,
+  mutation,
+  query,
+} from "../tooling/daemon-fixture.ts";
 import { runtimePath, socketPath, engineVersion } from "./daemon-checkout.ts";
 import { maxRequest } from "./daemon-frames.ts";
 

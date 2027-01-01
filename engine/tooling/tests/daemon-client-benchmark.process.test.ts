@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   copyFileSync,
@@ -19,7 +18,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../../src/lifecycle-supervisor.ts";
 import { fakeZig, seedEngineInputs, tryLock } from "../engine-inputs.fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn, spawnSync } from "../process-timeout.fixture.ts";
 
 const engineRoot = resolve(import.meta.dirname, "../..");
 const userFolder = `ao-scratch-${String(process.getuid?.())}`;

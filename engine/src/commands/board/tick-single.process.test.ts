@@ -1,6 +1,5 @@
 // The single snapshot tick (`tick-single.ts`) against `orch.py` on the must-answer synthetic host:
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -19,7 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
 
 // the answered shapes byte for byte, every other shape deferred before any lock or write.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import {
   buildHost,
   comparable,

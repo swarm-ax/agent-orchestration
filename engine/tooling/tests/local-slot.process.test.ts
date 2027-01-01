@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { getPriority } from "node:os";
@@ -8,7 +7,12 @@ import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+} from "../process-timeout.fixture.ts";
 import { sandbox, slotWorkers } from "./local-slot-workers.fixture.ts";
 
 const repository = resolve(import.meta.dirname, "../../..");

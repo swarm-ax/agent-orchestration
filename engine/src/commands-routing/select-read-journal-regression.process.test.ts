@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs, { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
@@ -13,7 +12,7 @@ import {
   provenRound,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { loadSelectHost, selectHold, runSelect } from "./entry.ts";
 

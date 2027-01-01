@@ -4,8 +4,7 @@ import * as fs from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { client, isolate } from "../../../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, client, isolate } from "../../../tooling/daemon-fixture.ts";
 import { snapshot } from "../../host/probe-argv.fixture.ts";
 import { json, node } from "../../slice-router/probe-harness.fixture.ts";
 import { runDiscover } from "../ops/discover.ts";

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -20,7 +19,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { client, isolate } from "../../../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { lines } from "../../daemon-frames.ts";
 
 const NOW = "2026-12-31T10:00:00+00:00";

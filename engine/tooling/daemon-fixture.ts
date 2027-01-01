@@ -1,6 +1,4 @@
-import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { once } from "node:events";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import process from "node:process";
@@ -9,6 +7,13 @@ import type { TestContext } from "node:test";
 
 import { validContext } from "../src/daemon-frames.ts";
 import { interpreter } from "../src/daemon-path.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+  type ChildProcessByStdio,
+} from "./process-timeout.fixture.ts";
 import { socketTempPrefix } from "./socket-temp.ts";
 
 function copyCheckout(dir: string, retries = 3): string {
@@ -173,3 +178,5 @@ export function helloMismatch(
     nativePython: request.python ?? "missing",
   };
 }
+
+export { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";

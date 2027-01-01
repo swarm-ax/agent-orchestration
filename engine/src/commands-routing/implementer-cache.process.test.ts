@@ -1,12 +1,11 @@
 // Compare the native cache path with the exact command the discovery bridge sends to Python.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
 import { fixture, jsonLine, taken } from "../../tooling/parity/select-journal-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../tooling/process-timeout.fixture.ts";
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";
 import { prepareBridgeArgv } from "../slice-router/bridge-discovery.ts";

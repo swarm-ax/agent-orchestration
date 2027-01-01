@@ -1,10 +1,10 @@
-// Adjudicated review ledgers, each identified by `orch.py`, for the differential tests.
-import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
+// Adjudicated review ledgers, each identified by `orch.py`, for the differential tests.
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { createBox, type Box } from "./select-journal-fixture.ts";
 
 export type Row = Record<string, unknown>;

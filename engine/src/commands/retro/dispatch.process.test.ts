@@ -1,6 +1,5 @@
 // `retro-check --dispatch` against `orch.py`: the same ledger, `--now` pinned, and the answer and
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -19,7 +18,11 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 // every ledger row must agree; a deferred form may not create a lock or touch the ledger.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawn,
+  spawnSync,
+} from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream } from "./entry.ts";

@@ -13,7 +13,6 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { after } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runOrchPython } from "../../tooling/python-oracle-worker.ts";
 import {
   SLICE_A_COMMANDS,
@@ -26,6 +25,7 @@ import {
 } from "./entry.ts";
 import { documentedForms, formWords } from "./host-shape/documented.ts";
 import {
+  PROCESS_HANG_TIMEOUT_MS,
   buildHost,
   comparable,
   fixtureHostId,

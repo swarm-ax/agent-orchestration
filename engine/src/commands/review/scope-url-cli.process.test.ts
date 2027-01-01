@@ -1,12 +1,15 @@
 // Case table and Python differential for native `scope --ref <URL>` and stored flattened labels.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  execFileSync,
+  spawnSync,
+} from "../../../tooling/process-timeout.fixture.ts";
 import { admitCommand } from "../../rpc-batch.ts";
 import { tree } from "../../slice-router/host-shape/tree.ts";
 import { parseGate, parseLandCheck, parseScope } from "../shared/namespace.ts";

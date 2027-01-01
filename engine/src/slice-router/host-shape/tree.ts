@@ -406,3 +406,5 @@ export function buildHost(box: string, now: string, path: string): { base: strin
   for (const name of readdirSync(receipts)) chmodSync(join(receipts, name), 0o600);
   return commit(work, path);
 }
+
+export { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";

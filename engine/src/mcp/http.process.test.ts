@@ -7,8 +7,7 @@ import test from "node:test";
 
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
-import { isolate } from "../../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, isolate } from "../../tooling/daemon-fixture.ts";
 import { record } from "../contracts.ts";
 import { runtimePath, socketPath } from "../daemon-checkout.ts";
 

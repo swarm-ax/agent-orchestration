@@ -1,7 +1,5 @@
 // The review append on a real ledger under the assets' ledger preferences. Python's own append
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import type { ChildProcess } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -19,7 +17,12 @@ import test from "node:test";
 // compared: the size the ledger rotates at, the archive number, and the row. Then another process
 // rotates the ledger while the port waits for the writers' lock, and writers of both runtimes append
 // across rotations without losing, repeating or misplacing a row.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import {
+  PROCESS_HANG_TIMEOUT_MS,
+  spawn,
+  spawnSync,
+  type ChildProcess,
+} from "../../../tooling/process-timeout.fixture.ts";
 import { parseYaml } from "../../core/entry.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { reviewRotation, reviewWriter } from "./entry.ts";

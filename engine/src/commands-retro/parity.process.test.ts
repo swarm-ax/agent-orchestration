@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
@@ -17,7 +16,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../tooling/process-timeout.fixture.ts";
 import collision from "../backlog/fixtures/collision.json" with { type: "json" };
 import { pythonRegex } from "../parity/regex.ts";
 import { RETRO_COMMANDS, runRetroCommand } from "./entry.ts";

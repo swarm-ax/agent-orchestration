@@ -29,9 +29,9 @@ import test from "node:test";
 // the next call. A first or second Python run cut at its time limit tells nothing, and the second
 // run's later window hides no time of the first runs. Without a working bwrap the replay refuses
 // before it copies anything.
-import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
 import { bwrapWorks, REFUSAL } from "./box.ts";
 import {
+  PROCESS_HANG_TIMEOUT_MS,
   inFakeHome,
   ORCH,
   STAMPS,

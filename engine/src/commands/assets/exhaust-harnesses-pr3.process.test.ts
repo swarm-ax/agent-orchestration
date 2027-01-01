@@ -1,12 +1,11 @@
 // Differential and under-lock parity tests for PR 3/3 of #3235:
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 // `admit.ts` `allowHarnesses` + type-tagged `preferences.ledger` guard key (`absent == {}`).
-import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { admitAssetsMapping } from "./admit.ts";
 import { runExhaust, type ExhaustEnv } from "./entry-k5.ts";

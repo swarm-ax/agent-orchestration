@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   cpSync,
@@ -16,7 +15,7 @@ import test from "node:test";
 import fc from "fast-check";
 
 import { client, direct, isolate, query } from "../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawn, spawnSync } from "../tooling/process-timeout.fixture.ts";
 import { grouped } from "./daemon-group.ts";
 import { daemonSend } from "./mcp/daemon.ts";
 

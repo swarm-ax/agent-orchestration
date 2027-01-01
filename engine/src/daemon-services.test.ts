@@ -5,8 +5,7 @@ import { tmpdir } from "node:os";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 
-import { client, isolate } from "../tooling/daemon-fixture.ts";
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS, client, isolate } from "../tooling/daemon-fixture.ts";
 import { DaemonRuntimeServices } from "./daemon-runtime-services.ts";
 import { openStateStore } from "./state-store/entry.ts";
 import type { WakeupEvent } from "./wakeup/entry.ts";
