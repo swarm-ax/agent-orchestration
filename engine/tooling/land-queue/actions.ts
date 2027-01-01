@@ -4,6 +4,7 @@ import type { StepObservation } from "./types.ts";
 
 const API = "https://api.github.com";
 export const AGGREGATES = [
+  "validate / require-behaviour",
   "typescript / typescript",
   "native-engine / Native engine (ubuntu-22.04)",
 ];

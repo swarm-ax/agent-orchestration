@@ -57,6 +57,22 @@ void test("bisects a real defect despite fail-fast cancelled siblings and the ag
   assert.deepEqual([seen?.conclusion, rest.length], ["cancelled", 0]);
 });
 
+void test("uses the behaviour runner result before judging its aggregate failure", () => {
+  const results = { ...GREEN, validate: "failure" } as const;
+  const required = job("validate / require-behaviour", {
+    steps: [{ name: "Require the behaviour job to succeed", conclusion: "failure" }],
+  });
+  const behaviour = job("validate / behaviour", {
+    steps: [{ name: "Replay behaviour", conclusion: "failure" }],
+  });
+  const cancelled = { ...behaviour, conclusion: "cancelled", steps: [], notes: [] };
+  const shutdown = { ...behaviour, notes: ["The runner has received a shutdown signal."] };
+  for (const interruption of [cancelled, shutdown])
+    assert.equal(decide(results, [interruption, required]), "retry-failed-jobs:infrastructure");
+  assert.equal(decide(results, [behaviour, required]), "bisect:functional-defect");
+  assert.equal(decide(results, [required]), "bisect:functional-defect");
+});
+
 void test("treats OOM, lost runners, cancellations and uploads as retryable", () => {
   const cases: [Partial<Job>, string][] = [
     [{ notes: [OOM] }, "environment"],
