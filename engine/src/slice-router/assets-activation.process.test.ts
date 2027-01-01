@@ -38,6 +38,7 @@ function fixture(t: TestContext) {
 
 const cases: [string, string[], number][] = [
   ["probe", ["--init"], 0],
+  ["probe", ["--fresh"], 0],
   ["probe", ["--capabilities"], 0],
   ["probe", ["--provider", "alpha"], 0],
   ["probe", ["--available", "alpha"], 0],
@@ -56,7 +57,11 @@ for (const [command, args, code] of cases) {
     const argv = [...args, "--now", now];
     const seed = () => {
       if (!args.includes("--init"))
-        fs.writeFileSync(assets, empty + "  - id: alpha\n    status: ok\n");
+        fs.writeFileSync(
+          assets,
+          empty +
+            (args.includes("--fresh") ? "  - id: claude\n" : "  - id: alpha\n    status: ok\n"),
+        );
       if (command === "failure" || command === "exhaust") {
         execFileSync("git", ["init", "-q"], { env });
         fs.mkdirSync(".agents");
@@ -120,7 +125,6 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
       "probe option needs argparse or the Python probe",
     ],
     ["probe", ["--capabilities", "--fr"], "provider sampling needs Python"],
-    ["probe", ["--fresh"], "sampler 'claude'"],
   ];
   for (const [command, argv, reason] of deferrals) {
     const result = guardDefer([command, ...argv], () => dispatchSliceC(command, argv, ctx));
