@@ -139,3 +139,27 @@ for (const packed of [false, true])
       assert.deepEqual(result, { status: "handled", ...oracle });
       assert.equal(readFileSync(fx.receipt, "utf8"), STALE);
     });
+
+for (const place of ["refs/remotes", "refs/remotes/origin", REF, "packed-refs"])
+  void test(`a plan publishes through a linked ${place} and holds once the target moves`, (t) => {
+    const fx = fixture(t);
+    fx.reset();
+    if (place === "packed-refs") git(fx.repo, ["pack-refs", "--all"]);
+    const [link, moved] = [join(fx.repo, ".git", place), join(fx.repo, "../moved")];
+    fs.renameSync(link, moved);
+    fs.symlinkSync(moved, link);
+    const admitted = fx.python("");
+    assert.equal(admitted.exitCode, 0, admitted.stdout + admitted.stderr);
+    writeFileSync(fx.receipt, STALE);
+    const clean = observed(t, fx, () => undefined, fx.native);
+    assert.deepEqual(clean.result, { status: "handled", ...admitted });
+    assert.notEqual(readFileSync(fx.receipt, "utf8"), STALE);
+    writeFileSync(fx.receipt, STALE);
+    const fetch = (n: number) => {
+      if (n === clean.last) writeFileSync(join(fx.repo, ".git", REF), fx.tip + "\n");
+    };
+    const { result } = observed(t, fx, fetch, fx.native);
+    assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+    assert.ok(result.stdout.includes(`${REF} changed before writing`), result.stdout);
+    assert.equal(readFileSync(fx.receipt, "utf8"), STALE);
+  });

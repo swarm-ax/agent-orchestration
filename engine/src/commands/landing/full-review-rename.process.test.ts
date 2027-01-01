@@ -102,10 +102,12 @@ for (const policy of ["default", "merge.renames=true"]) {
         head: git("rev-parse", "HEAD"),
       });
       assert.equal(expected.rows, before.rows);
+      // The native receipt is published under the ledger writer lock too; Python does not take it.
+      const locks = [...expected.locks, "ledger.jsonl.write.lock.sqlite"].sort();
       await t.test("native approval and receipt match Python", () => {
         assert.deepEqual(
           { answer, ...actual },
-          { answer: { status: "handled", ...py }, ...expected },
+          { answer: { status: "handled", ...py }, ...expected, locks },
         );
       });
     });
