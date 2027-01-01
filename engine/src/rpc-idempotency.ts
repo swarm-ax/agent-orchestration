@@ -42,6 +42,13 @@ export type KeyedGate = {
   revalidate: Revalidate;
   admit?: (() => boolean) | undefined;
 };
+/** What needs the directory that holds the store: a first run, or also the check of a stored result. */
+const BESIDE: Readonly<Record<string, "run" | "always">> = {
+  log: "run",
+  "dispatch-check": "run",
+  "review-round": "run",
+  "land-check": "always",
+};
 export const keyedCommands: ReadonlySet<string> = new Set(["log", "item"]);
 function capture(
   command: string,
@@ -110,6 +117,11 @@ function syncsAlone(
   }
   return durable;
 }
+
+/** A stored queue operation is checked at the forge and writes nothing beside the store. A first one
+ * is Python's anyway, and `operator-turn` also names an operation. */
+const besideOf = (command: string, ns: KeyedArgs["ns"]) =>
+  (ns.operation ?? ns.clear_followup ?? null) === null ? BESIDE[command] : undefined;
 
 const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
   const assets = { preferences: { runtime: { engine: "ts" } } };
@@ -183,7 +195,12 @@ export function keyedMutation(
       Number(days),
       { fingerprint, ledger },
       () => (gate ? gate.run(ledger) : capture(command, parsed, { ...caller, env }, ledger, run)),
-      { durable: durable ? caller : undefined, revalidate: gate?.revalidate, admit },
+      {
+        durable: durable ? caller : undefined,
+        revalidate: gate?.revalidate,
+        admit,
+        beside: besideOf(command, parsed.ns),
+      },
     );
   } catch {
     return undefined;

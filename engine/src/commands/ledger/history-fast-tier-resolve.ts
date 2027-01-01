@@ -38,6 +38,7 @@ function isFastForProvider(
     view?.canonicalProvider(provider) ?? provider,
     "standard_service_tiers",
     backend,
+    "ascii",
     family,
     true,
   );

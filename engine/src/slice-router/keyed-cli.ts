@@ -55,11 +55,13 @@ export function runKeyed(
   if (isGate && gate === undefined) return undefined;
   // Without Python a gate's own defer answers a fresh key, before the store writes anything.
   let deferred: ReturnType<Dispatch> | undefined;
-  const probe = route.allowPython === false ? gate?.probe : undefined;
   const admit =
-    probe &&
+    gate &&
     (() => {
-      const seen = probe();
+      // A fresh forge call belongs to Python, which then finds the store as it was.
+      if (!gate.probe) return false;
+      if (route.allowPython !== false) return true;
+      const seen = gate.probe();
       if (seen?.status === "defer") deferred = seen;
       return deferred === undefined;
     });

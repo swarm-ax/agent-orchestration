@@ -4,26 +4,31 @@ import fs from "node:fs";
 import { join } from "node:path";
 
 import {
+  admission,
+  flock,
+  receiptLock,
+  receiptName,
+  sweptRecently,
+} from "./idempotency-admission.ts";
+import {
   attempt,
   parseReceipt,
   PythonReceipt,
   refused,
   settle,
+  standing,
+  UNREAD,
   UnreadReceipt,
   type IdempotencyBackend,
   type Receipt,
 } from "./idempotency-receipt.ts";
 import { BACKEND_ENV, sqliteReceipts } from "./idempotency-sqlite.ts";
-import { pythonRegex } from "./parity/regex.ts";
 import { readRegularFile } from "./regular-file.ts";
 
 export type { Completion, Revalidate } from "./idempotency-receipt.ts";
 export { encode, isDurableFailure } from "./idempotency-receipt.ts";
 
-const flock = "/usr/bin/flock";
-const filename = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const lock = (root: string, name: string) => join(root, "lock-" + name.slice(0, 3));
 
 function locked<T>(path: string, wait: boolean, work: () => T): T | undefined {
   const fd = fs.openSync(
@@ -78,10 +83,7 @@ function read(path: string): Receipt | undefined {
 }
 function sweep(root: string, now: number, expiry: number) {
   const stamp = join(root, ".sweep");
-  const recent = () => {
-    const age = now - (fs.statSync(stamp, { throwIfNoEntry: false })?.mtimeMs ?? 0);
-    return age >= 0 && age < 3600000;
-  };
+  const recent = () => sweptRecently(stamp, now);
   if (
     recent() ||
     locked(stamp + ".lock", true, () => {
@@ -92,11 +94,11 @@ function sweep(root: string, now: number, expiry: number) {
   )
     return;
   for (const name of fs.readdirSync(root)) {
-    if (!filename.test(name)) continue;
+    if (!receiptName.test(name)) continue;
     const path = join(root, name);
     try {
       if (fs.statSync(path).mtimeMs <= expiry)
-        locked(lock(root, name), false, () => {
+        locked(receiptLock(root, name), false, () => {
           if (read(path)?.result !== undefined && fs.statSync(path).mtimeMs <= expiry)
             fs.unlinkSync(path);
         });
@@ -119,9 +121,19 @@ export const fileFlock: IdempotencyBackend = (
   const path = join(root, name + ".json");
   const now = Date.now(),
     expiry = now - days * 86400000;
-  const { admit } = options;
+  const { admit, beside } = options;
   const outcome = attempt((state) => {
     fs.accessSync(flock, fs.constants.X_OK);
+    const slot = {
+      path,
+      read: () => read(path),
+      written: () => fs.statSync(path).mtimeMs,
+      write: (text: string) => publish(path, text),
+    };
+    const way = admission(root, name, now, expiry, beside, () =>
+      standing(slot, expiry, reservation.fingerprint),
+    );
+    if (way !== "run") return way === "refuse" ? refused(UNREAD) : undefined;
     if (admit && !fs.lstatSync(path, { throwIfNoEntry: false }) && !admit()) return;
     if (!fs.lstatSync(root, { throwIfNoEntry: false })) {
       try {
@@ -130,17 +142,8 @@ export const fileFlock: IdempotencyBackend = (
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
     }
-    const info = fs.lstatSync(root);
-    if (info.isFile())
-      return refused(`set ${BACKEND_ENV}=sqlite and retry: ${root} is a SQLite receipt store`);
-    if (!info.isDirectory()) return undefined;
-    const slot = {
-      path,
-      read: () => read(path),
-      written: () => fs.statSync(path).mtimeMs,
-      write: (text: string) => publish(path, text),
-    };
-    return locked(lock(root, name), true, () =>
+    if (!fs.lstatSync(root).isDirectory()) return refused(UNREAD);
+    return locked(receiptLock(root, name), true, () =>
       settle(slot, expiry, reservation, invoke, options, state),
     );
   });

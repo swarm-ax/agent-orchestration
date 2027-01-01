@@ -2,18 +2,29 @@
 // `AO_ALLOW_PYTHON=0`, so a handoff cannot hide a wrong answer.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  readdirSync,
+  symlinkSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 
+import { claudeFastMode } from "./probe-accounts.ts";
 import { approvalDeadline } from "./probe-approvals.ts";
+import { fastTierReport } from "./probe-fast-report.ts";
+import { fastTierDefaults } from "./probe-fast-tier.ts";
 
-const ORCH = fileURLToPath(
-  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
-);
-const CLI = fileURLToPath(new URL("../../cli.ts", import.meta.url));
+const ORCH = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+const CLI = join(import.meta.dirname, "../../cli.ts");
 const NOW = "2026-12-25T12:00:00+00:00";
 const PAST = "2026-12-20T00:00:00+00:00";
 const PRIORITY = 'service_tier = "priority"\n';
@@ -41,6 +52,8 @@ function run(t: TestContext, engine: "python" | "ts", setup: Setup): Out {
     encoding: "utf8",
     env: {
       HOME: home,
+      CODEX_HOME: join(home, ".codex"),
+      CLAUDE_CONFIG_DIR: join(home, ".claude"),
       PATH: "/usr/bin:/bin",
       TMPDIR: home,
       TZ: "UTC",
@@ -340,7 +353,241 @@ void test("reset grants and fractional deadlines match Python while rarer ISO fo
     "2026-12-20T24:00:00+00:00",
   ])
     assert.throws(() => approvalDeadline(until), { message: "approval deadline needs Python" });
-  defers(t, "NaN settings", {
+  same(t, "NaN settings", {
     files: { ".claude/settings.json": '{"x": NaN, "fastMode": true}', "assets.yaml": assetsOf("") },
   });
+});
+
+// Read-only routes: valid settings select only literal true, invalid files skip,
+// unknown identity or unsafe size defers before sampling. Never edit settings or grants.
+function encoded(text: string): Buffer[] {
+  const utf8 = Buffer.from(text);
+  const utf16 = Buffer.from(text, "utf16le");
+  const utf32 = Buffer.alloc(Array.from(text).length * 4);
+  Array.from(text).forEach((c, i) => utf32.writeUInt32LE(c.codePointAt(0) ?? 0, i * 4));
+  return [utf8, utf16, Buffer.from(utf16).swap16(), utf32, Buffer.from(utf32).swap32()].flatMap(
+    (bytes, i) => [
+      bytes,
+      Buffer.concat([
+        Buffer.from(["efbbbf", "fffe", "feff", "fffe0000", "0000feff"][i] ?? "", "hex"),
+        bytes,
+      ]),
+    ],
+  );
+}
+
+function settingsCases(): Buffer[] {
+  const documents: string[] = [];
+  for (const key of ["fastMode", "fast\\u004dode", "FastMode", "fastMode ", "x"]) {
+    for (const value of [
+      "true",
+      "false",
+      "null",
+      "0",
+      "1",
+      "1.0",
+      '"true"',
+      "[true]",
+      "{}",
+      "NaN",
+      "Infinity",
+      "-Infinity",
+    ]) {
+      for (const more of ["", ',"fastMode":true', ',"x":[NaN,Infinity,-Infinity,"😀"]']) {
+        documents.push(`{\r\n"${key}":${value}${more}}\n`);
+      }
+    }
+  }
+  const extra = [
+    '{"fastMode":true,"fastMode":false}',
+    '{"fastMode":true,"x":"\\ud800"}',
+    '{"fastMode":true,"x":-NaN}',
+    '{"fastMode":true}x',
+    '{"fastMode":true,}',
+    "null",
+    "[]",
+    '{"fastMode":true,"x":' + "1".repeat(4301) + "}",
+    '{"fastMode":true,"x":' + "1".repeat(4300) + "}",
+    '{"fastMode":true,"x":' + "[".repeat(220) + "1" + "]".repeat(220) + "}",
+    '\uFEFF{"fastMode":true}',
+  ];
+  const raw = (bytes: number[]) =>
+    Buffer.concat([Buffer.from('{"fastMode":true,"x":"'), Buffer.from(bytes), Buffer.from('"}')]);
+  const outOfRange = Buffer.alloc(4);
+  outOfRange.writeUInt32LE(0x110000);
+  const invalid32 = Buffer.concat([
+    encoded('{"fastMode":true,"x":"')[6] ?? Buffer.alloc(0),
+    outOfRange,
+    encoded('"}')[6] ?? Buffer.alloc(0),
+  ]);
+  return [...documents, ...extra]
+    .flatMap(encoded)
+    .concat([
+      raw([0xed, 0xa0, 0x80]),
+      raw([0xed, 0xa0, 0x80, 0xff]),
+      raw([0xed, 0xbf, 0x80]),
+      raw([0xed, 0xa0, 0xbf]),
+      raw([0xed, 0xbf, 0xbf]),
+      raw([0xed, 0xc0, 0x80]),
+      raw([0xed, 0xa0, 0x7f]),
+      raw([0xff]),
+      invalid32,
+      raw([0xed, 0x9f, 0xbf]),
+      raw([0xed, 0x9f, 0x7f]),
+      raw([0xec, 0xa0, 0x80]),
+      raw([0xff, 0xa0, 0x80]),
+      Buffer.from([0x7b]),
+      raw([0xed, 0xa0, 0xc0]),
+      ...encoded('{"fastMode":true,"x":"\ud800"}'),
+      ...encoded('{"fastMode":true,"x":"\ud800\\udc00"}'),
+      ...encoded('{"fastMode":true,"x":"\\ud800\udfff"}'),
+      ...encoded('{"fastMode":true,"x":"\u{10ffff}"}'),
+      ...encoded('{"fastMode":true}').map((b) => Buffer.concat([b, Buffer.from([0])])),
+      Buffer.from([0xff, 0xfe, 0, 0, 0, 0, 0x11, 0]),
+    ]);
+}
+
+void test("Python settings bytes, inherited tiers and restore actions match without writes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ao-tier-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const inputs = settingsCases();
+  const dirs = inputs.map((bytes, i) => {
+    const dir = join(root, String(i));
+    mkdirSync(dir);
+    writeFileSync(join(dir, "settings.json"), bytes);
+    return dir;
+  });
+  for (const name of ["absent", "denied", "directory", "link"]) {
+    const dir = join(root, name);
+    dirs.push(dir);
+    mkdirSync(dir);
+    const path = join(dir, "settings.json");
+    if (name === "denied") {
+      writeFileSync(path, '{"fastMode":true}');
+      chmodSync(path, 0);
+    }
+    if (name === "directory") mkdirSync(path);
+    if (name === "link") symlinkSync("../0/settings.json", path);
+  }
+  const snapshot = () =>
+    ["", ...readdirSync(root, { recursive: true, encoding: "utf8" })].sort().map((name) => {
+      const path = join(root, name);
+      const st = lstatSync(path, { bigint: true });
+      return [
+        name,
+        st.mode,
+        st.mtimeNs,
+        st.isFile() && (st.mode & 256n) !== 0n ? readFileSync(path) : null,
+      ];
+    });
+  const env = {
+    HOME: root,
+    CODEX_HOME: join(root, "codex"),
+    CLAUDE_CONFIG_DIR: root,
+    PATH: "/usr/bin:/bin",
+  };
+  const before = snapshot();
+  const py = spawnSync(
+    "python3",
+    [
+      "-c",
+      [
+        "import json, os, sys, orch_core as core, orch_usage_tiers as tiers",
+        "out=[]",
+        "for i,home in enumerate(json.load(sys.stdin)):",
+        "  os.environ['CLAUDE_CONFIG_DIR']=home",
+        "  assets={'providers':[{'id':'mine','probe':{'kind':'claude'},'family':' Équipe '}]}",
+        "  key=['mine','claude','anthropic','équipe','other'][i%5]",
+        "  cat={'quirks':{key:{'standard_service_tiers':['FAST'] if i%3==0 else []}}}",
+        "  raw=list(tiers._fast_provider_defaults(core,{},assets))",
+        "  defaults=list(tiers._fast_provider_defaults(core,cat,assets))",
+        "  out.append([bool(raw),tiers._fast_default_actions(core,cat,assets,None,defaults)])",
+        "print(json.dumps(out))",
+      ].join("\n"),
+    ],
+    {
+      encoding: "utf8",
+      input: JSON.stringify(dirs),
+      env: { ...env, PYTHONPATH: dirname(ORCH), PYTHONDONTWRITEBYTECODE: "1" },
+    },
+  );
+  assert.equal(py.status, 0, py.stderr);
+  assert.deepEqual(snapshot(), before);
+  const expected = JSON.parse(py.stdout) as [boolean, string[]][];
+  for (const [i, home] of dirs.entries()) {
+    const bytes = inputs[i];
+    if (bytes) assert.equal(claudeFastMode(bytes), expected[i]?.[0], String(i));
+    const key = ["mine", "claude", "anthropic", "équipe", "other"][i % 5] ?? "";
+    const catalog = new Map([
+      [
+        "quirks",
+        new Map([[key, new Map([["standard_service_tiers", i % 3 === 0 ? ["FAST"] : []]])]]),
+      ],
+    ]);
+    const account = new Map<string, string | Map<string, string>>([
+      ["id", "mine"],
+      ["family", " Équipe "],
+      ["probe", new Map([["kind", "claude"]])],
+    ]);
+    const assets = new Map([["providers", [account]]]);
+    const defaults = fastTierDefaults(assets, {
+      catalog,
+      cwd: root,
+      env: { ...env, CLAUDE_CONFIG_DIR: home },
+    });
+    assert.deepEqual(
+      fastTierReport(defaults, assets, 0),
+      { notes: [], actions: expected[i]?.[1] },
+      String(i),
+    );
+  }
+  assert.deepEqual(snapshot(), before);
+});
+
+void test("merged quirks, escaped location and preserve-fast grant", (t) => {
+  const files = {
+    "assets.yaml": assetsOf(
+      poolOf("mine", "    family: Équipe\n", "codex-home"),
+      grants([`{target: mine, until: "${PAST}"}`]),
+    ),
+    "codex-home/config.toml": PRIORITY,
+    "own.yaml": "models: []\nquirks:\n  codex: {standard_service_tiers: [priority]}\n",
+    "catalog.local.yaml":
+      "quirks:\n  codex: {other: true}\n  équipe: {standard_service_tiers: []}\n",
+  };
+  const args = ["--catalog", "own.yaml"];
+  const out = same(t, "local replaces key", { files, args, dir: "a'\t😀" });
+  has(out, "restore ");
+  lacks(out, "expired approval:");
+  defers(t, "unknown family", {
+    files: {
+      ...files,
+      "assets.yaml": assetsOf(poolOf("mine", "    family: [unknown]\n", "codex-home")),
+    },
+    args,
+  });
+  defers(t, "unsafe size", {
+    files: { "assets.yaml": assetsOf(""), ".claude/settings.json": " ".repeat((1 << 20) + 1) },
+  });
+});
+
+void test("only observable Unicode differences require a handoff", (t) => {
+  const uncertain = "\u088f";
+  const profile = (name: string, tier: string) =>
+    codex(`profile='${name}'\nprofiles.'${name}'.service_tier='${tier}'\n`);
+  defers(t, "observable profile", { files: profile(uncertain, "priority") });
+  same(t, "unused standard profile", { files: profile(uncertain, "auto") });
+  same(t, "truncated profile", { files: profile("x".repeat(50) + uncertain, "priority") });
+  same(t, "shortened path", { files: codex(PRIORITY), dir: "x".repeat(150) + uncertain });
+  defers(t, "observable path", { files: codex(PRIORITY), dir: uncertain });
+  const files = codex(PRIORITY, "", poolOf("claude-é", "", "codex-home"));
+  const catalog = "models: []\nquirks:\n  anthropic: {standard_service_tiers: [priority]}\n";
+  lacks(
+    same(t, "Unicode id infers family", {
+      files: { ...files, "own.yaml": catalog },
+      args: ["--catalog", "own.yaml"],
+    }),
+    "restore ",
+  );
+  assert.equal(claudeFastMode(Buffer.from("[".repeat(51000) + "]".repeat(51000))), undefined);
 });

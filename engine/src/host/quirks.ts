@@ -22,9 +22,9 @@ function isAscii(text: string): boolean {
 }
 
 /** `str(value or "").lower()` for a string or a falsy value; anything else is unproven. */
-function lowered(value: YamlValue | undefined): string | typeof UNPROVEN {
+function lowered(value: YamlValue | undefined, unicode: boolean): string | typeof UNPROVEN {
   if (!truthy(value)) return "";
-  return typeof value === "string" && isAscii(value) ? value.toLowerCase() : UNPROVEN;
+  return typeof value === "string" && (unicode || isAscii(value)) ? value.toLowerCase() : UNPROVEN;
 }
 
 /** `infer_probe`: the probe Python reads for a pool, undefined where it reads none, or `UNPROVEN`. */
@@ -48,13 +48,15 @@ export function inferProbe(pool: YamlMap, id: string): YamlMap | undefined | typ
 }
 
 /** `_provider_inferred_family(pool)`. */
-function inferredFamily(pool: YamlMap): Key {
+function inferredFamily(pool: YamlMap, unicode = false): Key {
   const family = pool.get("family");
   if (truthy(family))
-    return typeof family === "string" && isAscii(family) ? strip(family).toLowerCase() : UNPROVEN;
+    return typeof family === "string" && (unicode || isAscii(family))
+      ? strip(family).toLowerCase()
+      : UNPROVEN;
   const probe = pool.get("probe");
-  const kind = lowered(probe instanceof Map ? probe.get("kind") : undefined);
-  const id = lowered(pool.get("id"));
+  const kind = lowered(probe instanceof Map ? probe.get("kind") : undefined, unicode);
+  const id = lowered(pool.get("id"), unicode);
   if (kind === UNPROVEN || id === UNPROVEN) return UNPROVEN;
   if (kind === "claude" || id.includes("claude") || id.includes("anthropic")) return "anthropic";
   if (kind === "codex" || id.includes("codex") || id.includes("openai")) return "openai";
@@ -70,6 +72,7 @@ export function providerQuirk(
   canonical: string,
   field: string,
   backend?: string,
+  poolNames: "ascii" | "unicode" = "ascii",
   family?: string,
   guardKeys = false,
 ): YamlValue | undefined | typeof UNPROVEN {
@@ -89,7 +92,7 @@ export function providerQuirk(
     canonical,
     named,
     named === null ? null : inferredFamily(new Map([["id", named]])),
-    inferredFamily(pool),
+    inferredFamily(pool, poolNames === "unicode"),
     family !== undefined && family !== "" ? family : null,
   ];
   const quirks = catalog.get("quirks");

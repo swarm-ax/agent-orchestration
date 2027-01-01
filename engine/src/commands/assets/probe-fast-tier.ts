@@ -7,7 +7,7 @@ import { opened, settingsFiles, type Source } from "../board/tick-pools.ts";
 import { deferNow } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
 import { claudeFastMode } from "./probe-accounts.ts";
-import { isPyPrintable, pyAsciiInner, pyShown } from "./probe-text.ts";
+import { profileLabel } from "./probe-text.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 
 export { resolvePoolId };
@@ -22,7 +22,11 @@ export type FastTierDefault = {
   readonly standard: string;
   readonly tier: string;
 };
-type Setting = { readonly field: string; readonly standard: string; readonly tier: string };
+type Setting = {
+  readonly field: string | undefined;
+  readonly standard: string;
+  readonly tier: string;
+};
 
 /** The tier one settings file sets, undefined where Python reads none. */
 function configured(path: string, backend: Source): Setting | undefined {
@@ -43,8 +47,12 @@ function configured(path: string, backend: Source): Setting | undefined {
   if (read.kind === "none") return undefined;
   const { profile, tier } = read;
   if (profile === undefined) return { field: "service_tier", standard: "default", tier };
-  const label = pyShown(isPyPrintable(profile) ? profile : pyAsciiInner(profile), 50);
-  return { field: `profiles.${label}.service_tier`, standard: "default", tier };
+  const label = profileLabel(profile);
+  return {
+    field: label === undefined ? undefined : `profiles.${label}.service_tier`,
+    standard: "default",
+    tier,
+  };
 }
 
 /** `_is_fast_tier(catalog, assets, provider, tier, backend=backend)`. */
@@ -59,7 +67,15 @@ function isFastTier(
   if (key === "") return false;
   const id = resolvePoolId(assets, provider);
   const config = providerConfig(pools(assets), id);
-  const names = providerQuirk(catalog, config, provider, id, "standard_service_tiers", backend);
+  const names = providerQuirk(
+    catalog,
+    config,
+    provider,
+    id,
+    "standard_service_tiers",
+    backend,
+    "unicode",
+  );
   if (names === UNPROVEN) deferNow("fast-tier");
   const standard = Array.isArray(names) ? names : STANDARD;
   return !standard.some((name) => typeof name === "string" && casefold(name) === key);
@@ -76,7 +92,7 @@ export function fastTierDefaults(
     for (const [provider, path] of settingsFiles(view, backend, from.cwd, from.env)) {
       const set = configured(path, backend);
       if (set !== undefined && isFastTier(from.catalog, assets, provider, backend, set.tier))
-        found.push({ provider, path, ...set });
+        found.push({ provider, path, ...set, field: set.field ?? deferNow("fast-tier") });
     }
   return found;
 }
