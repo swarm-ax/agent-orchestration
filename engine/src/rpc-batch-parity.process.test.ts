@@ -159,6 +159,33 @@ void test("a batch whose later step could defer after a write is handed on whole
   assertBlocked(box, nothing, [log(undefined), keyed(undefined), log(3)], [3]);
 });
 
+void test("a key beside other steps leaves a receipt store that is due for cleaning", (t) => {
+  const box = makeBox(t);
+  const store = join(box.config, ".idempotency");
+  const receipts = () => fs.readdirSync(store).filter((name) => name.endsWith(".json"));
+  // One receipt past its retention, in a store that no call has swept since.
+  const due: Prepare = () => {
+    const old = mutate(1, "log", [...row, "--idempotency-key", "old"]);
+    assert.ok(runTs(box, old).stdout.includes('"status":0'));
+    fs.rmSync(join(store, ".sweep"), { force: true });
+    for (const name of receipts()) fs.utimesSync(join(store, name), 1e9, 1e9);
+  };
+  for (const batch of [
+    [keyed(1), log(2)],
+    [log(1), keyed(2)],
+    [severity(1), keyed(2)],
+  ]) {
+    assertBlocked(box, due, batch, [1, 2]);
+    assertBlocked(box, due, batch, [1, 2], { veto: "process" });
+  }
+  // The same call alone is not handed on: it cleans the store and writes its own receipt.
+  const [old] = receipts();
+  const run = runTs(box, keyed(1), { veto: "context" });
+  assert.ok(run.stdout.includes('"status":0'), run.stdout);
+  assert.ok(old !== undefined && !receipts().includes(old));
+  assert.equal(receipts().length, 1);
+});
+
 void test("queries and then plain rows match Python in replies and written files", (t) => {
   const box: Box = makeBox(t);
   const rows = [log(1), log(2), severity(3)];
@@ -344,9 +371,10 @@ uuid.uuid4 = lambda: uuid.UUID("00000000-0000-4000-8000-%012d" % next(count))`),
       assert.deepEqual(runTs(box, batch, mode), python);
       assert.equal(written(), rows);
     }
-  // A row that needs Python comes after one that would make the host id.
+  // A row that needs Python comes after one that would make the host id, or add to an old ledger.
   const refused = [severity(1), log(2), log(3, "--component", "invalid")];
-  assertBlocked(box, without(".local"), refused, [1, 2, 3]);
+  for (const prepare of [without(".local"), folder(0o700)])
+    assertBlocked(box, prepare, refused, [1, 2, 3]);
 });
 
 void test("a single request and a batch of queries keep their route", (t) => {
