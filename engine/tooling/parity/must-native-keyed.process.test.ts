@@ -7,36 +7,37 @@ import process from "node:process";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { KEYED_PYTHON, keyedSharesPython, keyedStaysPython } from "./must-native-keyed.ts";
+import { KEYED_CASES, keyedRunsNative, keyedSharesPython } from "./must-native-keyed.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "must-native-keyed-test-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 const fallsBack = 'exec python3 -I "$AO_PYTHON_CLI" "$@"';
+const nativeEntry = fileURLToPath(new URL("../../src/native.ts", import.meta.url));
 
-/** A stand-in for the native binary: `first` handles `log`, and the rest falls to Python. */
-function binary(name: string, first = ""): string {
+function binary(name: string, body: string): string {
   const path = join(dir, name);
-  writeFileSync(path, `#!/bin/sh\ncase "$1" in\n${first}\n*) ${fallsBack} ;;\nesac\n`);
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
   chmodSync(path, 0o755);
   return path;
 }
 
-void test("a keyed call must fall to Python silently until the binary owns the receipts", () => {
-  assert.deepEqual(keyedStaysPython(binary("native")), []);
+void test("native entry satisfies the positive keyed SQLite proof without Python", async () => {
   assert.deepEqual(
-    KEYED_PYTHON.map(([command]) => command),
+    KEYED_CASES.map(([command]) => command),
     ["log", "item", "operator-turn"],
   );
-  const cases = {
-    answers: "log) echo recorded ;;",
-    speaks: `log) echo note >&2; ${fallsBack} ;;`,
-    writes: `log) echo row >> "$HOME/.config/agent-orchestration/ledger.jsonl"; ${fallsBack} ;;`,
-  };
-  for (const [name, body] of Object.entries(cases)) {
-    const problems = keyedStaysPython(binary(name, body));
-    assert.equal(problems.length, 1, name);
-    assert.match(problems[0] ?? "", /^log .*remove the row from KEYED_PYTHON$/u);
-  }
+  const wrapper = binary("native-entry", `exec "${process.execPath}" "${nativeEntry}" "$@"`);
+  assert.deepEqual(await keyedRunsNative(wrapper), []);
+});
+
+void test("a binary that falls back to Python or skips the SQLite store fails the native proof", async () => {
+  const fallbackProblems = await keyedRunsNative(binary("fallback", fallsBack));
+  assert.ok(fallbackProblems.length > 0);
+  assert.match(fallbackProblems.join("\n"), /differed|SQLite store/u);
+
+  const locklessProblems = await keyedRunsNative(binary("lockless", "echo recorded"));
+  assert.ok(locklessProblems.length > 0);
+  assert.match(locklessProblems.join("\n"), /differed|SQLite store/u);
 });
 
 // The receipt lock is flock(1), which only Linux has; without it the bundle defers to Python.
@@ -53,12 +54,11 @@ void test("the built Node bundle shares Python's receipt lock and store", linux,
     },
     stdio: "pipe",
   });
-  const wrapper = binary("bundle");
-  writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${bundle}" "$@"\n`);
+  const wrapper = binary("bundle", `exec "${process.execPath}" "${bundle}" "$@"`);
   assert.deepEqual(await keyedSharesPython(wrapper), []);
 });
 
 void test("an engine without Python's receipts fails the shared-receipt proof", linux, async () => {
-  const problems = await keyedSharesPython(binary("lockless", "*) echo recorded ;;"));
+  const problems = await keyedSharesPython(binary("lockless-bundle", "echo recorded"));
   assert.match(problems.join("\n"), /did not wait for the held receipt lock|did not replay/u);
 });

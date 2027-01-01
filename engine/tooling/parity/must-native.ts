@@ -49,7 +49,7 @@ import {
   type Host,
   type Wrap,
 } from "./must-native-host.ts";
-import { keyedSharesPython, keyedStaysPython } from "./must-native-keyed.ts";
+import { keyedRunsNative, keyedSharesPython } from "./must-native-keyed.ts";
 import { uncachedLedger } from "./must-native-ledger.ts";
 import { isWriteGuardOutput } from "./write-guard.ts";
 
@@ -401,7 +401,7 @@ function repeat(binary: string, row: Row, wrap: Wrap): number {
 async function main(argv: string[]): Promise<number> {
   const wrap = argv.includes("--no-hide-source") ? unwrapped : hideSource;
   const muslSmoke = argv.includes("--musl-smoke");
-  const keyed = argv.includes("--keyed-shared") ? keyedSharesPython : keyedStaysPython;
+  const keyed = argv.includes("--keyed-shared") ? keyedSharesPython : keyedRunsNative;
   const switches = new Set(["--no-hide-source", "--musl-smoke", "--keyed-shared"]);
   const [path = "", flag, only, extra] = argv.filter((arg) => !switches.has(arg));
   if (

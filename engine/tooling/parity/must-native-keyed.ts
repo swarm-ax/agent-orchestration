@@ -1,8 +1,18 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { tree } from "../../src/slice-router/host-shape/tree.ts";
 import {
@@ -16,40 +26,18 @@ import {
   type Wrap,
 } from "./must-native-host.ts";
 
-/**
- * Known R4 exception until PR 5b: Python runs every keyed call of the binary. Both engines must share
- * one lock while Python writes receipts, and scriptc cannot pass the locked descriptor to flock(1).
- * PR 5b makes the SQLite store (src/idempotency-sqlite.ts) the only one and removes this list.
- */
-export const KEYED_PYTHON: readonly string[][] = [
+export const KEYED_CASES: readonly string[][] = [
   ["log", "--event", "friction", "--ref", "item-7", "--note", "one line"],
   ["item", "harvest", "item-7", "--state", "in progress"],
   ["operator-turn", "acquire", "--resource", "r", "--owner", "o", "--operation", "x"],
 ].map((args) => [...args, "--idempotency-key", "k"]);
-const REASON =
-  "keyed calls stay Python's until PR 5b (#618): one lock must cover both writers, and scriptc cannot pass its descriptor to flock(1)";
-
-/** Lines naming each keyed call that did not reach Python silently, with the host unchanged. */
-export function keyedStaysPython(binary: string, wrap: Wrap = unwrapped): string[] {
-  const { root, env } = setUp(wrap);
-  try {
-    const host = prepareHost(root, env.PATH);
-    const native = wrap(stageBinary(binary, root), root);
-    return KEYED_PYTHON.flatMap((args) => {
-      const { run, changed } = host(native, args, env, { fallback: true });
-      const { code, stdout, stderr } = run.outcome;
-      if (code === 97 && !changed && stdout === "" && stderr === "") return [];
-      return [
-        `${args.join(" ")}: exit ${code}, not a silent fall to Python (exit 97) with the host unchanged; ${REASON}; if the binary now owns the receipts, remove the row from KEYED_PYTHON`,
-      ];
-    });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}
 
 const HOLD_MS = 500;
 const WAIT_MS = 20_000;
+const NODE_CLI: Engine = {
+  file: process.execPath,
+  lead: [fileURLToPath(new URL("../../src/cli.ts", import.meta.url))],
+};
 type Reply = { code: number | null; stdout: string; stderr: string };
 type Box = Record<string, string>;
 
@@ -61,7 +49,6 @@ function holds(pid: number, file: string): boolean {
     const children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8");
     return children.split(" ").some((child) => child !== "" && holds(Number(child), file));
   } catch {
-    // A descriptor or process that went away while it was listed.
     return false;
   }
 }
@@ -116,6 +103,24 @@ const lines = (files: Box): string =>
       .toSorted(([a], [b]) => String(a).localeCompare(String(b))),
   );
 
+const effects = (files: Box): string =>
+  JSON.stringify(
+    Object.entries(files)
+      .filter(([name]) => !/\/\.idempotency(?:$|\/|\.)/u.test(name))
+      .map(([name, text]) => [name, text.split("\n").length])
+      .toSorted(([a], [b]) => String(a).localeCompare(String(b))),
+  );
+
+const called = (
+  engine: Engine,
+  args: string[],
+  cwd: string,
+  env: Record<string, string>,
+): Reply => {
+  const done = launch(engine, args, cwd, env);
+  return { code: done.status, stdout: done.stdout, stderr: done.stderr };
+};
+
 type Side = { name: string; engine: Engine; env: Record<string, string> };
 type Bench = {
   node: Side;
@@ -131,10 +136,6 @@ type Effect = { answer: string; effect: string };
 function inTurn(bench: Bench, args: string[], problems: string[]): Effect {
   const { node, python, cwd, box } = bench;
   const label = args.join(" ");
-  const called = (side: Side): Reply => {
-    const done = launch(side.engine, args, cwd, side.env);
-    return { code: done.status, stdout: done.stdout, stderr: done.stderr };
-  };
   const fresh: Effect[] = [];
   for (const [first, second] of [
     [node, python],
@@ -142,10 +143,9 @@ function inTurn(bench: Bench, args: string[], problems: string[]): Effect {
   ] as const) {
     bench.reset();
     const before = lines(tree(box));
-    // Not `reset`, which restores the fixture: the second call must find the first's receipt.
-    const one = called(first);
+    const one = called(first.engine, args, cwd, first.env);
     const after = tree(box);
-    const two = called(second);
+    const two = called(second.engine, args, cwd, second.env);
     const answer = JSON.stringify(one);
     fresh.push({ answer, effect: lines(after) });
     if (lines(after) === before)
@@ -184,7 +184,6 @@ async function atOnce(
     const before = lines(tree(box));
     for (const side of [node, python]) racers.push(started(side.engine, args, cwd, side.env));
     const waiting = await Promise.all(racers.map(({ child }) => reaches(child, lock)));
-    // Both have the lock file open: now give either the chance to go on without it.
     await sleep(HOLD_MS);
     const ran = racers.some(({ child }) => child.exitCode !== null);
     if (waiting.includes(false) || ran || lines(tree(box)) !== before)
@@ -213,7 +212,6 @@ export async function keyedSharesPython(binary: string, wrap: Wrap = unwrapped):
     const box = join(root, "box");
     const bench: Bench = {
       node: { name: "bundle", engine: wrap(stageBinary(binary, root), root), env },
-      // Otherwise `orch.py` hands a released command back to the launcher.
       python: { name: "Python", engine: pythonOracle(), env: { ...env, AO_ENGINE: "python" } },
       cwd: join(box, "orchard"),
       box,
@@ -221,8 +219,136 @@ export async function keyedSharesPython(binary: string, wrap: Wrap = unwrapped):
       reset: () => host({ file: "true", lead: [] }, [], env),
     };
     const problems: string[] = [];
-    for (const args of KEYED_PYTHON)
+    for (const args of KEYED_CASES)
       await atOnce(bench, args, inTurn(bench, args, problems), problems);
+    return problems;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+type NativeBench = {
+  native: Engine;
+  python: Engine;
+  cwd: string;
+  box: string;
+  store: string;
+  env: Record<string, string>;
+  pyEnv: Record<string, string>;
+  noPyEnv: Record<string, string>;
+  reset: () => void;
+};
+
+function checkNativeCase(bench: NativeBench, args: string[], problems: string[]): void {
+  const { native, python, cwd, box, store, env, pyEnv, noPyEnv, reset } = bench;
+  const label = args.join(" ");
+  reset();
+  const oracleAnswer = JSON.stringify(called(python, args, cwd, pyEnv));
+  const oracleEffect = effects(tree(box));
+
+  reset();
+  const first = called(native, args, cwd, noPyEnv);
+  if (JSON.stringify(first) !== oracleAnswer || effects(tree(box)) !== oracleEffect)
+    problems.push(
+      `${label}: native without Python differed: ${JSON.stringify(first)} vs ${oracleAnswer}`,
+    );
+  if (!existsSync(store) || !statSync(store).isFile() || (statSync(store).mode & 0o777) !== 0o600)
+    problems.push(`${label}: native did not create a private 0600 SQLite store at ${store}`);
+  const replay = called(native, args, cwd, noPyEnv);
+  if (JSON.stringify(replay) !== oracleAnswer || effects(tree(box)) !== oracleEffect)
+    problems.push(`${label}: native replay differed or wrote again: ${JSON.stringify(replay)}`);
+  const nodeReplay = called(NODE_CLI, args, cwd, env);
+  if (JSON.stringify(nodeReplay) !== oracleAnswer || effects(tree(box)) !== oracleEffect)
+    problems.push(
+      `${label}: Node did not replay native SQLite store: ${JSON.stringify(nodeReplay)}`,
+    );
+
+  reset();
+  const seeded = called(python, args, cwd, pyEnv);
+  const seededEffect = effects(tree(box));
+  const migrated = called(native, args, cwd, env);
+  if (JSON.stringify(migrated) !== JSON.stringify(seeded) || effects(tree(box)) !== seededEffect)
+    problems.push(`${label}: native migration did not replay Python receipt cleanly`);
+  if (!existsSync(store) || !statSync(store).isFile() || existsSync(`${store}.migrating`))
+    problems.push(`${label}: native migration left invalid store state at ${store}`);
+  const pyBlocked = called(python, [...args.slice(0, -1), "fresh-after-cutover"], cwd, pyEnv);
+  if (!pyBlocked.stdout.includes("restore access") || effects(tree(box)) !== seededEffect)
+    problems.push(
+      `${label}: Python was not excluded after migration: ${JSON.stringify(pyBlocked)}`,
+    );
+}
+
+async function raceNative(bench: NativeBench, args: string[], problems: string[]): Promise<void> {
+  const { native, python, cwd, box, store, env, pyEnv, reset } = bench;
+  const label = args.join(" ");
+  const lock = `${store}.lock.sqlite`;
+  const warmArgs = [...args.slice(0, -1), "warm-lock"];
+  reset();
+  const expectedAnswer = JSON.stringify(called(python, args, cwd, pyEnv));
+  reset();
+  called(native, warmArgs, cwd, env);
+  called(native, args, cwd, env);
+  const expectedEffect = effects(tree(box));
+  reset();
+  const warm = called(native, warmArgs, cwd, env);
+  if (warm.code === 97 || !existsSync(lock)) {
+    problems.push(`${label}: warm native run did not create ${lock} (exit ${warm.code})`);
+    return;
+  }
+  const ledger = join(env.HOME ?? "", ".config/agent-orchestration/ledger.jsonl");
+  const ledgerBefore = readFileSync(ledger, "utf8");
+  const holder = new DatabaseSync(lock);
+  holder.exec("BEGIN IMMEDIATE");
+  const racers: ReturnType<typeof started>[] = [];
+  let open = true;
+  try {
+    racers.push(started(native, args, cwd, env), started(native, args, cwd, env));
+    if (process.platform === "linux") {
+      const waiting = await Promise.all(racers.map(({ child }) => reaches(child, lock)));
+      if (waiting.includes(false))
+        problems.push(`${label}: concurrent native calls did not wait on ${lock}`);
+    }
+    await sleep(HOLD_MS);
+    if (
+      racers.some(({ child }) => child.exitCode !== null) ||
+      readFileSync(ledger, "utf8") !== ledgerBefore
+    )
+      problems.push(`${label}: a keyed native call ran while ${lock} was held`);
+    holder.close();
+    open = false;
+    const replies = await Promise.all(racers.map(({ done }) => done));
+    if (!replies.every((r) => JSON.stringify(r) === expectedAnswer))
+      problems.push(`${label}: concurrent native calls differed: ${JSON.stringify(replies)}`);
+    if (effects(tree(box)) !== expectedEffect)
+      problems.push(`${label}: concurrent native calls wrote more than one effect`);
+  } finally {
+    if (open) holder.close();
+    for (const { child } of racers) child.kill("SIGKILL");
+  }
+}
+
+export async function keyedRunsNative(binary: string, wrap: Wrap = unwrapped): Promise<string[]> {
+  const { root, env } = setUp(wrap);
+  try {
+    const host = prepareHost(root, env.PATH);
+    const box = join(root, "box");
+    const noPyEnv: Record<string, string> = { ...env, AO_ALLOW_PYTHON: "0" };
+    delete noPyEnv.AO_ENGINE;
+    const bench: NativeBench = {
+      native: wrap(stageBinary(binary, root), root),
+      python: pythonOracle(),
+      cwd: join(box, "orchard"),
+      box,
+      store: join(env.HOME ?? "", ".config/agent-orchestration/.idempotency"),
+      env,
+      pyEnv: { ...env, AO_ENGINE: "python" },
+      noPyEnv,
+      reset: () => host({ file: "true", lead: [] }, [], env),
+    };
+    const problems: string[] = [];
+    for (const args of KEYED_CASES) checkNativeCase(bench, args, problems);
+    const first = KEYED_CASES[0];
+    if (first !== undefined) await raceNative(bench, first, problems);
     return problems;
   } finally {
     rmSync(root, { recursive: true, force: true });
