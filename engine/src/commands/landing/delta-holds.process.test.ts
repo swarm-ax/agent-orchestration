@@ -141,7 +141,7 @@ void test("a predecessor that only a replay compares with the landing defers bef
   const reason = "contained recovery target";
   assert.deepEqual(fx.native(rows, up).actual, { status: "defer", reason });
 });
-void test("a finding of another base that only a replay compares defers before it", (t) => {
+void test("a finding of another base that only a replay compares survives on the predecessor", (t) => {
   const fx = fixture(t);
   const { two, up, rebased } = shared(fx);
   const last = fx.edit("early", "two\n");
@@ -150,8 +150,7 @@ void test("a finding of another base that only a replay compares defers before i
     fx.review("one", rebased, {}, up),
     fx.review("last", last, { delta_from: rebased }, up),
   ];
-  const reason = "cross-base delta";
-  assert.deepEqual(fx.native(rows, up).actual, { status: "defer", reason });
+  fx.parity(rows, 3, up, "review findings: old");
 });
 void test("a rebased fix that the range matcher can only replay defers before it", (t) => {
   const fx = fixture(t);

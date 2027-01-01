@@ -4,6 +4,7 @@ import type { Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import * as deltas from "./delta-ranges.ts";
+import { byCodePoint } from "./forge/py-value.ts";
 import type { RC } from "./node-reviews.ts";
 import { authorRuns } from "./review-authors.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
@@ -23,15 +24,6 @@ const SPLIT_LINES = pythonRegex(
   String.raw`[^\n\v\f\x1c-\x1e\x85\u2028\u2029]*[\n\v\f\x1c-\x1e\x85\u2028\u2029]|[^\n\v\f\x1c-\x1e\x85\u2028\u2029]+`,
   "g",
 );
-function byCodePoint(a: string, b: string): number {
-  const [x, y] = [Array.from(a), Array.from(b)];
-  for (let i = 0; i < Math.min(x.length, y.length); i++) {
-    const diff = (x[i]?.codePointAt(0) ?? 0) - (y[i]?.codePointAt(0) ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return x.length - y.length;
-}
-
 function front(git: Git, oid: string): string[] | null {
   const out = git(["cat-file", "blob", oid]);
   if (out.code !== 0) return null;
@@ -385,13 +377,17 @@ export function recoveryCommands(rc: RC, q: { rows: Rows; fix: boolean }): { tex
       (target[0] !== r.base || target[1] === r.head || r.dirty !== false)
     )
       return [{ text: fix(rc, { base: String(target[0]), head: String(target[1]) }, []) }];
-    const key = label(range(r));
+    const key = label(range(r)) + (Array.isArray(target) && !q.fix ? ":contained" : "");
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
   return [...groups.values()].flatMap((group) => {
     const r = group[0];
     if (!r) return [];
     const to = r._landing_target;
+    if (!q.fix && !Array.isArray(to)) {
+      group.sort((a, b) => byCodePoint(String(a.run_id), String(b.run_id)));
+      return [{ text: fix(rc, range(r), group) }];
+    }
     const head: unknown = !q.fix && Array.isArray(to) ? to[1] : null;
     return [{ text: fix(rc, { base: r.base, head }, group, String(r.head)) }];
   });

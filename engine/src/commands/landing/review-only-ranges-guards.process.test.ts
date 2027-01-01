@@ -57,7 +57,7 @@ void test("a delta from a commit that this checkout lacks", (t) => {
 for (const [name, extra, code] of [
   ["that is a delta", { delta_from: "head" }, 0],
   ["that resolves findings", { resolves: ["one"] }, 0],
-  ["whose findings the range contains", findings, undefined],
+  ["whose findings the range contains", findings, 3],
 ] as const)
   void test("a delta beside a review of another base " + name, (t) => {
     const fx = reviewOnly(t);
@@ -65,8 +65,7 @@ for (const [name, extra, code] of [
     const delta = { ...fx.first, head, run_id: "two", delta_from: fx.head };
     const inner = { ...cleanRow(ref, fx.head, head, "three"), ...extra };
     if ("delta_from" in extra) Object.assign(inner, { delta_from: fx.head });
-    if (code === undefined) fx.defers([fx.first, delta, inner], "cross-base delta");
-    else fx.parity([fx.first, delta, inner], code, "");
+    fx.parity([fx.first, delta, inner], code, code ? "review findings: three" : "");
   });
 
 void test("a cross-range row without a run or with an unreadable shape", (t) => {
@@ -146,10 +145,7 @@ void test("a blocking review that only ORT finds preserved in the delta source",
     { ...cleanRow(ref, upstream, next, "other"), ...findings },
     { ...cleanRow(ref, base, head, "two"), delta_from: source },
   ];
-  fx.defers(rows, "cross-base delta", { base, head });
-  const { py } = fx.run(rows, base);
-  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
-  assert.ok(py.stdout.includes("review findings: other"), py.stdout);
+  fx.parity(rows, 3, "review findings: other", { base, head });
 });
 
 // Both sides add the path, so the probe conflicts without a content merge; ORT renormalizes.
@@ -173,8 +169,5 @@ void test("a blocking review preserved only after ORT renormalizes both addition
     { ...cleanRow(ref, upstream, next, "other"), ...findings },
     { ...cleanRow(ref, base, head, "two"), delta_from: source },
   ];
-  fx.defers(rows, "cross-base delta", { base, head });
-  const { py } = fx.run(rows, base);
-  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
-  assert.ok(py.stdout.includes("review findings: other"), py.stdout);
+  fx.parity(rows, 3, "review findings: other", { base, head });
 });
