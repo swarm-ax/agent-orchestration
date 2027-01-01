@@ -1,9 +1,13 @@
 """Review cap decisions and the one exact-range final review."""
 
+import copy
+import io
 import os
 import re
+from contextlib import redirect_stdout
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 
@@ -47,17 +51,15 @@ def _closed_round(rounds):
 
 def history(core, path, repo, ref, assets, entries=None, *, snapshots=None):
     aliases = core._repo_aliases(assets)
-    ref_key = cap_ref_key(core, ref)
-    reader = core._sibling_module("orch_selection_history")
-    rows = reader.ranking_rows(core, path, strict=True) if entries is None else entries
-    bundle = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=repo)
-    scoped = [(pos, row) for pos, row in rows if row.get("event") in ("review-round", "review-cap")
-              and core._refs.shadow_match(row, core._repo_identity.matches_row(core, row, {repo}, aliases)
-                                          and cap_ref_key(core, row.get("ref")) == ref_key, "cap", repo, aliases=aliases)]
-    scoped = core._runs.historical(scoped, evidence=core._review_rounds._round_evidence)
-    rounds = core._review_rows(path, repo, entries=scoped, aliases=aliases, ref_key=lambda value: cap_ref_key(core, value),
-                               defer_range_diff_validation=True)
-    caps = [row for _, row in scoped if row.get("event") == "review-cap"]
+    change = core._refs.current_change()
+    held = change and getattr(change, "prepared_history", None)
+    if (held and hasattr(change, "prepared_guard") and (entries is None or entries is held.rows)
+            and held.key == _history_key(core, change, path, repo, ref, aliases)):
+        rounds, moved, caps = _accept_history(core, change, held)
+    else:
+        if entries is None:
+            entries = core._sibling_module("orch_selection_history").ranking_rows(core, path, strict=True)
+        rounds, moved, caps = _scan_history(core, path, repo, ref, aliases, entries)
     if snapshots is not None:
         snapshots.extend(caps)
     close_cap = next((row for row in caps if row.get("decision") == "close-and-redesign"), None)
@@ -67,10 +69,97 @@ def history(core, path, repo, ref, assets, entries=None, *, snapshots=None):
         {} if decision.get("cap_v1") and snapshots is not None else next((
             row for row in rounds if row.get("cap_decision")
             and core._runs.same(row.get("run_id"), decision.get("worker_run"))), {}))
+    return moved, decision, final
+
+
+def _scan_history(core, path, repo, ref, aliases, rows):
+    """Match the ledger rows of one subject. Reads evidence and decides nothing."""
+    ref_key = cap_ref_key(core, ref)
+    bundle = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=repo)
+    scoped = [(pos, row) for pos, row in rows if row.get("event") in ("review-round", "review-cap")
+              and core._refs.shadow_match(row, core._repo_identity.matches_row(core, row, {repo}, aliases)
+                                          and cap_ref_key(core, row.get("ref")) == ref_key, "cap", repo, aliases=aliases)]
+    scoped = core._runs.historical(scoped, evidence=core._review_rounds._round_evidence)
+    rounds = core._review_rows(path, repo, entries=scoped, aliases=aliases, ref_key=lambda value: cap_ref_key(core, value),
+                               defer_range_diff_validation=True)
+    caps = [row for _, row in scoped if row.get("event") == "review-cap"]
     core._sibling_module("orch_identity_shadow_router").observe_rows(core, "cap", rounds, path=path, repo=repo, ref=ref)
+    moved = rounds
     if bundle and any(it.reason_code == "verified_transfer" for it in bundle.snapshot.same_items):
-        rounds = [dict(row, _transferred=bundle.snapshot.request.raw_ref) for row in rounds]
-    return rounds, decision, final
+        moved = [dict(row, _transferred=bundle.snapshot.request.raw_ref) for row in rounds]
+    return rounds, moved, caps
+
+
+def _history_key(core, change, path, repo, ref, aliases):
+    return os.path.realpath(path), repo, cap_ref_key(core, ref), aliases, frozenset(change.checkout_names)
+
+
+def prepare_history(core, path, repo, ref, assets):
+    """Call from `prepare` of `prepared_lock`, so that `history` and strict `ranking_rows` read nothing under the lock.
+
+    Output, diagnostics and errors wait for the first `history` call of the accepted attempt.
+    """
+    change = core._refs.current_change()
+    router = core._sibling_module("orch_identity_shadow_router")
+    aliases = core._repo_aliases(assets)
+    held = SimpleNamespace(key=_history_key(core, change, path, repo, ref, aliases), path=os.path.realpath(path),
+                           rows=None, parts=None, error=None, output="", lookup=None)
+    # Consumers hold on admission first, so project from the ledger as that call does, before any ranking read.
+    failed = not router.ensure_bundle(core, reader="cap", path=path, repo=repo)
+    if failed:
+        # A failed projection must not be rebuilt under the lock.
+        router._state(change).context["prepared_failure"] = True
+    try:
+        held.rows = core._sibling_module("orch_selection_history").ranking_rows(core, path, strict=True)
+    except (ValueError, OSError) as exc:
+        held.error = exc.with_traceback(None)
+    if held.error is None:
+        output = io.StringIO()
+        with core._refs.change_input(core, change.args), redirect_stdout(output):
+            lookup = held.lookup = core._refs.current_change()
+            lookup.preparing, lookup.prepared_history, lookup.defer_cache = True, held, []
+            lookup.checkout_names.update(change.checkout_names)
+            vars(lookup).update({k: v for k, v in vars(change).items() if k in ("fact", "remotes", "corrections", "_target")})
+            state = router._state(lookup)
+            state.bundle = router._state(change).bundle
+            state.context["prepared_failure"] = failed
+            try:
+                held.parts = _scan_history(core, path, repo, ref, aliases, held.rows)
+            except (ValueError, OSError) as exc:
+                held.error = exc.with_traceback(None)
+        held.output = output.getvalue()
+    change.prepared_history = held
+
+
+def _accept_history(core, change, held):
+    """Publish the staged diagnostics as a read at this point would, then return private copies."""
+    if lookup := held.lookup:
+        while lookup.defer_cache:
+            lookup.defer_cache.pop(0)()
+        router = core._sibling_module("orch_identity_shadow_router")
+        state, staged = router._state(change), router._state(lookup)
+        if not change.reported:
+            print(held.output, end="")
+        change.reported = change.reported or lookup.reported
+        change.differences.extend(d for d in lookup.differences if d not in change.differences)
+        change.source_observations.update(lookup.source_observations)
+        for name in ("source_history", "source_requests"):
+            for key, value in getattr(lookup, name).items():
+                getattr(change, name).setdefault(key, value)
+        for key in ("fact", "remotes", "corrections"):
+            if key in vars(lookup):
+                vars(change).setdefault(key, vars(lookup)[key])
+        for target, source in ((state.mismatches, staged.mismatches), (state.errors, staged.errors)):
+            for rec in source:
+                key = (rec.reader, rec.digest, rec.failed_component, rec.current, rec.shadow, rec.reason)
+                if key not in state.mismatch_keys:
+                    state.mismatch_keys.add(key)
+                    target.append(rec)
+        for name in staged.readers:
+            router._record_reader(state, name)
+    if held.error is not None:
+        raise held.error
+    return tuple([copy.copy(row) for row in part] for part in held.parts)
 
 
 def revalidate_key(core, args, invoke, previous):

@@ -474,6 +474,8 @@ class JsonlStore(StorageBackend):
         self._write_rows(target, rows, mode, limit, paired)
         if (snap_mod := getattr(self.ledger, "_snapshot", None)) is not None:
             snap_mod.invalidate_active(self.path)
+        if notify := getattr(change, "prepared_own_write", None):
+            notify(self.path)
         if binding:
             # The binding precedes the dispatch result. Advance only our own ledger cursor under the lock.
             state = change.core._sibling_module("orch_identity_shadow_router")._state(change)

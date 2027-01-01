@@ -530,6 +530,12 @@ def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False, path
 def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlog=False, cache_writes=True, strict=False, model_views=False, identity_only=False):
     """Read ordered evidence or the identity of its JSONL snapshot without projecting rows."""
     path = os.path.realpath(path)
+    if strict and since is None and usage is None and not (backlog or model_views or identity_only):
+        change = core._refs.current_change()
+        held = change and getattr(change, "prepared_history", None)
+        if (held and held.path == path and held.rows is not None
+                and (getattr(change, "preparing", False) or hasattr(change, "prepared_guard"))):
+            return held.rows
     usage_until = _utc_key(usage_until) if usage is not None else None
     suffix = ".backlog-cache.json" if backlog else ".compare-cache.json" if usage is not None else ".selection-cache.json"
     if model_views:

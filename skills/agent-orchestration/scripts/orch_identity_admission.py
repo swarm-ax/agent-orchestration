@@ -302,13 +302,15 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
         return (store.stream_revision(store.path), store.stream_revision(store.usage),
                 _identity_file_stamp(store.order), store._mode())
 
+    tail = invalidates
+
     def current():
         if os.path.realpath(path) != store.path or not inputs():
             raise ValueError(retry)
         now = manifest()
         if now == before:
             return True
-        if invalidates is None or not before[0][-1][1] or before[3] != now[3]:
+        if tail is None or not before[0][-1][1] or before[3] != now[3]:
             return False
         old, new = before[2], now[2]
         if old != new:
@@ -326,7 +328,7 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
                 rotated = latest[-2][1]
                 if rotated and rotated[:4] == prior[-1][1][:4] and latest[-2][0].startswith(target + ".archive-"):
                     prior = (*prior[:-1], latest[-2], (target, None))
-            if not store._unaffected(prior, latest, target, invalidates, validate=True):
+            if not store._unaffected(prior, latest, target, tail, validate=True):
                 return False
         return True
 
@@ -334,8 +336,23 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
         if change._scope_state is not state or state.bundle is not bundle or not current():
             raise ValueError(retry)
 
+    def wrote(target):
+        """An own write outdates the prepared history and moves the baseline of the next guarded write."""
+        nonlocal before
+        if target == store.path:
+            before = manifest()
+            change.prepared_history = None
+
+    def attempt():
+        nonlocal tail
+        change.prepared_history, tail = None, invalidates
+        result = prepare()
+        if held := change.prepared_history:
+            tail = held.invalidates if invalidates is None else lambda row: held.invalidates(row) or invalidates(row)
+        return result
+
     before = manifest()
-    result = prepare()
+    result = attempt()
     stable = current()
     with core._reviews_lock(path) as hold:
         if hold is not None:
@@ -348,16 +365,17 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
             before = manifest()
             if not inputs() or (len(before[0]) > 1 and not before[0][-1][1]):
                 raise ValueError(retry)
-            result = prepare()
+            result = attempt()
             if not current():
                 raise ValueError(retry)
         state = change._scope_state
         bundle = state.bundle
-        change.prepared_guard = guard
+        change.prepared_guard, change.prepared_own_write = guard, wrote
         try:
             yield result
         finally:
-            del change.prepared_guard
+            del change.prepared_guard, change.prepared_own_write
+            change.prepared_history = None
 
 
 def revision(core, path, root, assets):
