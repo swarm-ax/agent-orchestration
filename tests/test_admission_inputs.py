@@ -87,3 +87,7 @@ class AdmissionInputs(LandingAdapterFixture):
             with self.assertRaisesRegex(ValueError, "identity evidence changed"):
                 orch._append_ledger(args.ledger, {"event": "dispatch-check", "repo": "example", "ref": self.ref})
             self.assertEqual(before, self.ledger.read_bytes())
+            router.configure_context(orch, force_refresh=True)
+            self.assertIsNotNone(router.ensure_bundle(orch, repo="example", reader="dispatch"))
+            with self.assertRaisesRegex(ValueError, "identity evidence changed"):
+                orch._sibling_module("orch_identity_admission").validate_effect(orch)

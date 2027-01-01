@@ -355,7 +355,8 @@ def checkout_revision(core, a, root, assets, stamps, *, tips=True):
     scope = core._sibling_module("orch_identity_shadow_router")._state(change)
     ctx = scope.context
     names.update(change.argv_options.get(key) for key in ("base", "head"))
-    names.update(ctx.get(key) for key in ("base", "head", "base_tip"))
+    # Landing observers also project the live tip as a base. Keep checking the original reviewed range.
+    names.update(scope.effects.setdefault("checkout_range", tuple(ctx.get(key) for key in ("base", "head", "base_tip"))))
     branch = ctx.get("base_ref")
     forge = ()
     if path := core._opt_str(a, "forge_state"):
@@ -478,6 +479,9 @@ def revision(core, path, root, assets):
 def record_inputs(core, state, bundle, raw_assets, assets_view):
     state.effects["policy"] = policy_revision(raw_assets)
     _, root, _, (_, checkout) = state.effects["revision"]
+    if checkout is not None:
+        # A ledger reload can replace the bundle, never the authority under which the command began.
+        state.effects.setdefault("authority", (root, checkout))
     if root and checkout is not None:
         scope_io = core._sibling_module("orch_identity_scope_io")
         state.effects["consulted"] = scope_io.consulted_commits(core, bundle.snapshot, core._repo_aliases(assets_view))
@@ -485,7 +489,8 @@ def record_inputs(core, state, bundle, raw_assets, assets_view):
 
 def refresh_revision(core, path, root, assets, original):
     current = revision(core, path, root, assets)
-    if current[1] != original[1]:
+    state = core._sibling_module("orch_identity_shadow_router")._active_state(core)
+    if current[1] != original[1] or state.effects.get("authority", (root, current[1])) != (root, current[1]):
         raise ValueError(_DRIFT)
     return current
 
@@ -514,6 +519,7 @@ def validate_effect(core, *, live=None, verified_base=None):
         or any(state.context.get(key) and live.get(key) != state.context[key] for key in ("base_ref", "target"))
         or (links is not None and tuple(live.get("linked_issues", ())) != tuple(links))
     )
+    drift = drift or state.effects.get("authority", (root, original[1])) != (root, original[1])
     if current == original and not drift:
         return
     for key in ("raw_assets", "shadow_rows", "fetch_remotes"):
