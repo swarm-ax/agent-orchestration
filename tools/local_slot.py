@@ -196,6 +196,8 @@ def _wait_for_lock(kind, now, sleep, memory, headroom):
                 db.close()
                 sleep(OLDER_WAITER_GRACE)
                 continue
+            if queue is not None:
+                queue.missed_slot()
             if not noticed and now() - started >= 5:
                 noticed = True
                 _report_wait(directory, kind, count, share, full, short, block,

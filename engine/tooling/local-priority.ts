@@ -243,6 +243,8 @@ function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
         host.sleep(OLDER_WAITER_GRACE_MS);
         continue;
       }
+      // A missed admission gives the oldest waiter priority at the next opening.
+      queue?.missedSlot();
       if (!noticed && host.now() - started >= 5_000) {
         noticed = true;
         reportWait(directory, kind, count, memory, short, attempt.block, queue?.waiting());

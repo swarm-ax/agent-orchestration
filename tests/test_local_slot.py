@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools import local_slot, slot_holders
+from tools import local_slot, local_slot_queue, slot_holders
 
 
 def no_wait(_):
@@ -301,6 +301,21 @@ class LocalSlot(unittest.TestCase):
                         self.assertEqual(waited, wakes)
                     self.assertEqual(re.sub(r"; holders: [^\n]+", "", self.stderr.getvalue()), expected)
                     self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
+
+    def test_old_waiter_pid_now_owned_by_another_user_is_discarded(self):
+        self.dir.mkdir()
+        queue = local_slot_queue.enter_slot_queue(self.dir, "verify")
+        self.addCleanup(queue.leave)
+        stale = self.dir / ".queue-verify" / "0000000000000-1-abcdef"
+        stale.mkdir()
+
+        def check_pid(pid, _):
+            if pid != os.getpid():
+                raise PermissionError()
+
+        with patch.object(os, "kill", side_effect=check_pid):
+            self.assertEqual(queue.waiting(), 1)
+        self.assertFalse(stale.exists())
 
     @unittest.skipUnless(hasattr(os, "major"), "requires device numbers")
     def test_holder_details_fall_back_when_unavailable(self):

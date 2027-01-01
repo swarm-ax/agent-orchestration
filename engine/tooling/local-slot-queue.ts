@@ -19,7 +19,12 @@ function isLive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ESRCH" || error.code === "EPERM")
+    )
+      return false;
     throw error;
   }
 }
@@ -59,6 +64,7 @@ function snapshot(directory: string): { oldest: string; count: number } | undefi
 
 type SlotQueue = {
   yieldToOlder(): boolean;
+  missedSlot(): void;
   waiting(): number | undefined;
   leave(): void;
 };
@@ -80,6 +86,9 @@ export function enterSlotQueue(pool: string, kind: string): SlotQueue | undefine
           return false;
         yieldedTo = oldest;
         return true;
+      },
+      missedSlot(): void {
+        yieldedTo = undefined;
       },
       waiting(): number | undefined {
         return snapshot(directory)?.count;

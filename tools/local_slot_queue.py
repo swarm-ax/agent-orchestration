@@ -22,7 +22,7 @@ def _remove_wait_dir(path):
 def _is_live(pid):
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 
@@ -61,6 +61,9 @@ class SlotQueue:
             return False
         self.yielded_to = oldest
         return True
+
+    def missed_slot(self):
+        self.yielded_to = None
 
     def waiting(self):
         state = _wait_line_snapshot(self.directory)

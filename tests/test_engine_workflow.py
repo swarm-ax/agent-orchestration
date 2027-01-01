@@ -233,6 +233,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_repo_local_check.py", "npm/packages.json"),
             ("tests/test_repo_release_cut.py", "src/example.ts"),
             ("tests/test_engine_workflow.py", "tooling/slot-holders.ts"),
+            ("tests/test_engine_workflow.py", "tooling/local-slot-queue.ts"),
             ("tests/test_engine_workflow.py", "src/daemon-http.ts"),
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
             ("tests/test_engine_workflow.py", "other/settings.json"),
