@@ -3,33 +3,33 @@ import { markWrite } from "../../slice-router/wrote.ts";
 import { deferNow } from "../shared/result.ts";
 import type { ProbeSample, ProbeTarget } from "./probe-barrier.ts";
 import * as h from "./probe-live-args.ts";
-import { probeAccountSetting, type ProbeCaller, type ProbePath } from "./probe-paths.ts";
+import * as paths from "./probe-paths.ts";
 import type { ProbeNow } from "./probe-sample-helpers.ts";
 import { prepareAntigravity } from "./probe-sampler-antigravity.ts";
-import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
+import type { AssetsFileOps } from "./transaction.ts";
 
 type Context = h.ProbeSamplerContext & {
-  caller: ProbeCaller;
+  caller: paths.ProbeCaller;
   now: ProbeNow;
   ops: AssetsFileOps;
   catalog: YamlMap;
   p: h.ParsedLiveProbe;
 };
 
-function identity(kind: string, cfg: h.ProbeRecord, c: Context, account?: ProbePath): string {
+function identity(kind: string, cfg: h.ProbeRecord, c: Context, account?: paths.ProbePath): string {
   const dir = kind === "claude" ? cfg.config_dir : cfg.home;
   if (dir !== undefined && typeof dir !== "string") deferNow("unknown probe account");
   if (cfg.group !== undefined && typeof cfg.group !== "string") deferNow("unknown probe identity");
   const path = account ?? c.caller.userPath(dir === "" ? "~" : (dir ?? "~"));
-  const real = resolveAssetsTarget(path.raw, c.ops, { requireOpenable: true });
+  const real = paths.admitPath(path.raw, c.ops);
   const stat = c.ops.lstat(real);
   return JSON.stringify([kind, real, stat?.dev.toString(), stat?.ino.toString()]);
 }
 
-function sampleAccount(kind: string, cfg: h.ProbeRecord, caller: ProbeCaller) {
+function sampleAccount(kind: string, cfg: h.ProbeRecord, caller: paths.ProbeCaller) {
   if (kind !== "codex" && kind !== "claude") return undefined;
   const configured = kind === "codex" ? cfg.codex_home : cfg.config_dir;
-  return caller.userPath(probeAccountSetting(kind, configured, caller.env));
+  return caller.userPath(paths.probeAccountSetting(kind, configured, caller.env));
 }
 
 export function prepareTargets(

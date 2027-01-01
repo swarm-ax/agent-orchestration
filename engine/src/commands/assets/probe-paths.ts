@@ -6,7 +6,7 @@ import { expandUser, pyJoin, pyNormpath } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import { AssetsTargetError } from "./lock.ts";
 import type { Env, ParsedLiveProbe } from "./probe-live-args.ts";
-import { resolveAssetsTarget } from "./transaction.ts";
+import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
 export type ProbePath = Readonly<{ shown: string; raw: string; lexical: string }>;
 type ProbeAccountIdentity = { kind: "known"; name: string; home: string } | { kind: "unknown" };
@@ -91,11 +91,9 @@ export function probeFiles(
   };
 }
 export const settingsFile = (home: ProbePath, file: string): string => pyJoin(home.lexical, file);
-export const probeFileInRealParent = (raw: string): string =>
-  resolveAssetsTarget(raw, undefined, { requireOpenable: true, followLeaf: false });
-export function admitPath(resolve: () => string): string {
+export function admitPath(raw: string, ops?: AssetsFileOps, followLeaf = true): string {
   try {
-    return resolve();
+    return resolveAssetsTarget(raw, ops, { requireOpenable: true, followLeaf });
   } catch (error) {
     if (error instanceof AssetsTargetError) deferNow("probe path needs Python");
     throw error;

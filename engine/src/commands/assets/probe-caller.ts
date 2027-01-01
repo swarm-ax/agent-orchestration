@@ -8,7 +8,7 @@ import { assetsLockPath } from "./lock.ts";
 import type { ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
 import type { ParsedLiveProbe, ProbeSamplers } from "./probe-live-args.ts";
 import { admitPath, probeCaller, type ProbeCaller, type ProbePath } from "./probe-paths.ts";
-import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
+import type { AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
 export {
@@ -67,7 +67,7 @@ export function probeAssetsTarget(
   }
   if (seen === undefined && !flags.init) return undefined;
   if (seen !== undefined && !seen.isFile()) deferNow("assets target is not a regular file");
-  const real = admitPath(() => resolveAssetsTarget(path.raw, ops, { requireOpenable: true }));
+  const real = admitPath(path.raw, ops);
   const actual = ops.lstat(real);
   if (actual?.dev !== seen?.dev || actual?.ino !== seen?.ino) deferNow("assets target changed");
   return { real, exists: seen !== undefined };

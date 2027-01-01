@@ -5,7 +5,7 @@ import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import * as discovery from "./probe-available.ts";
 import * as h from "./probe-live-args.ts";
 import * as defaults from "./probe-live-defaults.ts";
-import { probeFiles, type ProbeCaller } from "./probe-paths.ts";
+import { admitPath, probeFiles, type ProbeCaller } from "./probe-paths.ts";
 import * as pe from "./provider-edit.ts";
 import * as tx from "./transaction.ts";
 
@@ -225,8 +225,7 @@ function commitLive(
   if (evidence !== undefined && dry.bytes === undefined && st.acts.length === 0)
     return discovery.renderProbe(dry, dry.emits, evidence(), options);
   const verifyTarget = () => {
-    if (tx.resolveAssetsTarget(st.raw, st.ops, { requireOpenable: true }) !== st.real)
-      res.deferNow("assets target changed");
+    if (admitPath(st.raw, st.ops) !== st.real) res.deferNow("assets target changed");
   };
   const txOpts: tx.AssetsTransactionOptions = {
     ...o,

@@ -291,39 +291,41 @@ void test("ordinary absence keeps the original spelling and leaves the lexical t
   }
 });
 
-void test("retargeting a link after staging leaves both assets and quota history untouched", (t) => {
-  const f = fixture(t, { "work/assets.yaml": CODEX, "remote/assets.yaml": CODEX });
-  const link = join(f.cwd, "linked.yaml");
-  fs.symlinkSync("assets.yaml", link);
-  let calls = 0;
-  const out = runProbeCommand(["--assets", "linked.yaml", "--now", NOW, "--provider", "codex"], {
-    cwd: f.cwd,
-    env: f.env,
-    samplers: {
-      codex: () => {
-        calls++;
-        return { ok: true, result: { used_percent: 92, window: "5h" } };
-      },
-    },
-    hooks: {
-      afterCheck: () => {
-        fs.unlinkSync(link);
-        fs.symlinkSync("../remote/assets.yaml", link);
-      },
-    },
-  });
-  assert.equal(calls, 1);
-  assert.deepEqual(out, {
-    status: "handled",
-    exitCode: 1,
-    stdout: `action: assets changed during write; rerun orch.py probe --assets linked.yaml --now ${NOW} --provider codex\n`,
-    stderr: "",
-  });
-  assert.equal(fs.readFileSync(join(f.cwd, "assets.yaml"), "utf8"), CODEX);
-  assert.equal(fs.readFileSync(join(f.root, "remote/assets.yaml"), "utf8"), CODEX);
-  assert.ok(
-    !tree(f).some(([name = ""]) => name.includes("ledger.jsonl") || name.includes(".orch-")),
-  );
+void test("retargeting a link after staging leaves both assets and quota history untouched", async (t) => {
+  for (const target of ["../remote/assets.yaml", "assets.yaml/blocked.yaml"]) {
+    await t.test(target, (caseContext) => {
+      const f = fixture(caseContext, { "work/assets.yaml": CODEX, "remote/assets.yaml": CODEX });
+      const link = join(f.cwd, "linked.yaml");
+      fs.symlinkSync("assets.yaml", link);
+      const sample = caseContext.mock.fn(
+        () => ({ ok: true, result: { used_percent: 92, window: "5h" } }) as const,
+      );
+      const args = ["--assets", "linked.yaml", "--now", NOW, "--provider", "codex"];
+      const out = runProbeCommand(args, {
+        cwd: f.cwd,
+        env: f.env,
+        samplers: { codex: sample },
+        hooks: {
+          afterCheck: () => {
+            fs.unlinkSync(link);
+            fs.symlinkSync(target, link);
+          },
+        },
+      });
+      assert.equal(sample.mock.callCount(), 1);
+      assert.deepEqual(out, {
+        status: "handled",
+        exitCode: 1,
+        stdout: `action: assets changed during write; rerun orch.py probe ${args.join(" ")}\n`,
+        stderr: "",
+      });
+      assert.equal(fs.readFileSync(join(f.cwd, "assets.yaml"), "utf8"), CODEX);
+      assert.equal(fs.readFileSync(join(f.root, "remote/assets.yaml"), "utf8"), CODEX);
+      assert.ok(
+        !tree(f).some(([name = ""]) => name.includes("ledger.jsonl") || name.includes(".orch-")),
+      );
+    });
+  }
 });
 
 void test("the agy child sees the admitted caller home once", (t) => {
@@ -352,34 +354,40 @@ void test("the agy child sees the admitted caller home once", (t) => {
   assert.deepEqual(tree(unknown), before);
 });
 
-void test("a live sample cannot turn the next account alias into a different request", (t) => {
-  const f = fixture(t, {
-    "work/assets.yaml":
-      "version: 1\nproviders:\n" +
-      "  - id: first\n    probe: {kind: claude, config_dir: ../home/first}\n" +
-      "  - id: second\n    probe: {kind: claude, config_dir: ../home/alias}\n",
-  });
-  for (const dir of ["first", "second", "swapped"]) fs.mkdirSync(join(f.root, "home", dir));
-  const alias = join(f.root, "home/alias");
-  fs.symlinkSync("second", alias);
-  const calls: unknown[] = [];
-  const out = runProbeCommand(["--assets", "assets.yaml", "--now", NOW], {
-    cwd: f.cwd,
-    env: f.env,
-    samplers: {
-      claude: (cfg) => {
-        calls.push(cfg.config_dir);
-        fs.unlinkSync(alias);
-        fs.symlinkSync("swapped", alias);
-        return { ok: false, error: "fake response" };
-      },
-    },
-  });
-  assert.deepEqual(calls, ["../home/first"]);
-  assert.equal(out.status, "handled");
-  assert.equal(out.exitCode, 1);
-  assert.ok(out.stdout.includes("probe stopped while sampling providers"));
-  assert.deepEqual(fs.readdirSync(f.cwd).sort(), ["assets.yaml", "jump"]);
+void test("a live sample cannot turn the next account alias into a different request", async (t) => {
+  for (const target of ["swapped", "blocker"]) {
+    await t.test(target, (caseContext) => {
+      const f = fixture(caseContext, {
+        "work/assets.yaml":
+          "version: 1\nproviders:\n" +
+          "  - id: first\n    probe: {kind: claude, config_dir: ../home/first}\n" +
+          "  - id: second\n    probe: {kind: claude, config_dir: ../home/alias/account}\n",
+        "home/blocker": "unchanged\n",
+      });
+      for (const dir of ["first", "second/account", "swapped/account"])
+        fs.mkdirSync(join(f.root, "home", dir), { recursive: true });
+      const alias = join(f.root, "home/alias");
+      fs.symlinkSync("second", alias);
+      const calls: unknown[] = [];
+      const out = runProbeCommand(["--assets", "assets.yaml", "--now", NOW], {
+        cwd: f.cwd,
+        env: f.env,
+        samplers: {
+          claude: (cfg) => {
+            calls.push(cfg.config_dir);
+            fs.unlinkSync(alias);
+            fs.symlinkSync(target, alias);
+            return { ok: false, error: "fake response" };
+          },
+        },
+      });
+      assert.deepEqual(calls, ["../home/first"]);
+      assert.equal(out.status, "handled");
+      assert.equal(out.exitCode, 1);
+      assert.ok(out.stdout.includes("probe stopped while sampling providers"));
+      assert.deepEqual(fs.readdirSync(f.cwd).sort(), ["assets.yaml", "jump"]);
+    });
+  }
 });
 
 void test("unknown home, a directory and a masked init defer before a lock or sample", (t) => {
@@ -402,6 +410,20 @@ void test("unknown home, a directory and a masked init defer before a lock or sa
   }
 });
 
+async function assertUnwrittenDeferral(f: Fixture, argv: string[]) {
+  const before = tree(f);
+  const output: string[] = [];
+  const result = await runNodePorted(["probe", ...argv, "--now", NOW], {
+    cwd: f.cwd,
+    env: { ...f.env, AGENT_ORCHESTRATION_ASSETS: "a.yaml" },
+    stdout: (text) => output.push(text),
+    stderr: (text) => output.push(text),
+  });
+  assert.equal(result, undefined);
+  assert.deepEqual(tree(f), before);
+  assert.deepEqual(output, []);
+}
+
 void test("unresolved probe write targets defer without writing an engine failure marker", async (t) => {
   for (const argv of [
     ["--assets", "a.yaml", "--ledger", "a.yaml/l.jsonl", "--provider", "codex"],
@@ -413,19 +435,65 @@ void test("unresolved probe write targets defer without writing an engine failur
         "work/a.yaml": CODEX,
         "home/.codex/sessions/2026/12/31/rollout-one.jsonl": SESSION + "\n",
       });
-      const before = tree(f);
-      const output: string[] = [];
-      const result = await runNodePorted(["probe", ...argv, "--now", NOW], {
-        cwd: f.cwd,
-        env: { ...f.env, AGENT_ORCHESTRATION_ASSETS: "a.yaml" },
-        stdout: (text) => output.push(text),
-        stderr: (text) => output.push(text),
-      });
-      assert.equal(result, undefined);
-      assert.deepEqual(tree(f), before);
-      assert.deepEqual(output, []);
+      await assertUnwrittenDeferral(f, argv);
     });
   }
+  for (const home of ["nope/../h", "a.yaml/h", "sub/..", "sub/.", "sub/", "~/", undefined]) {
+    await t.test(`agy with ${home ?? "HOME ending in /."}`, async (caseContext) => {
+      const settings = home === undefined ? "" : `, home: ${JSON.stringify(home)}`;
+      const f = fixture(caseContext, {
+        "work/a.yaml":
+          `version: 1\nproviders:\n  - id: antigravity\n` +
+          `    probe: {kind: antigravity${settings}}\n`,
+        "bin/agy": '#!/bin/sh\nprintf "called\\n" > "$PWD/agy-calls"\n',
+      });
+      fs.chmodSync(join(f.root, "bin/agy"), 0o700);
+      fs.mkdirSync(join(f.cwd, "sub"));
+      if (home === undefined) f.env.HOME = `${join(f.root, "home")}/.`;
+      await assertUnwrittenDeferral(f, ["--assets", "a.yaml", "--provider", "antigravity"]);
+    });
+  }
+});
+
+void test("a blocked ledger path after staging reports that only the assets were saved", (t) => {
+  const f = fixture(t, { "work/a.yaml": CODEX, "work/blocker": "unchanged\n" });
+  const link = join(f.cwd, "current");
+  fs.mkdirSync(join(f.cwd, "old"));
+  fs.symlinkSync("old", link);
+  const sample = t.mock.fn(
+    () => ({ ok: true, result: { used_percent: 20, window: "5h" } }) as const,
+  );
+  const args = [
+    "--assets",
+    "a.yaml",
+    "--ledger",
+    "current/history",
+    "--provider",
+    "codex",
+    "--now",
+    NOW,
+  ];
+  const out = runProbeCommand(args, {
+    cwd: f.cwd,
+    env: f.env,
+    samplers: { codex: sample },
+    hooks: {
+      afterCheck: () => {
+        fs.unlinkSync(link);
+        fs.symlinkSync("blocker", link);
+      },
+    },
+  });
+  assert.equal(sample.mock.callCount(), 1);
+  assert.notEqual(fs.readFileSync(join(f.cwd, "a.yaml"), "utf8"), CODEX);
+  assert.equal(fs.readFileSync(join(f.cwd, "blocker"), "utf8"), "unchanged\n");
+  assert.deepEqual(fs.readdirSync(join(f.cwd, "old")), []);
+  assert.deepEqual(out, {
+    status: "handled",
+    exitCode: 1,
+    stdout: `action: assets saved but quota history changed; rerun orch.py probe ${args.join(" ")}\n`,
+    stderr: "",
+  });
 });
 
 void test("oversized lexical settings defer before a raw account is sampled", (t) => {

@@ -5,7 +5,7 @@ import * as store from "../ledger/store.ts";
 import { deferNow, deferralReason } from "../shared/result.ts";
 import { checkProbeLayout, checkProbeMarkers } from "./probe-ledger-layout.ts";
 import type { QuotaSampleRow, Env } from "./probe-live-args.ts";
-import { admitPath, probeFileInRealParent, probePath } from "./probe-paths.ts";
+import { admitPath, probePath } from "./probe-paths.ts";
 import { sampleBatch } from "./probe-quota-batch.ts";
 import { checkHost, checkWriter, hostEnv } from "./probe-quota-target.ts";
 
@@ -47,8 +47,8 @@ export function preflightQuotaHistory(
   const { ledger, cwd, iso, min } = input;
   if (!cwd.startsWith("/") || ledger === "") deferNow("ledger path needs Python");
   const path = probePath(cwd, ledger).raw;
-  const bindLedger = () => probeFileInRealParent(path);
-  const destination = admitPath(bindLedger);
+  const bindLedger = () => admitPath(path, undefined, false);
+  const destination = bindLedger();
   const limit = rotation(input, destination);
   checkProbeMarkers(destination, input.splitPolicy ?? "refuse");
   if (!Number.isSafeInteger(min) || min < 0) deferNow("quota sampling interval needs Python");
