@@ -5,13 +5,12 @@ import { itemsLayout, OWNER, stateKind } from "../commands/plans/table.ts";
 import { preference, preferenceInt } from "../core/assets.ts";
 import { pauseView } from "../plan-catalog/pauses.ts";
 import { defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
-import { shellQuote } from "../supervision/text.ts";
 import { systemOffset } from "./report-clock.ts";
 import type { ReportContext } from "./report-host.ts";
 import { readReportingPlan, type PlanInputs } from "./report-plan-file.ts";
 import { deferNow, refuse } from "./types.ts";
 
-export type PlanRefresh = { hint: string; key: string };
+export type PlanRefresh = { path: string; key: string };
 
 function nudgeDay(zone: unknown, when: number, caller: PlanInputs["env"]): string {
   if (typeof zone !== "string" || zone === "UTC") return new Date(when).toISOString().slice(0, 10);
@@ -26,9 +25,9 @@ export function reportPlan(
   env: PlanInputs,
   ctx: ReportContext,
   name: string,
-  options: { kind: string; when: number; fixedClock: boolean; kept: string },
+  options: { kind: string; when: number; fixedClock: boolean },
 ): PlanRefresh | undefined {
-  const { kind, when, fixedClock, kept } = options;
+  const { kind, when, fixedClock } = options;
   if (kind !== "update") refuse("use --plan with a reporting update");
   const { path, mtime, text, plan } = readReportingPlan(env, name);
   if (ctx.boardPolicy || preference(ctx.assets, "board.reconcile") === true)
@@ -59,8 +58,6 @@ export function reportPlan(
   const hash = createHash("sha256").update(path).digest("hex").slice(0, 16);
   return {
     key: `${hash}:${day}`,
-    hint:
-      "record the current state: fill <item-id> and <current-state>, then run " +
-      `orch.py item ${shellQuote(path)} '<item-id>' --state '<current-state>'${kept}`,
+    path,
   };
 }

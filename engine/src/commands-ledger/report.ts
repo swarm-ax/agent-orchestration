@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
+import { shellQuote } from "../supervision/text.ts";
 import {
   parseLocated,
   text,
@@ -61,7 +62,12 @@ function formatAction(
   refresh: PlanRefresh | undefined,
 ): string {
   const actions: string[] = [];
-  if (!seen && !refreshed && refresh !== undefined) actions.push(refresh.hint);
+  if (!seen && !refreshed && refresh !== undefined) {
+    actions.push(
+      "record the current state: fill <item-id> and <current-state>, then run " +
+        `orch.py item ${shellQuote(refresh.path)} '<item-id>' --state '<current-state>'${keptAssets(assets)}`,
+    );
+  }
   if (!seen && !silent) {
     actions.push(`report once in ${language}`);
     if (kind === "update") actions.push(BOARD_HINT + keptAssets(assets));
@@ -106,7 +112,6 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
             kind,
             when: now === "" ? wall.getTime() : Date.parse(ts),
             fixedClock: now !== "",
-            kept: keptAssets(given),
           });
     const ledger = reportLedger(text(flags, "--ledger"), assets, env.cwd);
     if (unlocatedNow(flags, caller)) {
