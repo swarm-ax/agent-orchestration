@@ -214,6 +214,23 @@ class HistoryPreparation(ReceiptFixture):
         self.assertEqual(rows, self.view())
         self.assertEqual(len([row for _, row, _ in rows if row.get("ref") in ("PR-11", "PR-12")]), 10)
 
+    def test_an_appended_ranking_change_reaches_the_prepared_ranking(self):
+        capabilities = orch._sibling_module("orch_capabilities")
+        failures = [dict(event="failure", repo="another", ref=f"PR-{n}", harness="harness-b", provider="pool-b",
+                         mismatches=["effort"], ts=f"2026-01-01T00:00:{n}+00:00") for n in range(30, 40)]
+
+        def quarantined():
+            return capabilities.quarantines(orch, self.path, as_of=None)
+
+        self.assertEqual(quarantined(), {})
+        with redirect_stdout(io.StringIO()), self.command() as change, self.prepared(
+                change, mutate=lambda: self.write(*failures)):
+            prepared = quarantined()
+        self.assertEqual(self.attempts, 1)
+        self.assertIn(("harness-b", "pool-b", "effort"), prepared)
+        self.cold()
+        self.assertEqual(prepared, quarantined())
+
     def test_a_rotation_during_the_wait_is_absorbed_like_a_fresh_preparation(self):
         self.review_limit(9)
         original = self.ledger.read_bytes()
