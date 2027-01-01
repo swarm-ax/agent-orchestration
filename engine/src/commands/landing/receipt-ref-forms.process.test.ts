@@ -144,13 +144,16 @@ function fixture(t: TestContext, plan: boolean, worktree = false) {
   const written = () => readFileSync(receipt, "utf8") !== STALE;
   return {
     apply,
+    base,
     config: join(gitDir, "config"),
+    head,
     native,
     python,
     receipt,
     reset,
     resolves,
     root,
+    work,
     written,
   };
 }
@@ -281,3 +284,206 @@ void test("a plan in a linked checkout rechecks the common tracking ref", (t) =>
   assert.ok(result.status === "handled" && result.exitCode === 3);
   assert.ok(!fx.written());
 });
+
+void test("the direct path rechecks Git after validating the effect", async (t) => {
+  const fx = fixture(t, false);
+  fx.reset();
+  const { last } = observed(t, fx, () => undefined);
+  assert.ok(last > 0 && fx.written());
+  const migration = spawnSync("git", ["refs", "migrate", "-h"], {
+    cwd: fx.root,
+    encoding: "utf8",
+  }).stdout.includes("ref-format");
+  const supported = migration ? matrix : matrix.filter(([name]) => !name.startsWith("reftable"));
+  for (const [name, change, resolves] of supported)
+    await t.test(name, () => {
+      fx.reset();
+      const oracle = fx.python(change);
+      assert.equal(fx.resolves(), resolves);
+      assert.deepEqual([oracle.exitCode, fx.written()], [resolves ? 0 : 3, resolves]);
+      fx.reset();
+      let fired = false;
+      const { result } = observed(t, fx, (n) => {
+        if (n === last) {
+          fx.apply(change);
+          fired = true;
+        }
+      });
+      assert.ok(fired);
+      assert.equal(fx.resolves(), resolves);
+      assert.ok(result.status === "handled", JSON.stringify(result));
+      assert.equal(fx.written(), resolves);
+      assert.equal(result.exitCode, oracle.exitCode);
+      assert.equal(result.stdout, oracle.stdout);
+    });
+});
+
+void test("the direct path in a linked checkout rechecks the common tracking ref", (t) => {
+  const fx = fixture(t, false, true);
+  fx.reset();
+  const { last } = observed(t, fx, () => undefined);
+  assert.ok(last > 0 && fx.written());
+  fx.reset();
+  const { result } = observed(t, fx, (n) => {
+    if (n === last) fx.apply(chain(5));
+  });
+  assert.ok(result.status === "handled" && result.exitCode === 3);
+  assert.ok(!fx.written());
+});
+
+for (const [name, change] of [
+  ["move A to B", `echo $T > ${REF}`],
+  ["delete A", `git update-ref -d ${REF}`],
+  ["retarget link to B", `echo $T > moved; ${link(REF, "$PWD/moved")}`],
+] as const)
+  void test(`the direct path holds on ${name} after gather before staging`, (t) => {
+    const fx = fixture(t, false);
+    fx.reset();
+    const { openSync } = fs;
+    let fired = false;
+    const staged = t.mock.method(fs, "openSync", (...args: Parameters<typeof openSync>) => {
+      if (!fired && String(args[0]).includes(".orch-") && args[1] === "wx") {
+        fx.apply(change);
+        fired = true;
+      }
+      return openSync(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = fx.native();
+      assert.ok(fired);
+      assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+      assert.ok(!fx.written());
+    } finally {
+      staged.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+
+for (const [name, appear] of [
+  ["absence persists", false],
+  ["absence becomes A", true],
+] as const)
+  void test(`the direct path handles admitted absence: ${name}`, (t) => {
+    const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+    t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+    const [bin, work, out, bare] = [
+      join(fx.dir, "bin"),
+      join(fx.dir, "work"),
+      join(fx.dir, "out"),
+      join(fx.dir, "origin.git"),
+    ];
+    for (const each of [bin, work, out]) mkdirSync(each);
+    writeFileSync(fx.assets, "  landing:\n    merge_queue: off\n", { flag: "a" });
+    const upClone = join(fx.dir, "up");
+    git(fx.dir, ["clone", "-q", bare, upClone]);
+    writeFileSync(
+      join(upClone, "AGENTS.md"),
+      '## Orchestration\n- Repo-name: demo\n- Land: squash merge\n- Merged-result check: ["true"]\n',
+    );
+    git(upClone, ["add", "AGENTS.md"]);
+    git(upClone, ["commit", "-m", "upstream"]);
+    const up2 = git(upClone, ["rev-parse", "HEAD"]);
+    git(upClone, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    git(fx.repo, ["update-ref", "-d", REF]);
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh
+case "$*" in
+  *fetch*--no-write-fetch-head*origin*)
+    PATH="\${PATH#*:}" exec git -C '${fx.repo}' fetch --no-write-fetch-head '${bare}' '${up2}';;
+esac
+PATH="\${PATH#*:}" exec git "$@"
+`,
+      { mode: 0o755 },
+    );
+    const calls = join(fx.dir, "calls");
+    const env2 = {
+      ...github({ ...fx, base: up2, bin, calls }, false, true),
+      AO_NO_DAEMON: "1",
+      LANG: "C.UTF-8",
+    };
+    const [ledger, receipt] = [join(work, "ledger.jsonl"), join(out, "receipt")];
+    const args = [
+      "--repo",
+      fx.repo,
+      "--ledger",
+      ledger,
+      "--assets",
+      fx.assets,
+      "--write-receipt",
+      receipt,
+      "--target",
+      TARGET,
+      "--adapter",
+      "github",
+      "--ref",
+      TARGET,
+      "--risk",
+      "low",
+      "--repo-name",
+      "demo",
+      "--base",
+      fx.base,
+      "--head",
+      fx.head,
+    ];
+    const gitDir = join(fx.repo, ".git");
+    const kept = join(fx.dir, "kept");
+    fs.cpSync(gitDir, kept, { recursive: true, preserveTimestamps: true });
+    const reset = () => {
+      rmSync(gitDir, { recursive: true, force: true });
+      fs.cpSync(kept, gitDir, { recursive: true, preserveTimestamps: true });
+      rmSync(work, { recursive: true });
+      mkdirSync(work);
+      writeFileSync(receipt, STALE);
+      writeFileSync(ledger, JSON.stringify(cleanRow(TARGET, fx.base, fx.head, "r")) + "\n");
+    };
+    const change = appear ? `echo ${up2} > ${REF}` : "true";
+    reset();
+    const py = spawnSync("python3", ["-c", PYTHON, SCRIPTS, gitDir, change, ...args], {
+      cwd: fx.repo,
+      encoding: "utf8",
+      timeout: 40_000,
+      env: { ...env2, AO_ENGINE: "python" },
+    });
+    assert.equal(py.status, appear ? 3 : 0, py.stdout + py.stderr);
+    const pyWrote = readFileSync(receipt, "utf8") !== STALE;
+    assert.equal(pyWrote, !appear);
+    const runNative = (onConfig: (n: number) => void) => {
+      const { lstatSync, renameSync } = fs;
+      let [reads, last] = [0, 0];
+      const opened = t.mock.method(fs, "lstatSync", (...a: Parameters<typeof lstatSync>) => {
+        const st = lstatSync(...a);
+        if (a[0] === join(gitDir, "config")) onConfig(++reads);
+        return st;
+      });
+      const renamed = t.mock.method(fs, "renameSync", (...a: Parameters<typeof renameSync>) => {
+        if (a[1] === receipt) last = reads;
+        renameSync(...a);
+      });
+      syncBuiltinESMExports();
+      try {
+        return { result: landCheckCmd(["land-check", ...args], { cwd: fx.repo, env: env2 }), last };
+      } finally {
+        opened.mock.restore();
+        renamed.mock.restore();
+        syncBuiltinESMExports();
+      }
+    };
+    reset();
+    const { last } = runNative(() => undefined);
+    assert.ok(last > 0 && readFileSync(receipt, "utf8") !== STALE);
+    reset();
+    let fired = false;
+    const { result } = runNative((n) => {
+      if (n === last) {
+        if (appear) writeFileSync(join(gitDir, REF), up2 + "\n");
+        fired = true;
+      }
+    });
+    assert.ok(fired);
+    assert.ok(result.status === "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, py.status, result.stdout);
+    assert.equal(readFileSync(receipt, "utf8") !== STALE, pyWrote);
+  });
