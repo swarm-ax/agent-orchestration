@@ -3,7 +3,7 @@ import { preference, type YamlMap } from "../core/entry.ts";
 import { flattenAliases } from "./instance-occupants.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { planGate } from "./plan-gate.ts";
-import { projectFollowups } from "./select-followups.ts";
+import { projectFollowups, projectSelectQuotaMetadata } from "./select-asset-validation.ts";
 import { heldItem, selectHold } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
@@ -92,7 +92,7 @@ function checkPlan(
 }
 
 export { requireFreeInstances } from "./instance-caps.ts";
-export { requireQuietFollowups } from "./select-followups.ts";
+export { requireQuietFollowups } from "./select-asset-validation.ts";
 
 export function implementerHost(
   env: RoutingEnv,
@@ -111,7 +111,8 @@ export function implementerHost(
       requireNoOwnerDecision(early, owner, ref, selected.file);
     },
     {
-      project: (assets) => projectFollowups(projectSelectionAssets(assets)),
+      project: (assets) =>
+        projectSelectQuotaMetadata(projectFollowups(projectSelectionAssets(assets))),
     },
   );
   if (preference(host.assets, "history") !== undefined) deferNow("configured implementer history");

@@ -178,6 +178,7 @@ void test("tracked implementer quota status: exhausted active and expired (-> ok
       "  - id: claude",
       "    status: exhausted",
       `    exhausted_until: ${isoOffset(nowMs, 360)}`,
+      "    unparsed: true",
       "  - id: codex",
       "    status: ok",
     ].join("\n"),
@@ -185,7 +186,7 @@ void test("tracked implementer quota status: exhausted active and expired (-> ok
   assertDifferential(
     activeExhausted,
     trackedArgs("hard", "low", "item-exh-active"),
-    "exhausted active",
+    "exhausted active with an unparsed reset report",
     (res) => {
       assert.ok(res.stdout.includes("note: provider exhausted: claude"), res.stdout);
       const row = res.rows[0] as ReceiptRow;

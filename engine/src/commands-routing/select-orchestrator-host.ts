@@ -26,7 +26,7 @@ export function loadSelfHost(
       const unwatched = watchSelectCheckouts(early.journal, [env.repoRoot], env);
       if (unwatched !== undefined) deferNow(unwatched);
     },
-    { inputs, untracked: { harness } },
+    { inputs, untracked: { harness, selectQuotaMetadata: true } },
   );
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const ledger = ledgerOf(host);
