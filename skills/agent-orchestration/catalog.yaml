@@ -13,6 +13,7 @@ emergency_efforts: [max, ultra]
 quirks:
   claude: {standard_service_tiers: [default, standard, auto], t3_tier_option: fastMode}
   anthropic: {standard_service_tiers: [default, standard, auto], t3_tier_option: fastMode}
+  # Codex children on T3 may lose background commands when their turn ends; await needed long commands inside the turn (references/harnesses.md).
   codex: {fast_quota_multiplier: 2.5, standard_service_tiers: [default, standard, flex, auto], t3_tier_option: serviceTier}
   openai: {standard_service_tiers: [default, standard, flex, auto], t3_tier_option: serviceTier}
 refusal_patterns:
