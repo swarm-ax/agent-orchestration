@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { pyJoin } from "../shared/paths.ts";
-import { probeAccountSetting, probeCaller } from "./probe-paths.ts";
 import * as sampler from "./probe-sampler-common.ts";
 
 const CHUNK = 65_536;
@@ -151,11 +150,7 @@ export function probeCodex(
   context: sampler.ProbeSamplerContext,
   env: sampler.Env = context.cwd === undefined ? process.env : {},
 ): sampler.ProbeSampleOutcome {
-  const home =
-    context.accountPath ??
-    probeCaller(context.cwd ?? process.cwd(), env, { kind: "unknown" }).userPath(
-      probeAccountSetting("codex", cfg.codex_home, env),
-    );
+  const home = sampler.samplerHome("codex", cfg.codex_home, context, env);
   const display = pyJoin(home.shown, "sessions");
   const sessions = pyJoin(home.raw, "sessions");
   try {

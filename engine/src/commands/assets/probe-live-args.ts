@@ -51,7 +51,7 @@ export type SampleAct =
   | { ok: true; pid: string; cfg: Rec; res: sh.ProbeRecord };
 export type { ParsedAvailableFile as BridgeAvailability } from "../../host/discovery.ts";
 export type { StatusCommandOptions };
-export { parseLiveProbeArgv } from "./probe-argv.ts";
+export { liveProbeArgs, parseLiveProbeArgv } from "./probe-argv.ts";
 export * from "./probe-caller.ts";
 export type { ProbeEmit, ProbeRecord, QuotaSampleRow } from "./probe-sample-helpers.ts";
 export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };

@@ -1,15 +1,13 @@
 // The fast tiers account settings set by default (`_fast_provider_defaults` in orch_usage_tiers.py).
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { providerQuirk, UNPROVEN } from "../../host/quirks.ts";
-import { casefold } from "../../plan-catalog/states.ts";
 import { pools, providerConfig } from "../../reviewer-selection/entry.ts";
 import { opened, settingsFiles, type Source } from "../board/tick-pools.ts";
-import { pyJoin } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
 import { claudeFastMode } from "./probe-accounts.ts";
-import type { ProbeCaller } from "./probe-paths.ts";
-import { isPyPrintable, pyAsciiInner, pyShown } from "./probe-text.ts";
+import { probeSettingsFile, type ProbeCaller } from "./probe-paths.ts";
+import { casefold, isPyPrintable, pyAsciiInner, pyShown } from "./probe-text.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 
 export { resolvePoolId };
@@ -76,7 +74,7 @@ export function fastTierDefaults(
   const view = { raw: assets, canonicalProvider: (id: string) => resolvePoolId(assets, id) };
   const found: FastTierDefault[] = [];
   const pathOf = (home: string, file: string) =>
-    pyJoin(caller.userPath(home, admitPaths).lexical, file);
+    probeSettingsFile(caller.userPath(home, admitPaths), file);
   for (const backend of ["codex", "claude"] as const)
     for (const [provider, path] of settingsFiles(view, backend, caller.cwd, caller.env, pathOf)) {
       const set = configured(path, backend);

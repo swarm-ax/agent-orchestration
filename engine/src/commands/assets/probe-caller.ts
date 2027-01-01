@@ -7,7 +7,7 @@ import { detectHarness } from "./followups-actions.ts";
 import { assetsLockPath } from "./lock.ts";
 import type { ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
 import type { ProbeSamplers } from "./probe-live-args.ts";
-import { probeCaller, type ProbePath } from "./probe-paths.ts";
+import { probeCaller, type ProbeCaller, type ProbePath } from "./probe-paths.ts";
 import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
@@ -49,14 +49,12 @@ function catalogPathFromCwd(cwd: string, path: string): string {
   return isAbsolute(path) ? path : `${cwd === "/" ? "" : cwd}/${path}`;
 }
 
-export function probeAssetsTarget(path: ProbePath, ops: AssetsFileOps, create: boolean) {
-  let seen;
-  try {
-    seen = statSync(path.raw, { bigint: true, throwIfNoEntry: false });
-  } catch (error) {
-    if (!create && (error as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
-    throw error;
-  }
+export function probeAssetsTarget(
+  path: ProbePath,
+  ops: AssetsFileOps,
+  create: boolean,
+): { real: string; exists: boolean } | undefined {
+  const seen = statSync(path.raw, { bigint: true, throwIfNoEntry: false });
   if (seen === undefined && !create) return undefined;
   if (seen !== undefined && !seen.isFile()) deferNow("assets target is not a regular file");
   const real = resolveAssetsTarget(path.raw, ops, { requireOpenable: true });
@@ -103,7 +101,7 @@ export function checkProbeAccess(real: string): void {
   }
 }
 
-export function liveCaller(o?: ProbeCapabilitiesOptions) {
+export function liveCaller(o?: ProbeCapabilitiesOptions): ProbeCaller {
   const source = o?.env ?? (o?.cwd === undefined ? process.env : {});
   const env = o?.home === undefined ? source : { ...source, HOME: o.home };
   return probeCaller(o?.cwd ?? process.cwd(), env, o?.identity ?? { kind: "unknown" });

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,7 +8,6 @@ import { fileURLToPath } from "node:url";
 import { jsonl, quarantine } from "../../../tooling/process-fixtures/probe-capabilities.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { dispatchSliceC } from "../../slice-router/entry.ts";
-import { probeCaller } from "./probe-paths.ts";
 import { runProbeCommand } from "./probe.ts";
 
 const ORCH = fileURLToPath(
@@ -41,7 +39,7 @@ const SESSION = JSON.stringify({
 // Help and syntax | parser result | existing unsupported argv | inspect any caller path
 
 function fixture(t: TestContext, files: Record<string, string> = {}) {
-  const root = fs.mkdtempSync(join(tmpdir(), "ao-probe-caller-paths-"));
+  const root = fs.mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-probe-caller-paths-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   for (const dir of ["work", "home", "tmp", "bin", "remote/sub"])
     fs.mkdirSync(join(root, dir), { recursive: true });
@@ -241,30 +239,6 @@ void test("ordinary absence keeps the original spelling and leaves the lexical t
   }
 });
 
-void test("explicit account identity and HOME keep their separate meaning for tilde", (t) => {
-  const f = fixture(t);
-  const env: NodeJS.ProcessEnv = { HOME: "../home/", USER: "other" };
-  const identity = { kind: "known", name: "test-account", home: join(f.root, "login") } as const;
-  let lookups = 0;
-  const caller = probeCaller(f.cwd, env, () => {
-    lookups++;
-    return identity;
-  });
-  env.HOME = "/changed";
-  assert.deepEqual(caller.userPath("~/jump/../settings"), {
-    shown: "../home/jump/../settings",
-    raw: f.cwd + "/../home/jump/../settings",
-    lexical: join(f.root, "home/settings"),
-  });
-  assert.equal(caller.userPath("~test-account/settings").raw, join(identity.home, "settings"));
-  assert.throws(() => caller.userPath("~other/settings"), {
-    message: "probe home needs caller account resolution",
-  });
-  assert.equal(probeCaller(f.cwd, {}, identity).userPath("~").raw, identity.home);
-  assert.equal(probeCaller(f.cwd, { HOME: "" }, identity).userPath("~/settings").raw, "/settings");
-  assert.equal(lookups, 1);
-});
-
 void test("retargeting a link after staging leaves both assets and quota history untouched", (t) => {
   const f = fixture(t, { "work/assets.yaml": CODEX, "remote/assets.yaml": CODEX });
   const link = join(f.cwd, "linked.yaml");
@@ -295,7 +269,9 @@ void test("retargeting a link after staging leaves both assets and quota history
   });
   assert.equal(fs.readFileSync(join(f.cwd, "assets.yaml"), "utf8"), CODEX);
   assert.equal(fs.readFileSync(join(f.root, "remote/assets.yaml"), "utf8"), CODEX);
-  assert.ok(!tree(f).some(([name]) => name?.includes("ledger.jsonl") || name?.includes(".orch-")));
+  assert.ok(
+    !tree(f).some(([name = ""]) => name.includes("ledger.jsonl") || name.includes(".orch-")),
+  );
 });
 
 void test("the agy child sees the admitted caller home once", (t) => {

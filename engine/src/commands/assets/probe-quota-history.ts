@@ -1,5 +1,3 @@
-import { isAbsolute } from "node:path";
-
 import { parseAssets, preference } from "../../core/assets.ts";
 import { rotateAt } from "../ledger/log-assets.ts";
 import { checkRotationSegments } from "../ledger/rotate-segment.ts";
@@ -47,14 +45,7 @@ export function preflightQuotaHistory(
   sink?: (rows: Rows) => void,
 ): (samples: Rows) => void {
   const { ledger, cwd, iso, min } = input;
-  if (
-    !isAbsolute(cwd) ||
-    !ledger ||
-    ledger.endsWith("/") ||
-    ledger.includes("\0") ||
-    ledger.includes("\ufffd")
-  )
-    deferNow("ledger path needs Python");
+  if (!cwd.startsWith("/") || ledger === "") deferNow("ledger path needs Python");
   const path = probePath(cwd, ledger).raw;
   const destination = probeFileInRealParent(path);
   const limit = rotation(input, destination);

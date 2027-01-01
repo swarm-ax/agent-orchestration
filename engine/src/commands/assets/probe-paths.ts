@@ -6,15 +6,11 @@ import { deferNow } from "../shared/result.ts";
 import type { Env, ParsedLiveProbe } from "./probe-live-args.ts";
 import { resolveAssetsTarget } from "./transaction.ts";
 
-export type ProbePath = {
-  readonly shown: string;
-  readonly raw: string;
-  readonly lexical: string;
-};
+export type ProbePath = Readonly<{ shown: string; raw: string; lexical: string }>;
 
 export type ProbeAccountIdentity =
-  | { readonly kind: "known"; readonly name: string; readonly home: string }
-  | { readonly kind: "unknown" };
+  | { kind: "known"; name: string; home: string }
+  | { kind: "unknown" };
 export type ProbeIdentitySource = ProbeAccountIdentity | (() => ProbeAccountIdentity);
 
 function checkPath(value: string): void {
@@ -30,12 +26,18 @@ export function probePath(cwd: string, shown: string): ProbePath {
 
 export function probeAccountSetting(source: "codex" | "claude", value: unknown, env: Env): string {
   if (typeof value === "string" && value !== "") return value;
-  return source === "codex" ? env.CODEX_HOME || "~/.codex" : env.CLAUDE_CONFIG_DIR || "~/.claude";
+  const fromEnv = source === "codex" ? env.CODEX_HOME : env.CLAUDE_CONFIG_DIR;
+  return fromEnv === undefined || fromEnv === "" ? `~/.${source}` : fromEnv;
 }
 
-export type ProbeCaller = ReturnType<typeof probeCaller>;
+export type ProbeCaller = {
+  readonly cwd: string;
+  readonly env: Env;
+  readonly home: string | undefined;
+  readonly userPath: (path: string, admit?: boolean) => ProbePath;
+};
 
-export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource) {
+export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource): ProbeCaller {
   if (!cwd.startsWith("/")) deferNow("live probe cwd");
   checkPath(cwd);
   const env: Env = { ...input };
@@ -45,6 +47,7 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
     if (identity.kind === "unknown" || (user !== undefined && user !== identity.name)) return;
     return identity.home.startsWith("/") ? identity.home : undefined;
   };
+  const home = env.HOME ?? accountHome();
   const expanded = new Map<string, ProbePath>();
   const userPath = (setting: string, admit = true): ProbePath => {
     const cached = expanded.get(setting);
@@ -54,7 +57,7 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
     if (setting.startsWith("~")) {
       const slash = setting.indexOf("/");
       const user = setting.slice(1, slash === -1 ? undefined : slash);
-      const base = user === "" ? (env.HOME ?? accountHome()) : accountHome(user);
+      const base = user === "" ? home : accountHome(user);
       const tail = slash === -1 ? "" : setting.slice(slash);
       shown =
         expandUser(`~${tail}`, base) ?? deferNow("probe home needs caller account resolution");
@@ -63,22 +66,15 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
     expanded.set(setting, path);
     return path;
   };
-  return {
-    cwd,
-    env,
-    get home() {
-      return env.HOME ?? accountHome();
-    },
-    userPath,
-  };
+  return { cwd, env, home, userPath };
 }
 
 export function probeFiles(
   caller: ProbeCaller,
   args: Pick<ParsedLiveProbe, "assets" | "ledger" | "catalog">,
-) {
-  const raw = args.assets ?? caller.env[ASSETS_ENV];
-  const assets = raw ? probePath(caller.cwd, raw) : caller.userPath(`~/${DEFAULT_ASSETS}`);
+): { assets: ProbePath; ledger: string; catalog: string | undefined; cacheDir: string } {
+  const raw = args.assets ?? caller.env[ASSETS_ENV] ?? "";
+  const assets = raw === "" ? caller.userPath(`~/${DEFAULT_ASSETS}`) : probePath(caller.cwd, raw);
   const sibling = dirname(assets.lexical);
   return {
     assets,
@@ -90,6 +86,9 @@ export function probeFiles(
     cacheDir: pyJoin(sibling, "usage-cache"),
   };
 }
+
+export const probeSettingsFile = (home: ProbePath, file: string): string =>
+  pyJoin(home.lexical, file);
 
 export const probeFileInRealParent = (raw: string): string =>
   resolveAssetsTarget(raw, undefined, { requireOpenable: true, followLeaf: false });

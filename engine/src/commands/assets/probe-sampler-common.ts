@@ -1,12 +1,23 @@
 import { pyRepr } from "../../core/policy-text.ts";
 import { inUtcRange, probeMillis, probeTime } from "./probe-clock.ts";
 import type { Env, ProbeSampleOutcome, ProbeSamplerContext } from "./probe-live-args.ts";
+import { probeAccountSetting, probeCaller, type ProbePath } from "./probe-paths.ts";
 import type { ProbeNow, ProbeRecord } from "./probe-sample-helpers.ts";
 export { strip } from "../../core/yaml.ts";
 export type { ProbeNow, ProbeRecord, Env, ProbeSamplerContext, ProbeSampleOutcome };
 
 export type ProbeConfig = Readonly<Record<string, unknown>>;
 export type UsageWindow = { used_percent: number; window: string; resets_at: string | null };
+
+export function samplerHome(
+  kind: "codex" | "claude",
+  configured: unknown,
+  context: ProbeSamplerContext,
+  env: Env,
+): ProbePath {
+  const caller = () => probeCaller(context.cwd ?? process.cwd(), env, { kind: "unknown" });
+  return context.accountPath ?? caller().userPath(probeAccountSetting(kind, configured, env));
+}
 
 export const isRecord = (v: unknown): v is ProbeConfig =>
   v !== null && typeof v === "object" && !Array.isArray(v);

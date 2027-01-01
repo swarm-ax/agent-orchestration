@@ -31,8 +31,6 @@ export function appendQuotaSamples(
 type Input = {
   p: h.ParsedLiveProbe;
   ledger: string;
-  env: h.Env;
-  cwd: string;
   caller: ProbeCaller;
   nowIso: string;
   a: YamlMap;
@@ -53,17 +51,15 @@ export function planQuotaHistory(
   sink: QuotaSampleSink | undefined,
 ): QuotaHistory {
   if (known?.length === 0 || (!st.existed && !st.p.init)) return { kind: "none" };
-  const note = fixedClockWriteNote(st.p, st.env);
+  const { caller, ledger } = st;
+  const note = fixedClockWriteNote(st.p, caller.env);
   if (note !== undefined) return { kind: "skip", note };
-  const { ledger } = st;
-  const env =
-    !st.env.AO_HOST_ID && !st.env.XDG_STATE_HOME ? { ...st.env, HOME: st.caller.home } : st.env;
   const min = sampleMinutes(st.a);
   const publish = preflightQuotaHistory(
     {
       ledger,
-      cwd: st.cwd,
-      env,
+      cwd: caller.cwd,
+      env: { ...caller.env, HOME: caller.home },
       assetsText: st.preText,
       splitPolicy: "defer",
       iso: st.nowIso,

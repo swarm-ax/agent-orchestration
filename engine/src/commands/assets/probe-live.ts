@@ -2,7 +2,6 @@ import { preference, preferenceNumber } from "../../core/assets.ts";
 import { splitLines, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import * as res from "../shared/result.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
-import { liveProbeArgs } from "./probe-argv.ts";
 import * as discovery from "./probe-available.ts";
 import * as h from "./probe-live-args.ts";
 import * as defaults from "./probe-live-defaults.ts";
@@ -342,14 +341,14 @@ function loadPreflight(p: h.ParsedLiveProbe, caller: ProbeCaller, o?: LiveProbeO
 export function runLiveProbeCommand(
   argv: readonly string[],
   options?: LiveProbeOptions,
-  flags?: Parameters<typeof liveProbeArgs>[0],
+  flags?: Parameters<typeof h.liveProbeArgs>[0],
 ): res.CommandResult {
   return res.guarded(() => {
     const caller = h.liveCaller(options);
     const p =
       flags === undefined
         ? h.parseLiveProbeArgv(argv, caller.cwd)
-        : liveProbeArgs(flags, caller.cwd, options?.bridgedAvailability);
+        : h.liveProbeArgs(flags, caller.cwd, options?.bridgedAvailability);
     const pre = loadPreflight(p, caller, options);
     const { env, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);

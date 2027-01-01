@@ -30,14 +30,7 @@ export function loadCatalogOrEmpty(
 }
 
 export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {
-  const stat = (path: string) => {
-    try {
-      return statSync(pyJoin(cwd, path), { throwIfNoEntry: false });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
-      return undefined;
-    }
-  };
+  const stat = (path: string) => statSync(pyJoin(cwd, path), { throwIfNoEntry: false });
   return {
     dirExists: (path) => stat(path)?.isDirectory() === true,
     fileExists: (path) => stat(path)?.isFile() === true,

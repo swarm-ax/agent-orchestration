@@ -20,7 +20,7 @@ function identity(kind: string, cfg: h.ProbeRecord, c: Context, account?: ProbeP
   const dir = kind === "claude" ? cfg.config_dir : cfg.home;
   if (dir !== undefined && typeof dir !== "string") deferNow("unknown probe account");
   if (cfg.group !== undefined && typeof cfg.group !== "string") deferNow("unknown probe identity");
-  const path = account ?? c.caller.userPath(dir || "~");
+  const path = account ?? c.caller.userPath(dir === "" ? "~" : (dir ?? "~"));
   const real = resolveAssetsTarget(path.raw, c.ops, { requireOpenable: true });
   const stat = c.ops.lstat(real);
   return JSON.stringify([kind, real, stat?.dev.toString(), stat?.ino.toString()]);

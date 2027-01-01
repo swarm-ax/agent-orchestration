@@ -4,8 +4,7 @@
 import { statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
-import { preference } from "../../core/assets.ts";
-import type { YamlMap } from "../../core/yaml.ts";
+import { preference, type YamlMap } from "../../core/entry.ts";
 import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";

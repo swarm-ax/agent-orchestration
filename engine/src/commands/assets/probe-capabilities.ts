@@ -1,12 +1,16 @@
 import { preference } from "../../core/assets.ts";
 import { probeCapabilityLines } from "../../outcomes/capabilities.ts";
-import { pyJoin } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import { checkUnscopedCapabilityProviders, hasFastTierDefault } from "./probe-accounts.ts";
 import { requireReadOnlyCapabilityAssets } from "./probe-capability-file.ts";
 import type { probeClock } from "./probe-clock.ts";
 import { checkProbeLayout, LEDGER_ADVISORY, readEvidence } from "./probe-evidence.ts";
-import { probeAccountSetting, type ProbeCaller, type ProbeIdentitySource } from "./probe-paths.ts";
+import {
+  probeAccountSetting,
+  probeSettingsFile,
+  type ProbeCaller,
+  type ProbeIdentitySource,
+} from "./probe-paths.ts";
 export { checkProbeLayout };
 export { readCapabilityAssets } from "./probe-capability-file.ts";
 
@@ -22,8 +26,8 @@ function checkFastTierConfig(caller: ProbeCaller, assets: string): void {
     ["codex", "config.toml"],
     ["claude", "settings.json"],
   ] as const) {
-    const dir = caller.userPath(probeAccountSetting(backend, undefined, caller.env)).lexical;
-    if (hasFastTierDefault(pyJoin(dir, file), backend, assets))
+    const home = caller.userPath(probeAccountSetting(backend, undefined, caller.env));
+    if (hasFastTierDefault(probeSettingsFile(home, file), backend, assets))
       deferNow("fast-tier config needs Python");
   }
 }

@@ -215,7 +215,7 @@ export function resolveAssetsTarget(
   };
   const linkAt = (path: string) => {
     const info = safeLstat(path, ops.lstat);
-    if (!info?.isSymbolicLink || (!followLeaf && queue.length === 0)) return undefined;
+    if (info?.isSymbolicLink !== true || (!followLeaf && queue.length === 0)) return undefined;
     if (++hops > 40) throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
     const target = ops.readlink(path);
     if (queue.length === 0 && directorySpelling(target)) throw nonRegular(inputPath);
