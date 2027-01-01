@@ -38,6 +38,7 @@ const labeled = (name: string, created_at = LABELLED) => ({
 type Setup = Partial<{
   runCheck: CliDeps["runCheck"];
   failStatus: boolean;
+  onRead: (path: string) => void;
   pulls: Json[];
   comments: Record<number, unknown>;
   threads: Record<number, Thread[]>;
@@ -89,6 +90,7 @@ function forge(setup: Setup = {}) {
       }
       const path = pathname.replace("/repos/o/r/", "") + search;
       (init.method === "GET" ? reads : writes).push(`${init.method} ${path}`);
+      setup.onRead?.(path);
       if (path.startsWith("statuses/")) {
         payloads.push(JSON.parse(init.body as string));
         if (setup.failStatus === true)
@@ -410,4 +412,46 @@ void test("a body edit made during land-check survives the publish", async () =>
   });
   assert.equal(await f.run(...enqueue), 0);
   assert.deepEqual(f.bodies, [`edited meanwhile\n\n<!-- ao-land-head: ${HEAD} -->`]);
+});
+
+void test("a busy review ledger publishes nothing and prints the same enqueue to retry", async () => {
+  const busy = [
+    Object.assign(new Error("spawnSync orch ETIMEDOUT"), { code: "ETIMEDOUT" }),
+    new Error("reviews lock busy for >780s (ledger.lock)"),
+    new Error("action: wait for the orch process, then rerun; the lock stayed busy"),
+  ];
+  for (const error of busy) {
+    const f = forge({
+      runCheck: () => {
+        throw error;
+      },
+    });
+    await assert.rejects(f.run(...enqueue, "--urgent", "--ref", "o/r#5"), {
+      message: `${error.message}; the review ledger is busy; action: retry node engine/tooling/land-queue/cli.ts enqueue 5 --head ${HEAD} --urgent --ref 'o/r#5'`,
+    });
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+void test("changes made during the second eligibility read are seen before publishing", async () => {
+  for (const [change, code] of [
+    [{ body: "late edit" }, 0],
+    [{ labels: [{ name: "land-urgent" }] }, 1],
+  ] as const) {
+    const pulls = [pull(5)];
+    let waited = false;
+    const f = forge({
+      pulls,
+      onRead: (path) => {
+        if (waited && path.includes("check-runs")) pulls[0] = pull(5, change);
+      },
+      runCheck: () => {
+        waited = true;
+        return "";
+      },
+    });
+    assert.equal(await f.run(...enqueue), code);
+    if (code === 1) assert.deepEqual(f.writes, []);
+    else assert.deepEqual(f.bodies, [`late edit\n\n<!-- ao-land-head: ${HEAD} -->`]);
+  }
 });

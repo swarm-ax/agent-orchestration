@@ -217,16 +217,6 @@ function landCheck(
   }
 }
 
-function retryArgs({ number, headSha }: Pull, options: GateOptions): string {
-  const flags = (["risk", "ref", "plan-ref", "repo-dir", "repo-name"] as const).flatMap((name) => {
-    const value = options[name];
-    if (value === undefined) return [];
-    const plain = /^[\w./:-]+$/u.test(value);
-    return [`--${name}`, plain ? value : `'${value.replaceAll("'", `'\\''`)}'`];
-  });
-  return [number, "--head", headSha, ...flags].join(" ");
-}
-
 export function reviewGate(
   repo: string,
   pull: Pull,
@@ -273,15 +263,7 @@ export function reviewGate(
       "--repo",
       dir,
     ];
-    try {
-      output = landCheck(dir, target, pull, options, args, run);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
-      throw new Error(
-        `land-check did not finish in time: the review ledger is busy; action: retry node engine/tooling/land-queue/cli.ts enqueue ${retryArgs(pull, options)}`,
-        { cause: error },
-      );
-    }
+    output = landCheck(dir, target, pull, options, args, run);
   }
   const { rounds, xfam } = counters(output, dir, target);
   const mode = release ? "release" : "review";

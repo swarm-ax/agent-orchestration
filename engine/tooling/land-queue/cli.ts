@@ -132,12 +132,25 @@ const landBody = (body: string, head: string) => {
 /** A change in any of these stops a publish that was decided before it. */
 const intent = (pull: Fresh) =>
   JSON.stringify([pull.headSha, pull.baseRef, pull.baseSha, queueLabels(pull).toSorted()]);
+const shellWord = (value: string) =>
+  /^[\w./:-]+$/u.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+/** A busy review ledger says how to run the same enqueue again. */
+function gateOrRetry<T>(gate: () => T, retry: string): T {
+  try {
+    return gate();
+  } catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    if (code !== "ETIMEDOUT" && !/lock (?:stayed )?busy/u.test(message)) throw error;
+    throw new Error(`${message}; the review ledger is busy; action: ${retry}`, { cause: error });
+  }
+}
 async function enqueue(
   deps: CliDeps,
   n: number,
   head: string,
   label: string,
   options: GateOptions,
+  retry: string,
 ) {
   const { github, readState, out } = deps;
   const first = await github.pullRest(n);
@@ -147,16 +160,21 @@ async function enqueue(
   }
   if ((await eligible(deps, first, landBody(first.body, head), label)) === undefined) return 1;
   const wal = readState?.();
-  const gate = reviewGate(deps.repo, first, options, deps.runCheck);
+  const gate = gateOrRetry(() => reviewGate(deps.repo, first, options, deps.runCheck), retry);
   // land-check can wait many minutes for the review ledger: decide again on what is there now.
-  const pull = await github.pullRest(n);
-  if (intent(pull) !== intent(first)) {
-    out(`rejected: #${n} changed-during-review-gate; action: retry enqueue`);
-    return 1;
-  }
-  const body = landBody(pull.body, head);
-  const checks = await eligible(deps, pull, body, label);
+  const changed = (pull: Fresh) => {
+    if (intent(pull) === intent(first)) return false;
+    out(`rejected: #${n} changed-during-review-gate; action: ${retry}`);
+    return true;
+  };
+  const current = await github.pullRest(n);
+  if (changed(current)) return 1;
+  const checks = await eligible(deps, current, landBody(current.body, head), label);
   if (checks === undefined) return 1;
+  // Eligibility takes several reads, so the published body comes from the last one.
+  const pull = await github.pullRest(n);
+  if (changed(pull)) return 1;
+  const body = landBody(pull.body, head);
   await github.postStatus(head, gate);
   if (body !== pull.body) await github.setBody(n, body);
   for (const other of queueLabels(pull).filter((name) => name.toLowerCase() !== label))
@@ -288,7 +306,14 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   const number = /^[1-9]\d*$/u.test(pr) && extra.length === 0 ? Number(pr) : undefined;
   const { head = "", urgent, json } = values;
   if (number !== undefined && command === "enqueue" && isSha(head) && json !== true)
-    return enqueue(deps, number, head, urgent === true ? URGENT : LAND, values);
+    return enqueue(
+      deps,
+      number,
+      head,
+      urgent === true ? URGENT : LAND,
+      values,
+      `retry node engine/tooling/land-queue/cli.ts ${argv.map(shellWord).join(" ")}`,
+    );
   if (number !== undefined && command === "withdraw" && flags === "") {
     for (const label of queueLabels(await deps.github.pullRest(number)))
       await deps.github.removeLabel(number, label);

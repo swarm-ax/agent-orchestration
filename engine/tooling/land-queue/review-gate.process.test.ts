@@ -240,7 +240,7 @@ void test("successful land-check output supplies conservative review counters", 
   }
 });
 
-void test("only land-check waits for the review ledger, and a timeout says how to retry", (t) => {
+void test("only land-check waits for the review ledger", () => {
   assert.deepEqual(spawnLimits(["merge-base"], {}), { timeout: 120_000, env: {} });
   assert.deepEqual(spawnLimits(["land-check"], {}), {
     timeout: 900_000,
@@ -251,16 +251,5 @@ void test("only land-check waits for the review ledger, and a timeout says how t
       "AO_REVIEWS_LOCK_TIMEOUT_MS"
     ],
     "7",
-  );
-  const dir = temp(t);
-  assert.throws(
-    () =>
-      reviewGate("O/R", pull, { "repo-dir": dir, ref: "o/r#5" }, (bin) => {
-        if (bin === "git") return pull.baseSha;
-        throw Object.assign(new Error("spawnSync orch ETIMEDOUT"), { code: "ETIMEDOUT" });
-      }),
-    {
-      message: `land-check did not finish in time: the review ledger is busy; action: retry node engine/tooling/land-queue/cli.ts enqueue 5 --head ${pull.headSha} --ref 'o/r#5' --repo-dir ${dir}`,
-    },
   );
 });
