@@ -199,6 +199,10 @@ for (const [engine, command] of ENGINES)
     for (const [name, change, code] of [
       ["assets comment", "echo '# note' >> assets", 0],
       ["assets followups", "printf 'followups:\\n  - text: later\\n' >> assets", 0],
+      ["updated below policy", "echo updated: 2027-01-02 >> assets", 0],
+      ["integer to float", "sed -i 's/version: 1/version: 1.0/' assets", 3],
+      ["round limit", "sed -i 's/max_rounds: 3/max_rounds: 4/' assets", 3],
+      ["signed zero", "sed -i 's/weight: 0.0/weight: -0.0/' assets", 3],
       ["AGENTS.md touch", "touch AGENTS.md", 0],
       ["assets policy", "echo 'new_policy: true' >> assets", 3],
       ["checkout policy", "echo '- Land: manual' >> AGENTS.md", 3],
@@ -206,13 +210,18 @@ for (const [engine, command] of ENGINES)
       void test(`${engine}, ${adapter}: ${name} during the final Git read`, (t) => {
         const fx = fixture(t, "plan-x", adapter !== "github");
         fx.reset([]);
+        const policy = readFileSync(fx.assets, "utf8").replace(
+          "  review:",
+          "  review:\n    max_rounds: 3",
+        );
+        writeFileSync(fx.assets, "version: 1\nweight: 0.0\n" + policy);
         writeFileSync(
           join(fx.bin, "git"),
           `#!/bin/sh
 case "$*" in
  *'refs/remotes/origin/main^{commit}')
     if test -e '${fx.ledger}.write.lock.sqlite'; then
-      ${change.replace(">> assets", `>> '${fx.assets}'`)} || exit 2
+      ${change.replace(" assets", ` '${fx.assets}'`)} || exit 2
       echo changed > '${fx.done}'
     fi;;
 esac

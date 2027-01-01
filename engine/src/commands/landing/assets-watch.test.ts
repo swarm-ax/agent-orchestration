@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { sameLandingAssets } from "./forge/effect-guard.ts";
+import { sameLandingAssets, sameLandingPolicy } from "./forge/effect-guard.ts";
 
 const PLAIN = "providers:\n  claude:\n    status: ok\n";
 const STAMP = "updated: 2026-12-29T07:12:24-05:00";
@@ -59,4 +59,17 @@ void test("the header may carry comments, a version and a commented stamp", () =
     (stamp) => `${header}${stamp}\n${POLICY}`,
   );
   assert.equal(sameLandingAssets(decided ?? "", now ?? ""), true);
+});
+
+void test("the final policy comparison preserves number types in their original slots", () => {
+  const source = "version: 1\nvalues: [2, 2.0, {weight: 0.0}, 9007199254740993]\n";
+  assert.ok(sameLandingPolicy(source, source + "followups: [3]\n"));
+  assert.ok(sameLandingPolicy(source, source.replace("2.0", "2.00")));
+  for (const [from, to] of [
+    ["2, 2.0", "2.0, 2"],
+    ["0.0", "-0.0"],
+    ["993", "992"],
+    ["1", "1.0"],
+  ] as const)
+    assert.equal(sameLandingPolicy(source, source.replace(from, to)), false);
 });
