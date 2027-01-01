@@ -552,7 +552,9 @@ for (const value of ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", '"NaN"']
       const ts = runBoard(page, host);
       const py = runPy(page, box, env);
       assert.equal(py.status, 0);
-      assert.deepEqual(JSON.parse(py.stdout).data, { needs_owner: 0 });
+      const projection: unknown = JSON.parse(py.stdout);
+      assert.ok(projection !== null && typeof projection === "object" && "data" in projection);
+      assert.deepEqual(projection.data, { needs_owner: 0 });
       assert.equal(ts.status, finite ? "handled" : "defer", JSON.stringify(ts));
       if (ts.status === "handled") assert.equal(ts.stdout, py.stdout);
 
