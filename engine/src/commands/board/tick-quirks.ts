@@ -11,6 +11,8 @@ import { isAscii } from "../review/report-text.ts";
 import { deferNow } from "../selection/types.ts";
 import { nativePools, readTierSettings, type TierChanges } from "./tick-pools.ts";
 
+export { nativePools };
+
 const FIELD = "standard_service_tiers";
 const TRIPLE = ["default", "standard", "auto"];
 const STANDARD = new Set(TRIPLE);
@@ -24,7 +26,7 @@ const WORDS = new Set(
 );
 
 /** `_provider_config(assets, provider)`, undefined where it is `{}`. */
-function configOf(
+export function configOf(
   view: AssetsView | undefined,
   provider: string,
 ): YamlMap | undefined | typeof UNPROVEN {

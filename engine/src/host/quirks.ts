@@ -2,8 +2,16 @@
 // `_provider_inferred_family`, shared between board tick and dispatch-check --observed.
 // Any shape this does not model returns `UNPROVEN`, and the caller defers to Python.
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { truthy } from "../reviewer-selection/catalog.ts";
 
+const PLAIN_KEY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9._/-]*\Z`);
+const YAML_WORDS = new Set(["yes", "no", "true", "false", "on", "off", "null"]);
+const supportedQuirkKey = (quirks: YamlMap, key: string | null, guardKeys: boolean): boolean =>
+  !guardKeys ||
+  key === null ||
+  !quirks.has(key) ||
+  (PLAIN_KEY.test(key) && !YAML_WORDS.has(key.toLowerCase()));
 const NATIVE = new Set(["antigravity", "claude", "codex"]);
 
 /** A value or key this cannot spell as Python would. */
@@ -59,7 +67,7 @@ function inferredFamily(pool: YamlMap, unicode = false): Key {
   return null;
 }
 
-/** `_provider_quirk(catalog, assets, provider, field, backend=backend)`. */
+/** `_provider_quirk(catalog, assets, provider, field, backend=backend, family=family)`. */
 export function providerQuirk(
   catalog: YamlMap,
   config: YamlMap | undefined,
@@ -68,6 +76,8 @@ export function providerQuirk(
   field: string,
   backend?: string,
   poolNames: "ascii" | "unicode" = "ascii",
+  family?: string,
+  guardKeys = false,
 ): YamlValue | undefined | typeof UNPROVEN {
   const pool = config ?? new Map([["id", provider]]);
   const id = pool.get("id");
@@ -86,11 +96,13 @@ export function providerQuirk(
     named,
     named === null ? null : inferredFamily(new Map([["id", named]])),
     inferredFamily(pool, poolNames === "unicode"),
+    family !== undefined && family !== "" ? family : null,
   ];
   const quirks = catalog.get("quirks");
   if (!(quirks instanceof Map)) return undefined;
   for (const key of keys) {
     if (key === UNPROVEN) return UNPROVEN;
+    if (!supportedQuirkKey(quirks, key, guardKeys)) return UNPROVEN;
     // Both YAML readers keep mapping keys as strings, including quoted and scalar-looking keys.
     const values = key === null ? undefined : quirks.get(key);
     if (values instanceof Map && values.has(field)) return values.get(field);

@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   openSync,
   readlinkSync,
   readSync,
@@ -20,7 +21,7 @@ import {
 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStableRetry, replaceChecked, type readStable } from "../../plan-catalog/files.ts";
-import { checkLockPath, holdPlanLock } from "../../plan-catalog/lock.ts";
+import { checkLockPath, holdPlanLock, PLAN_LOCK } from "../../plan-catalog/lock.ts";
 import { expandUser, pyJoin } from "../shared/paths.ts";
 import { Deferral, deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent, planTarget, realPathOf, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
@@ -272,6 +273,17 @@ export function editPlan(
       accessSync(dirname(path), constants.R_OK);
     } catch {
       return deferNow("plan directory cannot be opened for sync");
+    }
+  }
+  // A closed directory takes no new plan and no lock that SQLite still has to write. Said before the
+  // lock, it leaves a keyed call to Python before its store changes. An edit with its own commit
+  // answers for the plan.
+  const lock = lstatSync(path + PLAN_LOCK, { throwIfNoEntry: false });
+  if ((preview.lines !== undefined && preview.commit === undefined) || (lock?.size ?? 0) === 0) {
+    try {
+      accessSync(dirname(path), constants.W_OK | constants.X_OK);
+    } catch {
+      return deferNow("plan directory cannot be written");
     }
   }
   let release: () => void;

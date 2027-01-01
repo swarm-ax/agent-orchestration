@@ -4,9 +4,9 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { deferNow } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
-import { assetsLockPath } from "./lock.ts";
+import { assetsLockPath, AssetsTargetError } from "./lock.ts";
 import type { ProbeSamplers } from "./probe-live-args.ts";
-import type { AssetsFileOps } from "./transaction.ts";
+import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
 export {
@@ -41,6 +41,15 @@ export function callerPath(cwd: string, path: string): string {
   if (!isAbsolute(cwd)) deferNow("live probe cwd");
   if (path.split("/").includes("..")) return collapseParents(catalogPathFromCwd(cwd, path));
   return isAbsolute(path) ? path : join(cwd, path);
+}
+
+export function resolveProbeTarget(path: string, ops: AssetsFileOps, reason: string): string {
+  try {
+    return resolveAssetsTarget(path, ops);
+  } catch (error) {
+    if (error instanceof AssetsTargetError) deferNow(reason);
+    throw error;
+  }
 }
 
 export function capabilityPath(cwd: string, path: string): string {

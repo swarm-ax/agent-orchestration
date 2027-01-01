@@ -13,7 +13,7 @@ import {
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
-import { markWrite } from "../slice-router/wrote.ts";
+import { markWrite, rehearsing } from "../slice-router/wrote.ts";
 import { parseTable } from "./boundary.ts";
 
 type FileStat = ReturnType<typeof stat>;
@@ -70,6 +70,8 @@ export function replaceChecked(
   readBytes: ReadBytes,
   beforeWrite?: () => void,
 ): void {
+  // Ahead of admission this is the first write: not even the temporary folder may be left behind.
+  if (rehearsing()) markWrite(path);
   const temporary = mkdtempSync(join(dirname(path), ".orch-plan-"));
   const staged = join(temporary, "projection");
   try {

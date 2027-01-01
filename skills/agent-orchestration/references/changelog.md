@@ -1,5 +1,22 @@
 # Orchestrator changelog
 
+## 0.152.10
+
+- Native `land-check` now carries findings across equivalent predecessor patches and checks the author of a full review before dropping contained findings on linear histories (#3429).
+- Native keyed calls (`--idempotency-key` over `--rpc`, `pipe`, the daemon and MCP) read the receipt store before they create, open or lock anything. They refuse, or leave the call to Python, where Python refuses, instead of running the command and answering success (Part of #617, #3565).
+- Native keyed calls clean the receipt store before they run the command, in the order Python uses. A store that another process breaks meanwhile is refused instead of answered as a success, and a call that has changed the store is no longer left to Python (Part of #617, #3565).
+- Answer recorded fast service tiers in `history` and `history --usage` using the effective catalog once (after policy precedence), preserving `#3647` streaming with bounded eager pruning and evicted-row deferral safety, and probing the write lock once via `tryLockDb` (Supersedes #3658, Part of #618).
+- Replay behaviour scenarios in parallel with repository validation when replay inputs change, and require a successful replay decision before a merge batch can land.
+- Retry batches when the behaviour runner is interrupted and its dependent check reports failure.
+- Native `scope` clears the remaining unrelated historical ledger blocker classes (rows without `ref`/`repo` or with `ref: null`, long unrelated labels `>= 64` characters, unrelated `unverified` rows with empty `item_id`, non-overlapping `review-cap`/local/legacy plan rows, and same-PR non-implementation verified or unlinked unverified receipt rows) while keeping colliding rows deferred without writing (#618).
+- Let Python handle probe paths or sampler homes that TypeScript cannot resolve during preparation, without recording an engine failure.
+- Preserve the quota-history advisory and probe status when ledger writes lose permission after assets are saved.
+- Add Python differential tests for probe approval deadlines and effect-free native deferral.
+- Make the merged-result pump test wait until its background writer fills the output tail before the check exits.
+- Retry diagnosed dependency-download network failures in the land queue without splitting the batch.
+- Record queue-watch send intents before notifying T3 and label retries of unconfirmed attempts without changing their fact keys.
+- Native `scope` checks local review chains on the effective merge base and defers uncertain matches (#618, #2018).
+
 ## 0.152.9
 
 - Stream `history --usage` row by row into accumulators or compact numeric `--last` summaries without retaining raw ledger rows or metric strings, and defer on out-of-range metrics only for surviving rows after `--last` slicing (Refs #618; Part 1 of split from #3643).

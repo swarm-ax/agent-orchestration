@@ -19,7 +19,7 @@ import {
   unlocatedNow,
 } from "./location.ts";
 import { reportClock } from "./report-clock.ts";
-import { configuredReportContext, defaultReportContext } from "./report-host.ts";
+import { configuredReportContext, defaultReportContext, reportLanguage } from "./report-host.ts";
 import { scanReport, recordReport, reportLedger, type ReportMatches } from "./report-lock.ts";
 import { reportPlan, type PlanRefresh } from "./report-plan.ts";
 import {
@@ -77,7 +77,7 @@ function formatAction(
 
 export function runReport(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    const unported = "--available --repo --repo-dir --conversation-language --item --state --full";
+    const unported = "--available --repo --repo-dir --item --state --full";
     const { flags, env, given } = parseLocated(REPORT, argv, input, unported);
     const assets = resolve(env.cwd, env.assetsPath);
     if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//"))
@@ -98,6 +98,7 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
     const ctx = isAbsent(assets)
       ? defaultReportContext(env)
       : configuredReportContext({ ...env, env: caller });
+    const language = reportLanguage(ctx.language, text(flags, "--conversation-language"));
     if (ctx.repo === undefined)
       return handled(1, [
         "action: pass a valid --event ID and a checkout with a canonical repo name",
@@ -118,7 +119,7 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
       const recorded = scanReport(ledger, ctx.repo, event, [SKIP_NOTE], refresh?.key);
       return handled(0, [
         SKIP_NOTE,
-        formatAction(recorded, silent, kind, ctx.language, given, refresh),
+        formatAction(recorded, silent, kind, language, given, refresh),
       ]);
     }
     const recorded = recordReport({
@@ -133,6 +134,6 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
       caller,
       skillVersion: env.skillVersion,
     });
-    return handled(0, [formatAction(recorded, silent, kind, ctx.language, given, refresh)]);
+    return handled(0, [formatAction(recorded, silent, kind, language, given, refresh)]);
   });
 }

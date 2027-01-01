@@ -7,7 +7,7 @@ import * as h from "./probe-live-args.ts";
 import type { ProbeNow } from "./probe-sample-helpers.ts";
 import { prepareAntigravity } from "./probe-sampler-antigravity.ts";
 import { prepareClaude, type ClaudeAccount } from "./probe-sampler-claude.ts";
-import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
+import type { AssetsFileOps } from "./transaction.ts";
 
 type Context = h.ProbeSamplerContext & {
   cwd: string;
@@ -91,7 +91,8 @@ function identity(
     : c.home;
   const path = h.expandUser(h.has(dir) ? dir : fallback, c.home);
   if (path.includes("\0") || path.split("/").includes("..")) deferNow("unknown probe identity");
-  return JSON.stringify([kind, resolveAssetsTarget(h.callerPath(c.cwd, path), c.ops)]);
+  const open = h.callerPath(c.cwd, path);
+  return JSON.stringify([kind, h.resolveProbeTarget(open, c.ops, "unknown probe identity")]);
 }
 
 function prepareSampler(
