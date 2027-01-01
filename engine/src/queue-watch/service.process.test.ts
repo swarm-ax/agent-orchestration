@@ -284,7 +284,7 @@ void test("an intent write failure is visible and retries without losing the not
     syncBuiltinESMExports();`,
   );
   const failed = f.run(["serve", "--once"], CLI, ["--import", preload]);
-  assert.match(failed.stderr, /queue notice send intent unavailable/u);
+  assert.ok(failed.stderr.includes("queue notice send intent unavailable"), failed.stderr);
   assert.equal(existsSync(f.sent), false);
   assert.equal(f.record()?.pending[0]?.id, id);
   assert.equal(f.record()?.pending[0]?.sendIntent, undefined);

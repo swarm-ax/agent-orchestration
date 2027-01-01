@@ -147,13 +147,14 @@ const validHold = (held: unknown): boolean =>
     typeof held.since === "number" &&
     isHoldTime(held.since) &&
     Object.keys(held).length === 2);
+const validSendIntent = (value: unknown): boolean => value === undefined || value === true;
 const isNotice = (name: string, notice: Notice): boolean =>
   isAbout(name, notice) &&
   isText(notice.outcome, notice.url) &&
   isTime(notice.detectedAt) &&
   (notice.labels === undefined || (Array.isArray(notice.labels) && isText(...notice.labels))) &&
   validHold(notice.held) &&
-  (notice.sendIntent === undefined || notice.sendIntent === true);
+  validSendIntent(notice.sendIntent);
 
 const textOf = (record: PullRecord): string => `${JSON.stringify(record)}\n`;
 
