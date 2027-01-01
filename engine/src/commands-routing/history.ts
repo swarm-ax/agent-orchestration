@@ -3,7 +3,7 @@
 
 import { repoAliases } from "../commands/landing/identity.ts";
 import { preferenceNumber } from "../core/entry.ts";
-import type { YamlMap } from "../core/yaml.ts";
+import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import {
   calibrateRanking,
   calibrationSettings,
@@ -43,14 +43,15 @@ export function overlaid(
   file: YamlMap,
   host: { assets: YamlMap; rows: readonly LedgerRow[]; resolve: models.Resolve; now: models.Now },
 ): YamlMap {
-  const given = file.get("providers") as YamlMap[];
-  const bare = given.map((pool) => new Map([...pool].filter(([key]) => key !== "aliases")));
+  const given = file.get("providers") as YamlValue[];
+  const bare: YamlValue[] = given.map((pool) => new Map(pool as YamlMap));
+  for (const pool of bare) (pool as YamlMap).delete("aliases");
   const { rows } = models.viewed(host.assets, host.rows);
   const view = cooled(new Map(file).set("providers", bare), rows, host.resolve, host.now);
-  (view.get("providers") as YamlMap[]).forEach((pool, at) => {
-    const aliases = given[at]?.get("aliases");
-    if (aliases !== undefined) pool.set("aliases", aliases);
-  });
+  for (const [at, pool] of (view.get("providers") as YamlValue[]).entries()) {
+    const aliases = (given[at] as YamlMap).get("aliases");
+    if (aliases !== undefined) (pool as YamlMap).set("aliases", aliases);
+  }
   return view;
 }
 
