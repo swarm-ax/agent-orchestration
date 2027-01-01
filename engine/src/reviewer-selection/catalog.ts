@@ -270,29 +270,39 @@ export function loadCatalog(
   return merge(cat, loc);
 }
 
-const given = (value: YamlValue | undefined): boolean => value !== undefined && value !== null;
-
 /** Python keeps `7` and `"7"` apart and spells `1.0` in full; the engine's keys do neither. */
-function requireText(values: readonly (YamlValue | undefined)[]): void {
-  if (values.some((value) => given(value) && typeof value !== "string"))
+function requireText(value: YamlValue | undefined): void {
+  if (value !== undefined && value !== null && typeof value !== "string")
     defer("a model ID, name or alias is not text");
+}
+
+/** `requireText` over a list's items; Python's readers pass over a value that is not a list. */
+function requireTexts(value: YamlValue | undefined): void {
+  if (Array.isArray(value)) for (const item of value) requireText(item);
 }
 
 /** `loadCatalog` for the review and landing gates. It vets each file before the merge keys its IDs. */
 export function loadTextCatalog(catalogPath: string, assetsPath: string): Catalog {
   return loadCatalog(catalogPath, assetsPath, undefined, undefined, (source) => {
-    for (const model of catalogModels(source)) requireText(spellingValues(model));
+    for (const model of catalogModels(source))
+      for (const value of spellingValues(model)) requireText(value);
   });
 }
 
 /** The same rule for the model names the assets list for a pool, its groups and `models.avoid`. */
 export function requireTextAssets(assets: YamlMap): void {
-  const list = (value: YamlValue | undefined) => (Array.isArray(value) ? value : []);
-  for (const pool of list(assets.get("providers"))) {
+  requireTexts(preference(assets, "models.avoid"));
+  const providers = assets.get("providers");
+  if (!Array.isArray(providers)) return;
+  for (const pool of providers) {
     if (!(pool instanceof Map)) continue;
-    requireText(list(pool.get("models")));
-    for (const group of list(pool.get("groups")))
-      if (group instanceof Map) requireText([group.get("name"), ...list(group.get("models"))]);
+    requireTexts(pool.get("models"));
+    const groups = pool.get("groups");
+    if (!Array.isArray(groups)) continue;
+    for (const group of groups) {
+      if (!(group instanceof Map)) continue;
+      requireText(group.get("name"));
+      requireTexts(group.get("models"));
+    }
   }
-  requireText(list(preference(assets, "models.avoid")));
 }
