@@ -319,3 +319,99 @@ class DispatchPreparation(ReceiptFixture, unittest.TestCase):
         with self.barrier(lambda: (self.git("branch", "other"), self.git("pack-refs", "--all"))):
             self.dispatch()
         self.assertEqual(len(self.rows("dispatch-check")), 1)
+
+    main = "refs/remotes/origin/main"
+
+    def advance(self):
+        old = self.git("rev-parse", self.main)
+        tip = self.git("commit-tree", old + "^{tree}", "-p", old, "-m", "another lane")
+        self.git("update-ref", self.main, tip)
+
+    @contextmanager
+    def during_lock(self, *changes):
+        original = orch._reviews_lock
+        pending = iter(changes)
+
+        @contextmanager
+        def acquire(*args, **kwargs):
+            with original(*args, **kwargs) as hold:
+                if change := next(pending, None):
+                    change()
+                yield hold
+
+        with mock.patch.object(orch, "_reviews_lock", acquire):
+            yield
+        self.assertIsNone(next(pending, None))
+
+    def test_default_tip_before_lock(self):
+        self.select()
+        cap = orch._sibling_module("orch_review_cap")
+        prepare = cap.prepare_history
+
+        def read(*args, **kwargs):
+            result = prepare(*args, **kwargs)
+            if hook.call_count == 1:
+                self.advance()
+            return result
+
+        with mock.patch.object(cap, "prepare_history", side_effect=read) as hook:
+            self.dispatch()
+        self.assertEqual(hook.call_count, 2)
+        self.assertEqual(len(self.rows("select")), 1)
+
+    def test_default_tip_at_lock(self):
+        self.select()
+        with self.during_lock(self.advance):
+            self.dispatch()
+        self.assertEqual(len(self.rows("select")), 1)
+        self.assertEqual(len(self.rows("dispatch-check")), 1)
+
+    def test_default_tip_twice(self):
+        self.select()
+        before = self.ledger.read_bytes()
+        with self.during_lock(self.advance, self.advance):
+            self.dispatch(rc=1)
+        self.assertEqual(before, self.ledger.read_bytes())
+
+    def test_default_tip_before_bind(self):
+        self.select()
+        receipts = orch._sibling_module("orch_selection_receipts")
+        original = receipts.bind
+        before = self.ledger.read_bytes()
+
+        def bind(*args, **kwargs):
+            self.advance()
+            return original(*args, **kwargs)
+
+        with mock.patch.object(receipts, "bind", side_effect=bind) as attempt:
+            self.dispatch(rc=1)
+        attempt.assert_called_once()
+        self.assertEqual(before, self.ledger.read_bytes())
+
+    def select_forge(self):
+        self.record("local", self.git("rev-parse", "HEAD"), base=self.base)
+        self.git("remote", "set-url", "origin", "https://forge.example/team/example.git")
+        self.common[-1] = "forge.example/team/example#7"
+        self.advance()
+        self.select()
+        self.git("update-ref", self.main, self.base)
+
+    def test_default_tip_removes_plan_overlap(self):
+        self.select_forge()
+        with self.during_lock(self.advance):
+            self.dispatch()
+        self.assertEqual(len(self.rows("select")), 1)
+
+    def test_default_tip_creates_plan_overlap(self):
+        self.ledger.unlink()
+        self.git("checkout", "--detach", self.base)
+        self.git("commit", "--allow-empty", "-m", "new plan base")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("cherry-pick", self.head)
+        self.git("update-ref", self.main, self.base)
+        self.scope()
+        self.select_forge()
+        self.git("update-ref", self.main, self.base + "^")
+        with self.during_lock(lambda: self.git("update-ref", self.main, self.base)):
+            self.assertIn("plan", self.dispatch(rc=3))
+        self.assertFalse(self.rows("select"))
