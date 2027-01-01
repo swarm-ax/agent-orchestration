@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -70,12 +71,16 @@ const receipt = {
 
 /** `scope --ref ref`, with `meanwhile` run after its first read and before it takes the lock. */
 type Meanwhile = (path: string, mine: Record<string, string>) => void;
-function raced(ref: string, meanwhile: Meanwhile) {
+function raced(ref: string, meanwhile: Meanwhile, writing?: Meanwhile) {
   const { dir, path } = ledger();
   const mine: Record<string, string> = { ...env };
   let left: unknown;
   const locks: ReviewsLock = {
-    lock: (_, work) => {
+    lock: (name, work) => {
+      if (name.endsWith(".write.lock.sqlite")) {
+        writing?.(path, mine);
+        return work();
+      }
       meanwhile(path, mine);
       left = stateTree(dir);
       resetWrite();
@@ -215,3 +220,22 @@ for (const effort of ["high", "low"])
     assert.deepEqual(readFileSync(run.path), readFileSync(path));
     assert.equal(writeGuard(["scope"]), undefined);
   });
+
+void test("scope refuses a retargeted ledger and asks for a rerun", () => {
+  const target = ledger().path;
+  const run = raced("item", (path) => {
+    rmSync(path);
+    symlinkSync(target, path);
+  });
+  assert.ok(run.result.status === "handled" && run.result.stdout.includes("rerun scope"));
+  assert.equal(readFileSync(target, "utf8"), "");
+});
+
+void test("scope reads a conflicting append at write admission under the same reviews lock", () => {
+  const other = ledger().path;
+  scope("item 1", "low")(other);
+  const text = readFileSync(other, "utf8");
+  const run = raced("item 1", append(""), append(text));
+  assert.equal(run.result.status === "handled" && run.result.exitCode, 1);
+  assert.equal(readFileSync(run.path, "utf8"), text);
+});
