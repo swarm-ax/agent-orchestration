@@ -74,6 +74,15 @@ function formatAction(
   return "action: " + (actions.join("; then ") || "none");
 }
 
+function reportingCaller(env: LedgerEnv, checkout: string | undefined) {
+  if (env.env !== undefined) return env.env;
+  if (checkout !== undefined) deferNow("explicit reporting checkout needs the caller environment");
+  return refuse(
+    "rerun report from the reporting checkout",
+    "error: the caller environment is unavailable",
+  );
+}
+
 export function runReport(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
     const unported = "--available --item --state --full";
@@ -86,12 +95,7 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
     const event = text(flags, "--event");
     if (!safeRef(event)) deferNow("event id needs Python");
     const kind = text(flags, "--kind");
-    const caller =
-      env.env ??
-      refuse(
-        "rerun report from the reporting checkout",
-        "error: the caller environment is unavailable",
-      );
+    const caller = reportingCaller(env, checkout);
     const wall = new Date();
     const clock = reportClock(caller, wall);
     const now = text(flags, "--now");
