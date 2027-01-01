@@ -1,8 +1,19 @@
 // The usage summary from orch_ledger_reports._usage_history and orch_usage_reports.report.
-import { entriesOf, retention, type Row } from "../host/ledger.ts";
+// Streams row by row without retaining raw ledger rows in memory.
+import {
+  applyTierEntry,
+  classifyTierUsage,
+  createFastTierState,
+  recordTierFriction,
+  resolveFastTierNotes,
+  type FastTierState,
+  type TierCheckContext,
+  type TierEntry,
+} from "../commands/ledger/history-fast-tiers.ts";
+import { entriesOf, type Row } from "../host/ledger.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { text, type Flags } from "./argv.ts";
-import { MODEL, formatGeneral, needsTierActionCheck } from "./history-shared.ts";
+import { MODEL, formatGeneral } from "./history-shared.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult } from "./types.ts";
 
 const MODEL_FIELDS = ["input_tokens", "output_tokens", "usd"];
@@ -18,37 +29,51 @@ const FIELDS = [
   "usd",
 ];
 
+type FieldAcc = {
+  observed: number;
+  estimated: number;
+  known: number;
+  total: number;
+  fractional: boolean;
+};
+
+type CompactField = { prov: 0 | 1 | 2; value: number | undefined };
+type CompactUsage = { model: string; fields: CompactField[]; tier: TierEntry };
+type Group = { count: number; fields: FieldAcc[] };
+
+const emptyAcc = (): FieldAcc => ({
+  observed: 0,
+  estimated: 0,
+  known: 0,
+  total: 0,
+  fractional: false,
+});
+
 const mapping = (value: unknown): Row =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Row) : {};
-
-function usageRows(folder: string, role: string, ref: string, last: number | undefined): Row[] {
-  const rows: Row[] = [];
-  const lengths: number[] = [];
-  const keep = retention();
-  let oldest = 0;
-  for (const [, row, chars] of entriesOf(folder, undefined, true)) {
-    if (row.event === "runtime-evidence") deferNow("runtime evidence needs Python");
-    if (row.event !== "usage" || (role !== "" && row.role !== role)) continue;
-    if (ref !== "" && (typeof row.ref !== "string" || cleanRef(row.ref) !== ref)) continue;
-    if (last === undefined || rows.length < last) {
-      keep(chars);
-      rows.push(row);
-      lengths.push(chars);
-    } else {
-      keep(chars - (lengths[oldest] ?? 0));
-      rows[oldest] = row;
-      lengths[oldest] = chars;
-      oldest = (oldest + 1) % last;
-    }
-  }
-  return oldest === 0 ? rows : rows.slice(oldest).concat(rows.slice(0, oldest));
-}
 
 function amount(raw: unknown, usd: boolean): number | undefined {
   const value = usd ? (mapping(raw)["\0float"] ?? raw) : raw;
   if (typeof value !== "number" || value < 0) return undefined;
   if (value > Number.MAX_SAFE_INTEGER) deferNow("large metric needs Python");
   return value;
+}
+
+function addMetric(acc: FieldAcc, prov: 0 | 1 | 2, value: number | undefined, hide: boolean): void {
+  if (prov === 1) acc.observed++;
+  if (prov === 2) acc.estimated++;
+  if (value === undefined) return;
+  acc.known++;
+  if (!hide) {
+    acc.total += value;
+    acc.fractional ||= !Number.isInteger(value);
+  }
+}
+
+function extractField(raw: unknown, usd: boolean): CompactField {
+  const field = mapping(raw);
+  const prov = field.provenance === "observed" ? 1 : field.provenance === "estimated" ? 2 : 0;
+  return { prov, value: amount(field.value, usd) };
 }
 
 function mean(total: number, count: number, fractional: boolean): string {
@@ -68,84 +93,169 @@ function mean(total: number, count: number, fractional: boolean): string {
   return rendered;
 }
 
-function fieldSummary(rows: readonly Row[], key: string, hide: boolean) {
-  let observed = 0;
-  let estimated = 0;
-  let known = 0;
-  let total = 0;
-  let fractional = false;
-  for (const usage of rows) {
-    const field = mapping(usage[key]);
-    if (field.provenance === "observed") observed++;
-    if (field.provenance === "estimated") estimated++;
-    const value = amount(field.value, key === "usd");
-    if (value === undefined) continue;
-    known++;
-    if (!hide) {
-      total += value;
-      fractional ||= !Number.isInteger(value);
-    }
-  }
-  const average = !hide && known !== 0 ? `mean ${mean(total, known, fractional)}` : "";
-  return { observed, estimated, known, average };
-}
+const formatAcc = (acc: FieldAcc, hide: boolean): string =>
+  !hide && acc.known !== 0 ? `mean ${mean(acc.total, acc.known, acc.fractional)}` : "";
 
-function byMetric(rows: readonly Row[], hide: boolean): string[] {
-  return FIELDS.map((key) => {
-    const { observed, estimated, average } = fieldSummary(rows, key, hide);
-    const unknown = rows.length - observed - estimated;
-    return [`${key}: ${observed} observed, ${estimated} estimated, ${unknown} unknown`, average]
+function formatByMetric(accs: readonly FieldAcc[], count: number, hide: boolean): string[] {
+  return FIELDS.map((key, index) => {
+    const acc = accs[index] ?? emptyAcc();
+    const unknown = count - acc.observed - acc.estimated;
+    return [
+      `${key}: ${acc.observed} observed, ${acc.estimated} estimated, ${unknown} unknown`,
+      formatAcc(acc, hide),
+    ]
       .filter(Boolean)
       .join("; ");
   });
 }
 
-function byModel(rows: readonly Row[], hide: boolean): string[] {
-  const groups = new Map<string, Row[]>();
-  for (const { model, usage } of rows) {
-    const name = typeof model === "string" && MODEL.test(model) ? model : "";
-    const group = groups.get(name);
-    if (group === undefined) groups.set(name, [mapping(usage)]);
-    else group.push(mapping(usage));
-  }
+function formatByModel(groups: ReadonlyMap<string, Group>, hide: boolean): string[] {
   const models = [...groups.keys()].filter((name) => name !== "").sort();
   if (groups.has("")) models.push("");
   return models.map((name) => {
-    const usages = groups.get(name) ?? [];
-    const parts = MODEL_FIELDS.map((key) => {
-      const { known, average } = fieldSummary(usages, key, hide);
-      return [`${key} ${known}/${usages.length} known`, average].filter(Boolean).join(", ");
+    const group = groups.get(name);
+    const total = group?.count ?? 0;
+    const parts = MODEL_FIELDS.map((key, index) => {
+      const acc = group?.fields[index] ?? emptyAcc();
+      return [`${key} ${acc.known}/${total} known`, formatAcc(acc, hide)]
+        .filter(Boolean)
+        .join(", ");
     });
-    return [`${name || "unknown model"}: ${usages.length} run(s)`, ...parts].join("; ");
+    return [`${name || "unknown model"}: ${total} run(s)`, ...parts].join("; ");
   });
+}
+
+const modelName = (row: Row): string =>
+  typeof row.model === "string" && MODEL.test(row.model) ? row.model : "";
+
+const matchesFilter = (row: Row, role: string, ref: string): boolean => {
+  if (row.event !== "usage" || (role !== "" && row.role !== role)) return false;
+  return ref === "" || (typeof row.ref === "string" && cleanRef(row.ref) === ref);
+};
+
+function targetFields(
+  byModel: boolean,
+  metricAccs: FieldAcc[],
+  groups: Map<string, Group>,
+  name: string,
+): FieldAcc[] {
+  if (!byModel) return metricAccs;
+  let group = groups.get(name);
+  if (group === undefined) {
+    group = { count: 0, fields: MODEL_FIELDS.map(() => emptyAcc()) };
+    groups.set(name, group);
+  }
+  group.count++;
+  return group.fields;
+}
+
+function addRawFields(keys: readonly string[], usage: Row, fields: FieldAcc[], hide: boolean) {
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i] ?? "";
+    const extracted = extractField(usage[key], key === "usd");
+    const acc = fields[i];
+    if (acc !== undefined) addMetric(acc, extracted.prov, extracted.value, hide);
+  }
+}
+
+function applyOrdered(
+  ordered: readonly CompactUsage[],
+  byModel: boolean,
+  metricAccs: FieldAcc[],
+  groups: Map<string, Group>,
+  tierState: FastTierState,
+  hide: boolean,
+): void {
+  for (const entry of ordered) {
+    applyTierEntry(entry.tier, tierState);
+    const fields = targetFields(byModel, metricAccs, groups, entry.model);
+    for (let i = 0; i < entry.fields.length; i++) {
+      const field = entry.fields[i];
+      const acc = fields[i];
+      if (acc !== undefined && field !== undefined) addMetric(acc, field.prov, field.value, hide);
+    }
+  }
+}
+
+function scanUsage(
+  folder: string,
+  role: string,
+  ref: string,
+  last: number | undefined,
+  byModel: boolean,
+  hide: boolean,
+) {
+  const keys = byModel ? MODEL_FIELDS : FIELDS;
+  const metricAccs = byModel ? [] : FIELDS.map(() => emptyAcc());
+  const groups = new Map<string, Group>();
+  const tierState = createFastTierState();
+  const ring: CompactUsage[] = [];
+  let oldest = 0;
+  let count = 0;
+
+  for (const [, row] of entriesOf(folder, undefined, true)) {
+    if (row.event === "runtime-evidence") deferNow("runtime evidence needs Python");
+    if (row.event === "friction") {
+      recordTierFriction(row, tierState);
+      continue;
+    }
+    if (!matchesFilter(row, role, ref)) continue;
+    const usage = mapping(row.usage);
+    const name = byModel ? modelName(row) : "";
+    const tier = classifyTierUsage(row);
+    if (last === undefined) {
+      count++;
+      applyTierEntry(tier, tierState);
+      addRawFields(keys, usage, targetFields(byModel, metricAccs, groups, name), hide);
+      continue;
+    }
+    const compact: CompactUsage = {
+      model: name,
+      fields: keys.map((key) => extractField(usage[key], key === "usd")),
+      tier,
+    };
+    if (ring.length < last) ring.push(compact);
+    else {
+      ring[oldest] = compact;
+      oldest = (oldest + 1) % last;
+    }
+  }
+
+  if (last !== undefined) {
+    const ordered = oldest === 0 ? ring : ring.slice(oldest).concat(ring.slice(0, oldest));
+    count = ordered.length;
+    applyOrdered(ordered, byModel, metricAccs, groups, tierState, hide);
+  }
+
+  return { count, metricAccs, groups, tierState };
 }
 
 export function usageView(
   flags: Flags,
   folder: string,
-  checkTiers: () => void = () => {},
+  tiers: TierCheckContext | (() => void) = () => {},
 ): LedgerCommandResult {
   const by = text(flags, "--by");
   const last = flags.has("--last") ? Number(text(flags, "--last")) : undefined;
   if ((by !== "" && by !== "model") || last === 0)
     refuse("use a positive --last and use --by model only with history --usage");
-  const rows = usageRows(folder, text(flags, "--role"), text(flags, "--ref"), last);
-  if (rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
-  if (rows.some((row) => Object.hasOwn(row, "service_tier"))) {
-    checkTiers();
-    if (rows.some(needsTierActionCheck)) deferNow("service tier needs Python");
-  }
+  const byModel = by === "model";
   const hide = flags.has("--hide-amounts");
-  const lines =
-    by === "model"
-      ? byModel(rows, hide)
-      : byMetric(
-          rows.map((r) => mapping(r.usage)),
-          hide,
-        );
+  const { count, metricAccs, groups, tierState } = scanUsage(
+    folder,
+    text(flags, "--role"),
+    text(flags, "--ref"),
+    last,
+    byModel,
+    hide,
+  );
+  if (count === 0) return handled(0, ["ok: no matching usage rows"]);
+  const context: TierCheckContext = typeof tiers === "function" ? { checkTiers: tiers } : tiers;
+  const notes = resolveFastTierNotes(context, tierState);
+  const lines = byModel ? formatByModel(groups, hide) : formatByMetric(metricAccs, count, hide);
   const shown =
     flags.has("--full") || lines.length <= 10
       ? lines
       : [...lines.slice(0, 10), `… ${lines.length - 10} more (rerun with --full)`];
-  return handled(0, [...shown, `ok: ${rows.length} usage row(s)`]);
+  return handled(0, [...notes, ...shown, `ok: ${count} usage row(s)`]);
 }
