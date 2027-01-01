@@ -2,7 +2,6 @@
 // .git and default ports, so equality of those keys cannot validate a spelling.
 import { preference, strip } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { cleanRef } from "../../projection/clean-ref.ts";
 import { Defer } from "../review/report-text.ts";
 import { policyKey, type ForgeItem } from "./forge-item.ts";
 import { pyIsPrintable } from "./forge/forge-text.ts";
@@ -45,12 +44,12 @@ type Seen = {
   readonly hostless: Map<string, boolean>;
 };
 
-const authority = pythonRegex(String.raw`^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\Z`);
 const edgeAuth = pythonRegex(String.raw`^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?\Z`);
 const edgePath = pythonRegex(String.raw`^[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)+\Z`);
 const edgeItem = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const numeric = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const digits = pythonRegex(String.raw`^[0-9]+\Z`);
+const cleanSep = pythonRegex("[^A-Za-z0-9._#:-]+", "g");
 const landSep = pythonRegex("[^a-z0-9]+");
 const shortRef = pythonRegex(String.raw`^(?:pr[-_ #]+|#)([0-9]+)\Z`, "i");
 const hostlessRef = pythonRegex(
@@ -69,11 +68,17 @@ const flatEnd = pythonRegex(
   "i",
 );
 const leadingZero = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?0[0-9]*\Z`, "i");
-const ROUTES = ["pull", "pulls", "issues", "pull-requests", "merge_requests"];
 
 const safeStr = (v: unknown): v is string =>
   typeof v === "string" && strip(v) !== "" && v === strip(v) && pyIsPrintable(v);
-const edgeClean = (v: string) => cleanRef(v) ?? "item";
+// Matches Python `_edge_clean_ref`: keeps `a:4242/...` prefixes (unlike generic `cleanRef`).
+function edgeClean(v: string): string {
+  const s = strip(v).replaceAll(cleanSep, "-");
+  let [a, b] = [0, s.length];
+  while (s[a] === "-") a++;
+  while (b > a && s[b - 1] === "-") b--;
+  return s.slice(a, Math.min(b, a + 64)) || "item";
+}
 const landKey = (v: string) => edgeClean(v).toLowerCase().split(landSep).filter(Boolean).join("-");
 const fail = (reasonCode: string): Validation => ({
   valid: false,
@@ -270,11 +275,11 @@ export function validateLegacyOwners(assets: Parameters<typeof preference>[0]): 
 }
 
 function supportedTarget(item: ForgeItem): boolean {
-  const [host = "", ...path] = item.repo.split("/");
+  const sl = item.repo.indexOf("/");
+  const [host, path] = [item.repo.slice(0, sl), item.repo.slice(sl + 1).split("/")];
   return (
-    authority.test(host) &&
-    !host.includes("..") &&
-    (host.includes(".") || host === "localhost") &&
+    sl > 0 &&
+    parseAuth(host) !== null &&
     path.length >= 2 &&
     !path.some((p) => p === "." || p === "..") &&
     !item.repo.endsWith(".git") &&
@@ -284,19 +289,14 @@ function supportedTarget(item: ForgeItem): boolean {
 
 function supportedOwner(item: ForgeItem, ref: string): boolean {
   const key = policyKey(item);
-  const repo = key.slice(0, key.indexOf("#"));
   if (ref.includes("://")) {
-    if (
-      repo
-        .toLowerCase()
-        .split("/")
-        .some((p) => ROUTES.includes(p))
-    )
-      return false;
-    return ["https", "http"].some((s) => ref === `${s}://${repo}/pull/${item.itemId}`);
+    // Only `/pull/` URLs match both `_legacy_item_refs` and `_edge_owner_scope`;
+    // `/issues/` URLs disagree across the two Python oracles and keep deferring.
+    const u = parseWebUrl(ref);
+    return u !== null && u.route === "pull" && u.key === key;
   }
-  // Host-qualified spellings are either canonical, conflicting, or need
-  // Python's port-sensitive comparison. Admit only the exact hostless path.
+  // Host-qualified spellings (e.g. `.git#7`) can disagree across the two Python
+  // oracles; admit only the exact hostless path.
   if (ref.includes("/")) {
     const pre = ref.split("/")[0] ?? "";
     if (ref.split("/").length > 2 && (pre.includes(".") || pre === "localhost")) return false;

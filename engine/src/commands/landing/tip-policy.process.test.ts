@@ -210,26 +210,30 @@ void test("every other valid tip field keeps the value Python parses", () => {
     compare("- " + line);
 });
 
-const fieldScript = `import json, sys
+const fieldScript = `import json, os, sys, tempfile
 sys.path.insert(0, sys.argv[1] + '/skills/agent-orchestration/scripts')
 import orch
+def clean(v):
+    if isinstance(v, list):
+        return [{k: x for k, x in it.items() if k != "compiled"} if isinstance(it, dict) else it for it in v]
+    return v
 cases = json.loads(sys.argv[2])
 out = []
 for c in cases:
-    import tempfile, os
     with tempfile.TemporaryDirectory() as d:
         with open(os.path.join(d, "AGENTS.md"), "w", encoding="utf-8") as fh:
             fh.write("## Orchestration\\n" + c["doc"] + "\\n")
         p = orch._load_repo_policy(d, check_fs=False)
         out.append({
-            "parsed": p["parsed"].get(c["key"]),
-            "errors": [e for e in p["errors"] if e.startswith(c["key"] + ":")],
-            "warnings": [w for w in p["warnings"] if w.startswith(c["key"] + ":")],
-            "invalidField": c["key"] in p["invalid_fields"],
+            "status": "ok",
+            "parsed": clean(p["parsed"].get(c["key"])),
+            "warnings": p["warnings"],
+            "errors": p["errors"],
+            "invalidFields": sorted(p["invalid_fields"]),
         })
 print(json.dumps(out))`;
 
-void test("TC-1..TC-5: validateTipField matches Python _load_repo_policy(check_fs=False)", () => {
+void test("TC-1..TC-5 & F3/F4: validateTipField matches Python _load_repo_policy(check_fs=False)", () => {
   const dir = mkdtempSync(join(tmpdir(), "tip-validate-"));
   try {
     const cases = [
@@ -240,56 +244,63 @@ void test("TC-1..TC-5: validateTipField matches Python _load_repo_policy(check_f
         hasLanes: false,
         doc: "- High risk: db/migrations/**; source:docs/a.md; class:auth",
       },
-      // TC-2: invalid High risk rules (source escape, empty class, ***, unbalanced [, bad glob with lanes)
+      // F4: near-miss warning carries source path verbatim
+      {
+        key: "High risk",
+        raw: "class:auto activating",
+        hasLanes: false,
+        doc: "- High risk: class:auto activating",
+      },
+      // TC-2: invalid High risk rules
       {
         key: "High risk",
         raw: "source:../escape.md",
         hasLanes: false,
         doc: "- High risk: source:../escape.md",
       },
-      {
-        key: "High risk",
-        raw: "class:",
-        hasLanes: false,
-        doc: "- High risk: class:",
-      },
-      {
-        key: "High risk",
-        raw: "a***b",
-        hasLanes: false,
-        doc: "- High risk: a***b",
-      },
-      {
-        key: "High risk",
-        raw: "a[b",
-        hasLanes: false,
-        doc: "- High risk: a[b",
-      },
+      { key: "High risk", raw: "class:", hasLanes: false, doc: "- High risk: class:" },
+      { key: "High risk", raw: "a***b", hasLanes: false, doc: "- High risk: a***b" },
+      { key: "High risk", raw: "a[b", hasLanes: false, doc: "- High risk: a[b" },
       {
         key: "High risk",
         raw: "a[z-a]b",
         hasLanes: true,
         doc: "- Retro lanes: {}\n- High risk: a[z-a]b",
       },
-      // TC-3: typed invalid fields vs Known failures (not added to invalid_fields)
+      // TC-3 & F3: full errors and invalidFields without prefix filtering
+      {
+        key: "Retro",
+        raw: '{"cap_exempt_severity":"bad"}',
+        hasLanes: false,
+        doc: '- Retro: {"cap_exempt_severity":"bad"}',
+      },
+      {
+        key: "Review-options",
+        raw: '{"post_cap_fix_review":"bad"}',
+        hasLanes: false,
+        doc: '- Review-options: {"post_cap_fix_review":"bad"}',
+      },
       {
         key: "Review-options",
         raw: '{"cross_family_high_risk":"bogus"}',
         hasLanes: false,
         doc: '- Review-options: {"cross_family_high_risk":"bogus"}',
       },
+      { key: "Review-signal", raw: "bad", hasLanes: false, doc: "- Review-signal: bad" },
+      // F3: Known failures keeps valid rule object beside invalid entry, discards on free text, empty invalidFields
       {
-        key: "Review-signal",
-        raw: "bad",
+        key: "Known failures",
+        raw: "/ETIMEDOUT/ => rerun; /x/ => invalid",
         hasLanes: false,
-        doc: "- Review-signal: bad",
+        doc: "- Known failures: /ETIMEDOUT/ => rerun; /x/ => invalid",
       },
       {
         key: "Known failures",
-        raw: "bad",
+        raw: "/ETIMEDOUT/ => rerun; free text",
         hasLanes: false,
-        doc: "- Known failures: bad",
+        doc: "- Known failures: /ETIMEDOUT/ => rerun; free text",
       },
+      { key: "Known failures", raw: "bad", hasLanes: false, doc: "- Known failures: bad" },
       // TC-4: invalid Models (missing task, trailing text, free text -> parsed == [])
       {
         key: "Models",
@@ -303,12 +314,7 @@ void test("TC-1..TC-5: validateTipField matches Python _load_repo_policy(check_f
         hasLanes: false,
         doc: "- Models: ui → family:anthropic stray",
       },
-      {
-        key: "Models",
-        raw: "prose",
-        hasLanes: false,
-        doc: "- Models: prose",
-      },
+      { key: "Models", raw: "prose", hasLanes: false, doc: "- Models: prose" },
       // TC-5 (negative control): Models unknown family accepted when catalog/knownFamilies empty
       {
         key: "Models",
@@ -329,25 +335,27 @@ void test("TC-1..TC-5: validateTipField matches Python _load_repo_policy(check_f
     });
     assert.equal(py.status, 0, py.stderr);
     const expected = JSON.parse(py.stdout) as {
+      status: string;
       parsed: unknown;
-      errors: string[];
       warnings: string[];
-      invalidField: boolean;
+      errors: string[];
+      invalidFields: string[];
     }[];
     for (let i = 0; i < cases.length; i++) {
       const c = cases[i];
       assert.ok(c !== undefined);
-      const actual = validateTipField(c.key, c.raw, c.hasLanes, []);
+      const actual = validateTipField(c.key, c.raw, c.hasLanes, [], { source: "AGENTS.md" });
       assert.deepEqual(actual, expected[i], `${c.key}: ${c.raw}`);
     }
+    // F4: odd regex character class is surfaced as an explicit `deferred` status instead of throwing.
+    const oddGlob = validateTipField("High risk", "src/[a&&b]", true, [], { source: "AGENTS.md" });
+    assert.equal(oddGlob.status, "deferred");
+    assert.equal(oddGlob.reason, "glob class needs Python re");
     // Negative control with non-empty knownFamilies rejects family:unknown
-    const rejectedUnknown = validateTipField(
-      "Models",
-      "ui → family:unknown",
-      false,
-      [],
-      ["anthropic"],
-    );
+    const rejectedUnknown = validateTipField("Models", "ui → family:unknown", false, [], {
+      knownFamilies: ["anthropic"],
+    });
+    assert.equal(rejectedUnknown.status, "ok");
     assert.deepEqual(rejectedUnknown.parsed, []);
     assert.equal(rejectedUnknown.errors[0]?.includes("unknown family 'unknown'"), true);
   } finally {

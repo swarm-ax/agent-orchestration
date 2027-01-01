@@ -1,95 +1,133 @@
 import { pyRepr, strip } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { repoOf } from "../ledger/log-repo.ts";
-import { defer } from "../review/node-round-helpers.ts";
+import { defer, deferralReason } from "../review/node-round-helpers.ts";
 import { policyFailures } from "../selection/policy-failures.ts";
 import { PLAIN, splitItems } from "../selection/policy-fields.ts";
-import { globCompiles } from "../selection/policy-risk.ts";
+import { policyRisk } from "../selection/policy-risk.ts";
 import { typedField } from "../selection/policy-typed.ts";
 import { dropUnknown, type UnknownKeys } from "../selection/policy-version.ts";
 import type { Json, TipPolicy } from "./entry.ts";
 
 export { repoOf };
 
-type Validation = {
+type OkV = {
+  readonly status: "ok";
   readonly parsed: Json;
   readonly warnings: string[];
   readonly errors: string[];
-  readonly invalidField: boolean;
+  readonly invalidFields: string[];
 };
+type DefV = {
+  readonly status: "deferred";
+  readonly reason: string;
+  readonly parsed: null;
+  readonly warnings: string[];
+  readonly errors: string[];
+  readonly invalidFields: string[];
+};
+type Validation = OkV | DefV;
 
 const POLICY_LINK = pythonRegex(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`);
 const SOURCE_BAD = pythonRegex(String.raw`[\\*?\s]|^[/~]|(^|/)\.\.(/|$)`);
-const SPACE = pythonRegex(String.raw`\s`);
+const DELIMITED = pythonRegex(String.raw`^/(?:\\.|[^\\/])*/`);
 const RISK_EX = "example: High risk: db/migrations/**; source:<path>; class:<phrase>";
 const MODEL_EX = "example: Models: ui → family:anthropic";
 const MODEL_ARROW = pythonRegex(String.raw`^(.*?)\s*(?:→|->)\s*(.+)$`);
 const MODEL_FAMILY = pythonRegex(String.raw`^family:([A-Za-z0-9_-]+)(?:\s*(.*))?$`);
-const ok = (parsed: Json, errors: string[] = [], invalidField = false): Validation => ({
-  parsed,
+const RERUN =
+  "rerun the failed job or command once (references/verification.md); " +
+  "if it fails again, diagnose it as a real failure";
+const ok = (
+  parsed: Json,
+  warnings: string[] = [],
+  errors: string[] = [],
+  invalidFields: string[] = [],
+): OkV => ({ status: "ok", parsed, warnings, errors, invalidFields });
+const defRes = (reason: string): DefV => ({
+  status: "deferred",
+  reason,
+  parsed: null,
   warnings: [],
-  errors,
-  invalidField,
+  errors: [],
+  invalidFields: [],
 });
+const runDeferred = (work: () => Validation): Validation => {
+  try {
+    return work();
+  } catch (err) {
+    const why = deferralReason(err);
+    if (why !== undefined) return defRes(why);
+    throw err;
+  }
+};
 
-function globErr(item: string): string | undefined {
-  const s = pyRepr(item);
-  if (item.startsWith("/") || item.startsWith("~")) return `glob must be repo-relative: ${s}`;
-  if (item.split("/").includes("..")) return `glob must not contain '..': ${s}`;
-  if (item.includes("***")) return `invalid glob '***' in ${s}`;
-  if (item.includes(":")) return `unknown prefix in ${s}`;
-  if (item.split("[").length !== item.split("]").length || item.includes("[]"))
-    return `invalid character class in glob ${s}`;
-  return undefined;
+function checkSourceItem(item: string): { kind: string; value: string } | string {
+  const p = strip(item.slice(7));
+  if (p === "" || POLICY_LINK.test(p))
+    return `High risk: source: takes a plain repo-relative path: ${pyRepr(item)} (${RISK_EX})`;
+  if (SOURCE_BAD.test(p))
+    return `High risk: invalid repo-relative path ${pyRepr(p)} in source: (${RISK_EX})`;
+  return { kind: "source", value: p };
 }
 
-function riskItem(item: string): [string, string, string | undefined] {
-  if (item.startsWith("source:")) {
-    const p = strip(item.slice(7));
-    if (p === "" || POLICY_LINK.test(p))
-      return ["source", p, `source: takes a plain repo-relative path: ${pyRepr(item)}`];
-    if (SOURCE_BAD.test(p))
-      return ["source", p, `invalid repo-relative path ${pyRepr(p)} in source:`];
-    return ["source", p, undefined];
-  }
-  if (item.startsWith("class:")) {
-    const p = strip(item.slice(6));
-    return ["class", p, p === "" ? "empty phrase after 'class:'" : undefined];
-  }
-  if (item.includes("{") || item.includes("}"))
-    return [
-      "glob",
-      item,
-      `brace expansion unsupported in ${pyRepr(item)}; list each glob with ';'`,
-    ];
-  if (POLICY_LINK.test(item) || item.includes(",") || SPACE.test(item))
-    return ["free", item, undefined];
-  return ["glob", item, globErr(item)];
-}
-
-/** `_parse_high_risk_field(check_fs=False)` plus `orch_policy.py`'s Retro-lanes glob check. */
-function validateHighRisk(raw: string, hasLanes: boolean): Validation {
+/** Reuses `policyRisk` diagnostics (no fs read for `source:`); reports Python-re globs as `deferred`. */
+function validateHighRisk(raw: string, hasLanes: boolean, source: string): Validation {
   const parsed: { kind: string; value: string }[] = [];
-  const errors: string[] = [];
+  const [warnings, errors]: [string[], string[]] = [[], []];
+  const freeErr = `High risk: free-text format is not supported (${RISK_EX})`;
   let free = false;
-  for (const item of splitItems(raw)) {
-    const [kind, value, err] = riskItem(item);
-    if (kind === "free") free = true;
-    else if (err !== undefined) errors.push(`High risk: ${err} (${RISK_EX})`);
-    else parsed.push({ kind, value });
-  }
-  if (free) errors.push(`High risk: free-text format is not supported (${RISK_EX})`);
-  const accepted = free ? [] : parsed;
-  if (hasLanes) {
-    for (const item of accepted) {
-      const g = item.value.startsWith("./") ? item.value.slice(2) : item.value;
-      if (item.kind === "glob" && !globCompiles(g))
-        errors.push(
-          `High risk: invalid glob ${pyRepr(item.value)} (see references/repo-policy.md)`,
-        );
+  return runDeferred(() => {
+    for (const item of splitItems(raw)) {
+      if (item.startsWith("source:")) {
+        const res = checkSourceItem(item);
+        if (typeof res === "string") errors.push(res);
+        else parsed.push(res);
+        continue;
+      }
+      const r = policyRisk(item, ".", source, hasLanes);
+      warnings.push(...r.warnings);
+      for (const e of r.errors)
+        if (e === freeErr) free = true;
+        else errors.push(e);
+      for (const l of r.list?.[1] ?? []) {
+        const at = l.indexOf(": ");
+        parsed.push({ kind: l.slice(0, at), value: l.slice(at + 2) });
+      }
     }
-  }
-  return ok(accepted, errors, errors.length > 0);
+    if (free) errors.push(freeErr);
+    return ok(free ? [] : parsed, warnings, errors, errors.length > 0 ? ["High risk"] : []);
+  });
+}
+
+function knownRule(item: string): Record<string, string> {
+  const lit = DELIMITED.exec(item)?.[0] ?? "";
+  const rhs = strip(item.slice(lit.length + item.slice(lit.length).indexOf("=>") + 2));
+  const display = lit.slice(1, -1);
+  const base = { regex: display.replaceAll("\\/", "/"), display_regex: display };
+  return rhs === "rerun"
+    ? { ...base, action_kind: "rerun", action: RERUN }
+    : { ...base, action_kind: "command", action: strip(rhs.slice(1, -1)) };
+}
+
+/** Reuses `policyFailures`; keeps valid rules beside errors and leaves `invalidFields` empty. */
+function validateKnownFailures(raw: string): Validation {
+  const parsed: Record<string, string>[] = [];
+  const errors: string[] = [];
+  const freeErr =
+    "Known failures: free-text format is not supported (example: Known failures: /ETIMEDOUT/ => rerun)";
+  let free = false;
+  return runDeferred(() => {
+    for (const item of splitItems(raw, true)) {
+      const f = policyFailures(item);
+      if (f.errors.length === 0) parsed.push(knownRule(item));
+      for (const e of f.errors)
+        if (e === freeErr) free = true;
+        else errors.push(e);
+    }
+    if (free) errors.push(freeErr);
+    return ok(free ? [] : parsed, [], errors, []);
+  });
 }
 
 /** An option value without the wrapper that marks a Python float. */
@@ -165,7 +203,7 @@ function validateModels(raw: string, knownFamilies: readonly string[]): Validati
     parsed.push({ task, family, note: rest === "" ? null : strip(note) });
   }
   if (free) errors.push(`Models: free-text format is not supported (${MODEL_EX})`);
-  return ok(free ? [] : parsed, errors, false);
+  return ok(free ? [] : parsed, [], errors, []);
 }
 
 /** Pure Python-parity validator for `_load_repo_policy(check_fs=False)` fields (Option A helper). */
@@ -174,33 +212,35 @@ export function validateTipField(
   raw: string,
   hasLanes: boolean,
   unknown: UnknownKeys,
-  knownFamilies: readonly string[] = [],
+  opts?: { readonly knownFamilies?: readonly string[]; readonly source?: string },
 ): Validation {
   if (PLAIN.includes(key) || (key === "Retro land" && !hasLanes)) return ok(raw);
-  if (key === "Models") return validateModels(raw, knownFamilies);
-  if (key === "High risk") return validateHighRisk(raw, hasLanes);
-  if (key === "Known failures") {
-    const f = policyFailures(raw);
-    return ok(f.errors.length > 0 ? [] : (f.list?.[0] ?? []), f.errors, false);
-  }
-  const f = typedField(key, raw, ".", (name, map) => dropUnknown(name, map, unknown));
-  const val =
-    f.errors.length > 0
-      ? null
-      : f.list !== undefined
-        ? f.list[0]
-        : f.values !== undefined
-          ? plain(f.values)
-          : (VALUES[key]?.(raw) ?? raw);
-  return ok(val, f.errors, f.errors.length > 0);
+  if (key === "Models") return validateModels(raw, opts?.knownFamilies ?? []);
+  if (key === "High risk") return validateHighRisk(raw, hasLanes, opts?.source ?? "AGENTS.md");
+  if (key === "Known failures") return validateKnownFailures(raw);
+  return runDeferred(() => {
+    const f = typedField(key, raw, ".", (name, map) => dropUnknown(name, map, unknown));
+    const val =
+      f.errors.length > 0
+        ? null
+        : f.list !== undefined
+          ? f.list[0]
+          : f.values !== undefined
+            ? plain(f.values)
+            : (VALUES[key]?.(raw) ?? raw);
+    const inv =
+      f.errors.length > 0 ? (f.invalidOption !== undefined ? [key, f.invalidOption] : [key]) : [];
+    return ok(val, [], f.errors, inv);
+  });
 }
 
 /** `parsed[key]` of `_load_repo_policy(check_fs=False)`; a value Python reports as invalid defers. */
 export function tipField(key: string, raw: string, hasLanes: boolean, unknown: UnknownKeys): Json {
   const res =
     key === "High risk"
-      ? validateHighRisk(raw, true)
+      ? validateHighRisk(raw, true, "AGENTS.md")
       : validateTipField(key, raw, hasLanes, unknown);
+  if (res.status === "deferred") return defer(res.reason);
   const reason = key === "High risk" ? "High risk" : `tip ${key}`;
   return res.errors.length > 0 ? defer(reason) : res.parsed;
 }

@@ -364,49 +364,101 @@ void test("TC-10: appendMergeChainChecked emits advisory chained merge reminders
   ]);
 });
 
-void test("TC-11: same-event lock/write interruptions hold with rc 3 and zero ledger bytes changed", () => {
+void test("TC-11: real read-only failure matches Python; TS invalid-chain and revision-check contracts hold without appending", () => {
   const dir = mkdtempSync(join(tmpdir(), "ao-tc11-"));
-  const ledgerPath = join(dir, "ledger.jsonl");
   const initial = '{"event":"seed"}\n';
   try {
-    // (a) ledger removed/read-only before lock
-    writeFileSync(ledgerPath, initial);
-    rmSync(ledgerPath);
-    const heldMissing = appendMergeChainChecked(
+    // (a) Real unreadable/directory ledger path on independent Python and TS copies.
+    const pyDir = join(dir, "py-copy");
+    const tsDir = join(dir, "ts-copy");
+    const pyLedger = join(pyDir, "ledger.jsonl");
+    const tsLedger = join(tsDir, "ledger.jsonl");
+    const fsFiles = nodeStateFiles(ROOT);
+    fsFiles.makedirs(pyLedger);
+    fsFiles.makedirs(tsLedger);
+    const pyOracle = String.raw`
+import argparse, datetime, json, sys, types
+sys.path.insert(0, "skills/agent-orchestration/scripts")
+import orch
+core = orch._review_outcome.args[0]
+lb = orch._sibling_module("orch_landing_base")
+class Gate:
+    def __init__(self): self.calls, self.reminders, self.last_reason = [], [], None
+    def hold(self, reason, action=None, record=True):
+        self.last_reason = reason
+        self.calls.append([reason, action])
+        return 3
+    def defer_reminder(self, prod, prefix="advisory: "): self.reminders.append(prefix + str(prod(None)))
+g = Gate()
+pol = types.SimpleNamespace(ledger_path=sys.argv[1], repo="org/repo", ref="github.com/org/repo#42",
+    now=datetime.datetime(2026, 12, 24, 12, 30, 45, tzinfo=datetime.timezone.utc))
+rc = lb.append_merge_chain_checked(core, argparse.Namespace(), pol, g,
+    types.SimpleNamespace(attempt=None), types.SimpleNamespace(chain={"merges": ["abc123"]}, head="a"*40))
+print(json.dumps({"rc": rc, "hold": g.calls[-1] if g.calls else None, "reminders": g.reminders}))
+`;
+    const pyRes = spawnSync("python3", ["-c", pyOracle, pyLedger], {
+      cwd: ROOT,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        HOME: join(dir, "home"),
+        CODEX_HOME: join(dir, "codex"),
+        CLAUDE_CONFIG_DIR: join(dir, "claude"),
+        AO_ENGINE: "python",
+      },
+    });
+    assert.equal(pyRes.status, 0, pyRes.stderr);
+    const pyOut = JSON.parse(pyRes.stdout) as {
+      rc: number;
+      hold: [string, string];
+      reminders: string[];
+    };
+    const tsReminders: string[] = [];
+    const tsHeld = appendMergeChainChecked(
       {
         a: {},
-        ledgerPath,
+        ledgerPath: tsLedger,
         repo: "org/repo",
         ref: "github.com/org/repo#42",
         now: NOW,
         head: HEADS[0],
         attempt: null,
         chain: { merges: ["abc123"] },
-        defer: () => assert.fail("must not emit reminder on failure"),
+        defer: (r: Reminder) => void tsReminders.push(`${r.prefix}${String(r.produce())}`),
       },
       {
-        realpath: (p) => p,
-        makedirs: () => undefined,
-        lock: () => {
-          throw new PyOSError("read-only ledger");
-        },
+        realpath: (p) => fsFiles.realpath(p),
+        makedirs: (d) => fsFiles.makedirs(d),
+        lock: (_lp, w) => w(),
         recheck: () => assert.fail("unexpected recheck"),
-        appendLedger: () => assert.fail("must not append"),
+        appendLedger: (lp) => {
+          try {
+            writeFileSync(lp, initial);
+          } catch (err) {
+            throw new PyOSError(String(err));
+          }
+        },
         ledgerRevision: () => assert.fail("must not read revision"),
       },
     );
-    assert.ok(heldMissing !== null);
-    assert.equal(heldMissing.rc, 3);
-    assert.equal(heldMissing.lastReason, "merge-chain-ledger");
-    assert.throws(() => readFileSync(ledgerPath, "utf8"));
+    assert.ok(tsHeld !== null);
+    assert.deepEqual(
+      { rc: tsHeld.rc, hold: [tsHeld.lastReason, tsHeld.action], reminders: tsReminders },
+      {
+        rc: pyOut.rc,
+        hold: [pyOut.hold[0], pyOut.hold[1].replace(pyLedger, tsLedger)],
+        reminders: pyOut.reminders,
+      },
+    );
 
-    // (b) chain state mutated under lock to invalid shape
-    writeFileSync(ledgerPath, initial);
+    // (b) TS invariant: chain state mutated under lock to invalid shape holds with zero bytes changed.
+    const mutLedger = join(dir, "mut.jsonl");
+    writeFileSync(mutLedger, initial);
     let mutated: ChainState | null = null;
     const heldMutated = appendMergeChainChecked(
       {
         a: {},
-        ledgerPath,
+        ledgerPath: mutLedger,
         repo: "org/repo",
         ref: "github.com/org/repo#42",
         now: NOW,
@@ -431,14 +483,31 @@ void test("TC-11: same-event lock/write interruptions hold with rc 3 and zero le
     assert.ok(heldMutated !== null);
     assert.equal(heldMutated.rc, 3);
     assert.equal(heldMutated.lastReason, "merge-chain-ledger");
-    assert.equal(readFileSync(ledgerPath, "utf8"), initial);
+    assert.equal(readFileSync(mutLedger, "utf8"), initial);
 
-    // (c) second writer advancing ledgerRevision before execution
-    let rev: unknown = "rev-0";
+    // (c) Recheck-port contract: a revision change seen by `ledgerRevision()` prevents append and reminders.
+    const revLedger = join(dir, "rev.jsonl");
+    writeFileSync(revLedger, initial);
+    let observedRev: unknown = "rev-0";
+    let revChecks = 0;
+    const ports: MergeChainPorts = {
+      realpath: (p) => p,
+      makedirs: () => undefined,
+      lock: () => assert.fail("must not take lock when revision already recorded"),
+      recheck: (_lp, _dl, onStable) => {
+        revChecks += 1;
+        if (ports.ledgerRevision() !== observedRev)
+          return hold("review-identity", "hold landing; identity drift");
+        onStable();
+        return null;
+      },
+      appendLedger: () => assert.fail("must not append when revision changed"),
+      ledgerRevision: () => "rev-2",
+    };
     const heldRace = appendMergeChainChecked(
       {
         a: { _landing_evidence_revision: "rev-0" },
-        ledgerPath,
+        ledgerPath: revLedger,
         repo: "org/repo",
         ref: "github.com/org/repo#42",
         now: NOW,
@@ -446,24 +515,18 @@ void test("TC-11: same-event lock/write interruptions hold with rc 3 and zero le
         attempt: null,
         chain: { merges: ["abc123"] },
         setEvidenceRevision: (r) => {
-          rev = r;
+          observedRev = r;
         },
         defer: () => assert.fail("must not emit reminder on recheck hold"),
       },
-      {
-        realpath: (p) => p,
-        makedirs: () => undefined,
-        lock: () => assert.fail("must not take lock when revision already recorded"),
-        recheck: () => hold("review-identity", "hold landing; identity drift"),
-        appendLedger: () => assert.fail("must not append on stale revision"),
-        ledgerRevision: () => "rev-2",
-      },
+      ports,
     );
+    assert.equal(revChecks, 1);
     assert.ok(heldRace !== null);
     assert.equal(heldRace.rc, 3);
     assert.equal(heldRace.lastReason, "review-identity");
-    assert.equal(rev, "rev-0");
-    assert.equal(readFileSync(ledgerPath, "utf8"), initial);
+    assert.equal(observedRev, "rev-0");
+    assert.equal(readFileSync(revLedger, "utf8"), initial);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

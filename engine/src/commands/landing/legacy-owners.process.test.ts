@@ -8,11 +8,13 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { parseYaml } from "../../core/yaml.ts";
-import { ASSOCIATION_POLICY_HOLD, validateLegacyOwners } from "./legacy-owners.ts";
+import { Defer } from "../review/report-text.ts";
+import { ASSOCIATION_POLICY_HOLD, validatedOwners, validateLegacyOwners } from "./legacy-owners.ts";
 
 const EDGE_ORACLE = String.raw`import json, sys
 sys.path.insert(0, sys.argv[1] + "/skills/agent-orchestration/scripts")
 import orch
+core = orch._review_outcome.args[0]
 edges = orch._sibling_module("orch_gate_identity_edges")
 cases = json.loads(sys.argv[2])
 out = []
@@ -20,6 +22,7 @@ for raw in cases:
     r = edges.validate_legacy_item_refs_map(raw, present=True)
     out.append({
         "valid": r.valid,
+        "legacyValid": core._legacy_item_refs(raw) is not None,
         "reasonCode": r.reason_code,
         "edges": [
             {
@@ -34,32 +37,66 @@ for raw in cases:
     })
 print(json.dumps(out))`;
 
-void test("TC-6..TC-9: validateLegacyOwners matches Python orch_gate_identity_edges.validate_legacy_item_refs_map", () => {
+void test("TC-6..TC-9 & F1/F2: validateLegacyOwners and validatedOwners vs both Python oracles", () => {
   const dir = fs.mkdtempSync(join(tmpdir(), "ao-legacy-edges-"));
   const repoRoot = resolve(import.meta.dirname, "../../../..");
   try {
-    const cases: { name: string; raw: unknown; yaml: string }[] = [
+    const cases: { name: string; raw: unknown; yaml: string; live: "accept" | "defer" }[] = [
       // TC-6: non-map, missing repo, current-task
       {
         name: "non-map",
         raw: "not-a-map",
         yaml: "preferences:\n  review:\n    legacy_item_refs: not-a-map\n",
+        live: "defer",
       },
       {
         name: "missing-repo",
         raw: { "github.com/org/demo#7": { ref: "org/demo#7" } },
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {ref: org/demo#7}\n',
+        live: "defer",
       },
       {
         name: "current-task",
         raw: { "github.com/org/demo#7": { repo: "demo", ref: "current-task" } },
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: current-task}\n',
+        live: "defer",
       },
-      // TC-7: .git suffix in URL, port :443, issues URL on github.com vs non-github.com, host-qualified ref
+      // F1: single-letter host with port keeps `a:4242-...` prefix (rejects `Repo.v2#7`)
+      {
+        name: "f1-flat-accept",
+        raw: { "a:4242/Org/Repo.v2#7": { repo: "demo", ref: "a:4242-Org-Repo.v2#7" } },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "a:4242/Org/Repo.v2#7": {repo: demo, ref: "a:4242-Org-Repo.v2#7"}\n',
+        live: "defer",
+      },
+      {
+        name: "f1-flat-reject",
+        raw: { "a:4242/Org/Repo.v2#7": { repo: "demo", ref: "Repo.v2#7" } },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "a:4242/Org/Repo.v2#7": {repo: demo, ref: "Repo.v2#7"}\n',
+        live: "defer",
+      },
+      // F2 + TC-7: cases where both Python oracles agree are accepted by live `validatedOwners`
       {
         name: "port-443",
         raw: { "github.com:443/org/demo#7": { repo: "demo", ref: "org/demo#7" } },
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com:443/org/demo#7": {repo: demo, ref: org/demo#7}\n',
+        live: "accept",
+      },
+      {
+        name: "forge-8443",
+        raw: { "forge.example:8443/Org/Repo#7": { repo: "demo", ref: "Org/Repo#7" } },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "forge.example:8443/Org/Repo#7": {repo: demo, ref: Org/Repo#7}\n',
+        live: "accept",
+      },
+      {
+        name: "forge-8443-git-url",
+        raw: {
+          "forge.example:8443/Org/Repo#7": {
+            repo: "demo",
+            ref: "https://forge.example:8443/Org/Repo.git/pull/7",
+          },
+        },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "forge.example:8443/Org/Repo#7": {repo: demo, ref: "https://forge.example:8443/Org/Repo.git/pull/7"}\n',
+        live: "accept",
       },
       {
         name: "git-url",
@@ -70,7 +107,9 @@ void test("TC-6..TC-9: validateLegacyOwners matches Python orch_gate_identity_ed
           },
         },
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https://github.com/org/demo.git/pull/7"}\n',
+        live: "accept",
       },
+      // Oracle disagreement cases keep deferring in live `validatedOwners`
       {
         name: "issues-gh",
         raw: {
@@ -80,6 +119,7 @@ void test("TC-6..TC-9: validateLegacyOwners matches Python orch_gate_identity_ed
           },
         },
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https://github.com/org/demo/issues/7"}\n',
+        live: "defer",
       },
       {
         name: "issues-gl",
@@ -90,13 +130,19 @@ void test("TC-6..TC-9: validateLegacyOwners matches Python orch_gate_identity_ed
           },
         },
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "gitlab.com/org/demo#7": {repo: demo, ref: "https://gitlab.com/org/demo/issues/7"}\n',
+        live: "defer",
+      },
+      {
+        name: "git-qual-gh",
+        raw: { "github.com/org/demo#7": { repo: "demo", ref: "github.com/org/demo.git#7" } },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "github.com/org/demo.git#7"}\n',
+        live: "defer",
       },
       {
         name: "host-qual",
-        raw: {
-          "github.com/org/demo#7": { repo: "demo", ref: "github.com:443/org/demo#7" },
-        },
+        raw: { "github.com/org/demo#7": { repo: "demo", ref: "github.com:443/org/demo#7" } },
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "github.com:443/org/demo#7"}\n',
+        live: "defer",
       },
       // TC-8: duplicate folded hostless with GitHub involved -> rejected
       {
@@ -106,6 +152,7 @@ void test("TC-6..TC-9: validateLegacyOwners matches Python orch_gate_identity_ed
           "github.com/org/demo#7": { repo: "demo", ref: "org/demo#7" },
         },
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "gitlab.com/Org/Demo#7": {repo: demo, ref: Org/Demo#7}\n      "github.com/org/demo#7": {repo: demo, ref: org/demo#7}\n',
+        live: "defer",
       },
       // TC-9 (negative control): duplicate folded hostless on distinct non-GitHub hosts -> valid
       {
@@ -115,6 +162,7 @@ void test("TC-6..TC-9: validateLegacyOwners matches Python orch_gate_identity_ed
           "codeberg.org/Org/Demo#7": { repo: "demo", ref: "Org/Demo#7" },
         },
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "gitlab.com/org/demo#7": {repo: demo, ref: org/demo#7}\n      "codeberg.org/Org/Demo#7": {repo: demo, ref: Org/Demo#7}\n',
+        live: "accept",
       },
     ];
     const py = spawnSync(
@@ -134,6 +182,7 @@ void test("TC-6..TC-9: validateLegacyOwners matches Python orch_gate_identity_ed
     assert.equal(py.status, 0, py.stderr);
     const expected = JSON.parse(py.stdout) as {
       valid: boolean;
+      legacyValid: boolean;
       reasonCode: string | null;
       edges: unknown[];
     }[];
@@ -147,8 +196,13 @@ void test("TC-6..TC-9: validateLegacyOwners matches Python orch_gate_identity_ed
       assert.equal(actual.valid, exp.valid, c.name);
       assert.equal(actual.reasonCode, exp.reasonCode, c.name);
       assert.deepEqual(actual.edges, exp.edges, c.name);
-      if (!exp.valid) assert.equal(actual.holdAction, ASSOCIATION_POLICY_HOLD, c.name);
-      else assert.equal(actual.holdAction, null, c.name);
+      assert.equal(actual.holdAction, exp.valid ? null : ASSOCIATION_POLICY_HOLD, c.name);
+      if (c.live === "accept") {
+        assert.equal(exp.valid && exp.legacyValid, true, `${c.name} both Python oracles`);
+        assert.equal(validatedOwners(assets).length, exp.edges.length, `${c.name} live accept`);
+      } else {
+        assert.throws(() => validatedOwners(assets), Defer, `${c.name} live defer`);
+      }
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
