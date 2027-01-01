@@ -1,4 +1,4 @@
-import { observeJobs, type Job, type Results } from "./actions.ts";
+import { failedJobs, observeJobs, type Job, type Results } from "./actions.ts";
 import { classifyFailure } from "./classify.ts";
 import type { Deps, Input } from "./coordinator.ts";
 import { fetchBaseAndHeads } from "./git-ops.ts";
@@ -62,8 +62,12 @@ export async function judge(
         steps: observeJobs({ preflight }, preflight === "failure" && !hold ? evidence : []),
         ...(hold && preflight === "failure" && { maxInfraRetries: 0 }),
       });
-  const failed = jobs.map((job) => `- ${job.name}: ${job.steps.map((s) => s.name).join()}`);
-  return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs, jobs };
+  const blamed = failedJobs(blocked ? evidence : jobs);
+  const failed = blamed.map((job, index) => {
+    const link = index === 0 ? "" : ` (${job.html_url})`;
+    return `- ${job.name}: ${job.steps.map((step) => step.name).join(", ")}${link}`;
+  });
+  return { decision, failed, jobUrl: blamed[0]?.html_url ?? "", nowMs, jobs: blamed };
 }
 
 export async function wakeAfterBackoff(deps: Deps, input: Input, lines: string[]): Promise<void> {
