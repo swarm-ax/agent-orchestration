@@ -372,7 +372,10 @@ export async function finalizeLiveCycle(
     }
   }
   if (decision.action === "pass") return log;
-  else if (decision.action === "bisect" || decision.action === "eject")
+  else if (await steps.replanAfterFailure(deps.github, wal, decision.action)) {
+    log.push(`REPLAN on the next turn: no member is still queued in batch ${batchId}`);
+    await dispatchNext(cycle, { lane: String(input.lane) });
+  } else if (decision.action === "bisect" || decision.action === "eject")
     await reject(cycle, wal, refSha, verdict);
   else {
     const backoff = decision.action === "backoff";

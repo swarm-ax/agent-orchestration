@@ -414,6 +414,10 @@ void test("a batch planned by a later run attempt still gets its one retry", asy
   f.open(1, { labels: [] });
   await f.plan(10, [1], 0, { runAttempt: 2 });
   assert.equal(f.active().attempt, 2);
+  assert.equal("shadowSelection" in f.active(), false);
+  f.runs.set(10, { status: "in_progress", run_attempt: 2 });
+  assert.match((await f.plan(11)).lines.join(), /still runs in 10/u);
+  assert.deepEqual(f.effects, []);
   f.fail(OOM);
   await f.finalize(10, RED, { prNumbers: [1] });
   f.runs.set(10, { status: "completed", run_attempt: 2 });
