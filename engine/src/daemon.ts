@@ -30,7 +30,7 @@ import {
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
 import { interpreter, interpreterAt, interpreterId } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
-import { daemonBackend, permitsLine, workerProcess } from "./daemon-worker.ts";
+import { daemonBackend, permitsLine, sourceWatchPaths, workerProcess } from "./daemon-worker.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
@@ -339,9 +339,10 @@ function watchSources(signal: AbortSignal, stop: () => void, paths: string[], st
   const opened: ReturnType<typeof watch>[] = [];
   for (const path of paths) {
     try {
-      const watcher = watch(path, { recursive: !path.endsWith("/bridge.py") }, (_, file) => {
+      const directory = lstatSync(path).isDirectory();
+      const watcher = watch(path, { recursive: directory }, (_, file) => {
         if (file !== null && file.split("/").includes("__pycache__")) return;
-        const target = file === null || path.endsWith("/bridge.py") ? path : path + "/" + file;
+        const target = file === null || !directory ? path : path + "/" + file;
         const stat = lstatSync(target, { throwIfNoEntry: false });
         const current = stat === undefined ? undefined : `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
         if (file === null || current !== snapshots.get(target)) changed(target);
@@ -450,7 +451,7 @@ async function listen(args: ListenArgs): Promise<number> {
     try {
       const pyBacked = dispatcher.child !== undefined;
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
-      watchSources(sources.signal, stop, present([engineRoot + "/src", ...pyPaths]));
+      watchSources(sources.signal, stop, present([...sourceWatchPaths(engineRoot), ...pyPaths]));
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
       const python = () => (canUsePython() ? (recorded?.path ?? "python3") : undefined);
       const run = { ...args, python };

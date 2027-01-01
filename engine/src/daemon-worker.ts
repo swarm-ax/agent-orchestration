@@ -4,7 +4,14 @@ import { spawn } from "node:child_process";
 import { bridgeArgs } from "./bridge-script.ts";
 import { lineReader } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
+import { isCheckoutRoot, selfEntry } from "./self-entry.ts";
+import { skillFile } from "./skill-dir.ts";
 export { daemonBackend, permitsLine } from "./rpc-backend.ts";
+
+/** Code paths watched for freshness: checkout `src/`, or the bundle and `SKILL.md` when installed. */
+export function sourceWatchPaths(engineRoot: string): string[] {
+  return isCheckoutRoot(engineRoot) ? [engineRoot + "/src"] : [selfEntry(), skillFile("SKILL.md")];
+}
 
 export async function workerProcess(
   stop: () => void,

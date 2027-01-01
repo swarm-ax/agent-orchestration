@@ -3,7 +3,19 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -136,6 +148,20 @@ await test("the installed Node bundle starts every transport", { timeout: 180_00
         body: request(3, "query", usage),
       });
       assert.match(await answered.text(), /usage: orch.py plan-check/u);
+      const slow = await run(
+        orch,
+        ["--rpc"],
+        env,
+        request(5, "query", { command: "land-check", argv: ["--help"] }),
+      );
+      assert.equal(slow.status, 0, slow.stdout + slow.stderr + output);
+      assert.match(slow.stdout, /usage: orch\.py land-check/u, slow.stdout + output);
+      const afterSlow = await run(orch, ["--rpc"], env, request(6, "daemon.health"));
+      assert.equal(afterSlow.status, 0, afterSlow.stdout + afterSlow.stderr + output);
+      const healthResult = (JSON.parse(afterSlow.stdout) as Reply).result as
+        | { lane2_workers?: number }
+        | undefined;
+      assert.ok((healthResult?.lane2_workers ?? 0) >= 1, afterSlow.stdout + output);
       const tools = await run(
         orch,
         ["mcp"],
@@ -183,6 +209,93 @@ await test("the installed Node bundle starts every transport", { timeout: 180_00
     } finally {
       child.kill("SIGTERM");
       await closed;
+    }
+  });
+
+  await t.test("bundled daemon watches its bundle file and SKILL.md", async () => {
+    const cacheDir = join(env.XDG_CACHE_HOME ?? "", "agent-orchestration");
+    const bundleEntry = readdirSync(cacheDir, { recursive: true, withFileTypes: true }).find(
+      (entry) => entry.isFile() && entry.name.endsWith(".mjs"),
+    );
+    assert.ok(bundleEntry !== undefined, `no .mjs bundle under ${cacheDir}`);
+    const bundlePath = join(bundleEntry.parentPath, bundleEntry.name);
+    const skillMd = join(root, "skill", "SKILL.md");
+    const originalBundle = readFileSync(bundlePath);
+    const originalSkill = readFileSync(skillMd);
+    const socket = join(env.XDG_RUNTIME_DIR ?? "", "ao", "d.sock");
+    const boot = async (direct = false) => {
+      const child = direct
+        ? spawn(process.execPath, [bundlePath, "daemon", "--foreground"], {
+            env: { ...env, AO_SKILL_DIR: join(root, "skill") },
+            cwd: env.HOME,
+          })
+        : spawn("sh", [orch, "daemon", "--foreground"], { env, cwd: env.HOME });
+      let output = "";
+      let errors = "";
+      child.stdout.on("data", (text) => (output += String(text)));
+      child.stderr.on("data", (text) => (errors += String(text)));
+      const closed = once(child, "close", { signal: AbortSignal.timeout(15_000) });
+      for (let tries = 0; !output.includes("listening "); tries += 1) {
+        assert.ok(
+          tries < 300 && child.exitCode === null,
+          "the daemon did not start: " + output + errors,
+        );
+        await delay(100);
+      }
+      return { child, closed, errors: () => errors };
+    };
+    // Metadata-only chmod on SKILL.md keeps the bundled daemon alive; editing SKILL.md stops it.
+    const first = await boot();
+    try {
+      chmodSync(skillMd, lstatSync(skillMd).mode);
+      await delay(400);
+      assert.equal(first.child.exitCode, null, first.errors());
+      appendFileSync(skillMd, "\n");
+      await first.closed;
+      assert.equal(first.child.exitCode, 0, first.errors());
+      assert.ok(
+        first.errors().includes("Source changed at " + JSON.stringify(skillMd)),
+        first.errors(),
+      );
+      assert.equal(existsSync(socket), false);
+    } finally {
+      if (first.child.exitCode === null) first.child.kill("SIGTERM");
+    }
+    writeFileSync(skillMd, originalSkill);
+
+    // Metadata-only chmod on the .mjs bundle keeps it alive; in-place edit stops it.
+    const second = await boot();
+    try {
+      chmodSync(bundlePath, lstatSync(bundlePath).mode);
+      await delay(400);
+      assert.equal(second.child.exitCode, null, second.errors());
+      appendFileSync(bundlePath, "\n// edited\n");
+      await second.closed;
+      assert.equal(second.child.exitCode, 0, second.errors());
+      assert.ok(
+        second.errors().includes("Source changed at " + JSON.stringify(bundlePath)),
+        second.errors(),
+      );
+      assert.equal(existsSync(socket), false);
+    } finally {
+      if (second.child.exitCode === null) second.child.kill("SIGTERM");
+    }
+
+    // Atomic rename replacement of the .mjs bundle stops the bundled daemon.
+    const third = await boot(true);
+    try {
+      const staged = bundlePath + ".next";
+      writeFileSync(staged, Buffer.concat([originalBundle, Buffer.from("\n// replaced\n")]));
+      renameSync(staged, bundlePath);
+      await third.closed;
+      assert.equal(third.child.exitCode, 0, third.errors());
+      assert.ok(
+        third.errors().includes("Source changed at " + JSON.stringify(bundlePath)),
+        third.errors(),
+      );
+      assert.equal(existsSync(socket), false);
+    } finally {
+      if (third.child.exitCode === null) third.child.kill("SIGTERM");
     }
   });
 });
