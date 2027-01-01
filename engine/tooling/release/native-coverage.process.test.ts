@@ -54,7 +54,7 @@ void test("warns about the historical drop and reports one-sided samples", () =>
   );
   assert.equal(
     output,
-    'warning: dispatch-check v0.152.2 185/230 ("other"=45) -> v0.152.3 2/110 ("other"=108)\n' +
+    'warning: dispatch-check v0.152.2 185/230 ("other"=45) -> v0.152.3 2/110 ("other"=108) | action: run node engine/tooling/release/native-coverage.ts --from v0.152.2 --to v0.152.3\n' +
       "insufficient sample: scope v0.152.2 20/20 -> v0.152.3 0/0\n" +
       "insufficient sample: select v0.152.2 0/0 -> v0.152.3 1/1\n",
   );
@@ -96,6 +96,7 @@ void test("selects successive published tags and prints only registered names", 
     "tags",
     regression +
       row("select", 3, { exit: 0, shadow: "same", args: ["/private/path"] }) +
+      row("select", 3, { exit: 0, shadow: "failed" }) +
       row("select", 3, { exit: 7, shadow: "sampled-out" }) +
       row("select", 3, { defer: "/private/path\nledger-secret" }) +
       row("/private/path", 3, { exit: 0 }) +
@@ -105,6 +106,18 @@ void test("selects successive published tags and prints only registered names", 
     ["--ref", "HEAD"],
   );
   assert.match(output, /^warning: dispatch-check v0\.152\.2 185\/230/u);
-  assert.match(output, /insufficient sample: select v0\.152\.2 0\/0 -> v0\.152\.3 1\/3\n$/u);
+  assert.match(output, /insufficient sample: select v0\.152\.2 0\/0 -> v0\.152\.3 1\/4\n$/u);
   assert.doesNotMatch(output, /private|secret|scope|0\.152\.4/u);
+});
+
+void test("diagnoses invalid options and missing release tags without echoing input", () => {
+  const pair = ["--from", "v0.152.2", "--to", "v0.152.3"];
+  assert.match(
+    report("invalid-drop", "", [...pair, "--drop-pp", ""]),
+    /unavailable: drop threshold must be an integer from 0 to 100/u,
+  );
+  assert.match(
+    report("invalid-ref", "", ["--ref", "/private/invalid-ref"]),
+    /^insufficient sample: native coverage unavailable: could not find two skill release tags\n$/u,
+  );
 });

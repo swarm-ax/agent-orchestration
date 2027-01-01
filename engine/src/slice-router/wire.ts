@@ -176,7 +176,7 @@ function shadowCall(
 ) {
   const pyArgv = prefix !== undefined ? [...prefix, ...argv] : argv;
   const bridge = options.python ?? ((all) => captureDispatch(all, options.native));
-  return compare({
+  const compared = compare({
     ...run,
     argv,
     python: () => bridge(pyArgv),
@@ -192,6 +192,8 @@ function shadowCall(
       return again.code;
     },
   });
+  if (compared === undefined) return undefined;
+  return { exit: compared.exit, verdict: compared.verdict ?? "failed" } as const;
 }
 
 function stopAfterWrite(

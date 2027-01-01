@@ -452,6 +452,30 @@ class PublishTests(PackCases, unittest.TestCase):
                 self.assertEqual(repo_release.cmd_release(".", False, run, perf_runs=0, out=lines.append), 0)
                 self.assertIn("npm: " + expected, lines)
 
+    def test_release_native_coverage_is_advisory(self):
+        from tools import repo_release
+        state = dict(problems=[], notes=[], version="1.2.3", steps=[], plan=None,
+                     repo="example/repo", candidate_commit="verified-ref")
+        warning = "warning: select v1.2.1 20/20 -> v1.2.2 0/20"
+        for result, expected in (
+            ((0, warning + "\n"), warning),
+            ((124, "/private/path"), "insufficient sample: native coverage unavailable: reporter timed out"),
+        ):
+            with (
+                self.subTest(result=result),
+                patch.object(repo_release, "release_state", return_value=state),
+                patch.object(repo_release, "sh", return_value=result) as invoke,
+                patch.object(repo_release, "report_release_drift"),
+                patch.object(repo_release, "preview_engine"),
+            ):
+                lines = []
+                def run(command, root):
+                    return 1, "variable AO_NPM_PUBLISH was not found"
+                self.assertEqual(repo_release.cmd_release(".", False, run, perf_runs=0, out=lines.append), 0, lines)
+                self.assertIn(expected, lines)
+                self.assertNotIn("/private/path", "\n".join(lines))
+                self.assertEqual(invoke.call_args.args[0][-2:], ["--ref", "verified-ref"])
+
     def test_publish_auth_on_stderr(self):
         self.fail_at = 0
         self.stderr_only = True

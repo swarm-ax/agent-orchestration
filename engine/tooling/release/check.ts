@@ -60,7 +60,17 @@ function reportNativeCoverage(repo: string, commit: string, say: (line: string) 
     timeout: 15_000,
   });
   const output = result.status === 0 ? result.stdout.trim() : "";
-  for (const line of (output || "insufficient sample: native coverage unavailable").split("\n"))
+  const cause =
+    result.error && "code" in result.error && result.error.code === "ETIMEDOUT"
+      ? "reporter timed out"
+      : result.error !== undefined
+        ? "could not start reporter"
+        : result.status !== 0
+          ? "reporter failed"
+          : "reporter returned no output";
+  for (const line of (output || `insufficient sample: native coverage unavailable: ${cause}`).split(
+    "\n",
+  ))
     say(line);
 }
 

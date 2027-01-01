@@ -587,7 +587,9 @@ def report_native_coverage(root, ref, out):
         for line in report.splitlines():
             out(line)
     else:
-        out("insufficient sample: native coverage unavailable")
+        cause = {124: "reporter timed out", 127: "could not start reporter",
+                 0: "reporter returned no output"}.get(code, "reporter failed")
+        out(f"insufficient sample: native coverage unavailable: {cause}")
 
 
 def release_performance_lines(root, state, run, perf_runs):
