@@ -9,7 +9,7 @@ import { LANDING_RECHECK_ATTEMPTS } from "./forge/recheck.ts";
 import type { PlanEvidence } from "./plan-evidence.ts";
 import { HOLD, INPUTS_CHANGED, LandingError } from "./stop.ts";
 
-export type PublishPlan = (path: string, receipt: string) => void;
+export type PublishPlan = (path: string, receipt: string, validateEffect: () => void) => void;
 type Decision = string | null | PlanEvidence;
 type Project = (entries: readonly Entry[], fresh: boolean) => Decision;
 type Settle = {
@@ -33,11 +33,13 @@ export type PlanSession = {
   label: () => string | undefined;
   refreshes: () => boolean;
   revalidates: () => boolean;
-  publisher: (locked: (work: () => void) => boolean) => PublishPlan | undefined;
+  publisher: (
+    commit: (path: string, bytes: string, validate: () => void) => boolean,
+  ) => PublishPlan | undefined;
   settle: (s: Settle, decide: () => number) => number;
 };
 
-export function planSession(publish: PublishPlan | undefined): PlanSession {
+export function planSession(publish: boolean): PlanSession {
   let project: Project | undefined;
   let hold: string | null = null;
   let bound: PlanEvidence | undefined;
@@ -57,16 +59,16 @@ export function planSession(publish: PublishPlan | undefined): PlanSession {
       const wait = `wait for the orch process holding ${error.path}, then rerun`;
       return s.hold("review-ledger", `${HOLD}${wait}; the lock stayed busy`);
     }
-    if (publish === undefined) throw error;
+    if (!publish) throw error;
     if (error instanceof PlanChurn)
       return s.hold(
         "review-ledger",
-        HOLD + "rerun the command; review ledger changed continuously",
+        `${HOLD}review ledger changed continuously; rerun ${s.retry()}`,
       );
     if (!deferred(error)) throw error;
     const changed =
       error instanceof Defer && error.message === INPUTS_CHANGED
-        ? "the checkout or landing policy changed during verification"
+        ? "the target, range, checkout or landing policy changed during verification"
         : reloads > 0
           ? "the review ledger changed during verification"
           : "the landing evidence could not be verified";
@@ -75,23 +77,20 @@ export function planSession(publish: PublishPlan | undefined): PlanSession {
   return {
     admit(next, entries) {
       project = next;
-      decide(entries, publish !== undefined);
-      if (bound !== undefined && publish === undefined)
-        throw new Defer("plan transfer requires bound reviews");
+      decide(entries, publish);
+      if (bound !== undefined && !publish) throw new Defer("plan transfer requires bound reviews");
       return hold;
     },
     reloading() {
-      reloads++;
+      if (publish && ++reloads >= LANDING_RECHECK_ATTEMPTS) throw new PlanChurn("plan churn");
     },
     refresh(entries) {
       try {
         decide(entries, true);
       } catch (error) {
-        if (publish !== undefined || !deferred(error)) throw error;
+        if (publish || !deferred(error)) throw error;
         [hold, bound] = [null, undefined];
       }
-      if (publish !== undefined && hold === null && reloads >= LANDING_RECHECK_ATTEMPTS)
-        throw new PlanChurn("plan churn");
       return hold === null;
     },
     held: () => hold,
@@ -101,11 +100,11 @@ export function planSession(publish: PublishPlan | undefined): PlanSession {
       return label === undefined ? undefined : (cleanRef(label) ?? label);
     },
     refreshes: () => started && project !== undefined,
-    revalidates: () => started && project !== undefined && publish !== undefined,
-    publisher(locked) {
-      if (publish === undefined) return undefined;
-      return (path, receipt) => {
-        if (!locked(() => publish(path, receipt))) throw new PlanChanged("plan ledger changed");
+    revalidates: () => started && project !== undefined && publish,
+    publisher(commit) {
+      if (!publish) return undefined;
+      return (path, bytes, validate) => {
+        if (!commit(path, bytes, validate)) throw new PlanChanged("review ledger changed");
       };
     },
     settle(s, run) {

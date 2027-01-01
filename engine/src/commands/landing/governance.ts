@@ -1,7 +1,7 @@
 // A command-local governance view. Only journal verification runs under reviews.lock.
 import { preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
-import { streamLedgerLines } from "../ledger/reader.ts";
+import { streamLedgerLines, suffixesOf } from "../ledger/reader.ts";
 import * as guard from "../review/entry-e1.ts";
 import * as rev from "../review/entry.ts";
 import { Defer, defer, wrapDefer } from "../review/node-round-helpers.ts";
@@ -243,7 +243,10 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     else reloadUnlocked();
   };
   const advanceIfUnaffected = () =>
-    view !== undefined && view.journal.verify({ invalidates: view.invalidates });
+    view !== undefined &&
+    (typeof scope?.a["plan_ref"] === "string" && typeof scope.a["write_receipt"] === "string"
+      ? view.journal.verify({ tailMaxBytes: 0 })
+      : view.journal.verify({ invalidates: view.invalidates }));
   const refreshIfChanged = () => view !== undefined && !advanceIfUnaffected();
   return {
     // Run pre-lock checks without advancing the approved revision. The locked
@@ -298,5 +301,27 @@ export function watchInputs(
   }
   return () => {
     if (!journal.verify()) defer(INPUTS_CHANGED);
+  };
+}
+
+// Capture before verifying the journal. Once both writer locks are held we only
+// need to compare the layout and stamps, including the last active segment.
+export function receiptRevision(real: string): () => boolean {
+  const before = guard.captureLedgerRevision(real);
+  return () => {
+    if (
+      suffixesOf(real).some(
+        (s) => s.startsWith(".rollup") || s === ".order" || s === ".usage.jsonl",
+      )
+    )
+      return false;
+    const after = guard.captureLedgerRevision(real);
+    return (
+      before.length === after.length &&
+      before.every(([path, stamp], i) => {
+        const next = after[i];
+        return next !== undefined && path === next[0] && guard.sameStamp(stamp, next[1]);
+      })
+    );
   };
 }

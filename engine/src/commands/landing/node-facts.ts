@@ -52,6 +52,7 @@ export type NodePreflightFactsOptions = Record<"repoDir" | "ledgerPath", string>
   full?: boolean;
   decidedAssets?: f.DecidedAssets;
   closing?: f.ClosingPorts;
+  watchRange?: (check: () => () => boolean) => void;
   onPrepared?: (pf: f.LandingPreflight) => void;
 };
 
@@ -111,6 +112,21 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
         },
       };
       const r = f.preparedLanding({ range: range(a), git: local, repoDir: d }, a, once, saved);
+      if (ld.named(a, "plan_ref") && ld.named(a, "write_receipt")) {
+        const original = { ...a };
+        opts.watchRange?.(() => {
+          try {
+            const live = f.readLandingRange(range(original), { ...original }, d, false);
+            return () => {
+              if (!f.sameItem(live.current, r.preflight.current)) defer(ld.INPUTS_CHANGED);
+              return true;
+            };
+          } catch {
+            // A changed or unreadable live range cannot authorize the staged decision.
+          }
+          return defer(ld.INPUTS_CHANGED);
+        });
+      }
       opts.onPrepared?.(r.preflight);
       return { a: r.a, prepared: r.prepared };
     },
@@ -162,7 +178,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     const links: unknown = observed instanceof Map ? observed.get("linked_issues") : null;
     const ctx = { git, aliases: ld.repoAliases(as), repoDir: d, ledger: lp, catalog, links };
     const original = router;
-    const session = opts.plan ?? planSession(undefined);
+    const session = opts.plan ?? planSession(false);
     const rounds = rev.reviewOptions({ map: as, text: "" }, tp).max_rounds;
     router = {
       admissionHold: (repo) =>

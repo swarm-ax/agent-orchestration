@@ -1,4 +1,5 @@
 // `orch_landing_base.recheck_ledger_before_execution` (B7a P8a, Architect #52 point 3).
+import { LEDGER_LOCK } from "../../ledger/store.ts";
 import { Defer } from "../../review/report-text.ts";
 import {
   ReviewsLockTimeoutError,
@@ -22,6 +23,7 @@ export type RecheckPorts = {
 };
 
 type LandingReviewsLock = Pick<RecheckPorts, "lock"> & {
+  publish: (dl: number | undefined, work: () => boolean) => boolean;
   reset: () => void;
 };
 
@@ -38,6 +40,17 @@ export function landingReviewsLock(
   const remainingMs = () =>
     deadline === undefined ? Number.POSITIVE_INFINITY : (deadline - monotonic()) * 1000;
   return {
+    publish(dl, work) {
+      return this.lock(dl, () => {
+        const active = budget;
+        if (!active) throw new Defer("missing reviews lock budget");
+        const path = realpath() + LEDGER_LOCK;
+        return active.lock(path, () => {
+          if (remainingMs() <= 0) throw new ReviewsLockTimeoutError(path, active.limitMs, true);
+          return work();
+        });
+      });
+    },
     reset: (): void => {
       budget = undefined;
     },

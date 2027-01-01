@@ -19,7 +19,6 @@ export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
   locked: () => void;
   lockMeter: f.LockMeter | undefined;
-  publishPlan: nr.PublishPlan | undefined;
   onLockTimeout: () => void;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
 }>;
@@ -45,6 +44,12 @@ export function nodeCompositorPorts(
     () => precheckChanges,
     opts.lockMeter,
   );
+  const commit = nr.receiptPublisher(locks, files.stageText, {
+    realpath: () => files.realpath(activeLedger),
+    current: () => snap.advanceIfUnaffected(snap.revision()),
+    inputs: () => verifyInputs(),
+    deadline: () => gitDl ?? undefined,
+  });
   const recheck: f.RecheckPorts = {
     lock: (dl, work) =>
       locks.lock(dl ?? gitDl ?? undefined, () => {
@@ -53,19 +58,13 @@ export function nodeCompositorPorts(
       }),
     revision: () => snap.revision(),
     refreshLocked: () => snap.invalidate(),
-    advanceIfUnaffected: (cur) => snap.advanceIfUnaffected(cur),
+    advanceIfUnaffected: (cur) => !commit.invalidated() && snap.advanceIfUnaffected(cur),
     reloadUnlocked: () => {
+      commit.reload();
       plan?.reloading();
       return snap.reloadUnlocked();
     },
   };
-  const publishLocked = (work: () => void) =>
-    recheck.lock(undefined, () => {
-      verifyInputs();
-      if (!snap.advanceIfUnaffected(snap.revision())) return false;
-      work();
-      return true;
-    });
   const writer = (lp: string, pre: NodePre) => {
     const sa = { map: pre.assets, text: pre.decidedAssets.decided };
     return reviewWriter(lp, sa, { env: o.env, skillVersion: rh.installedVersion() });
@@ -90,7 +89,7 @@ export function nodeCompositorPorts(
       recheck,
       planRef: pol.binding?.label,
       planAuthors: plan?.evidence()?.readAuthors,
-      publish: plan?.publisher(publishLocked),
+      publish: plan?.publisher(commit.publish),
       appendMC: opts.mergeChainAppend ?? defMC,
       ...(entries ? { entries } : {}),
     };
@@ -204,7 +203,8 @@ export function nodeCompositorPorts(
       const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
       const catalogPath = ld.optStr(a, "catalog") ?? "";
       const catalog = { assetsPath: ap, catalogPath };
-      const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared };
+      const watchRange = (check: () => () => boolean) => commit.watch(check, lr);
+      const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared, watchRange };
       const facts = nf.nodePreflightFacts(env, { ...ports });
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
       const res = ld.landingInputs(lIn);
@@ -246,7 +246,7 @@ export function nodeCompositorPorts(
         };
         return names;
       };
-      plan = ld.named(a, "plan_ref") ? nr.planSession(opts.publishPlan) : undefined;
+      plan = ld.named(a, "plan_ref") ? nr.planSession(ld.named(a, "write_receipt")) : undefined;
       const nodeFacts = nf.nodePolicyFacts(env, { ...pfO, entries: load, plan });
       const facts: ld.PolicyFacts = {
         ...nodeFacts,

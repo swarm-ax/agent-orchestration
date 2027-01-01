@@ -46,6 +46,7 @@ export { governanceSnapshot, ledgerRefKey, watchInputs } from "./governance.ts";
 export { planFollowups, planRetro } from "./entry-p8b.ts";
 export { checkRanges } from "./entry-p6b.ts";
 export { transfersSet } from "../shared/standalone.ts";
+export { receiptPublisher } from "./receipt-publication.ts";
 export { planRefusal } from "./plan-overlap.ts";
 export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;

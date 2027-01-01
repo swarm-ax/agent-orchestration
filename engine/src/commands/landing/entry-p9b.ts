@@ -21,7 +21,6 @@ export type LandCheckCmdOptions = Omit<Env, "out"> &
   Partial<{
     home: string;
     closing: f.ClosingPorts;
-    publishPlan: nr.PublishPlan;
     private: Record<string, unknown>;
   }>;
 
@@ -207,7 +206,6 @@ export function landCheckCmd(
   const lines: string[] = [];
   const co: NodeCompositorOptions = {
     lockMeter: observation?.meter,
-    publishPlan: opts.publishPlan,
   };
   co.onLockTimeout = () => {
     if (observation !== undefined) observation.timedOut = true;
