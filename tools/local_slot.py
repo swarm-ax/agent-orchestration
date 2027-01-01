@@ -11,6 +11,7 @@ import sys
 import time
 
 from .cgroup_memory import _cgroup_levels, cgroup_headroom, cgroup_memory, read_text
+from .local_slot_queue import SlotQueue, describe_slot_wait
 from .test_scratch import is_own, try_lock
 
 HELD_ENV = {"verify": "AO_VERIFY_SLOT_HELD", "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
@@ -121,10 +122,12 @@ def _native_lock(index):
     return f"native-build-{index}.lock.sqlite" if index else "native-build.lock.sqlite"
 
 
-def _try_native_slot(directory, count, room):
+def _try_native_slot(directory, count, first_slot, first_build, room):
     """Give one native build a slot at once and each further one only with memory to spare."""
     # Slot 0 first and outside the try: without it the caller runs without a slot and says why.
-    index = 0
+    index = first_slot
+    if index >= count:
+        return None, None
     candidate = try_lock(os.path.join(directory, _native_lock(index)))
     try:
         while candidate is None and index + 1 < count:
@@ -142,6 +145,8 @@ def _try_native_slot(directory, count, room):
                 others += 1
             else:
                 other.close()
+        if not others and first_build:
+            return None, None
         if others:
             available = _native_host_capacity()
             if isinstance(available, str):
@@ -162,40 +167,70 @@ def _try_native_slot(directory, count, room):
             candidate.close()
 
 
-def _report_wait(kind, count, share, full, short, block):
-    wanted = ("a free verification slot" if kind == "verify" else
-              "a free native-build slot" if count > 1 else f"the {kind} slot")
-    reason = (f"memory (cgroup at {int(share * 100)}% of its limit, full avg10={full:g})" if short
-              else f"{wanted} (other native builds are running: {block})" if block is not None
-              else f"{wanted} ({count} of {count} busy)")
-    override = ("" if short or block is not None else "AO_VERIFY_SLOTS=N or " if kind == "verify" else
-                "AO_NATIVE_BUILD_SLOTS=N or " if count > 1 else "")
-    print(f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override", file=sys.stderr, flush=True)
+def _wait_reason(kind, share, full, short, block):
+    if short:
+        return f"memory (cgroup at {int(share * 100)}% of its limit, full avg10={full:g})"
+    wanted = "a verification slot" if kind == "verify" else f"a {kind} slot"
+    return wanted if block is None else f"{wanted} (other native builds are running: {block})"
+
+
+def _try_slot(kind, directory, names, count, reserved, first_build, headroom):
+    if kind == "native-build":
+        return _try_native_slot(directory, count, reserved, first_build, headroom())
+    for name in names[reserved:]:
+        db = try_lock(os.path.join(directory, name))
+        if db is not None:
+            return db, None
+    return None, None
+
+
+def _wait_notice(kind, directory, eligible, queue, status, share, full, short, block):
+    existing = sorted(name for name in os.listdir(directory) if name in eligible or (
+        kind == "native-build" and re.fullmatch(r"native-build(-[1-9][0-9]*)?\.lock\.sqlite", name)))
+    sample = queue.sample() if not short and block is None and eligible.issubset(existing) else 0
+    detail = describe_slot_wait(directory, existing, eligible.__contains__, status, sample)
+    reason = _wait_reason(kind, share, full, short, block)
+    return f"[verify-slot] waiting for {reason}; {detail}; set AO_VERIFY_SLOT=0 to override"
 
 
 def _wait_for_lock(kind, now, sleep, memory, headroom):
     count = (slot_count() if kind == "verify" else
              _slot_count("AO_NATIVE_BUILD_SLOTS", NATIVE_SLOT_LIMIT) if kind == "native-build" else 1)
     directory = _directory()
-    names = ([f"slot-{index}" for index in range(count)] if kind == "verify" else
-             [kind] if kind == "replay" else [])
-    started, noticed = now(), False
-    while True:
-        share, full = memory()
-        short = _memory_is_short(share, full)
-        for name in () if short else random.sample(names, len(names)):
-            db = try_lock(os.path.join(directory, f"{name}.lock.sqlite"))
-            if db is not None:
-                return db
-        block = None
-        if not short and kind == "native-build":
-            db, block = _try_native_slot(directory, count, headroom())
-            if db is not None:
-                return db
-        if not noticed and now() - started >= 5:
-            noticed = True
-            _report_wait(kind, count, share, full, short, block)
-        sleep(random.uniform(0.15, 0.35))
+    names = [f"slot-{i}.lock.sqlite" if kind == "verify" else _native_lock(i) if kind == "native-build"
+             else "replay.lock.sqlite" for i in range(count)]
+    eligible = set(names)
+    queue = SlotQueue(directory, kind, count)
+    next_notice = float("-inf")
+    try:
+        while True:
+            report = now() >= next_notice
+            notice = None
+            with queue.attempt(report) as status:
+                share, full = memory()
+                short = _memory_is_short(share, full)
+                _, _, reserved, first_build, _ = status
+                db, block = (_try_slot(kind, directory, names, count, reserved, first_build, headroom)
+                             if not short else (None, None))
+                if db is not None:
+                    try:
+                        path = db.execute("PRAGMA database_list").fetchone()[2]
+                        queue.admit(os.path.basename(path))
+                    except BaseException:
+                        db.close()
+                        raise
+                    return queue, db
+                concurrent = block is not None and block.startswith(("host MemAvailable", "less than "))
+                queue.update("memory" if short else "concurrent" if concurrent else "")
+                if report:
+                    notice = _wait_notice(kind, directory, eligible, queue, status, share, full, short, block)
+            if notice is not None:
+                print(notice, file=sys.stderr, flush=True)
+                next_notice = now() + 15
+            sleep(random.uniform(0.15, 0.35))
+    except BaseException:
+        queue.leave()
+        raise
 
 
 @contextmanager
@@ -211,14 +246,14 @@ def verify_slot(kind="verify", *, now=time.monotonic, sleep=time.sleep, memory=c
     if slot is None:
         if kind == "replay" and os.environ.get(HELD_ENV["native-build"]) == "1":
             raise RuntimeError("take the replay slot before the native-build slot, not while holding it")
-        db = None
+        acquired = None
         try:
-            db = _wait_for_lock(kind, now, sleep, memory, headroom)
+            acquired = _wait_for_lock(kind, now, sleep, memory, headroom)
         except (OSError, sqlite3.Error) as error:
             if _warned != str(error):
                 print(f"[verify-slot] running without a slot: {error}", file=sys.stderr, flush=True)
             _warned = str(error)
-        slot = _held[kind] = {"count": 0, "db": db}
+        slot = _held[kind] = {"count": 0, "acquired": acquired}
         os.environ[variable] = "1"
     slot["count"] += 1
     try:
@@ -228,5 +263,9 @@ def verify_slot(kind="verify", *, now=time.monotonic, sleep=time.sleep, memory=c
         if not slot["count"]:
             del _held[kind]
             os.environ.pop(variable, None)
-            if slot["db"] is not None:
-                slot["db"].close()
+            if slot["acquired"] is not None:
+                queue, db = slot["acquired"]
+                try:
+                    queue.leave(db.close)
+                finally:
+                    db.close()

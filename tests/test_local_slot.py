@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -140,11 +141,11 @@ class LocalSlot(unittest.TestCase):
             self.assertEqual(os.environ["AO_VERIFY_SLOT_HELD"], "1")
             self.taken("slot-0")
             self.assertEqual(sorted(path.name for path in self.dir.iterdir()),
-                             ["slot-0.lock.sqlite", "slot-0.lock.sqlite-journal"])
+                             [".queue-verify", "slot-0.lock.sqlite", "slot-0.lock.sqlite-journal"])
             self.assertEqual((self.dir / "slot-0.lock.sqlite").stat().st_size, 0)
             self.assertEqual(self.dir.stat().st_mode & 0o777, 0o700)
         self.assertNotIn("AO_VERIFY_SLOT_HELD", os.environ)
-        self.assertEqual([path.name for path in self.dir.iterdir()], ["slot-0.lock.sqlite"])
+        self.assertEqual(sorted(path.name for path in self.dir.iterdir()), [".queue-verify", "slot-0.lock.sqlite"])
         self.free("slot-0")
 
     def test_existing_pool_of_this_user_is_made_private_whatever_the_umask(self):
@@ -155,7 +156,7 @@ class LocalSlot(unittest.TestCase):
                 local_slot.verify_slot("replay", sleep=no_wait, memory=lambda: (0, 0)):
             modes = {path.name: path.stat().st_mode & 0o777 for path in (self.dir, *self.dir.iterdir())}
         names = ("replay.lock.sqlite", "slot-0.lock.sqlite")
-        self.assertEqual(modes, {"slots": 0o700, **{name + end: 0o600 for name in names for end in ("", "-journal")}})
+        self.assertEqual(modes, {"slots": 0o700, ".queue-verify": 0o700, ".queue-replay": 0o700, **{name + end: 0o600 for name in names for end in ("", "-journal")}})
 
     def test_pool_of_another_user_is_refused_not_used_or_replaced(self):
         self.dir.mkdir()
@@ -197,12 +198,12 @@ class LocalSlot(unittest.TestCase):
                     contextlib.redirect_stderr(io.StringIO()) as stderr:
                 with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)):
                     pass
-                self.assertEqual(sorted(self.root.rglob("*")), [self.dir, path, victim])
+                self.assertEqual(sorted(self.dir.iterdir()), [self.dir / ".queue-verify", path])
                 self.assertEqual(victim.stat().st_mode & 0o777, 0o644)
                 self.assertEqual(stderr.getvalue(),
                                  f"[verify-slot] running without a slot: {path} is not a file of this user\n")
             path.unlink() if link else path.rmdir()
-            self.dir.rmdir()
+            shutil.rmtree(self.dir)
 
     def test_slot_file_without_write_access_still_excludes_others(self):
         self.dir.mkdir()
@@ -283,23 +284,25 @@ class LocalSlot(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [])
         self.assertEqual(self.stderr.getvalue(), "")
 
-    def test_wait_is_reported_once_after_five_seconds_and_returned(self):
-        for kind, name, message in (
-                ("verify", "slot-0", "a free verification slot (1 of 1 busy); set AO_VERIFY_SLOTS=N or "),
-                ("native-build", "native-build", "the native-build slot (1 of 1 busy); set "),
-                ("replay", "replay", "the replay slot (1 of 1 busy); set ")):
-            with self.subTest(kind=kind):
-                with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 14.9)):
-                    pass
-                for wakes, expected in (
-                        (5, ""), (6, f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override\n")):
-                    self.stderr.seek(0)
-                    self.stderr.truncate()
-                    clock = Clock(self.lock(name), wakes)
-                    with local_slot.verify_slot(kind, now=clock.now, sleep=clock.sleep, memory=lambda: (0, 0)) as waited:
-                        self.assertEqual(waited, wakes)
-                    self.assertEqual(self.stderr.getvalue(), expected)
-                    self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
+    def test_wait_is_reported_immediately_and_every_fifteen_seconds(self):
+        self.dir.mkdir()
+        for kind, name in (("verify", "slot-0"), ("native-build", "native-build"), ("replay", "replay")):
+            with self.subTest(kind=kind), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                clock = Clock(self.lock(name), 31)
+                with local_slot.verify_slot(kind, now=clock.now, sleep=clock.sleep, memory=lambda: (0, 0)) as waited:
+                    self.assertEqual(waited, 31)
+                lines = stderr.getvalue().splitlines()
+                self.assertEqual(len(lines), 3)
+                for line in lines:
+                    self.assertIn(f"queue position 1; 1 eligible slots busy; holders: {name}.lock.sqlite: holder unknown", line)
+                    self.assertNotIn("estimated wait", line)
+                self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
+
+    def test_missing_queue_only_warns_when_releasing_a_successful_hold(self):
+        with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0, 0)):
+            shutil.rmtree(self.dir / ".queue-verify")
+        self.assertIn("[verify-slot] queue cleanup:", self.stderr.getvalue())
+        self.free("slot-0")
 
     def test_short_memory_pauses_admission_until_it_drops(self):
         for short, enough, text in (((0.8, 0), (0.799, 0), "80% of its limit, full avg10=0"),
@@ -316,6 +319,7 @@ class LocalSlot(unittest.TestCase):
                                             short if len(sleeps) < 7 else enough) as waited:
                     self.assertEqual(waited, 7)
                 self.assertEqual(stderr.getvalue(), f"[verify-slot] waiting for memory (cgroup at {text}); "
+                                                    "queue position 1; 0 eligible slots busy; holders: none; "
                                                     "set AO_VERIFY_SLOT=0 to override\n")
 
     def test_memory_thresholds_have_overrides(self):
