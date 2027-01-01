@@ -186,7 +186,9 @@ export async function recover(
   const shadow = prefix === SHADOW;
   const mode = shadow ? "shadow" : "live";
   if (!wal.tempBranch.startsWith(prefix)) return `batch ${wal.batchId} is not a ${mode} batch`;
-  if (shadow && (wal.notBeforeMs ?? 0) > now()) return `batch ${wal.batchId} is backing off`;
+  // Read at entry: the queue reads below take long enough to cross the deadline.
+  const backingOff = (wal.notBeforeMs ?? 0) > now();
+  if (shadow && backingOff) return `batch ${wal.batchId} is backing off`;
   const match = { batchId: wal.batchId, sinceMs: wal.updatedAt - 60_000 };
   const prior = wal.validationRunId ?? (await github.findDispatchedRun(WORKFLOW, MAIN, match));
   const run = prior === undefined || prior === runId ? undefined : await actions.run(prior);
@@ -195,7 +197,7 @@ export async function recover(
     return waitForRun(deps, wal, prior, queued?.includes(true) === false);
   // An armed backoff also holds a withdrawn batch: releasing it early would let its wake timer
   // replace the next batch's pending run in the same lane.
-  if (!shadow && (wal.notBeforeMs ?? 0) > now()) return `batch ${wal.batchId} is backing off`;
+  if (backingOff) return `batch ${wal.batchId} is backing off`;
   if (queued?.includes(true) === false) return undefined;
   return retryCompleted(deps, wal, prior, run?.run_attempt);
 }

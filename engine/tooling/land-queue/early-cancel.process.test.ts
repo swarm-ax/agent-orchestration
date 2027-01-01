@@ -143,6 +143,22 @@ void test("holds a withdrawn batch until its armed backoff ends, so its timer st
   assert.equal((await f.plan(12)).outputs["batch_id"], "b12");
 });
 
+void test("decides the backoff when the turn starts, not after the queue read", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  await f.plan(10);
+  f.store({ infraRetries: 1, notBeforeMs: f.deps.now() + 100 });
+  f.edit(1, { labels: [] });
+  f.runs.set(10, { ...DONE, conclusion: "cancelled" });
+  const { openPulls } = f.deps.github;
+  f.deps.github.openPulls = () => {
+    f.advance(200);
+    return openPulls();
+  };
+  assert.match((await f.plan(11)).lines.join(), /is backing off/u);
+  assert.equal(f.active().batchId, "b10");
+});
+
 void test("keeps retrying a batch while any member is still queued", async (t) => {
   const f = liveFixture(t);
   f.open(1);
