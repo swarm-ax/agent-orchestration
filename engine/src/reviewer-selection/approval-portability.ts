@@ -9,7 +9,8 @@ import { Defer } from "./text.ts";
 
 const DATE = String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}`;
 const HOUR = String.raw`(?:[01][0-9]|2[0-3])`;
-const CLOCK = String.raw`[TX ]${HOUR}(?::[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{3}(?:[0-9]{3})?)?)?)?`;
+// Hour 24 can roll forward on newer interpreters. Larger hours are invalid everywhere.
+const CLOCK = String.raw`[TX ](?!24)[0-9]{2}(?::[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{3}(?:[0-9]{3})?)?)?)?`;
 const ZONE = String.raw`(?:Z|[+-]${HOUR}:[0-5][0-9](?::[0-5][0-9])?)`;
 const COMMON = pythonRegex(String.raw`^${DATE}${CLOCK}${ZONE}\Z`);
 const NAIVE = pythonRegex(String.raw`^${DATE}(?:${CLOCK})?\Z`);
