@@ -18,6 +18,7 @@ class ScopeProjectionBundle:
     permission_view: object
     fetch_remotes: tuple[str, ...]
     transfers: object
+    present_commits: frozenset[str] = frozenset()
 
 
 def load_scope_modules(core):
@@ -554,4 +555,5 @@ def project_ledger_scope(
         permission_view=permission_view,
         fetch_remotes=eff_remotes,
         transfers=transfers,
+        present_commits=evidence.present_commits,
     )

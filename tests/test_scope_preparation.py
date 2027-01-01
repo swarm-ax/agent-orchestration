@@ -1,6 +1,8 @@
 """Race barriers for command-local author evidence."""
 
 from contextlib import contextmanager
+import json
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -42,7 +44,8 @@ class ScopePreparation(ReceiptFixture):
                 mutate()
 
         def scan(*args, **kwargs):
-            self.assertFalse(self.locked)
+            self.assertEqual(self.locked, scans.call_count == 2)
+            self.assertLessEqual(scans.call_count, 2)
             result = project(*args, **kwargs)
             hit("prepare")
             return result
@@ -135,7 +138,7 @@ class ScopePreparation(ReceiptFixture):
     def test_tails(self):
         for line, expected, rc in (
             (b'{"event":"usage"}\n', 1, 0),
-            (b'{"event":"usage","repo":"another"}\n', 2, 0),
+            (b'{"event":"usage","repo":"another"}\n', 1, 0),
             (b'{"event":"review-cap"}\n', 2, 0),
             (b'{"event":"usage","x":"' + b"x" * 2000000 + b'"}\n', 2, 0),
             (b'{"event":', 2, 3),
@@ -163,14 +166,14 @@ class ScopePreparation(ReceiptFixture):
         self.assertTrue(self.order.read_bytes().endswith(b"S"))
         with self.barrier(lambda: self.usage.write_bytes(b'{"event":"usage"}\n')) as scans:
             self.author()
-        self.assertEqual(scans.call_count, 2)
+        self.assertEqual(scans.call_count, 1)
         with self.barrier(lambda: self.order.write_bytes(b"M")) as scans:
             self.author()
         self.assertEqual(scans.call_count, 2)
         self.assertEqual(len(self.implementations()), 1)
 
     def test_guarded_write_rejects_active_change_and_configuration_drift(self):
-        for kind in ("appear", "disappear", "assets", "policy", "remote", "head", "ref"):
+        for kind in ("appear", "disappear", "assets", "policy", "remote", "head", "target"):
             with self.subTest(kind=kind):
                 self.ledger.unlink(missing_ok=True)
                 if kind == "disappear":
@@ -190,21 +193,116 @@ class ScopePreparation(ReceiptFixture):
                     elif kind == "head":
                         self.git("commit", "--allow-empty", "-qm", "advance")
                     else:
-                        self.git("update-ref", "refs/heads/extra", self.base)
+                        self.git("update-ref", "refs/remotes/origin/main", self.head)
 
                 with self.barrier(mutate, phase="write"):
                     self.assertIn("rerun orch.py scope", self.author(rc=1))
                 self.assertFalse(self.ledger.exists() and self.ledger.stat().st_size)
+
+    def test_unrelated_refs_repack_and_other_checkout_do_not_invalidate(self):
+        def other_commit():
+            tree = self.git("rev-parse", "HEAD^{tree}")
+            commit = self.git("commit-tree", tree, "-p", self.head, "-m", "other checkout")
+            self.git("update-ref", "refs/heads/other", commit)
+            self.git("pack-refs", "--all", "--prune")
+
+        with self.barrier(other_commit, phase="write") as scans:
+            self.author()
+        self.assertEqual(scans.call_count, 1)
+        self.assertEqual(len(self.implementations()), 1)
+
+    def test_supplied_tip_changes_even_with_same_merge_base(self):
+        self.git("update-ref", "refs/heads/topic-base", self.base)
+        self.range[1] = "topic-base"
+
+        def advance():
+            tip = self.git("commit-tree", self.base + "^{tree}", "-p", self.base, "-m", "advance")
+            self.git("update-ref", "refs/heads/topic-base", tip)
+            self.assertEqual(self.git("merge-base", tip, self.head), self.base)
+
+        with self.barrier(advance):
+            self.assertIn("rerun orch.py scope", self.author(rc=1))
+        self.assertFalse(self.ledger.exists())
+
+    def test_rotated_prefix_and_fresh_tail(self):
+        self.ref = "PR-7"
+        self.author()
+        receipt = self.ledger.read_bytes()
+        for kind in ("unchanged", "append", "replace", "twice", "relevant", "missing"):
+            with self.subTest(kind=kind):
+                for segment in self.root.glob("ledger.jsonl.archive-*"):
+                    segment.unlink()
+                self.ledger.write_bytes(b'{"event":"usage"}\n')
+
+                def rotate(kind=kind):
+                    if kind == "append":
+                        with self.ledger.open("ab") as stream:
+                            stream.write(receipt)
+                    if kind == "replace":
+                        original = self.ledger.stat()
+                        other = self.root / "new"
+                        other.write_bytes(b'{"event":"other"}\n')
+                        os.utime(other, ns=(original.st_atime_ns, original.st_mtime_ns))
+                        other.replace(self.ledger)
+                    self.ledger.rename(self.archive)
+                    if kind == "twice":
+                        Path(str(self.ledger) + ".archive-0000000000000002").write_bytes(receipt)
+                    if kind != "missing":
+                        self.ledger.write_bytes(receipt if kind == "relevant" else b'{"event":"gate"}\n')
+
+                with self.barrier(rotate) as scans:
+                    self.author(rc=int(kind == "missing"))
+                self.assertEqual(scans.call_count, 1 if kind in ("unchanged", "missing") else 2)
+                self.assertEqual(len(self.implementations()), int(kind != "missing"))
+
+    def test_disjoint_appends_and_plan_evidence(self):
+        self.ref = "PR-7"
+        self.author()
+        row = self.implementations()[0]
+        other = dict(row, ref="PR-8", ref_identity=dict(row["ref_identity"], local_id="PR-8"))
+        for entry, count in (
+            (other, 1), (dict(event="review-round", repo="other", ref="PR-8"), 1),
+            (dict(event="gate", repo="other"), 1), (dict(event="usage", repo="other"), 1),
+            (dict(event="review-round", repo="other", ref="PR-7"), 2),
+            (dict(event="review-round", repo="other", ref="PR-8", linked_issues=["PR-7"]), 2),
+            (dict(event="review-round", repo="example", ref="local", base=self.base, head=self.head), 2),
+            (dict(event="identity-correction", row_digest="x"), 2),
+        ):
+            with self.subTest(event=entry["event"], count=count):
+                self.ledger.write_bytes(b'{"event":"usage"}\n')
+
+                def append(entry=entry):
+                    with self.ledger.open("a") as stream:
+                        print(json.dumps(entry), file=stream)
+
+                with self.barrier(append) as scans:
+                    self.author()
+                self.assertEqual(scans.call_count, count)
+
+    def test_ordered_usage_accepts_only_unchanged_layout(self):
+        self.author()
+        self.order.write_bytes(b"S")
+        for mode, count in ((b"S", 1), (b"MS", 2)):
+            with self.subTest(mode=mode):
+                def append(mode=mode):
+                    with self.order.open("ab") as stream:
+                        stream.write(mode)
+                    with self.usage.open("a") as stream:
+                        stream.write(orch._ledger._encode_event({"event": "usage"}, self.order.stat().st_size))
+
+                with self.barrier(append) as scans:
+                    self.author()
+                self.assertEqual(scans.call_count, count)
 
     def test_churn_stops_without_writing(self):
         def append():
             with self.ledger.open("ab") as stream:
                 stream.write(b'{"event":"review-round"}\n')
 
-        with self.barrier(append, repeat=True) as scans:
+        with self.barrier(append, phase="prepare", repeat=True) as scans:
             self.assertIn("rerun orch.py scope", self.author(rc=1))
-        self.assertEqual(scans.call_count, 8)
-        self.assertEqual(len(self.ledger.read_bytes().splitlines()), 8)
+        self.assertEqual(scans.call_count, 2)
+        self.assertEqual(len(self.ledger.read_bytes().splitlines()), 2)
         self.assertFalse(self.implementations())
 
     def test_reload_hold_is_not_a_lock(self):
@@ -215,6 +313,15 @@ class ScopePreparation(ReceiptFixture):
         with mock.patch.object(orch, "_reviews_lock", hold):
             self.assertIn("rerun orch.py scope", self.author(rc=1))
         self.assertFalse(self.ledger.exists())
+
+    def test_correction_cache_publishes_only_on_accept(self):
+        self.ref = "PR-7"
+        self.author()
+        cache = Path(str(self.ledger) + ".identity-cache.json")
+        cache.unlink(missing_ok=True)
+        with self.barrier(lambda: self.assertFalse(cache.exists())):
+            self.author()
+        self.assertTrue(cache.is_file())
 
     def test_failure_after_append_is_not_retried(self):
         write = self.store._write_rows

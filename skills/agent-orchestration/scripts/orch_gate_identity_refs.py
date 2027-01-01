@@ -353,7 +353,7 @@ class Change:
         try:
             aliases = self.core._repo_aliases(self.core._assets_at(assets_path))
             return self.core._sibling_module("orch_identity_corrections").load_bindings(
-                self.core, path, aliases=aliases, publish=not getattr(self, "preparing", False))
+                self.core, path, aliases=aliases, defer=getattr(self, "defer_cache", None))
         except (OSError, ValueError, RecursionError):
             return {}
 

@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 import os
 import shlex
-import subprocess
 
 
 def exact_shorthand(core, value):
@@ -263,7 +262,7 @@ def policy_revision(assets):
     return hashlib.sha256(json.dumps(policy, sort_keys=True, default=str).encode()).digest()
 
 
-def _stamp(name):
+def _identity_file_stamp(name):
     try:
         stat = os.stat(name)
         return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
@@ -275,17 +274,22 @@ def checkout_revision(core, a, root, assets):
     """Sample live inputs independently of the command's memoized Git reads."""
     core._landing_base._clear_git_cache(core)
     catalog = core._opt_str(a, "catalog") or core.DEF_CATALOG
-    refs = subprocess.run(["git", "--no-replace-objects", "for-each-ref", "--format=%(refname) %(objectname) %(symref)"],
-                          cwd=root, capture_output=True, check=False)
     try:
         remotes = tuple(core._forge.fetch_repositories(core, root))
     except (OSError, ValueError):
         remotes = ()
-    base = core._opt_str(a, "base")
-    tip = core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", base) if base else None
-    return (os.path.realpath(root), os.path.realpath(assets), _stamp(catalog), refs.returncode, refs.stdout, tip,
-            core._review_commit(root, "HEAD"), remotes,
-            _checkout_stamps(root, assets))
+
+    def resolve(name):
+        return (core._git(root, "symbolic-ref", "--quiet", "--", name),
+                core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}"))
+
+    names = ["HEAD", core._opt_str(a, "base"), core._opt_str(a, "head"), "refs/remotes/origin/HEAD"]
+    if not (core._opt_str(a, "base") or core._opt_str(a, "head")):
+        rc, refs = core._git(root, "for-each-ref", "--format=%(refname)", "refs/remotes")
+        if not rc:
+            names.extend(ref for ref in refs.splitlines() if ref.endswith("/HEAD"))
+    return (os.path.realpath(root), os.path.realpath(assets), _identity_file_stamp(catalog),
+            tuple((name, resolve(name)) for name in names if name), remotes, _checkout_stamps(root, assets, resolved=True))
 
 
 @contextmanager
@@ -295,7 +299,8 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
     change = core._refs.current_change()
 
     def manifest():
-        return (store.revision((store.path, store.usage)), _stamp(store.order), store._mode())
+        return (store.stream_revision(store.path), store.stream_revision(store.usage),
+                _identity_file_stamp(store.order), store._mode())
 
     def current():
         if os.path.realpath(path) != store.path or not inputs():
@@ -303,43 +308,63 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
         now = manifest()
         if now == before:
             return True
-        return (invalidates is not None and before[1:] == now[1:] == (None, None)
-                and not os.path.exists(store.usage) and active
-                and store._unaffected(before[0], now[0], store.path, invalidates, validate=True))
+        if invalidates is None or not before[0][-1][1] or before[3] != now[3]:
+            return False
+        old, new = before[2], now[2]
+        if old != new:
+            if not old or not new or old[:2] != new[:2] or not 0 < (size := new[2] - old[2]) <= 262144:
+                return False
+            with open(store.order, "rb") as order:
+                order.seek(old[2])
+                if now[3] not in (b"S", b"M") or order.read(size) != now[3] * size:
+                    return False
+        if not old and bool(before[1][-1][1]) != bool(now[1][-1][1]):
+            return False
+        for i, target in enumerate((store.path, store.usage)):
+            prior, latest = before[i], now[i]
+            if len(latest) == len(prior) + 1 and prior[-1][1] and latest[-1][1]:
+                rotated = latest[-2][1]
+                if rotated and rotated[:4] == prior[-1][1][:4] and latest[-2][0].startswith(target + ".archive-"):
+                    prior = (*prior[:-1], latest[-2], (target, None))
+            if not store._unaffected(prior, latest, target, invalidates, validate=True):
+                return False
+        return True
 
     def guard():
         if change._scope_state is not state or state.bundle is not bundle or not current():
             raise ValueError(retry)
 
-    for attempt in range(8):
-        if attempt:
+    before = manifest()
+    result = prepare()
+    stable = current()
+    with core._reviews_lock(path) as hold:
+        if hold is not None:
+            raise ValueError(retry)
+        if not stable or not current():
             result = None
             reset()
-        before = manifest()
-        active = dict(before[0]).get(store.path) is not None
-        result = prepare()
-        if not current():
-            continue
-        with core._reviews_lock(path) as hold:
-            if hold is not None:
+            core._sibling_module("orch_ledger_snapshot").invalidate_active(path)
+            core._landing_base._clear_git_cache(core)
+            before = manifest()
+            if not inputs() or (len(before[0]) > 1 and not before[0][-1][1]):
                 raise ValueError(retry)
-            if current():
-                state = change._scope_state
-                bundle = state.bundle
-                change.prepared_guard = guard
-                try:
-                    yield result
-                finally:
-                    del change.prepared_guard
-                return
-    raise ValueError(retry)
+            result = prepare()
+            if not current():
+                raise ValueError(retry)
+        state = change._scope_state
+        bundle = state.bundle
+        change.prepared_guard = guard
+        try:
+            yield result
+        finally:
+            del change.prepared_guard
 
 
 def revision(core, path, root, assets):
     return core._ledger.backend(path).stream_revision(path), _checkout_stamps(root, assets)
 
 
-def _checkout_stamps(root, assets):
+def _checkout_stamps(root, assets, *, resolved=False):
     paths = [assets]
     if root:
         from pathlib import Path
@@ -354,14 +379,17 @@ def _checkout_stamps(root, assets):
         if (gitdir / "commondir").is_file():
             paths.append(gitdir / "commondir")
             common = gitdir / (gitdir / "commondir").read_text().strip()
-        paths.extend((gitdir / "HEAD", gitdir / "config.worktree", common / "config", common / "packed-refs"))
+        paths.extend((gitdir / "HEAD", gitdir / "config.worktree", common / "config"))
+        if resolved:
+            return tuple(_identity_file_stamp(p) for p in paths)
+        paths.append(common / "packed-refs")
         for ref in (gitdir / "HEAD", common / "refs/remotes/origin/HEAD"):
             paths.append(ref)
             if ref.is_file():
                 target = ref.read_text().strip()
                 if target.startswith("ref: refs/") and ".." not in target:
                     paths.append(common / target[5:])
-    return tuple(_stamp(p) for p in paths)
+    return tuple(_identity_file_stamp(p) for p in paths)
 
 
 def validate_effect(core, *, live=None):
