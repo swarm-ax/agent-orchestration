@@ -27,7 +27,6 @@ const invalidArgs: readonly ArgvCase[] = [
     unported: true,
   },
   { name: "short help spelling as a value", tail: ["--reason", "-=a b"] },
-  { name: "missing discovery arguments", tail: [], unavailable: true, unported: true },
 ];
 
 export const cases = invalidArgs.map(({ name, tail, unavailable, pythonExit = 2, unported }) => ({

@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import { cases as invalidArgv } from "../../tooling/parity/twin/rows/select-short-ref-argv.ts";
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
+import { buildDiscoveryCache, writeDiscoveryCache } from "../host/discovery.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
@@ -95,12 +97,49 @@ function fixture(remote = "https://github.com/acme/orchard.git") {
     });
     return { rc: done.status, out: done.stdout, err: done.stderr };
   };
-  return { home, work, base: from, head, ledger, rows, run };
+  return { home, work, base: from, head, ledger, rows, run, env };
 }
 
 const PICK = ["--implementer", "claude:claude-opus-5-5", "--complexity", "standard"];
 PICK.push("--risk", "low", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol");
 const REVIEW = ["select", "--role", "reviewer", ...PICK, "--run-id", "auto"];
+
+void test("a reviewer can omit offers when discovery has a cache", () => {
+  for (const [ref, exit] of [
+    [FULL, 0],
+    ["#7", 3],
+  ] as const) {
+    const at = fixture();
+    const cache = join(at.home, "discovery.json");
+    const assets = parseYaml(readFileSync(join(at.home, "assets.yaml"), "utf8")) as YamlMap;
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "codex",
+        source: "cli",
+        assets,
+        now: new Date(),
+        providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+      }),
+    );
+    at.env.AO_DISCOVERY_FILE = cache;
+    at.env.AGENT_ORCHESTRATION_HARNESS = "codex";
+    const argv = [
+      "select",
+      "--role",
+      "reviewer",
+      ...PICK.slice(0, -2),
+      "--run-id",
+      "auto",
+      "--ref",
+      ref,
+    ];
+    const result = at.run("hybrid", argv);
+    assert.equal(result.rc, exit, result.out + result.err);
+    assert.equal(at.rows().trim().split("\n").filter(Boolean).length, exit === 0 ? 1 : 0);
+    if (exit === 3) assert.deepEqual(printed(result.out), [...argv.slice(0, -1), FULL]);
+  }
+});
 
 /** Every command an action line prints, as the shell reads it with the variables it names set. */
 function commands(out: string, vars: NodeJS.ProcessEnv = {}): string[][] {

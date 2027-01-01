@@ -8,7 +8,7 @@ import { hookHelp, hookUsage } from "./commands/shared/hook-help.ts";
 import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
 import { reviewStream } from "./reviews.ts";
-import { prepareBridgeArgv, splitLeadingHarness } from "./slice-router/bridge-discovery.ts";
+import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
 
 const probeLimit = 16_384;
 const probeWaitMs = 5_000;
@@ -133,8 +133,7 @@ async function runCommand(
 ): Promise<number | undefined> {
   const early = earlyAnswer(argv);
   if (early !== undefined) return early;
-  const selectCapture: SelectCapture | undefined =
-    splitLeadingHarness(argv).cmd === "select" ? {} : undefined;
+  const selectCapture: SelectCapture | undefined = argv[0] === "select" ? {} : undefined;
   const done = await ported?.(argv, selectCapture);
   if (done !== undefined) return done;
   if (selectCapture?.argvRejected === true) return dispatch(argv, undefined, native);

@@ -59,10 +59,6 @@ function shortRefHold(argv: readonly string[], env: RoutingEnv): RoutingResult |
   // Without an implementer a reviewer call is refused before it writes.
   if (held === undefined || text("--implementer") === "") return undefined;
   if (!["", "reviewer"].includes(text("--role"))) return undefined;
-  if (!acceptsSelectArgv(SELECT, argv)) {
-    if (env.selectCapture !== undefined) env.selectCapture.argvRejected = true;
-    deferNow("flag needs argparse");
-  }
   const dir = options.get("--repo-dir");
   const path = expandUser(text("--repo-dir"), env.env.HOME) ?? "";
   const root = path === "" ? env.repoRoot || env.cwd : resolve(env.cwd, path);
@@ -72,6 +68,10 @@ function shortRefHold(argv: readonly string[], env: RoutingEnv): RoutingResult |
   const assets = resolve(env.cwd, text("--assets") || env.assetsPath);
   const ledger = resolve(env.cwd, text("--ledger") || join(dirname(assets), "ledger.jsonl"));
   if (startedShort(ref, { where, repo, assets, ledger })) return undefined;
+  if (!acceptsSelectArgv(SELECT, argv)) {
+    if (env.selectCapture !== undefined) env.selectCapture.argvRejected = true;
+    deferNow("flag needs argparse");
+  }
   return handled(3, [action(refusal(argv, held, ref, root, dir))]);
 }
 

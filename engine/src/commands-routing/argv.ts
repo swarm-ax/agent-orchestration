@@ -374,7 +374,9 @@ export function acceptsSelectArgv(spec: Spec, argv: readonly string[]): boolean 
     const { argv: safe } = sanitizeRefArgs(meta, argv, () => {
       throw new SilentParseError("invalid ref");
     });
-    return hasSelectOffers(runParse({ spec, meta, argv: safe, advisory: "", silent: true }));
+    // Discovery can supply offers after routing. Check the tokens the caller actually supplied.
+    runParse({ spec, meta, argv: safe, advisory: "", silent: true });
+    return true;
   } catch (error) {
     if (error instanceof SilentParseError || deferralReason(error) !== undefined) return false;
     throw error;
