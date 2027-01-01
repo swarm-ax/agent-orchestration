@@ -1261,6 +1261,7 @@ export const STATIC_REASON_LINES = String.raw`
 "local catalog is not a plain file"
 "local catalog keys need Python"
 "local catalog needs Python"
+"local plan"
 "local quirks change the standard tiers"
 "local ref collision"
 "local review base"

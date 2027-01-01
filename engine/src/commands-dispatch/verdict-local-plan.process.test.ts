@@ -15,6 +15,7 @@ import {
   runCases,
   shasOf,
   type Case,
+  type Checkout,
   type Fields,
 } from "./verdict-harness.process.test.ts";
 
@@ -306,5 +307,91 @@ cases.push({
   prepare: (repo) => void pull(repo),
   defers: true,
 });
+
+// Historical plans across projects, including this checkout, with distinct bases.
+const history = Array.from({ length: 48 }, (_, i) => {
+  const repo = i % 8 === 0 ? "r" : `project-${i % 8}`;
+  const ref = `plan:work-${Math.floor(i / 8)}`;
+  const identity = { version: 1, kind: "local", namespace: repo, local_id: ref };
+  return plan({ repo, ref, run_id: `past-${i}`, ref_identity: i % 3 ? identity : undefined }).map(
+    (row) => ({ ...row, base: (100 + i).toString(16).padStart(40, "0") }),
+  );
+}).flat();
+for (const role of ["implementer", "reviewer"])
+  for (const [mode, args, first] of [
+    ["receipt", flags(), [receipt({ role })]],
+    ["flags", direct("flags", { "--role": role }), []],
+    ["observed", direct("observed", { "--role": role }), []],
+    ["resumed", [...flags(), "--resumed"], [receipt({ role })]],
+  ] as const)
+    cases.push({
+      name: `mixed history for ${role}, ${mode}`,
+      ledger: lines(...history, ...first),
+      args: [...args],
+      ...observe,
+      oracleExitCode: 0,
+    });
+for (const [mode, args, first] of [
+  ["receipt", flags(), [receipt()]],
+  ["flags", direct("flags"), []],
+] as const)
+  cases.push({
+    name: `mixed history with another project's overlapping plan, ${mode}`,
+    ledger: lines(...history, ...plan({ repo: "q" }), ...first),
+    args,
+    ...observe,
+    strictState: true,
+    defers: true,
+    oracleOutput: hold,
+    oracleExitCode: 3,
+  });
+
+const sibling = (repo: Checkout) => {
+  const { base } = pull(repo);
+  repo.git("checkout", "-q", "-b", "sibling", base);
+  repo.commit("note.txt", "different change");
+  return { base, head: repo.git("rev-parse", "HEAD") };
+};
+cases.push(
+  {
+    name: "same base but the reviewed head is on a sibling branch",
+    ledger: lines(receipt(), ...plan({})),
+    prepare: sibling,
+    oracleExitCode: 0,
+  },
+  {
+    name: "same base and the reviewed head precedes the checkout tip",
+    ledger: lines(receipt(), ...plan({})),
+    prepare: (repo) => {
+      pull(repo);
+      repo.commit("note.txt", "follow-up");
+    },
+    strictState: true,
+    defers: true,
+    oracleExitCode: 3,
+    oracleOutput: hold,
+  },
+  {
+    name: "same base but Git cannot resolve the reviewed head",
+    ledger: lines(receipt(), ...plan({}).map((row) => ({ ...row, head: "a".repeat(40) }))),
+    prepare: (repo) => void pull(repo),
+    strictState: true,
+    defers: true,
+    oracleExitCode: 0,
+  },
+  {
+    name: "unrelated range still leaves a possible number collision",
+    ledger: lines(
+      receipt(),
+      ...plan({ ref: "plan:work-12" }).map((row) => ({
+        ...row,
+        base: "a".repeat(40),
+      })),
+    ),
+    prepare: (repo) => void pull(repo),
+    defers: true,
+    oracleExitCode: 0,
+  },
+);
 
 await runCases(cases);

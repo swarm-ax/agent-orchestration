@@ -35,6 +35,7 @@ import {
 } from "./result.ts";
 
 export { withArchiveMemo };
+export { requireNoLocalPlan } from "./local-plan.ts";
 export { rereadOnce } from "../commands/review/entry-e1.ts";
 
 const roles = ["implementer", "reviewer", "orchestrator"];

@@ -23,6 +23,7 @@ if (!process.argv.includes("--refresh"))
       const argv = ["dispatch-check", "--executed-model=private-model", "--ref", "private-ref"];
       const reasons = [
         "observed or resumed",
+        "local plan",
         "catalog.yaml is not pinned",
         "assets/assets.example.yaml is not pinned",
         "harness overlays",
@@ -56,6 +57,7 @@ if (!process.argv.includes("--refresh"))
         rows.map((row) => row.defer),
         [
           "observed or resumed",
+          "local plan",
           "catalog.yaml is not pinned",
           "assets/assets.example.yaml is not pinned",
           "harness overlays",
