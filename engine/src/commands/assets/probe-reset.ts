@@ -60,8 +60,8 @@ function absolute(scopes: Scopes, window: string, clock: Clock, observed: Readon
   return winner?.reset.iso;
 }
 
-function readings(scopes: Scopes, observed: ReadonlySet<string>, clock: Clock): YamlMap[] {
-  const rows: YamlMap[] = [];
+function readings(scopes: Scopes, observed: ReadonlySet<string>, clock: Clock): YamlValue[] {
+  const rows: YamlValue[] = [];
   for (const { pool, scope } of scopes) {
     const id = pool.get("id");
     if (typeof id !== "string" || !observed.has(id) || (pool === scope && partitions(pool)))
@@ -96,7 +96,7 @@ function reading(row: YamlValue): Reading {
 
 function ended(
   bound: YamlValue[],
-  rows: YamlMap[],
+  rows: YamlValue[],
   observed: ReadonlySet<string>,
   now: bigint,
   margin: number,
