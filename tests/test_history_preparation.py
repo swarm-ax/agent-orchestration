@@ -58,6 +58,9 @@ class HistoryPreparation(ReceiptFixture):
             yield orch._refs.current_change()
 
     def read(self):
+        """The order every consumer uses: the admission hold, then the history."""
+        if hold := self.router.admission_hold(orch, repo="example", path=self.path, reader="cap"):
+            return hold
         snapshots = []
         rounds, decision, final = self.cap.history(
             orch, self.path, "example", "PR-7", self.assets(), snapshots=snapshots)
@@ -72,10 +75,7 @@ class HistoryPreparation(ReceiptFixture):
         self.cold()
         output = io.StringIO()
         with redirect_stdout(output), self.command() as change:
-            try:
-                result = self.read()
-            except ValueError as exc:
-                result = str(exc)
+            result = self.read()
             return result, output.getvalue(), self.diagnostics(change)
 
     @contextmanager
@@ -132,11 +132,8 @@ class HistoryPreparation(ReceiptFixture):
     def run_prepared(self, **kwargs):
         output = io.StringIO()
         with redirect_stdout(output), self.command() as change, self.prepared(change, **kwargs):
-            try:
-                result = self.read()
-                self.assertEqual(self.read(), result)
-            except ValueError as exc:
-                result = str(exc)
+            result = self.read()
+            self.assertEqual(self.read(), result)
         return result, output.getvalue(), self.diagnostics(change)
 
     def assert_parity(self, actual, expected=None):
@@ -156,13 +153,15 @@ class HistoryPreparation(ReceiptFixture):
                 self.assertEqual(self.attempts, 1)
 
     def test_rotation_while_waiting_prepares_again(self):
+        self.review_limit(9)
+
         def rotate():
             self.ledger.rename(self.archive)
             self.write(review("r3"))
 
         actual = self.run_prepared(mutate=rotate)
         self.assertEqual(self.attempts, 2)
-        self.assertEqual([row["run_id"] for row in actual[0][0]], ["r1", "r2", "r3"])
+        self.assertEqual([row["run_id"] for row in actual[0][0]], ["r1", "r3"])
         self.assert_parity(actual)
 
     def test_ordered_mode_never_accepts_a_tail(self):
@@ -234,10 +233,26 @@ class HistoryPreparation(ReceiptFixture):
             return dict(event="review-cap", repo="example", ref="PR-7", decision=decision, cycle="c1",
                         base=self.base, head=self.head, ts="2026-01-01T00:00:00+00:00")
 
+        def caps():
+            return [row["decision"] for _, row in self.reader.ranking_rows(orch, self.path, strict=True)
+                    if row["event"] == "review-cap"]
+
         with self.command() as change, self.prepared(change):
+            self.assertEqual(caps(), [])
             orch._append_ledger(self.path, cap("final-review"))
-            # With the evidence dropped, the next read is a full one under the lock.
+            # With the prepared rows dropped, the next read is a full one under the lock.
             self.locked = False
-            self.assertEqual(self.read()[1]["decision"], "final-review")
+            self.assertEqual(caps(), ["final-review"])
+            # The guard moved its baseline: a second protected write passes.
             orch._append_ledger(self.path, cap("close-and-redesign"))
-            self.assertEqual(self.read()[1]["decision"], "close-and-redesign")
+            self.assertEqual(caps(), ["final-review", "close-and-redesign"])
+
+    def test_a_foreign_write_after_an_own_write_still_fails_the_guard(self):
+        row = dict(event="review-cap", repo="example", ref="PR-7", decision="close-and-redesign",
+                   ts="2026-01-01T00:00:00+00:00")
+        with self.assertRaisesRegex(ValueError, "rerun it"):
+            with self.command() as change, self.prepared(change):
+                orch._append_ledger(self.path, row)
+                self.write({"event": "usage"})
+                orch._append_ledger(self.path, row)
+        self.assertEqual(self.ledger.read_text().count('"review-cap"'), 1)
