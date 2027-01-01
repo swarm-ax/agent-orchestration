@@ -224,7 +224,10 @@ void test("a pause record corrupted during an external sample produces a native 
   assert.equal(calls, 1);
   assert.equal(readAssets(ts), assets);
   assert.equal(readFileSync(path, "utf8"), broken);
-  assert.deepEqual(layout(ts), before);
+  assert.deepEqual(
+    layout(ts),
+    [...before, "assets.yaml.lock.sqlite"].sort((a, b) => a.localeCompare(b)),
+  );
 });
 
 for (const capabilities of [false, true]) {
@@ -344,7 +347,7 @@ void test("an admitted observation cannot bypass the retained quota history pref
   assert.deepEqual(layout(ts), before);
 });
 
-void test("one admitted probe saves the observation before publishing its quota sample", (t) => {
+void test("one admitted probe publishes its quota sample before observing follow-ups", (t) => {
   const assets = LIVE + OBSERVED_BY_PROBE;
   const ts = seed(t, assets, { "catalog.yaml": CATALOG });
   const effects: string[] = [];
@@ -360,18 +363,18 @@ void test("one admitted probe saves the observation before publishing its quota 
     },
     hooks: { afterRename: () => effects.push("save") },
     onQuotaSamples: (_ledger, rows) => {
-      effects.push("publish");
+      effects.push(readAssets(ts).includes("seen_at:") ? "premature" : "publish");
       assert.deepEqual(
         rows.map((row) => row.provider),
         ["hidden"],
       );
-      assert.equal(readAssets(ts).split(`seen_at: ${NOW}`).length - 1, 1);
     },
   });
   assert.equal(got.status, "handled");
   assert.equal(got.exitCode, 0, got.stdout + got.stderr);
   assert.ok(got.stdout.includes("1 follow-up(s) due above"));
-  assert.deepEqual(effects, ["sample", "save", "publish"]);
+  assert.deepEqual(effects, ["sample", "save", "publish", "save"]);
+  assert.equal(readAssets(ts).split(`seen_at: ${NOW}`).length - 1, 1);
 });
 
 // Recovery and pause admission     Answered                  Defer unchanged

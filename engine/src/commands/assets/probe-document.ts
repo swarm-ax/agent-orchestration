@@ -82,8 +82,8 @@ export function probeEditAssets(text: string): YamlMap {
   return source;
 }
 
-export function probeEditView(text: string, harness: string | undefined): YamlMap {
-  const view = effectiveAssets(probeEditAssets(text), harness);
+export function probeEditView(text: string | YamlMap, harness: string | undefined): YamlMap {
+  const view = effectiveAssets(typeof text === "string" ? probeEditAssets(text) : text, harness);
   return scopedProviders(view.assets, harness);
 }
 

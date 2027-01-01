@@ -68,7 +68,7 @@ for (const row of [
               cwd: f.cwd,
               home: f.home,
               valid: true,
-              assetsLock: false,
+              assetsLock: true,
               ledgerLock: false,
             },
           ],

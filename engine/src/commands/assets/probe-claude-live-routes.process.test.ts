@@ -180,7 +180,7 @@ void test("daemon mutate resolves Claude's relative config and cache on the call
       cwd: f.cwd,
       home: f.home,
       valid: true,
-      assetsLock: false,
+      assetsLock: true,
       ledgerLock: false,
     },
   ]);

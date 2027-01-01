@@ -277,11 +277,14 @@ void test("a lost answer is not retried", async (t) => {
   assert.equal(calls(f).length, 1);
 });
 
-void test("agy runs before any lock or write", async (t) => {
+void test("agy runs after the assets lock and before ledger publication", async (t) => {
   const f = box(t, { rows: A, args: TARGET, agy: `ls ROOT/cfg > "$HOME/seen"\n${GOOD}` });
   const run = await native(f);
   assert.equal(run.status, 0);
-  assert.equal(fs.readFileSync(join(f.home, "seen"), "utf8"), "assets.yaml\ncatalog.local.yaml\n");
+  assert.equal(
+    fs.readFileSync(join(f.home, "seen"), "utf8"),
+    "assets.yaml\nassets.yaml.lock.sqlite\ncatalog.local.yaml\n",
+  );
 });
 
 for (const [name, agy] of [
