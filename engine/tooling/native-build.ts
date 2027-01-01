@@ -22,6 +22,7 @@ import { lowerPriorityLocally, withVerifySlot } from "./local-priority.ts";
 import {
   buildCachePath,
   cacheDirectory,
+  exchangeEntry,
   scriptcCacheLimit,
   withBuildOutput,
 } from "./native-build-cache.ts";
@@ -171,13 +172,13 @@ async function coverage(env: NodeJS.ProcessEnv, entry = nativeEntry): Promise<vo
   compiled("coverage", entry, env, result);
 }
 
-function build(args: string[], env: NodeJS.ProcessEnv): string {
-  const result = spawnSync("scriptc", compilerArgs("build", args, nativeEntry), {
+function build(entry: string, args: string[], env: NodeJS.ProcessEnv): string {
+  const result = spawnSync("scriptc", compilerArgs("build", args, entry), {
     encoding: "utf8",
     env,
     maxBuffer: MAX_OUTPUT,
   });
-  return compiled("build", nativeEntry, env, result);
+  return compiled("build", entry, env, result);
 }
 
 /** Reports a finished compiler run and returns its stderr, or throws on any failure. */
@@ -381,6 +382,7 @@ async function main(): Promise<void> {
         if (emitLowered !== undefined) loweredArgs.push("--emit-lowered", lowered);
         withBuildOutput(cache, state, nativeEntry, target, (binary, compilerState) => {
           const stderr = build(
+            exchangeEntry(cache, target, nativeEntry),
             [...stampDefines(stamp), ...loweredArgs, "--strip", "--no-keep-llvm", "-o", binary],
             { ...env, SCRIPTC_STATE_DIR: compilerState, SCRIPTC_TIMING: "1" },
           );

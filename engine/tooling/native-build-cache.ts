@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 
 import { tryLock } from "./scratch-dir.ts";
+export { exchangeEntry } from "./native-build-exchange.ts";
 
 function persistentCacheRoot(): string {
   for (const override of [process.env.AO_TEST_TMPDIR, process.env.TMPDIR]) {

@@ -191,6 +191,8 @@ await test("inputDigest changes when lockfile, bundler config, build script, or 
     "tooling/build-node-bundle.ts",
     "tooling/build-identity.ts",
     "tooling/native-build.ts",
+    "tooling/native-build-exchange.ts",
+    "tooling/cross/exchange.zig",
     "tooling/native-build-lowering.ts",
     "tooling/native-build-targets.ts",
     "tooling/parity/scriptc-map-iter-guard.ts",

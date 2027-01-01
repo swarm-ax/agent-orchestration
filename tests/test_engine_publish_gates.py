@@ -25,7 +25,7 @@ class EnginePublishGates(EnginePublishCase):
         self.assertTrue(save["uses"].startswith("actions/cache/save@"))
         self.assertEqual(restore["if"], "inputs.restore_cache")
         zig = "engine-build-zig-ubuntu-22.04-${{ runner.arch }}-${{ matrix.build }}-ziglang-0.16.0-"
-        prefix = zig + "${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-"
+        prefix = zig + "${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', 'engine/tooling/native-build-exchange.ts', 'engine/tooling/cross/exchange.zig', '.nvmrc') }}-"
         path = "${{ runner.temp }}/zig-global"
         self.assertEqual(restore["with"], {"path": path, "key": prefix + "${{ inputs.source_hash }}",
                                            "restore-keys": f"{prefix}\n{zig}\n"})

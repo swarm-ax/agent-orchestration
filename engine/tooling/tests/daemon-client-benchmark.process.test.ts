@@ -18,7 +18,7 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../../src/lifecycle-supervisor.ts";
-import { seedEngineInputs, tryLock } from "../engine-inputs.fixture.ts";
+import { fakeZig, seedEngineInputs, tryLock } from "../engine-inputs.fixture.ts";
 
 const engineRoot = resolve(import.meta.dirname, "../..");
 const userFolder = `ao-scratch-${String(process.getuid?.())}`;
@@ -196,8 +196,10 @@ else if (cmd === "bench") process.stdout.write(JSON.stringify({ samples: Array(1
   );
 
   if (options.realNativeBuild === true) {
+    fakeZig(join(engine, "node_modules", ".bin"));
     for (const file of [
       "native-build.ts",
+      "native-build-exchange.ts",
       "native-build-cache.ts",
       "native-build-lowering.ts",
       "native-build-targets.ts",

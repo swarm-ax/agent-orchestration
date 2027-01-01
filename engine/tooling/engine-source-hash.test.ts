@@ -201,6 +201,7 @@ void test("editing native.ts imports, reachable files, build chain, or workflow 
     "engine/tooling/build-node-bundle.ts",
     "engine/tooling/scratch-root.ts",
     "engine/tooling/cross/package.json",
+    "engine/tooling/cross/exchange.zig",
     "engine/tooling/cross/pnpm-lock.yaml",
     "engine/tooling/cross/pnpm-workspace.yaml",
     ".nvmrc",

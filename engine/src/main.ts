@@ -162,6 +162,8 @@ export async function main(
     return 2;
   }
   if (process.argv.length === 3 && process.argv[2] === "--self-check") return selfCheck();
+  if (process.argv.length === 2 && process.env.AO_INTERNAL_STREAM === "atomic-exchange")
+    return (await import("./atomic-exchange.ts")).checkExchange();
   if (process.argv.length === 2 && process.env.AO_INTERNAL_STREAM === "contracts") {
     try {
       process.stdout.write(contractStream());
