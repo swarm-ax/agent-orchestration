@@ -154,6 +154,12 @@ export const rowToPyObject = (row: unknown): PyObject => {
   return out instanceof Map ? out : deferNow("ledger row needs Python");
 };
 
+/** Use the same assets snapshot for policy and storage checks. Missing assets use defaults. */
+export function dispatchAssetsBytes(journal: ReadJournal, path: string): Buffer | undefined {
+  const entry = journal.readFile(path);
+  return entry.kind === "file" ? entry.bytes : undefined;
+}
+
 export function watchDispatchInputs(
   journal: ReadJournal,
   paths: { assetsPath: string; cwd: string; repoRoot: string; plansDir: string; observed?: string },

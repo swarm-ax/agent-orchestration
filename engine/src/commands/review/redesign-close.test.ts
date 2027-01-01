@@ -277,7 +277,7 @@ void test("lineage turned off says nothing; a refused or failing store names a f
   assert.deepEqual(state(path).rows, []);
 });
 
-void test("a closing without a range, or with a short head, is not recorded and says why", (t) => {
+void test("a closing without any usable range leaves lineage untouched and stays silent", (t) => {
   const path = storeFile(t);
   const cases: Row[][] = [
     [closing(H2, { head: undefined })],
@@ -287,14 +287,10 @@ void test("a closing without a range, or with a short head, is not recorded and 
   ];
   for (const rows of cases) {
     const { calls, ports: given } = ports(path);
-    assert.equal(
-      close(rows, given),
-      NOT_RECORDED("the closing has no range"),
-      JSON.stringify(rows),
-    );
-    assert.deepEqual(calls, ["open", "close"]);
+    assert.equal(close(rows, given), undefined, JSON.stringify(rows));
+    assert.deepEqual(calls, []);
   }
-  assert.deepEqual(state(path).rows, []);
+  assert.deepEqual(state(path), { rows: [], certs: [] });
 });
 
 void test("a store write that fails names a fixed cause, and a locked store says so", (t) => {

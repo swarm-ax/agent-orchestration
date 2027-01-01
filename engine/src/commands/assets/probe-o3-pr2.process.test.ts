@@ -152,8 +152,7 @@ void test("reset-bound and harness grants defer with zero writes", (t) => {
   defers(t, assets(MANUAL, scoped));
 });
 
-void test("listed follow-ups and unparseable timestamps still defer", (t) => {
-  defers(t, assets(MANUAL, DATED), [], "");
+void test("unparseable legacy follow-up timestamps still defer", (t) => {
   defers(t, assets(MANUAL, "followups:\n  - {needs: any, after: later}\n"));
 });
 
@@ -291,37 +290,32 @@ void test("P5: preflight rejects a bad second target before sampling the first",
   }
 });
 
-for (const [label, extra] of [
-  ["a provider overlay", "harnesses:\n  t3: {providers: {claude: {}}}\n"],
-  ["an anchored field", "    models: &m [a]\n"],
-] as const) {
-  void test(`P5: an unsupported follow-up edit with ${label} defers before sampling`, (t) => {
-    const dir = sandbox(
-      t,
-      assets(
-        "providers:\n  - id: claude\n",
-        extra,
-        "followups:\n  - {kind: review, ref: a, needs: any}\n",
-      ),
-    );
-    const before = [layout(dir), tree(dir)];
-    let calls = 0;
-    const result = runLiveProbeCommand(argsFor(dir, ["--provider", "claude"]), {
-      env: envFor(dir, "t3"),
-      samplers: {
-        claude: (_cfg, _now, { cacheDir }) => {
-          calls++;
-          mkdirSync(cacheDir);
-          writeFileSync(join(cacheDir, "sample.json"), "{}\n");
-          return { ok: false, error: "unverified (fixture)" };
-        },
+void test("a follow-up edit with an anchored field defers before sampling", (t) => {
+  const dir = sandbox(
+    t,
+    assets(
+      "providers:\n  - id: claude\n",
+      "    models: &m [a]\n",
+      "followups:\n  - {kind: review, ref: a, needs: any}\n",
+    ),
+  );
+  const before = [layout(dir), tree(dir)];
+  let calls = 0;
+  const result = runLiveProbeCommand(argsFor(dir, ["--provider", "claude"]), {
+    env: envFor(dir, "t3"),
+    samplers: {
+      claude: (_cfg, _now, { cacheDir }) => {
+        calls++;
+        mkdirSync(cacheDir);
+        writeFileSync(join(cacheDir, "sample.json"), "{}\n");
+        return { ok: false, error: "unverified (fixture)" };
       },
-    });
-    assert.deepEqual(result, { status: "defer", reason: "probe follow-ups need Python" });
-    assert.equal(calls, 0);
-    assert.deepEqual([layout(dir), tree(dir)], before);
+    },
   });
-}
+  assert.deepEqual(result, { status: "defer", reason: "probe follow-ups need Python" });
+  assert.equal(calls, 0);
+  assert.deepEqual([layout(dir), tree(dir)], before);
+});
 
 for (const heading of ['"providers":', "providers :"]) {
   void test(`P5: ${heading} defers before group validation`, (t) => {

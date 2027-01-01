@@ -17,7 +17,7 @@ import {
   numberedHold,
 } from "./select-numbered.ts";
 import * as subject from "./select-subject.ts";
-import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
+import { deferNow, repeatedFlags, type RoutingEnv, type SelectContext } from "./types.ts";
 
 export type HeldCall = {
   context?: SelectContext;
@@ -111,7 +111,7 @@ const correctionDisabled = (
   truthy(decision.get("cap_v1"));
 
 const savedCapAction = (
-  actionArgs: { ref: string; current_harness: string; assets: string | undefined },
+  actionArgs: { ref: string } & ReturnType<typeof repeatedFlags>,
   decision: Scan["rounds"][number],
   repo: string,
   checkout: string | undefined,
@@ -161,12 +161,14 @@ function capHold(
     range,
     current_harness,
     assets,
+    catalog,
     correction,
     history,
     trackedImplementer,
   }: {
     current_harness: string;
     assets: string | undefined;
+    catalog: string | undefined;
     ref: string;
     repo: string;
     own: boolean;
@@ -181,7 +183,7 @@ function capHold(
   requireCapRows(caps, range, ref);
   const options = policyOptions(host, env, own);
   const decision = recordedCap(caps);
-  const actionArgs = { ref, current_harness, assets };
+  const actionArgs = { ref, current_harness, assets, catalog };
   if (decision !== undefined && decision.get("decision") !== "final-review")
     return savedCapAction(actionArgs, decision, repo, checkout);
   const budget = budgetRows(rounds, ref);
@@ -290,11 +292,7 @@ function numberedHeld(
   const { ref } = call;
   const capMarks = Array.from(numbered.marks);
   const hold = numberedHold(numbered, host, env, {
-    args: {
-      ref,
-      current_harness: call.context?.actionHarness ?? "",
-      assets: call.context?.actionAssets,
-    },
+    args: { ref, ...repeatedFlags(call.context) },
     repo,
     repoDir: call.repoDir ?? "",
     ledger: join(dirname(host.plansDir), "ledger.jsonl"),
@@ -356,8 +354,7 @@ function held(
     repo,
     own,
     range: hasRange ? { final: call.rangeFinal === true, head: call.rangeHead } : undefined,
-    current_harness: call.context?.actionHarness ?? "",
-    assets: call.context?.actionAssets,
+    ...repeatedFlags(call.context),
     checkout: inside ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,
