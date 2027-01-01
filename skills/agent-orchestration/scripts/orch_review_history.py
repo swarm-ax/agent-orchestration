@@ -75,7 +75,6 @@ def prepare_history(core, path, repo, ref, assets):
                            rows=None, parts=None, error=None, output="", lookup=None, end=None, appended=[],
                            claims=(repo, ref, aliases))
     state = router._state(change)
-    # Rows that this command read earlier can be older than the revision that the caller pinned.
     for name in ("shadow_rows", "shadow_strict_invalid"):
         state.context.pop(name, None)
     if state.bundle and state.effects["revision"][3] != core._sibling_module("orch_identity_admission").revision(
@@ -201,7 +200,6 @@ def _accept_history(core, change, held):
     if held.error is not None:
         raise held.error
     if held.appended:
-        # The pinned projection has no item for these rows, so its row verdicts on them are not those of a fresh read.
         state = core._sibling_module("orch_identity_shadow_router")._state(change)
         count, keys = len(state.mismatches), set(state.mismatch_keys)
         admitted = list(filter(_claims(core, *held.claims), held.appended))
