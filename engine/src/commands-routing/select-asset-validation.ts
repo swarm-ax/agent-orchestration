@@ -44,18 +44,16 @@ export function projectFollowups(assets: YamlMap): YamlMap {
   return checked;
 }
 
-function checkQuota(value: YamlValue, group: boolean): YamlValue {
-  if (!(value instanceof Map)) return value;
-  const projected = selectQuotaProjection(value, group);
-  return projected ?? deferNow("assets shape");
+function checkQuota(scope: YamlMap, group: boolean): YamlMap {
+  return selectQuotaProjection(scope, group) ?? deferNow("assets shape");
 }
 
 function checkedProvider(provider: YamlValue): YamlValue {
   if (!(provider instanceof Map)) return provider;
-  const checked = checkQuota(provider, false) as YamlMap;
+  const checked = checkQuota(provider, false);
   const groups = provider.get("groups");
   if (!Array.isArray(groups)) return checked;
-  const projected = groups.map((group) => checkQuota(group, true));
+  const projected = groups.map((group) => (group instanceof Map ? checkQuota(group, true) : group));
   if (projected.every((group, index) => group === groups[index])) return checked;
   return new Map(checked).set("groups", projected);
 }

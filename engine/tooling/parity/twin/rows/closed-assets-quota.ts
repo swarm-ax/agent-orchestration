@@ -100,6 +100,7 @@ const dates = {
   expired: `"${past}"`,
   future: `"${future}"`,
   "date only": "2026-01-01",
+  "UTC suffix": "2026-01-01T01:00:00Z",
   "local time": "2026-01-01T01:00:00",
   "invalid date": "2026-02-31",
   "unreadable time": "fixture",
@@ -183,6 +184,8 @@ export const cases = [
     group(key, value, "exhausted"),
   ),
 
+  select("provider.resets_at cadence", pool("resets_at", "5h", "exhausted")),
+  select("group.resets_at cadence", group("resets_at", "5h", "exhausted")),
   select("provider.unparsed unmodelled value", pool("unparsed", "fixture", "exhausted"), {
     exit: 1,
     reason: "assets shape",

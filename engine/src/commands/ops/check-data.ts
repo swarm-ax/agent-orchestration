@@ -48,7 +48,7 @@ const readingValue: Rule = (value) => scalar(value) || scalarList(value);
 const timeForm = pythonRegex(
   String.raw`^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?\Z`,
 );
-const nonDate = pythonRegex(String.raw`^[A-Za-z _-]*\Z`);
+const nonDate = pythonRegex(String.raw`^(?:[A-Za-z _-]*|5[hH]|24[hH]|7[dD]|30[dD])\Z`);
 const resetTime: Rule = (value) =>
   typeof value === "string"
     ? timeForm.test(value.trim()) || nonDate.test(value)
@@ -68,7 +68,7 @@ const WINDOW = {
   spent_usd: same(amount),
 } satisfies Record<string, QuotaRule>;
 
-function rules(
+function quotaRules(
   fields: Readonly<Record<string, QuotaRule>>,
   mode: keyof QuotaRule,
 ): Record<string, Rule> {
@@ -80,8 +80,8 @@ function rules(
   );
 }
 
-const checkWindow = rules(WINDOW, "check");
-const selectWindow = rules(WINDOW, "select");
+const checkWindow = quotaRules(WINDOW, "check");
+const selectWindow = quotaRules(WINDOW, "select");
 const windows: QuotaRule = {
   check: (value) => Array.isArray(value) && value.every((item) => shaped(item, checkWindow)),
   select: (value) =>
@@ -158,11 +158,11 @@ function shaped(value: YamlValue, rules: Record<string, Rule>): boolean {
   return true;
 }
 
-const checkQuota = rules(QUOTA, "check");
+const checkQuota = quotaRules(QUOTA, "check");
 const CHECK_GROUP: Record<string, Rule> = {
   ...GROUP,
   ...checkQuota,
-  ...rules(MODEL_QUOTA, "check"),
+  ...quotaRules(MODEL_QUOTA, "check"),
   policy,
 };
 const CHECK_PROVIDER: Record<string, Rule> = {
@@ -183,7 +183,7 @@ const CHECK_PROVIDER: Record<string, Rule> = {
 
 /** The closed reader keeps its own identity rules and uses the selection quota rules. */
 export function selectQuotaRules(group: boolean): [string, Rule][] {
-  return Object.entries(rules(group ? { ...QUOTA, ...MODEL_QUOTA } : QUOTA, "select"));
+  return Object.entries(quotaRules(group ? { ...QUOTA, ...MODEL_QUOTA } : QUOTA, "select"));
 }
 
 /** Check's structural view only. Ranking and policy keep the original quota data. */
