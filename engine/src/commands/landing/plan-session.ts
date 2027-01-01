@@ -39,7 +39,7 @@ export type PlanSession = {
   settle: (s: Settle, decide: () => number) => number;
 };
 
-export function planSession(publish: boolean): PlanSession {
+export function planSession(publish: boolean, boundAdmission = false): PlanSession {
   let project: Project | undefined;
   let hold: string | null = null;
   let bound: PlanEvidence | undefined;
@@ -77,8 +77,9 @@ export function planSession(publish: boolean): PlanSession {
   return {
     admit(next, entries) {
       project = next;
-      decide(entries, publish);
-      if (bound !== undefined && !publish) throw new Defer("plan transfer requires bound reviews");
+      decide(entries, boundAdmission);
+      if (bound !== undefined && !boundAdmission)
+        throw new Defer("plan transfer requires bound reviews");
       return hold;
     },
     reloading() {

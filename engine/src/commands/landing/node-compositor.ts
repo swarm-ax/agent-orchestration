@@ -18,6 +18,7 @@ type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
   locked: () => void;
+  boundAdmission: boolean | undefined;
   lockMeter: f.LockMeter | undefined;
   onLockTimeout: () => void;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
@@ -246,7 +247,9 @@ export function nodeCompositorPorts(
         };
         return names;
       };
-      plan = ld.named(a, "plan_ref") ? nr.planSession(ld.named(a, "write_receipt")) : undefined;
+      plan = ld.named(a, "plan_ref")
+        ? nr.planSession(ld.named(a, "write_receipt"), opts.boundAdmission)
+        : undefined;
       const nodeFacts = nf.nodePolicyFacts(env, { ...pfO, entries: load, plan });
       const facts: ld.PolicyFacts = {
         ...nodeFacts,

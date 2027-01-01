@@ -39,41 +39,41 @@ export function landingReviewsLock(
   let deadline: number | undefined;
   const remainingMs = () =>
     deadline === undefined ? Number.POSITIVE_INFINITY : (deadline - monotonic()) * 1000;
-  return {
-    publish(dl, work) {
-      return this.lock(dl, () => {
-        const active = budget;
-        if (!active) throw new Defer("missing reviews lock budget");
-        const path = realpath() + LEDGER_LOCK;
-        return active.lock(path, () => {
-          if (remainingMs() <= 0) throw new ReviewsLockTimeoutError(path, active.limitMs, true);
-          return work();
-        });
-      });
-    },
-    reset: (): void => {
-      budget = undefined;
-    },
-    lock<T>(dl: number | undefined, work: () => T): T {
-      deadline = dl;
-      const real = realpath();
-      const active = (budget ??= reviewsLockBudget(env, Math.min(remainingMs(), 30_000), {
-        before,
-        remainingMs,
-      }));
-      const checkDeadline = () => {
-        // The lock can become free just as the deadline expires.
-        if (remainingMs() <= 0)
-          throw new ReviewsLockTimeoutError(reviewsLockPath(real), active.limitMs, true);
-      };
-      checkDeadline();
+  let publishing = false;
+  function acquire<T>(dl: number | undefined, work: () => T, writing: boolean): T {
+    deadline = dl;
+    const real = realpath();
+    const active = (budget ??= reviewsLockBudget(env, Math.min(remainingMs(), 30_000), {
+      before: () => (publishing ? undefined : before()),
+      remainingMs,
+    }));
+    const checkDeadline = (path: string) => {
+      if (remainingMs() <= 0) throw new ReviewsLockTimeoutError(path, active.limitMs, true);
+    };
+    checkDeadline(reviewsLockPath(real));
+    publishing = writing;
+    try {
       return metered(active, meter, () =>
         underReviewsLock(real, active, () => {
-          checkDeadline();
-          return work();
+          checkDeadline(reviewsLockPath(real));
+          if (!writing) return work();
+          const path = real + LEDGER_LOCK;
+          return active.lock(path, () => {
+            checkDeadline(path);
+            return work();
+          });
         }),
       );
+    } finally {
+      publishing = false;
+    }
+  }
+  return {
+    reset: () => {
+      budget = undefined;
     },
+    lock: (dl, work) => acquire(dl, work, false),
+    publish: (dl, work) => acquire(dl, work, true),
   };
 }
 

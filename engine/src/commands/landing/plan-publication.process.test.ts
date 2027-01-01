@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   renameSync,
   mkdirSync,
@@ -88,6 +89,7 @@ function fixture(t: TestContext, label = "plan-x", external = false) {
     (external ? runWithoutPython : <T>(run: () => T) => run())(() =>
       landCheckCmd(["land-check", ...args], {
         cwd: repo,
+        boundAdmission: more.boundAdmission ?? label === "plan_x",
         env: { ...env, ...more.env },
         ...(more.private ? { private: more.private } : {}),
       }),
@@ -100,7 +102,7 @@ function fixture(t: TestContext, label = "plan-x", external = false) {
   };
   const receiptText = () => readFileSync(receipt, "utf8");
   const forgeCalls = () => readFileSync(calls, "utf8");
-  const paths = { bin, done, ledger, lock, next, repo };
+  const paths = { assets, bin, done, ledger, lock, next, repo };
   const rows = { common, implementation, review, start };
   return {
     ...paths,
@@ -255,6 +257,19 @@ void test("a Unicode label defers before any effect", (t) => {
   assert.ok(!existsSync(fx.lock));
 });
 
+void test("the wider initial projection stays outside production admission", (t) => {
+  const fx = fixture(t, "plan_x");
+  fx.reset([]);
+  rmSync(fx.lock);
+  const before = fx.files();
+  assert.deepEqual(fx.native({ boundAdmission: false }), {
+    status: "defer",
+    reason: "plan transfer requires bound reviews",
+  });
+  assert.deepEqual(fx.files(), before);
+  assert.ok(!existsSync(fx.lock));
+});
+
 for (const [name, arriving] of [
   [
     "a report at the cap",
@@ -293,14 +308,22 @@ for (const [name, arriving] of [
   });
 }
 
-function changeBeforeReceipt(fx: Fixture, change: "append" | "replace" | "churn") {
+function changeBeforeReceipt(fx: Fixture, change: "append" | "replace" | "churn" | "round") {
   rmSync(fx.lock, { force: true });
   const git = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
   const free = `import sqlite3, sys
 db = sqlite3.connect(sys.argv[1], timeout=0)
 db.execute("BEGIN EXCLUSIVE")
 db.rollback()`;
+  const { base, head } = fx.rows.implementation;
   const write = {
+    round: `mv '${fx.next}' '${fx.done}' && AO_ENGINE=python python3 '${SCRIPTS}/orch.py' review-round \
+      --ref plan-x --run-id r2 --result findings --finding-class regression-vs-base --evidence late \
+      --repo-name demo --repo-dir '${fx.repo}' --base ${base} --head ${head} \
+      --ledger '${fx.ledger}' --assets '${fx.assets}' > '${fx.done}' 2>&1
+      cp '${fx.ledger}' '${fx.done}.ledger'
+      cp '${fx.ledger}.gates.json' '${fx.done}.gates'
+      cp '${fx.ledger}.selection-cache.json' '${fx.done}.cache'`,
     append: `cat '${fx.next}' >> '${fx.ledger}' && mv '${fx.next}' '${fx.done}'`,
     replace: `cp '${fx.next}' '${fx.ledger}.new' && mv '${fx.ledger}.new' '${fx.ledger}' && mv '${fx.next}' '${fx.done}'`,
     churn: `cat '${fx.next}' >> '${fx.ledger}' && echo x >> '${fx.done}'`,
@@ -439,20 +462,41 @@ void test("a spent wait-checks deadline holds on the pending checks", (t) => {
 
 void test("a Python review-round writer invalidates production approval", (t) => {
   const fx = fixture(t);
+  fx.seedGate();
   fx.reset([]);
-  changeBeforeReceipt(fx, "append");
-  const script = join(fx.bin, "git");
-  const command = `AO_ENGINE=python python3 '${SCRIPTS}/orch.py' review-round --ref plan-x --run-id r2 --result findings --finding-class regression-vs-base --evidence late --repo-name demo --repo-dir '${fx.repo}' --base ${fx.rows.implementation.base} --head ${fx.rows.implementation.head} --ledger '${fx.ledger}' --assets '${fx.args[fx.args.indexOf("--assets") + 1]}' > '${fx.done}' 2>&1`;
-  writeFileSync(
-    script,
-    readFileSync(script, "utf8").replace(
-      pythonRegex("cat '[^']+' >> .+"),
-      `mv '${fx.next}' '${fx.done}' && ${command}`,
-    ),
-  );
-  const result = fx.native();
-  assert.match(readFileSync(fx.ledger, "utf8"), pythonRegex("r2"), readFileSync(fx.done, "utf8"));
-  assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
-  assert.match(result.stdout, pythonRegex("review findings: r2"));
+  const old = fx.python();
+  assert.equal(old.exitCode, 0);
+  const issued = fx.receiptText();
+  assert.notEqual(issued, STALE);
+
+  fx.reset([]);
+  changeBeforeReceipt(fx, "round");
+  assert.deepEqual(fx.python(), old);
+  assert.equal(fx.receiptText(), issued);
+  assert.ok(readFileSync(fx.ledger, "utf8").includes("r2"), readFileSync(fx.done, "utf8"));
+
+  fx.reset([]);
+  rmSync(fx.lock);
+  const cli = resolve(import.meta.dirname, "../../cli.ts");
+  const result = spawnSync(process.execPath, [cli, "land-check", ...fx.args], {
+    cwd: fx.repo,
+    encoding: "utf8",
+    timeout: 60000,
+    env: { ...fx.env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+  });
+  assert.equal(result.status, 3, result.stdout + result.stderr);
+  assert.ok(result.stdout.includes("review findings: r2"), result.stdout);
   assert.equal(fx.receiptText(), STALE);
+  const actual = fx.files();
+  rmSync(join(fx.bin, "git"));
+  fx.reset([]);
+  copyFileSync(fx.done + ".ledger", fx.ledger);
+  copyFileSync(fx.done + ".gates", fx.ledger + ".gates.json");
+  copyFileSync(fx.done + ".cache", fx.ledger + ".selection-cache.json");
+  const fresh = fx.python();
+  assert.deepEqual(
+    { exitCode: result.status, stdout: result.stdout, stderr: result.stderr },
+    fresh,
+  );
+  assert.deepEqual(actual, fx.files());
 });

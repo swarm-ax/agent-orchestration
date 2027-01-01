@@ -20,6 +20,7 @@ type Env = nf.p9a.NodeLandingEnv;
 export type LandCheckCmdOptions = Omit<Env, "out"> &
   Partial<{
     home: string;
+    boundAdmission: boolean;
     closing: f.ClosingPorts;
     private: Record<string, unknown>;
   }>;
@@ -206,6 +207,7 @@ export function landCheckCmd(
   const lines: string[] = [];
   const co: NodeCompositorOptions = {
     lockMeter: observation?.meter,
+    boundAdmission: opts.boundAdmission,
   };
   co.onLockTimeout = () => {
     if (observation !== undefined) observation.timedOut = true;
