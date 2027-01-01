@@ -8,6 +8,16 @@ import { deferNow } from "./types.ts";
 
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
 
+// Report keeps the full event ID. Leave path-like IDs and Python's forge claims to Python.
+const LOCAL_EVENT = pythonRegex(
+  String.raw`^(?!https?:-)(?!(?:pr[-_]+)?[0-9]+\Z)[a-z0-9](?:[a-z0-9._:-]*[a-z0-9._])?\Z`,
+  "i",
+);
+
+export function localReportEvent(event: string): boolean {
+  return LOCAL_EVENT.test(event);
+}
+
 export function requireReportVersion(skillVersion: string | undefined): string {
   if (skillVersion === undefined || !VERSION.test(skillVersion))
     return deferNow("skill version needs Python");

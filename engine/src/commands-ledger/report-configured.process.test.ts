@@ -12,6 +12,7 @@ import {
   d,
   orch,
   runCases,
+  rx,
   skillVersion,
   type Box,
 } from "../commands/ledger/harness.process.test.ts";
@@ -82,10 +83,26 @@ const missingLock = c(
   },
 );
 
+const prefix = "a".repeat(64);
+const thread = `mcp:launch:${prefix}`;
+const update = (event: string): string[] =>
+  report(event, "update", "--now", "2026-01-02T00:00:00Z");
+const events = [update(prefix + "b".repeat(16)), update(prefix + "c".repeat(16)), update(thread)];
+
 await runCases([
   archived,
   named,
   missingLock,
+  // Each full local ID gets one row, even when two share a prefix. Repeats only read.
+  c("preserves and deduplicates full local event IDs", [...events, ...events], {
+    ...configured,
+    has: rx`"local_id":"mcp:launch:a{64}"`,
+  }),
+  d(
+    "forge-like IDs and paths defer before creating a report lock or writing a row",
+    [update("pr-12"), update("https:-github.com-o-r-pull-12"), update("C:/tmp/event")],
+    { ...configured, home: { "assets.yaml": configured.home["assets.yaml"] } },
+  ),
   c(
     "a configured duplicate answers when an orphan rollup file has no index",
     [report("ev-1", "ack")],
@@ -101,6 +118,7 @@ await runCases([
 ]);
 
 for (const spec of [archived, named, missingLock]) await checkCli(spec);
+await checkCli(c("reports a complete thread ID", [update(thread)], configured));
 
 function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   const { ts: _ts, idempotency_key: _key, ...rest } = row;
