@@ -217,7 +217,8 @@ class HistoryPreparation(ReceiptFixture):
     def test_rows_of_this_subject_prepare_again(self):
         original = self.ledger.read_bytes()
         self.review_limit(9)
-        for row in (review("r3"), dict(event="review-cap", repo="example", ref="PR-7", decision="final-review"),
+        for row in (review("r3"), review("r4", ref="#7"), review("r5", ref="pr-7"),
+                    dict(review("r6", ref="https://github.com/team/example/pull/7"), repo="another"), dict(event="review-cap", repo="example", ref="PR-7", decision="final-review"),
                     {"event": "dispatch", "repo": "example", "ref": "PR-7"}, {"event": "capacity"},
                     {"event": "ReviewFindingAdjudicated", "repo": "another", "ref": "PR-1", "data": {}}):
             with self.subTest(row=row):
