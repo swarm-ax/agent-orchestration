@@ -539,11 +539,10 @@ await test("a coverage run ends at its shared output limit and reads no stdin", 
     `#!/bin/sh\ncat >/dev/null\nsleep 60 &\necho $! >'${holder}'\n` +
       "yes | head -c 9000000\nyes | head -c 9000000 >&2\nwait\n",
   );
-  const started = Date.now();
   const result = box.build();
+  // Throws unless the holder is still alive, so the run did not wait for it to close the pipes.
   process.kill(Number(readFileSync(holder, "utf8")));
   assert.match(result.stderr, /coverage output is over \d+ bytes \(ENOBUFS\)/u);
-  assert.ok(Date.now() - started < 30_000);
   assert.equal(box.defines(), "");
 });
 
