@@ -79,7 +79,7 @@ class HistoryPreparation(ReceiptFixture):
             return result, output.getvalue(), self.diagnostics(change)
 
     @contextmanager
-    def prepared(self, change, *, mutate=None, repeat=False, invalidates=None, calls=1):
+    def prepared(self, change, *, mutate=None, repeat=False, invalidates=None, between=None):
         """The consumer seam, with a competitor that runs while the command waits for the lock."""
         self.attempts, self.accepted = 0, False
         lock = orch._reviews_lock
@@ -88,6 +88,10 @@ class HistoryPreparation(ReceiptFixture):
             self.attempts += 1
             self.router.configure_context(
                 orch, base=self.base, head=self.head, repo_dir=str(self.checkout), assets_path=self.assets_path)
+            if between:
+                self.router.ensure_bundle(orch, repo="example", path=self.path, reader="dispatch")
+                if self.attempts == 1:
+                    between()
             self.cap.prepare_history(orch, self.path, "example", "PR-7", self.assets())
 
         def reset():
@@ -288,6 +292,34 @@ class HistoryPreparation(ReceiptFixture):
 
     def close(self):
         return dict(event="review-cap", repo="example", ref="PR-7", decision="close-and-redesign")
+
+    def test_a_projection_made_before_the_view_absorbs_appends_and_one_rotation(self):
+        """A dispatch projects first and reads the history later, while other callers write."""
+        self.review_limit(9)
+        original = self.ledger.read_bytes()
+
+        def rotate():
+            self.ledger.rename(self.archive)
+            self.write(*self.others())
+
+        for name, between in (("append", lambda: self.write(*self.others())), ("rotation", rotate)):
+            with self.subTest(name):
+                self.archive.unlink(missing_ok=True)
+                self.ledger.write_bytes(original)
+                self.cold()
+                with redirect_stdout(io.StringIO()), self.command() as change, self.prepared(change, between=between):
+                    result = self.read()
+                self.assertEqual(self.attempts, 1)
+                self.assertEqual(result, self.frozen()[0])
+
+    def test_a_projection_made_before_the_pinned_revision_is_not_reused(self):
+        self.review_limit(9)
+        with redirect_stdout(io.StringIO()), self.command() as change:
+            self.router.ensure_bundle(orch, repo="example", path=self.path, reader="dispatch")
+            stale = self.router._state(change).bundle
+            self.write(self.close())
+            with self.prepared(change):
+                self.assertIsNot(self.router._state(change).bundle, stale)
 
     def test_rows_read_before_the_preparation_are_not_reused(self):
         self.review_limit(9)
