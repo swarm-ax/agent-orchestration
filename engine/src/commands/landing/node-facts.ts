@@ -8,7 +8,7 @@ import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-import { defaultClosing, readLedger, planRefusal } from "./node-reviews.ts";
+import { defaultClosing, forgeRecovery, readLedger, planRefusal } from "./node-reviews.ts";
 import {
   checkoutDiagnostics,
   nodeCheckoutGit,
@@ -256,6 +256,22 @@ export function offersAssetsError(a: ld.LandArgs, o: Env): OffersError | undefin
   return failure(`error: ${loaded.message}\nerror: 1 problem(s); action: fix ${path} and rerun\n`);
 }
 
+export function forgeConflict(
+  a: ld.LandArgs,
+  assets: YamlMap,
+  policy: ld.JsonObject,
+  expected: string,
+  rows: readonly rev.Entry[],
+  emit: Emit,
+): "retry" | "cap" | undefined {
+  const ref = ld.optStr(a, "ref");
+  const aliases = ld.repoAliases(assets);
+  if (ref === undefined || ld.aliasRepo(policy["Repo-name"], aliases) !== expected)
+    return undefined;
+  const limit = rev.reviewOptions({ map: assets, text: "" }, policy).max_rounds;
+  return forgeRecovery(a, ref, expected, aliases, rows, limit, emit);
+}
+
 /** A manual override must not hide a local project's findings. Mirror format_foreign_land_hold. */
 export function foreignHistory(
   a: ld.LandArgs,
@@ -263,10 +279,15 @@ export function foreignHistory(
   expected: string | null,
   rows: readonly rev.Entry[],
   emit: (line: string) => void,
+  route?: "retry" | "cap",
 ): number | undefined {
   const ref = ld.optStr(a, "ref");
-  if (ref === undefined || expected === null || ld.usesLandingForge(a)) return undefined;
+  if (ref === undefined || expected === null) return undefined;
   const aliases = ld.repoAliases(pre.assets);
+  if (ld.usesLandingForge(a)) {
+    if (route === undefined) return undefined;
+    return canonicalRetry(a, pre, expected, ref, aliases, emit, route === "cap");
+  }
   const conflicts = rows.filter(
     ([, row]) =>
       row.get("component") !== "skill:agent-orchestration" &&
@@ -286,6 +307,18 @@ export function foreignHistory(
     limit <= 1
   )
     return defer("unported review history");
+  return canonicalRetry(a, pre, expected, ref, aliases, emit, false);
+}
+
+function canonicalRetry(
+  a: ld.LandArgs,
+  pre: { repoDir: string; ledgerPath: string },
+  expected: string,
+  ref: string,
+  aliases: ld.Aliases,
+  emit: (line: string) => void,
+  cap: boolean,
+): number {
   const projects = new Set([expected]);
   for (const name of aliases.keys()) if (aliases.get(name) === expected) projects.add(name);
   emit("verified projects: " + [...projects].sort().map(shellQuote).join(", "));
@@ -296,18 +329,30 @@ export function foreignHistory(
     ld.optStr(a, "catalog") ??
       f.pyJoin(f.pySplit(rev.catalogFile(undefined))[0], "scripts/../catalog.yaml"),
   );
-  emit(
-    "action: hold landing; run orch.py land-check --repo " +
-      root +
-      ' --repo-name "$CANONICAL_PROJECT" --ref ' +
-      shellQuote(ref) +
-      " --risk " +
-      risk +
-      ' --base "$REVIEW_BASE" --head "$REVIEW_HEAD"' +
-      " --ledger " +
-      ledger +
-      " --catalog " +
-      catalog,
-  );
+  if (cap) {
+    emit(
+      "action: hold landing; name the canonical project and run orch.py review-round --cap --repo-dir " +
+        root +
+        ' --repo-name "$CANONICAL_PROJECT" --ref ' +
+        shellQuote(ref) +
+        " --ledger " +
+        ledger +
+        " --catalog " +
+        catalog,
+    );
+  } else
+    emit(
+      "action: hold landing; run orch.py land-check --repo " +
+        root +
+        ' --repo-name "$CANONICAL_PROJECT" --ref ' +
+        shellQuote(ref) +
+        " --risk " +
+        risk +
+        ' --base "$REVIEW_BASE" --head "$REVIEW_HEAD"' +
+        " --ledger " +
+        ledger +
+        " --catalog " +
+        catalog,
+    );
   return ld.given(a, "plan") ? 0 : 3;
 }
