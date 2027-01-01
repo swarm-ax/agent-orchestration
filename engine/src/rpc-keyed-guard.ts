@@ -47,6 +47,10 @@ export function pythonBlocked(env: NodeJS.ProcessEnv): boolean {
   });
 }
 
+export function vetoedRequest(line: string, request: unknown): boolean {
+  return guardedRequest(request) && vetoedFrame(line);
+}
+
 export function vetoedFrame(line: string): boolean {
   const context: unknown = JSON.parse(line.slice(0, line.indexOf("\t")));
   const env = record(context) && record(context.env) ? context.env : process.env;

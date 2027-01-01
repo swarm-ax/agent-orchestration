@@ -503,7 +503,7 @@ async function runServer(
       if (reply !== undefined) return await reply;
       const slow = classifyLane(batch) === "slow-io";
       const python = args.pins && !permitsLine(line, batch);
-      if (args.backend === "python" && df.guardedRequest(batch) && df.vetoedFrame(line))
+      if (args.backend === "python" && df.vetoedRequest(line, batch))
         return rpcErrorReply(batch, line, -32000, df.rpcAdvice);
       if (!slow && !python) {
         const primary = await dispatcher.dispatch(line, batch);

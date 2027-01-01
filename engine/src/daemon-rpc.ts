@@ -209,6 +209,10 @@ export async function rpcDispatch(
       );
     return dispatch(["--rpc"], input, native);
   }
+  return dispatchInput(input, noPython, native);
+}
+
+async function dispatchInput(input: Buffer, noPython: boolean, native?: boolean) {
   const raw = input.toString("utf8");
   const blocked = (reason: string): number =>
     refuseBytes(input, native === true ? nativeRpcRefusal(reason) : rpcPythonRefusal(reason));
