@@ -1,7 +1,8 @@
 // Caller-relative I/O and harness projection for live probe.
-import { accessSync, constants, lstatSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
+import { pyJoin } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
 import { assetsLockPath, AssetsTargetError } from "./lock.ts";
@@ -41,6 +42,14 @@ export function callerPath(cwd: string, path: string): string {
   if (!isAbsolute(cwd)) deferNow("live probe cwd");
   if (path.split("/").includes("..")) return collapseParents(catalogPathFromCwd(cwd, path));
   return isAbsolute(path) ? path : join(cwd, path);
+}
+
+// The transaction resolves away `/.`. Check the original spelling before reading
+// the resolved file: the kernel requires the component before `/.` to be a directory.
+export function missingDotAssets(cwd: string, path: string, init: boolean): boolean {
+  if (!path.endsWith("/.") || existsSync(pyJoin(cwd, path))) return false;
+  if (init) deferNow("assets");
+  return true;
 }
 
 export function resolveProbeTarget(path: string, ops: AssetsFileOps, reason: string): string {
