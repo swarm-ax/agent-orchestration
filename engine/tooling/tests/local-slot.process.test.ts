@@ -223,7 +223,7 @@ for (const [kind, first, last] of [
       mkdirSync(join(queue, "1"), { recursive: true, mode: 0o700 });
       const head = start(t, env, first, kind);
       assert.equal(await next(head), "busy");
-        head.child.kill("SIGSTOP");
+      head.child.kill("SIGSTOP");
 
       const dead = start(t, env, last, kind);
       assert.equal(await next(dead), "busy");
@@ -234,7 +234,7 @@ for (const [kind, first, last] of [
       assert.equal(await next(legacy), "released");
       const tail = start(t, env, last, kind);
       assert.equal(await next(tail), "busy");
-    assert.match(await next({ lines: head.notices }), /queue position 1;.*holder unknown/u);
+      assert.match(await next({ lines: head.notices }), /queue position 1;.*holder unknown/u);
       assert.match(await next({ lines: tail.notices }), /queue position 2;.*holders: none/u);
       head.child.kill("SIGCONT");
       assert.equal(await next(head), "held");
