@@ -6,6 +6,7 @@ import {
   receipt,
   ref,
   round,
+  rounds,
   runCases,
   type Case,
   type Fields,
@@ -203,19 +204,6 @@ const deferGuards: Case[] = [
       entry("select", {
         ref: "https-github.com-o-r-issues-12",
         ref_identity: prId("o/r", "12"),
-      }),
-    ),
-    defers: true,
-    env: handedOff,
-  },
-  {
-    name: "same-repo unverified row from implementer role under same PR number defers",
-    ledger: lines(
-      receipt(),
-      entry("select", {
-        role: "implementer",
-        ref: "#12",
-        ref_identity: unverifiedId("12", ""),
       }),
     ),
     defers: true,
@@ -475,4 +463,76 @@ const deferGuards: Case[] = [
   })(),
 ];
 
-await runCases(deferGuards);
+const legacy = (over: Fields = {}): Fields =>
+  entry("select", { ref: "#12", ref_identity: unverifiedId("12"), ...over });
+const unverifiedSelects: Case[] = [
+  ...["#12", "12", "pr-12", "r#12", "https:-github.com-o-r-pull-12-files"].map((label): Case => ({
+    name: `unverified implementer select labelled ${label}`,
+    ledger: lines(receipt(), legacy({ ref: label, role: "implementer" })),
+    env: handedOff,
+    oracleExitCode: 0,
+  })),
+  {
+    name: "unverified pull URL select with an explicit PR claim",
+    ledger: lines(
+      receipt(),
+      legacy({
+        ref: "https:-github.com-o-r-pull-12",
+        ref_identity: { ...unverifiedId("12", "github.com/o/r"), item_kind: "pr" },
+      }),
+    ),
+    oracleExitCode: 0,
+  },
+  {
+    name: "unverified select on a different label beside a mismatch",
+    args: flags({ "--effort": "low", "--assets": "../home/assets.yaml" }),
+    ledger: lines(receipt(), legacy({ ref: "o-r#12", ref_identity: unverifiedId("12", "o/r") })),
+    oracleExitCode: 3,
+  },
+  {
+    name: "unverified reviewer select under the host cap",
+    ledger: lines(
+      imp(),
+      legacy({ ref: "r#12", ref_identity: unverifiedId("12", "r"), worker_run: "old" }),
+      ...rounds(2),
+    ),
+    oracleExitCode: 0,
+  },
+  {
+    name: "unverified select at the host cap under a wider policy",
+    ledger: lines(receipt(), legacy(), ...rounds(3)),
+    policy: 'Review-options: {"max_rounds": 5}',
+    defers: true,
+    refused: true,
+  },
+  ...[
+    { ref: "#13" },
+    { ref: "other#12" },
+    { ref: "https:-github.com-other-r-pull-12" },
+    { ref_identity: unverifiedId("13") },
+    { repo: "other", ref_identity: unverifiedId("12", "r") },
+    { ref_identity: unverifiedId("12", "other") },
+    { ref_identity: { ...unverifiedId("12"), item_kind: "issue" } },
+    { ref_identity: { ...unverifiedId("12"), claim: undefined } },
+    { ref_identity: { ...unverifiedId("12"), version: true } },
+    { ref_identity: { ...unverifiedId("12"), extra: true } },
+    { parent_digest: "a".repeat(64) },
+    { ref_shadow: {} },
+    { run_id: "sel-1", worker_run: "other" },
+    { base: "a".repeat(40) },
+  ].map((over): Case => ({
+    name: `unverified select defers for ${JSON.stringify(over)}`,
+    ledger: lines(receipt(), legacy(over)),
+    defers: true,
+  })),
+  ...["pin", "pinned", "disputed_authorship", "author_conflict", "cap_decision"].map(
+    (field): Case => ({
+      name: `unverified select carrying ${field}`,
+      ledger: lines(receipt(), legacy({ [field]: "hold" })),
+      defers: true,
+      refused: true,
+    }),
+  ),
+];
+
+await runCases([...deferGuards, ...unverifiedSelects]);

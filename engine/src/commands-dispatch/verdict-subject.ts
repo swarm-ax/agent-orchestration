@@ -1,5 +1,5 @@
 import { aliasRepo, type Aliases, repoAliases, repoKey } from "../commands/landing/identity.ts";
-import { safeRef } from "../commands/ledger/attempt.ts";
+import { safeRef, unverified as unverifiedIdentity } from "../commands/ledger/attempt.ts";
 import { checkoutPolicy, git, repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import {
@@ -8,6 +8,9 @@ import {
   CONTROLS,
   hasParentLink,
   isPlainUnverifiedReceipt,
+  isRecord,
+  safeShortLabel,
+  selectPullLabel,
   parseGithubRemote,
   sameIdentity,
 } from "../host/other-identity.ts";
@@ -70,7 +73,7 @@ export type Subject = {
     selecting?: boolean,
   ) => boolean | "tentative" | undefined;
   sameRow?: (row: Record<string, unknown>) => boolean;
-  /** A work row of this item that an old `orch.py` stored as `#N`, which no reader admits by. */
+  /** A legacy work row subject to the host cap and parent-link checks. */
   oldRow?: (row: Record<string, unknown>) => boolean;
   unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
   numberedReview?: { path: string; number: string };
@@ -257,6 +260,23 @@ const OLD_WORK = new Set<unknown>([
 const ITEM_NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const RANGE_FIELDS = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
 
+function unverifiedSelect(
+  row: Record<string, unknown>,
+  { repo, path, item }: { repo: string; path: string; item: string },
+): boolean {
+  const { ref, ref_identity: fact } = row;
+  if (row.event !== "select" || !safeShortLabel(ref) || !isRecord(fact)) return false;
+  const remote = `github.com/${path}`;
+  const claim = fact.claim;
+  if (claim !== "" && claim !== repo && claim !== path && claim !== remote) return false;
+  const pull = selectPullLabel(ref, path, item);
+  const short = ref === item || ref === `#${item}` || ref === `pr-${item}`;
+  if (!pull && !short && ![repo, path, remote].some((name) => ref === cleanRef(`${name}#${item}`)))
+    return false;
+  const item_kind = pull && fact.item_kind === "pr" ? "pr" : "unknown";
+  return sameIdentity(fact, { ...unverifiedIdentity(item), claim, item_kind });
+}
+
 /** Which rows are `Subject.oldRow`, for a proven GitHub item under its full spelling. `run` is the
  * selection's own, whose rows the receipt lookup reads. */
 function oldShorthandRows(
@@ -277,9 +297,11 @@ function oldShorthandRows(
   return (row) =>
     OLD_WORK.has(row.event) &&
     row.repo === repo &&
-    row.ref === `#${item}` &&
     row.run_id !== run &&
-    !Object.hasOwn(row, "ref_identity") &&
+    ((row.ref === `#${item}` && !Object.hasOwn(row, "ref_identity")) ||
+      (identity.kind === "pr" &&
+        typeof path === "string" &&
+        unverifiedSelect(row, { repo, path, item }))) &&
     !Object.hasOwn(row, "ref_shadow") &&
     !hasParentLink(row) &&
     !CONTROLS.some((field) => Boolean(row[field])) &&
