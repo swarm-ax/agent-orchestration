@@ -81,6 +81,7 @@ export function recordScope(
     const canon = options?.canonRepo;
     const readPrior = () =>
       pre.scopeRead(real, where.env, () => prior(real, row, raw, resolved, canon, allowUnverified));
+    const unchanged = pre.scopeRevision(real);
     const early = pre.rereadOnce(readPrior);
     if (early.state === "plan-overlap") return planHold(early.planRef);
     if (early.state === "identity") return held;
@@ -103,24 +104,25 @@ export function recordScope(
       const moved = "ledger path changed; rerun scope";
       const timedOut = (e: unknown): e is Error =>
         e instanceof Error && e.cause instanceof ReviewsLockTimeoutError;
-      const decide = (retry: boolean): CommandResult => {
+      const shadow =
+        early.unresolved === true
+          ? { reader: "scope", current: "same", shadow: "unresolved" }
+          : { reader: "scope", current: "distinct", shadow: "same" };
+      const out = early.advisory === undefined ? event : { ...event, ref_shadow: [shadow] };
+      const changed = "ledger changed; rerun scope";
+      const decide = (): CommandResult | undefined => {
         if (realPathOf(path) !== real) return error(moved);
-        const same = pre.scopeRevision(real);
-        const check = () => {
-          if (realPathOf(path) !== real) return moved;
-          return same() ? undefined : "ledger changed; rerun scope";
-        };
-        const changed = (why: string) => (retry && why !== moved ? decide(false) : error(why));
-        const unread: CommandResult = { status: "defer", reason: "scope ledger preflight" };
-        let current: ReturnType<typeof prior>;
-        try {
-          current = readPrior();
-        } catch {
-          const why = check();
-          return why === undefined ? unread : changed(why);
+        let current: ReturnType<typeof prior> | undefined = early;
+        if (!unchanged()) {
+          const same = pre.scopeRevision(real);
+          try {
+            current = readPrior();
+          } catch {
+            current = undefined;
+          }
+          if (realPathOf(path) !== real || !same()) return error(changed);
+          if (current === undefined) return { status: "defer", reason: "scope ledger preflight" };
         }
-        const why = check();
-        if (why !== undefined) return changed(why);
         if (current.state === "plan-overlap") return planHold(current.planRef);
         if (current.state === "identity") return held;
         if (current.state === "inconsistent")
@@ -130,27 +132,30 @@ export function recordScope(
           );
         if (current.state === "repeat") return ok(current.advisory);
         if (current.state === "conflict") return error(CONFLICT, current.advisory);
-        const shadow =
-          current.unresolved === true
-            ? { reader: "scope", current: "same", shadow: "unresolved" }
-            : { reader: "scope", current: "distinct", shadow: "same" };
-        const out = current.advisory === undefined ? event : { ...event, ref_shadow: [shadow] };
+        if (current.advisory !== early.advisory || current.unresolved !== early.unresolved)
+          return error(changed);
+        return undefined;
+      };
+      return pre.withScopeLock(real, locks, () => {
+        let answer: CommandResult | undefined;
         try {
-          const reason = write(out, check);
-          if (reason !== undefined) return changed(reason);
+          write(out, () => {
+            answer = decide();
+            return answer === undefined ? undefined : "scope decided without writing";
+          });
         } catch (cause) {
           if (realPathOf(path) !== real) return error(moved);
           if (timedOut(cause)) throw cause.cause;
-          if (deferralReason(cause) === undefined) throw cause;
-          return unread;
+          throw cause;
         }
+        if (answer !== undefined) return answer;
         return ok(
-          (current.advisory ?? "") +
+          (early.advisory ?? "") +
             (allowUnverified && argv !== undefined ? inputAdvisory(resolved, argv) : ""),
         );
-      };
-      return pre.withScopeLock(real, locks, () => decide(true));
+      });
     } catch (cause) {
+      if (deferralReason(cause) !== undefined) throw cause;
       if (cause instanceof ReviewsLockTimeoutError)
         return error(cause.message + "; check active orch processes and rerun scope");
       return error("restore access to the implementation ledger");
