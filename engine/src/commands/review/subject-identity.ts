@@ -298,6 +298,18 @@ function cohortMember(req: SourceRow, r: Observation) {
     (!d.authority.ok || d.authority.value === host) && (!d.item.ok || d.item.value === item.value)
   );
 }
+// An explicit route survives incomplete proof. Without one, only a proven kind
+// (including a live PR target) can contribute to a non-shared cohort.
+function cohortRoute(source: SourceRow) {
+  const d = source.derivation;
+  if (d.route.ok) {
+    const route = d.route.value.toLowerCase();
+    if (route === "issues") return "issue";
+    return ["pull", "pulls", "pull-requests", "merge_requests"].includes(route) ? "pr" : undefined;
+  }
+  if (!d.project.ok || !d.authority.ok || !d.path.ok || !d.item.ok || !d.kind.ok) return undefined;
+  return d.kind.value === "pr" || d.kind.value === "issue" ? d.kind.value : undefined;
+}
 function contradiction(req: SourceRow, rows: Observation[]) {
   const shared = scope.epOf(req)[0] === "github.com";
   if (!shared && !shorthand(req)) return false;
@@ -313,7 +325,8 @@ function contradiction(req: SourceRow, rows: Observation[]) {
       return true;
     if (d.authority.ok && d.path.ok && facts.some((f) => !f.ok && f.code === "malformed"))
       return true;
-    if (d.route.ok) routes.add(d.route.value === "issues" ? "issue" : "pr");
+    const route = cohortRoute(r.source);
+    if (route !== undefined) routes.add(route);
   }
   return !shared && routes.size > 1;
 }
