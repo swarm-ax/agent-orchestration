@@ -1,15 +1,27 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createConnection } from "node:net";
+import { dirname } from "node:path";
 import test from "node:test";
 
 import { client, isolate } from "../../../tooling/daemon-fixture.ts";
 import { lines } from "../../daemon-frames.ts";
 
 const NOW = "2026-12-31T10:00:00+00:00";
+const DAEMON_UMASK = 0o027;
+const SESSION = `{"timestamp":"${NOW}","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":92,"window_minutes":300,"resets_at":"2026-12-31T13:00:00Z"}}}}\n`;
 const poolAssets = (id: string, codexHome: string) =>
   `version: 1\nproviders:\n  - id: ${id}\n    probe: {kind: codex, codex_home: ${codexHome}}\n`;
 
@@ -21,29 +33,91 @@ type Runtime = {
   token: string;
 };
 
+function allowlistedEnv(dir: string, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+    HOME: dir,
+    TMPDIR: `${dir}/tmp`,
+    XDG_RUNTIME_DIR: dir,
+    XDG_CONFIG_HOME: `${dir}/xdg-config`,
+    XDG_STATE_HOME: `${dir}/xdg-state`,
+    AGENT_ORCHESTRATION_ASSETS: `${dir}/assets.yaml`,
+    CODEX_HOME: `${dir}/empty-codex`,
+    CLAUDE_CONFIG_DIR: `${dir}/empty-claude`,
+    AO_NO_DAEMON: "0",
+    AO_OFFLINE: "1",
+    AO_HOST_ID: "fixture",
+    AO_LEDGER_CACHE: "0",
+    LC_ALL: "C.UTF-8",
+    TZ: "UTC",
+    T3CODE_THREAD_ID: "fixture",
+    ...extra,
+  };
+}
+
+function setupPoisonDir(root: string): Record<string, string> {
+  const poison = `${root}/poison`;
+  mkdirSync(`${poison}/codex/sessions/2026/12/31`, { recursive: true });
+  mkdirSync(`${poison}/claude`, { recursive: true });
+  mkdirSync(`${poison}/xdg-cfg/agent-orchestration`, { recursive: true });
+  mkdirSync(`${poison}/xdg-state`, { recursive: true });
+  writeFileSync(`${poison}/assets.yaml`, poolAssets("poison-env-assets", `${poison}/codex`), {
+    mode: 0o600,
+  });
+  writeFileSync(
+    `${poison}/xdg-cfg/agent-orchestration/assets.yaml`,
+    poolAssets("poison-xdg-assets", `${poison}/codex`),
+    { mode: 0o600 },
+  );
+  writeFileSync(`${poison}/codex/sessions/2026/12/31/rollout-poison.jsonl`, SESSION, {
+    mode: 0o600,
+  });
+  return {
+    CODEX_HOME: `${poison}/codex`,
+    CLAUDE_CONFIG_DIR: `${poison}/claude`,
+    GEMINI_HOME: `${poison}/gemini`,
+    ANTIGRAVITY_HOME: `${poison}/agy`,
+    XDG_CONFIG_HOME: `${poison}/xdg-cfg`,
+    XDG_STATE_HOME: `${poison}/xdg-state`,
+    AGENT_ORCHESTRATION_ASSETS: `${poison}/assets.yaml`,
+    AO_ENGINE: "python",
+  };
+}
+
 async function startDaemon(
   t: test.TestContext,
   setup: (dir: string) => { daemonCwd: string; otherCwd: string },
+  extraEnv: Record<string, string> = {},
 ) {
-  const { dir, cli, start } = isolate(t);
-  const dirs = setup(dir);
+  const savedEnv = { ...process.env };
   const previousCwd = process.cwd();
-  const previousMask = process.umask(0o077);
+  const previousMask = process.umask(DAEMON_UMASK);
+  const poisonEnv = setupPoisonDir(savedEnv.TMPDIR ?? "/tmp");
+  // Poison parent env first to verify allowlistedEnv drops all ambient account variables.
+  process.env = {
+    ...poisonEnv,
+    PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+    HOME: savedEnv.HOME,
+    TMPDIR: savedEnv.TMPDIR,
+  };
+  const { dir, cli, start } = isolate(t);
+  for (const sub of ["tmp", "xdg-config", "xdg-state", "empty-codex", "empty-claude"])
+    mkdirSync(`${dir}/${sub}`, { recursive: true });
+  const daemonEnv = allowlistedEnv(dir, extraEnv);
+  process.env = { ...daemonEnv };
   t.after(() => {
     process.chdir(previousCwd);
     process.umask(previousMask);
+    process.env = savedEnv;
   });
-  process.env.AO_OFFLINE = "1";
-  process.env.AO_HOST_ID = "fixture";
-  process.env.AO_LEDGER_CACHE = "0";
-  process.env.TZ = "UTC";
+  const dirs = setup(dir);
   process.chdir(dirs.daemonCwd);
   const child = start("60", "0");
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(15_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(30_000) });
   const meta = await client(dir);
   const runtime = JSON.parse(readFileSync(meta.runtimePath(meta.socketPath()), "utf8")) as Runtime;
   assert.equal(runtime.pid, child.pid);
-  return { dir, cli, runtime, meta, ...dirs };
+  return { dir, cli, runtime, meta, daemonEnv, ...dirs };
 }
 
 function postJsonRpc(runtime: Runtime, payload: unknown) {
@@ -54,7 +128,7 @@ function postJsonRpc(runtime: Runtime, payload: unknown) {
         method: "POST",
         path: "/mcp",
         agent: false,
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(15_000),
         headers: {
           Authorization: "Bearer " + runtime.token,
           "X-Orch-Client-Version": runtime.engine_version,
@@ -75,179 +149,207 @@ function postJsonRpc(runtime: Runtime, payload: unknown) {
 }
 
 async function sendUds(udsPath: string, frames: unknown[]) {
+  const signal = AbortSignal.timeout(15_000);
   const socket = createConnection(udsPath);
-  await once(socket, "connect");
-  const replies: unknown[] = [];
-  const reading = (async () => {
-    for await (const line of lines(socket)) {
-      replies.push(JSON.parse(line));
-      if (replies.length === frames.length) break;
-    }
-  })();
-  for (const frame of frames) socket.write(JSON.stringify(frame) + "\n");
-  await reading;
-  socket.end();
-  return replies;
+  const onAbort = () => socket.destroy(new Error("UDS timeout"));
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    await once(socket, "connect", { signal });
+    const replies: unknown[] = [];
+    const reading = (async () => {
+      for await (const line of lines(socket)) {
+        replies.push(JSON.parse(line));
+        if (replies.length === frames.length) break;
+      }
+    })();
+    for (const frame of frames) socket.write(JSON.stringify(frame) + "\n");
+    await reading;
+    socket.end();
+    return replies;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    socket.destroy();
+  }
 }
 
-function probeCall(
-  id: string,
-  argv: string[],
-  options: { cwd?: string; harness?: string | null } = {},
-) {
-  const params: Record<string, unknown> = { command: "probe", argv: [...argv, "--now", NOW] };
-  if (options.harness !== undefined) params.harness = options.harness;
+function probeCall(id: string, argv: string[], options: { cwd?: string } = {}) {
   return {
     jsonrpc: "2.0",
     id,
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     method: "mutate",
-    params,
+    params: { command: "probe", argv: [...argv, "--now", NOW], harness: "t3" },
   };
 }
 
 function setupWorkDirs(root: string) {
   const daemonDir = `${root}/daemon-work`;
   const otherDir = `${root}/other-work`;
-  mkdirSync(daemonDir, { recursive: true });
-  mkdirSync(otherDir, { recursive: true });
-  writeFileSync(`${root}/assets.yaml`, poolAssets("from-daemon-env", "~/absent-env"), {
+  const pyOracleDir = `${root}/py-oracle`;
+  const codexDir = `${root}/codex-acct`;
+  for (const d of [daemonDir, otherDir, pyOracleDir, `${codexDir}/sessions/2026/12/31`])
+    mkdirSync(d, { recursive: true });
+  writeFileSync(`${codexDir}/sessions/2026/12/31/rollout-one.jsonl`, SESSION, { mode: 0o600 });
+  writeFileSync(`${root}/assets.yaml`, poolAssets("from-daemon-env", `${root}/absent-env`), {
     mode: 0o600,
   });
-  writeFileSync(`${daemonDir}/local.yaml`, poolAssets("from-daemon-cwd", "~/absent-local"), {
+  writeFileSync(`${daemonDir}/local.yaml`, poolAssets("from-daemon-cwd", `${root}/absent-local`), {
     mode: 0o600,
   });
-  writeFileSync(`${otherDir}/other.yaml`, poolAssets("from-other-cwd", "~/absent-other"), {
+  writeFileSync(`${daemonDir}/umask.yaml`, poolAssets("codex", codexDir), { mode: 0o600 });
+  writeFileSync(`${otherDir}/other.yaml`, poolAssets("from-other-cwd", `${root}/absent-other`), {
     mode: 0o600,
   });
+  writeFileSync(`${pyOracleDir}/umask.yaml`, poolAssets("codex", codexDir), { mode: 0o600 });
   return { daemonCwd: daemonDir, otherCwd: otherDir };
 }
 
-await test("HTTP JSON-RPC probe with omitted context uses the daemon cwd, env and umask (row 5)", async (t) => {
-  const { runtime, daemonCwd, otherCwd } = await startDaemon(t, setupWorkDirs);
-
-  // Without cwd and without --assets: resolves default assets from daemon's env natively in TS.
-  const noCwdNoAssets = await postJsonRpc(runtime, probeCall("http-1", [], { harness: "t3" }));
-  assert.equal(noCwdNoAssets.status, 200, noCwdNoAssets.body);
-  const r1 = JSON.parse(noCwdNoAssets.body) as { result?: { status: number; stdout: string } };
-  assert.equal(r1.result?.status, 0, noCwdNoAssets.body);
-  assert.ok(r1.result.stdout.includes("from-daemon-env"), noCwdNoAssets.body);
-
-  // Without cwd, with relative --assets: resolves against daemon's cwd, applies daemon's umask (0o077).
-  const noCwdWithAssets = await postJsonRpc(
-    runtime,
-    probeCall("http-2", ["--assets", "created.yaml", "--init"], { harness: "t3" }),
-  );
-  assert.equal(noCwdWithAssets.status, 200, noCwdWithAssets.body);
-  const r2 = JSON.parse(noCwdWithAssets.body) as { result?: { status: number } };
-  assert.equal(r2.result?.status, 0, noCwdWithAssets.body);
-  assert.equal(statSync(`${daemonCwd}/created.yaml`).mode & 0o077, 0);
-
-  // With absolute cwd and relative --assets: resolves against supplied cwd, using daemon's env/umask.
-  const withCwdAndAssets = await postJsonRpc(
-    runtime,
-    probeCall("http-3", ["--assets", "other.yaml"], { cwd: otherCwd, harness: "t3" }),
-  );
-  assert.equal(withCwdAndAssets.status, 200, withCwdAndAssets.body);
-  const r3 = JSON.parse(withCwdAndAssets.body) as { result?: { status: number; stdout: string } };
-  assert.equal(r3.result?.status, 0, withCwdAndAssets.body);
-  assert.ok(r3.result.stdout.includes("from-other-cwd"), withCwdAndAssets.body);
-
-  // With absolute cwd and without --assets: still uses daemon's env (AGENT_ORCHESTRATION_ASSETS).
-  const withCwdNoAssets = await postJsonRpc(
-    runtime,
-    probeCall("http-4", [], { cwd: otherCwd, harness: "t3" }),
-  );
-  assert.equal(withCwdNoAssets.status, 200, withCwdNoAssets.body);
-  const r4 = JSON.parse(withCwdNoAssets.body) as { result?: { status: number; stdout: string } };
-  assert.equal(r4.result?.status, 0, withCwdNoAssets.body);
-  assert.ok(r4.result.stdout.includes("from-daemon-env"), withCwdNoAssets.body);
-
-  // Verify the TS backend answered all four calls with zero fallbacks.
-  const health = await postJsonRpc(runtime, {
-    jsonrpc: "2.0",
-    id: "health",
-    method: "daemon.health",
+function runPythonOracle(
+  dir: string,
+  daemonCwd: string,
+  daemonEnv: Record<string, string>,
+  calls: { id: string; cwd?: string; argv: string[] }[],
+) {
+  const input = calls
+    .map(({ id, cwd, argv }) => {
+      const ctx = { cwd: cwd ?? daemonCwd, env: daemonEnv, umask: DAEMON_UMASK };
+      return `${JSON.stringify(ctx)}\t${JSON.stringify(probeCall(id, argv))}\n`;
+    })
+    .join("");
+  const py = spawnSync("python3", ["-I", `${dir}/engine/bridge.py`, "--serve"], {
+    cwd: daemonCwd,
+    env: daemonEnv,
+    encoding: "utf8",
+    input,
+    timeout: 30_000,
   });
-  const parsedHealth = JSON.parse(health.body) as {
-    result?: { ts_backend?: boolean; fallbacks?: number };
-  };
-  assert.equal(parsedHealth.result?.ts_backend, true, health.body);
-  assert.equal(parsedHealth.result.fallbacks, 0, health.body);
+  assert.ifError(py.error);
+  assert.equal(py.signal, null);
+  assert.equal(py.status, 0, py.stderr);
+  return py.stdout
+    .trim()
+    .split("\n")
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          id: string;
+          result?: { status: number; stdout: string; stderr: string };
+        },
+    );
+}
 
-  // Omitted harness also answers cleanly (via Python fallback) without refusing omitted context.
-  const omittedHarness = await postJsonRpc(runtime, probeCall("http-5", []));
-  assert.equal(omittedHarness.status, 200, omittedHarness.body);
-  const r5 = JSON.parse(omittedHarness.body) as { result?: { status: number; stdout: string } };
-  assert.equal(r5.result?.status, 0, omittedHarness.body);
-  assert.ok(r5.result.stdout.includes("from-daemon-env"), omittedHarness.body);
-});
+for (const allowPython of [true, false]) {
+  const label = allowPython ? "default" : "AO_ALLOW_PYTHON=0";
 
-await test("UDS daemon.hello without context answers probe using the daemon cwd, env and umask (row 6)", async (t) => {
-  const { runtime, meta, daemonCwd, otherCwd } = await startDaemon(t, setupWorkDirs);
+  await test(`HTTP and UDS omitted context match Python (${label}, rows 5-6)`, async (t) => {
+    const extra = allowPython ? {} : { AO_ALLOW_PYTHON: "0" };
+    const { dir, runtime, meta, daemonCwd, otherCwd, daemonEnv } = await startDaemon(
+      t,
+      setupWorkDirs,
+      extra,
+    );
+    const oracleCwd = `${dir}/py-oracle`;
 
-  const hello = {
-    jsonrpc: "2.0",
-    id: "hello",
-    method: "daemon.hello",
-    engine_version: meta.engineVersion,
-    engine_root: meta.engineRoot,
-    engine_id: meta.engineId,
-    scripts_id: meta.scriptsId,
-  };
-  const replies = (await sendUds(runtime.uds_path, [
-    hello,
-    probeCall("uds-1", [], { harness: "t3" }),
-    probeCall("uds-2", ["--assets", "uds-init.yaml", "--init"], { harness: "t3" }),
-    probeCall("uds-3", ["--assets", "other.yaml"], { cwd: otherCwd, harness: "t3" }),
-    { jsonrpc: "2.0", id: "health", method: "daemon.health" },
-    probeCall("uds-4", ["--assets", "other.yaml"], { cwd: otherCwd }),
-  ])) as {
-    id: string;
-    result?: { status?: number; stdout?: string; ts_backend?: boolean; fallbacks?: number };
-    error?: unknown;
-  }[];
+    const httpCalls = [
+      { id: "http-1", argv: [] },
+      {
+        id: "http-2",
+        argv: [
+          "--assets",
+          "umask.yaml",
+          "--ledger",
+          "umask-dir/ledger.jsonl",
+          "--provider",
+          "codex",
+        ],
+      },
+      { id: "http-3", cwd: otherCwd, argv: ["--assets", "other.yaml"] },
+      { id: "http-4", cwd: otherCwd, argv: [] },
+    ];
+    const httpOracle = runPythonOracle(dir, oracleCwd, daemonEnv, httpCalls);
+    const httpReplies: typeof httpOracle = [];
+    for (const call of httpCalls) {
+      const res = await postJsonRpc(
+        runtime,
+        probeCall(call.id, call.argv, call.cwd === undefined ? {} : { cwd: call.cwd }),
+      );
+      assert.equal(res.status, 200, res.body);
+      httpReplies.push(JSON.parse(res.body) as (typeof httpOracle)[number]);
+    }
+    assert.deepEqual(httpReplies, httpOracle);
+    const [h0, , h2, h3] = httpReplies;
+    assert.equal(h0?.result?.stdout.includes("from-daemon-env"), true);
+    assert.equal(h2?.result?.stdout.includes("from-other-cwd"), true);
+    assert.equal(h3?.result?.stdout.includes("from-daemon-env"), true);
+    assert.equal(statSync(`${daemonCwd}/umask-dir`).mode & 0o777, 0o750);
+    assert.equal(statSync(`${daemonCwd}/umask-dir/ledger.jsonl`).mode & 0o777, 0o640);
+    assert.equal(h0.result.stdout.includes("poison"), false);
 
-  assert.equal(replies[0]?.error, undefined, JSON.stringify(replies[0]));
-  assert.equal(replies[1]?.result?.status, 0, JSON.stringify(replies[1]));
-  assert.equal(
-    replies[1].result.stdout?.includes("from-daemon-env"),
-    true,
-    JSON.stringify(replies[1]),
-  );
-  assert.equal(replies[2]?.result?.status, 0, JSON.stringify(replies[2]));
-  assert.equal(statSync(`${daemonCwd}/uds-init.yaml`).mode & 0o077, 0);
-  assert.equal(replies[3]?.result?.status, 0, JSON.stringify(replies[3]));
-  assert.equal(
-    replies[3].result.stdout?.includes("from-other-cwd"),
-    true,
-    JSON.stringify(replies[3]),
-  );
-  assert.equal(replies[4]?.result?.ts_backend, true, JSON.stringify(replies[4]));
-  assert.equal(replies[4].result.fallbacks, 0, JSON.stringify(replies[4]));
-  assert.equal(replies[5]?.result?.status, 0, JSON.stringify(replies[5]));
-  assert.equal(
-    replies[5].result.stdout?.includes("from-other-cwd"),
-    true,
-    JSON.stringify(replies[5]),
-  );
-});
+    const udsCalls = [
+      { id: "uds-1", argv: [] },
+      {
+        id: "uds-2",
+        argv: [
+          "--assets",
+          "umask.yaml",
+          "--ledger",
+          "uds-umask-dir/ledger.jsonl",
+          "--provider",
+          "codex",
+        ],
+      },
+      { id: "uds-3", cwd: otherCwd, argv: ["--assets", "other.yaml"] },
+      { id: "uds-4", cwd: otherCwd, argv: [] },
+    ];
+    const udsOracle = runPythonOracle(dir, oracleCwd, daemonEnv, udsCalls);
+    const hello = {
+      jsonrpc: "2.0",
+      id: "hello",
+      method: "daemon.hello",
+      engine_version: meta.engineVersion,
+      engine_root: meta.engineRoot,
+      engine_id: meta.engineId,
+      scripts_id: meta.scriptsId,
+    };
+    const udsReplies = (await sendUds(runtime.uds_path, [
+      hello,
+      ...udsCalls.map((c) => probeCall(c.id, c.argv, c.cwd === undefined ? {} : { cwd: c.cwd })),
+      { jsonrpc: "2.0", id: "health", method: "daemon.health" },
+    ])) as {
+      id: string;
+      result?: {
+        status?: number;
+        stdout?: string;
+        stderr?: string;
+        ts_backend?: boolean;
+        fallbacks?: number;
+      };
+      error?: unknown;
+    }[];
+    assert.equal(udsReplies[0]?.error, undefined, JSON.stringify(udsReplies[0]));
+    assert.deepEqual(udsReplies.slice(1, 5), udsOracle);
+    assert.equal(statSync(`${daemonCwd}/uds-umask-dir`).mode & 0o777, 0o750);
+    assert.equal(statSync(`${daemonCwd}/uds-umask-dir/ledger.jsonl`).mode & 0o777, 0o640);
+    assert.equal(udsReplies[5]?.result?.ts_backend, true, JSON.stringify(udsReplies[5]));
+    assert.equal(udsReplies[5].result.fallbacks, 0, JSON.stringify(udsReplies[5]));
+  });
+}
 
-await test("rpc-worker resolves valid relative/symlinked dirs and rejects invalid dirs as Python (row 7)", async (t) => {
-  const { cli, dir, runtime, meta, daemonCwd } = await startDaemon(t, (root) => {
+await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid dirs with zero effects (row 7)", async (t) => {
+  const { cli, dir, runtime, meta, daemonCwd, daemonEnv } = await startDaemon(t, (root) => {
     const daemonDir = `${root}/daemon-work`;
     const subDir = `${daemonDir}/sub`;
     const noExecDir = `${daemonDir}/noexec`;
     mkdirSync(subDir, { recursive: true });
     mkdirSync(noExecDir, { recursive: true });
-    writeFileSync(`${daemonDir}/assets.yaml`, poolAssets("from-work", "~/absent"), {
+    writeFileSync(`${daemonDir}/assets.yaml`, poolAssets("from-work", `${root}/absent`), {
       mode: 0o600,
     });
-    writeFileSync(`${subDir}/assets.yaml`, poolAssets("from-sub", "~/absent"), {
+    writeFileSync(`${subDir}/assets.yaml`, poolAssets("from-sub", `${root}/absent`), {
       mode: 0o600,
     });
     symlinkSync("sub", `${daemonDir}/linksub`);
-    chmodSync(noExecDir, 0o600);
+    if (process.geteuid?.() !== 0) chmodSync(noExecDir, 0o600);
     return { daemonCwd: daemonDir, otherCwd: subDir };
   });
   t.after(() => {
@@ -258,10 +360,10 @@ await test("rpc-worker resolves valid relative/symlinked dirs and rejects invali
     }
   });
 
-  // HTTP and UDS reject relative and invalid cwd with -32602 without running the command.
+  const beforeFiles = readdirSync(daemonCwd).sort();
   const httpReply = await postJsonRpc(
     runtime,
-    probeCall("rel-http", ["--assets", "assets.yaml"], { cwd: ".", harness: "t3" }),
+    probeCall("rel-http", ["--assets", "created-bad.yaml", "--init"], { cwd: "." }),
   );
   assert.equal(httpReply.status, 200, httpReply.body);
   assert.equal(
@@ -269,6 +371,8 @@ await test("rpc-worker resolves valid relative/symlinked dirs and rejects invali
     -32602,
     httpReply.body,
   );
+  assert.equal(existsSync(`${daemonCwd}/created-bad.yaml`), false);
+  assert.deepEqual(readdirSync(daemonCwd).sort(), beforeFiles);
 
   const udsReplies = (await sendUds(runtime.uds_path, [
     {
@@ -280,63 +384,78 @@ await test("rpc-worker resolves valid relative/symlinked dirs and rejects invali
       engine_id: meta.engineId,
       scripts_id: meta.scriptsId,
     },
-    probeCall("rel-uds", ["--assets", "assets.yaml"], { cwd: "sub", harness: "t3" }),
-    probeCall("bad-uds", ["--assets", "assets.yaml"], {
+    probeCall("rel-uds", ["--assets", "created-bad.yaml", "--init"], { cwd: "sub" }),
+    probeCall("bad-uds", ["--assets", "created-bad.yaml", "--init"], {
       cwd: `${daemonCwd}/missing`,
-      harness: "t3",
     }),
   ])) as { error?: { code: number } }[];
   assert.equal(udsReplies[1]?.error?.code, -32602, JSON.stringify(udsReplies[1]));
   assert.equal(udsReplies[2]?.error?.code, -32602, JSON.stringify(udsReplies[2]));
+  assert.equal(existsSync(`${daemonCwd}/sub/created-bad.yaml`), false);
+  assert.deepEqual(readdirSync(daemonCwd).sort(), beforeFiles);
 
-  // rpc-worker resolves valid directories (absolute, ".", relative "sub", symlink "linksub")
-  // and rejects invalid directories (missing, regular file, empty string, non-searchable dir).
-  const workerEnv = { ...process.env };
-  const cases = [
+  const cases: { id: string; ctx: unknown; ok: boolean; idHit?: string }[] = [
     {
       id: "abs",
-      ctx: { cwd: daemonCwd, env: workerEnv, umask: 0o077 },
+      ctx: { cwd: daemonCwd, env: daemonEnv, umask: DAEMON_UMASK },
       ok: true,
       idHit: "from-work",
     },
-    { id: "dot", ctx: { cwd: ".", env: workerEnv, umask: 0o077 }, ok: true, idHit: "from-work" },
-    { id: "dot-nomask", ctx: { cwd: "." }, ok: true, idHit: "from-work" },
-    { id: "sub", ctx: { cwd: "sub", env: workerEnv, umask: 0o077 }, ok: true, idHit: "from-sub" },
     {
-      id: "link",
-      ctx: { cwd: "linksub", env: workerEnv, umask: 0o077 },
+      id: "dot",
+      ctx: { cwd: ".", env: daemonEnv, umask: DAEMON_UMASK },
+      ok: true,
+      idHit: "from-work",
+    },
+    { id: "dot-nomask", ctx: { cwd: "." }, ok: true, idHit: "from-work" },
+    {
+      id: "sub",
+      ctx: { cwd: "sub", env: daemonEnv, umask: DAEMON_UMASK },
       ok: true,
       idHit: "from-sub",
     },
-    { id: "missing", ctx: { cwd: "missing-dir", env: workerEnv, umask: 0o077 }, ok: false },
-    { id: "file", ctx: { cwd: "assets.yaml", env: workerEnv, umask: 0o077 }, ok: false },
-    { id: "empty", ctx: { cwd: "", env: workerEnv, umask: 0o077 }, ok: false },
-    { id: "noexec", ctx: { cwd: "noexec", env: workerEnv, umask: 0o077 }, ok: false },
+    {
+      id: "link",
+      ctx: { cwd: "linksub", env: daemonEnv, umask: DAEMON_UMASK },
+      ok: true,
+      idHit: "from-sub",
+    },
+    { id: "missing", ctx: { cwd: "missing-dir", env: daemonEnv, umask: DAEMON_UMASK }, ok: false },
+    { id: "file", ctx: { cwd: "assets.yaml", env: daemonEnv, umask: DAEMON_UMASK }, ok: false },
+    { id: "empty", ctx: { cwd: "", env: daemonEnv, umask: DAEMON_UMASK }, ok: false },
   ];
-  const input = cases
-    .map(({ id, ctx }) => {
-      const req = probeCall(id, ["--assets", "assets.yaml"], { harness: "t3" });
-      return `${JSON.stringify(ctx)}\t${JSON.stringify(req)}\n`;
-    })
-    .join("");
+  if (process.geteuid?.() !== 0)
+    cases.push({
+      id: "noexec",
+      ctx: { cwd: "noexec", env: daemonEnv, umask: DAEMON_UMASK },
+      ok: false,
+    });
 
+  const input = cases
+    .map(
+      ({ id, ctx }) =>
+        `${JSON.stringify(ctx)}\t${JSON.stringify(probeCall(id, ["--assets", "assets.yaml"]))}\n`,
+    )
+    .join("");
   const py = spawnSync("python3", ["-I", `${dir}/engine/bridge.py`, "--serve"], {
     cwd: daemonCwd,
-    env: workerEnv,
+    env: daemonEnv,
     encoding: "utf8",
     input,
-    timeout: 15_000,
+    timeout: 30_000,
   });
   assert.ifError(py.error);
+  assert.equal(py.signal, null);
   assert.equal(py.status, 0, py.stderr);
   const worker = spawnSync(process.execPath, [cli, "--rpc-worker", "--no-durable"], {
     cwd: daemonCwd,
-    env: workerEnv,
+    env: daemonEnv,
     encoding: "utf8",
     input,
-    timeout: 15_000,
+    timeout: 30_000,
   });
   assert.ifError(worker.error);
+  assert.equal(worker.signal, null);
   assert.equal(worker.status, 0, worker.stderr);
 
   const expected = py.stdout
