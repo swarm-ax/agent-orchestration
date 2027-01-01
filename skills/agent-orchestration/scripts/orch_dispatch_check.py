@@ -49,16 +49,23 @@ def _dispatch_flags(a):
     return {key: getattr(a, key) for key in (*_DISPATCH_FIELDS, "executed_model") if getattr(a, key) is not None}
 
 
+def _observation_data(core, a):
+    """Read the observation once. Standard input cannot be replayed, and a slow producer must not hold the lock."""
+    if not hasattr(a, "_observation"):
+        try:
+            a._observation = json.load(sys.stdin) if a.observed == "-" else core._read_json(os.path.expanduser(a.observed))
+        except (OSError, ValueError, RecursionError):
+            raise ValueError("pass a readable JSON object with --observed FILE or --observed -") from None
+    return a._observation
+
+
 def _dispatch_observed(core, a, catalog, assets, harness, *, expected_tier=None):
     flags = _dispatch_flags(a)
     if a.observed is None:
         return flags
     if flags:
         raise ValueError("pass --observed FILE|- or the observed setting flags")
-    try:
-        data = json.load(sys.stdin) if a.observed == "-" else core._read_json(os.path.expanduser(a.observed))
-    except (OSError, ValueError, RecursionError):
-        raise ValueError("pass a readable JSON object with --observed FILE or --observed -") from None
+    data = _observation_data(core, a)
     if not isinstance(data, dict):
         raise ValueError("pass one JSON object with the worker's observed settings")
     adapter = getattr(assets, "adapters", {}).get("dispatch", harness)
@@ -486,15 +493,12 @@ def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, origina
     change = core._refs.current_change()
     commits = present = frozenset()
     request = copy(a)
-    observed = os.path.expanduser(a.observed) if a.observed and a.observed != "-" else None
-    stamp = admission._identity_file_stamp(observed) if observed else None
     retry = "identity evidence changed; rerun " + core._orch_command(
         a, "dispatch-check", preserve=("repo_dir", "repo_name", "ref", "selection", "worker_run",
                                       "observed", "base", "head", "assets", "catalog", "ledger"))
 
     def inputs():
-        return (vars(a) == vars(request) and admission.checkout_revision(core, request, root, ap) == original
-                and (not observed or admission._identity_file_stamp(observed) == stamp)
+        return (admission.checkout_revision(core, request, root, ap) == original
                 and locality.batch_check_present_commits(root, commits) == present)
 
     def prepare():
@@ -508,6 +512,11 @@ def _dispatch_reads(core, a, root, ap, path, assets, now, receipts, cap, origina
             loaded = receipts.lookup(core, a.selection, assets, path, now)
         except (ValueError, OSError) as exc:
             return exc.with_traceback(None)
+        if a.observed is not None and not _dispatch_flags(a):
+            try:
+                _observation_data(core, a)
+            except ValueError:
+                pass
         receipt = loaded[0]
         if receipt["role"] in cap.WORKERS or a.final_review or receipt.get("base"):
             cap.prepare_history(core, path, receipt["repo"], a.ref, assets)
@@ -539,7 +548,8 @@ def _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reportin
                 return reporting.stop(core, hold)
         if isinstance(loaded, Exception):
             raise loaded
-        a = copy(a)
+        if loaded is None and a.selection is not None:
+            loaded = receipts.lookup(core, a.selection, assets, path, now)
         role, repo = cap.dispatch_context(a, loaded)
         if a.final_review and (not loaded or (loaded[0].get("base"), loaded[0].get("head")) != (a.base, a.head)):
             core._sibling_module("orch_review_inputs").resolve_dispatch_base(core, a)
@@ -584,7 +594,7 @@ def _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reportin
                 core, a, assets, path, receipt, a.ref, now, check,
                 lambda companion: receipts.bind(core, path, receipt, a.ref, now, check, companion=companion),
             )
-        return a, receipt, check, projection
+        return receipt, check, projection
 
 
 def dispatch_check_cmd(core, a):
@@ -607,7 +617,7 @@ def dispatch_check_cmd(core, a):
         result = _authorize_dispatch(core, a, root, ap, path, assets, now, receipts, reporting, original)
         if isinstance(result, int):
             return result
-        a, receipt, check, projection = result
+        receipt, check, projection = result
     except core._harness_config().ProviderConfigurationError:
         raise
     except core._sibling_module("orch_policy_version").SkillVersionHold as exc:

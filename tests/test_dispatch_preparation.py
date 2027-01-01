@@ -107,8 +107,8 @@ class DispatchPreparation(ReceiptFixture, unittest.TestCase):
         self.assertEqual(len(self.rows("dispatch-check")), 1)
         self.assertFalse(self.rows("select"))
 
-    def test_changed_observation_is_not_bound(self):
+    def test_observation_is_read_once_before_the_lock(self):
         self.select()
         with self.barrier(lambda: self.observed.write_text("{}")):
-            self.assertIn("rerun", self.dispatch(rc=1))
-        self.assertFalse(self.rows("select"))
+            self.dispatch()
+        self.assertEqual([r["worker_run"] for r in self.rows("select")], ["worker"])
