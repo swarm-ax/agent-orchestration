@@ -1,23 +1,17 @@
 import { createHash } from "node:crypto";
 
-import { planSnapshot } from "../commands/board/sandbox.ts";
-import { locateItem } from "../commands/plans/plan-file.ts";
-import { planOf } from "../commands/plans/plan-text.ts";
 import { validPrefixes } from "../commands/plans/state-prefixes.ts";
 import { itemsLayout, OWNER, stateKind } from "../commands/plans/table.ts";
-import { resolveRewrites } from "../commands/shared/blank-path.ts";
 import { preference, preferenceInt } from "../core/assets.ts";
-import { opaqueText, printable } from "../host/text.ts";
 import { pauseView } from "../plan-catalog/pauses.ts";
 import { defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
 import { shellQuote } from "../supervision/text.ts";
 import { systemOffset } from "./report-clock.ts";
 import type { ReportContext } from "./report-host.ts";
-import { deferNow, refuse, type LedgerEnv } from "./types.ts";
+import { readReportingPlan, type PlanInputs } from "./report-plan-file.ts";
+import { deferNow, refuse } from "./types.ts";
 
 export type PlanRefresh = { hint: string; key: string };
-
-type PlanInputs = LedgerEnv & { env: NonNullable<LedgerEnv["env"]> };
 
 function nudgeDay(zone: unknown, when: number, caller: PlanInputs["env"]): string {
   if (typeof zone !== "string" || zone === "UTC") return new Date(when).toISOString().slice(0, 10);
@@ -36,14 +30,7 @@ export function reportPlan(
 ): PlanRefresh | undefined {
   const { kind, when, fixedClock, kept } = options;
   if (kind !== "update") refuse("use --plan with a reporting update");
-  if (resolveRewrites(name)) deferNow("reporting plan path needs Python");
-  const path =
-    locateItem({ ...env, home: env.env.HOME ?? "", repoRoot: env.cwd }, name) ??
-    refuse("restore access to the reporting plan");
-  const { bytes, mtime } = planSnapshot(path, 4 * 1024 * 1024);
-  const text = printable(opaqueText(bytes, "plan"), env.env);
-  const plan = planOf(text);
-  if (plan.span === undefined) refuse("use a reporting plan with a Current state section");
+  const { path, mtime, text, plan } = readReportingPlan(env, name);
   if (ctx.boardPolicy || preference(ctx.assets, "board.reconcile") === true)
     deferNow("reporting plan Board policy or reconciliation needs Python");
   const { keys } = pauseView(text);
