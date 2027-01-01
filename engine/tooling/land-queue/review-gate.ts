@@ -30,8 +30,22 @@ export type GateOptions = Partial<
   "mechanical-release"?: boolean;
 };
 type Pull = { number: number; baseSha: string; headSha: string; baseRef: string };
+/** `land-check` can queue a long time for the review ledger lock; every other command cannot. */
+export function spawnLimits(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): { timeout: number; env: NodeJS.ProcessEnv } {
+  if (args[0] !== "land-check") return { timeout: 120_000, env };
+  // The lock wait ends first, so orch can say that the ledger was busy.
+  const wait = env["AO_REVIEWS_LOCK_TIMEOUT_MS"] ?? "";
+  return {
+    timeout: 900_000,
+    env: { ...env, AO_REVIEWS_LOCK_TIMEOUT_MS: wait === "" ? "840000" : wait },
+  };
+}
+
 function execute(bin: string, args: string[], cwd: string) {
-  const result = spawnSync(bin, args, { cwd, encoding: "utf8", timeout: 120_000 });
+  const result = spawnSync(bin, args, { cwd, encoding: "utf8", ...spawnLimits(args) });
   if (
     args[0] === "land-check" &&
     (result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
@@ -39,6 +53,11 @@ function execute(bin: string, args: string[], cwd: string) {
     throw new Error(
       "orch unavailable; action: install the agent-orchestration skill or set AO_ORCH_BIN to the installed executable",
     );
+  if (
+    args[0] === "land-check" &&
+    (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+  )
+    throw result.error as Error;
   if (result.status !== 0) {
     const message = [result.stdout, result.stderr, result.error?.message]
       .filter(Boolean)
@@ -198,6 +217,16 @@ function landCheck(
   }
 }
 
+function retryArgs({ number, headSha }: Pull, options: GateOptions): string {
+  const flags = (["risk", "ref", "plan-ref", "repo-dir", "repo-name"] as const).flatMap((name) => {
+    const value = options[name];
+    if (value === undefined) return [];
+    const plain = /^[\w./:-]+$/u.test(value);
+    return [`--${name}`, plain ? value : `'${value.replaceAll("'", `'\\''`)}'`];
+  });
+  return [number, "--head", headSha, ...flags].join(" ");
+}
+
 export function reviewGate(
   repo: string,
   pull: Pull,
@@ -244,7 +273,15 @@ export function reviewGate(
       "--repo",
       dir,
     ];
-    output = landCheck(dir, target, pull, options, args, run);
+    try {
+      output = landCheck(dir, target, pull, options, args, run);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") throw error;
+      throw new Error(
+        `land-check did not finish in time: the review ledger is busy; action: retry node engine/tooling/land-queue/cli.ts enqueue ${retryArgs(pull, options)}`,
+        { cause: error },
+      );
+    }
   }
   const { rounds, xfam } = counters(output, dir, target);
   const mode = release ? "release" : "review";
