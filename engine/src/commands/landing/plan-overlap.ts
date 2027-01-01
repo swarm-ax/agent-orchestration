@@ -6,17 +6,19 @@ import { Defer } from "../review/report-text.ts";
 import { landCheckCommand, optStr, type LandArgs } from "./command.ts";
 import { aliasRepo, validRepoName, type Aliases } from "./identity.ts";
 import { boundHistory, evidenceEvent, type PlanEvidence } from "./plan-evidence.ts";
-import { identity, outsidePlan, unboundCap } from "./plan-identity.ts";
+import { identity, outsidePlan, unboundCap, unboundRound } from "./plan-identity.ts";
 import { requireExactPlan } from "./plan-ref.ts";
 import { normalizeCanonicalTarget } from "./preflight-args.ts";
 
-type Context = {
+export type PlanContext = {
   git: Git;
   aliases: Aliases;
   repoDir: string;
   ledger: string;
   catalog: string;
   links: unknown;
+  /** Keep the evidence of every plan, and the rounds without a range, for `projectPlan`. */
+  fresh?: boolean;
 };
 type Request = { project: string; base: string; head: string };
 type Range = Request & { position: number };
@@ -29,7 +31,7 @@ function sha(value: unknown) {
   return text;
 }
 
-function index(entries: readonly Entry[], target: string, aliases: Aliases) {
+function index(entries: readonly Entry[], target: string, ctx: PlanContext) {
   let extended = false;
   const implementations: Local[] = [];
   const reviews: Local[] = [];
@@ -40,7 +42,8 @@ function index(entries: readonly Entry[], target: string, aliases: Aliases) {
     if (outsidePlan(row, target)) continue;
     const id = identity(row, target);
     if (unboundCap(row) && id.kind === "local") continue;
-    if (evidenceEvent(event) && id.kind !== "unknown") {
+    const extra = evidenceEvent(event) || (ctx.fresh === true && unboundRound(row));
+    if (extra && id.kind !== "unknown") {
       extended = true;
       continue;
     }
@@ -48,7 +51,7 @@ function index(entries: readonly Entry[], target: string, aliases: Aliases) {
       throw new Defer("plan transfer ledger history");
     const raw = row.get("repo");
     if (typeof raw !== "string" || !validRepoName(raw)) throw new Defer("plan project");
-    const project = aliasRepo(raw, aliases);
+    const project = aliasRepo(raw, ctx.aliases);
     if (project === null || !validRepoName(project)) throw new Defer("plan project");
     const range = { project, position, base: sha(row.get("base")), head: sha(row.get("head")) };
     switch (id.kind) {
@@ -114,14 +117,14 @@ function projection(
   entries: readonly Entry[],
   plan: Scope,
   target: string,
-  ctx: Context,
+  ctx: PlanContext,
 ): PlanEvidence {
   const evidence = boundHistory(entries, plan, target, ctx.aliases);
   const { project, base, tip: head, label } = plan;
   return {
     ...evidence,
     replay: (next) => {
-      const found = match(index(next, target, ctx.aliases), { project, base, head }, ctx.git);
+      const found = match(index(next, target, ctx), { project, base, head }, ctx.git);
       if (!found || found.label !== label || found.project !== project || found.tip !== head)
         throw new Defer("plan transfer changed scope");
       const fresh = projection(next, found, target, ctx);
@@ -136,9 +139,10 @@ function existingTransfer(
   entries: readonly Entry[],
   plan: Scope,
   target: string,
-  ctx: Context,
+  ctx: PlanContext,
   extended: boolean,
 ): boolean {
+  if (ctx.fresh === true) return false;
   const url = ctx.git(["remote", "get-url", "--", "origin"]).text.trim();
   if (extended || url !== `https://${target.split("#")[0]}.git`) return false;
   try {
@@ -160,7 +164,7 @@ export function planRefusal(
   a: LandArgs,
   repo: string | null,
   entries: readonly Entry[],
-  ctx: Context,
+  ctx: PlanContext,
 ): string | null | PlanEvidence {
   const target = optStr(a, "target") ?? "";
   const label = optStr(a, "plan_ref") ?? "";
@@ -174,7 +178,7 @@ export function planRefusal(
     ctx.links.some((link) => normalizeCanonicalTarget(link) === null)
   )
     throw new Defer("plan transfer live proof");
-  const rows = index(entries, target, ctx.aliases);
+  const rows = index(entries, target, ctx);
   const plan = match(rows, { project, base, head }, ctx.git);
   if (
     rows.extended &&
@@ -212,7 +216,7 @@ function formatRefswHoldAction(
   newRef: string,
   base: string,
   head: string,
-  ctx: Context,
+  ctx: PlanContext,
 ): string {
   const repoDir = optStr(a, "_identity_checkout") ?? ctx.repoDir;
   const ledger = optStr(a, "ledger") ?? ctx.ledger;
