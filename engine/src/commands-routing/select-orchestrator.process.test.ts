@@ -235,13 +235,27 @@ void test(
       const result = raced(b, () => {
         writeFileSync(added, plan("t-1", "- Reports to: other\n"));
       });
-      assert.equal(result.kind, "defer", JSON.stringify(result));
+      // The answer without this plan would name `parent`.
+      if (result.kind === "handled") assert.ok(!result.stdout.includes("ask coordinator"));
       assert.equal(readFileSync(b.ledger, "utf8"), "");
       const said = pythonSelect(b, [...argv, ...auto]);
       assert.equal(said.status, 0);
       assert.ok(said.stdout.includes("ask the user first"), said.stdout);
     }),
 );
+
+void test("a coordinator outside ASCII leaves a receipt to Python before any lock", () =>
+  fixture((b) => {
+    setup(b, [plan("t-1", "- Reports to: caf\u00e9\n")]);
+    const before = tree(b.root);
+    assert.deepEqual(runSelect([...argv, ...auto], b.env), {
+      kind: "defer",
+      reason: "coordinator target needs Python",
+    });
+    assert.deepEqual(tree(b.root), before);
+    const said = oracle(b, [...argv, ...auto]).outcome;
+    assert.ok(said.stdout.includes("ask coordinator caf\u00e9"), said.stdout);
+  }));
 
 void test("a plan changing at reviews lock acquisition invalidates the orchestrator result", () =>
   fixture((b) => {

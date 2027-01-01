@@ -48,7 +48,7 @@ const cases: Case[] = [
     quiet: true,
   },
   ...["\u00a0", "\u3000", "\u2003", "\u0085"].map((space): Case => ({
-    name: `a fence closed before U+${space.charCodeAt(0).toString(16)} still asks the coordinator`,
+    name: `a fence closed before U+${space.charCodeAt(0).toString(16)} leaves the coordinator to Python`,
     edit: (config) => {
       singleOwner(config);
       const example = "```\nexample\n```" + space + "\n\n";
@@ -56,9 +56,7 @@ const cases: Case[] = [
       replace("plans/harvest.md", "## Current state", example + "## Current state")(config);
     },
     flags: { "--current": `${argon}@high`, "--available": `${argon},${opus}` },
-    says: "ask coordinator t-coordinator: approve provider switch",
-    code: 3,
-    quiet: true,
+    reason: "plan holds text Python may read differently",
   })),
   {
     name: "a cross-provider rung asks the user if the plan has no coordinator",

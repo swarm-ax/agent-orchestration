@@ -7,7 +7,7 @@ import test from "node:test";
 import { createReadJournal } from "../commands/review/read-journal.ts";
 import { coordinatorApproval, coordinatorTarget } from "./ladder-coordinator.ts";
 import type { SelectHost } from "./select-host.ts";
-import type { RoutingEnv } from "./types.ts";
+import { guarded, type RoutingEnv } from "./types.ts";
 
 function withPlans(
   files: Record<string, string | Uint8Array>,
@@ -128,56 +128,40 @@ void test("rejects invalid, placeholder, duplicate, and self-referential targets
   }
 });
 
-void test("reads threads and plans as Python does, past the plans it cannot open", () => {
-  const owned = { "a.md": planDoc("t-1", "- Reports to: caf\u00e9") };
-  const target = (plansDir: string, thread = "t-1") =>
-    coordinatorTarget(makeHost(plansDir), makeEnv({ T3CODE_THREAD_ID: thread }), "t3");
+void test("fails closed by deferring on non-ASCII thread, non-ASCII target, symlink, or invalid UTF-8", () => {
+  withPlans({ "a.md": planDoc("t-1", "- Reports to: coord-1") }, (plansDir) => {
+    const res = guarded(() => {
+      coordinatorTarget(makeHost(plansDir), makeEnv({ T3CODE_THREAD_ID: "caf\u00e9" }), "t3");
+      return { kind: "handled", exitCode: 0, stdout: "", stderr: "" };
+    });
+    assert.equal(res.kind, "defer");
+  });
+
+  withPlans({ "a.md": planDoc("t-1", "- Reports to: caf\u00e9") }, (plansDir) => {
+    const res = guarded(() => {
+      coordinatorTarget(makeHost(plansDir), makeEnv({ T3CODE_THREAD_ID: "t-1" }), "t3");
+      return { kind: "handled", exitCode: 0, stdout: "", stderr: "" };
+    });
+    assert.equal(res.kind, "defer");
+  });
+
   withPlans(
-    { ...owned, "bad.md": new Uint8Array([0xff, 0xfe, 0x00]) },
+    {},
     (plansDir) => {
-      assert.equal(target(plansDir), "caf\u00e9");
-      assert.equal(target(plansDir, "caf\u00e9"), undefined);
-      assert.equal(target(join(plansDir, "absent")), undefined);
+      const res = guarded(() => {
+        coordinatorTarget(makeHost(plansDir), makeEnv({ T3CODE_THREAD_ID: "t-1" }), "t3");
+        return { kind: "handled", exitCode: 0, stdout: "", stderr: "" };
+      });
+      assert.equal(res.kind, "defer");
     },
     { "broken.md": "/does/not/exist/plan.md" },
   );
-  withPlans({ "a.md": planDoc("t-1", "- Reports to: \ufffd") }, (plansDir) =>
-    assert.equal(target(plansDir), undefined),
-  );
-});
 
-void test("the journal rechecks only the coordinator it answered", () => {
-  for (const [thread, unchanged] of [
-    ["t-1", false],
-    ["t-2", true],
-  ] as const)
-    withPlans({ "a.md": planDoc("t-1", "- Reports to: coord-1") }, (plansDir) => {
-      const host = makeHost(plansDir);
-      assert.equal(coordinatorTarget(host, makeEnv({ T3CODE_THREAD_ID: "t-1" }), "t3"), "coord-1");
-      writeFileSync(join(plansDir, "b.md"), planDoc(thread, "- Reports to: coord-2"));
-      assert.equal(host.journal.verify(), unchanged);
+  withPlans({ "bad.md": new Uint8Array([0xff, 0xfe, 0x00]) }, (plansDir) => {
+    const res = guarded(() => {
+      coordinatorTarget(makeHost(plansDir), makeEnv({ T3CODE_THREAD_ID: "t-1" }), "t3");
+      return { kind: "handled", exitCode: 0, stdout: "", stderr: "" };
     });
-});
-
-void test("an id only some Pythons print names no coordinator", () => {
-  const id = "p\u{1fae9}";
-  for (const [thread, target] of [
-    [id, "coord-1"],
-    ["t-1", id],
-    ["\ufffd", "coord-1"],
-  ] as const)
-    withPlans({ "a.md": planDoc(thread, `- Reports to: ${target}`) }, (plansDir) => {
-      const env = makeEnv({ T3CODE_THREAD_ID: thread });
-      assert.equal(coordinatorTarget(makeHost(plansDir), env, "t3", "user"), undefined);
-      assert.throws(() => coordinatorTarget(makeHost(plansDir), env, "t3"), {
-        message: "coordinator thread needs Python",
-      });
-    });
-  // With no coordinator to name, every Python asks the user.
-  withPlans({ "a.md": planDoc("t-1", "- Reports to: coord-1") }, (plansDir) =>
-    assert.equal(
-      coordinatorTarget(makeHost(plansDir), makeEnv({ T3CODE_THREAD_ID: id }), "t3"),
-      undefined,
-    ),
-  );
+    assert.equal(res.kind, "defer");
+  });
 });

@@ -145,27 +145,56 @@ for (const [name, more] of Object.entries(coordinators))
 
 // Python strips every Unicode space after a closing fence, so what follows is plan data again.
 const body = "## Current state\n\n- Owner thread: thread-1\n- Reports to: parent\n";
-const ladder = ["--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol", "--role"];
+const coordination = ["--role", "orchestrator", "--coordination", "1"];
+const launch = ["--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol", ...coordination];
+const deferred: Case[] = [];
 for (const space of ["\u00a0", "\u3000", "\u2003", "\u0085", "\u001c"])
   for (const [name, text, python] of [
     ["a closed fence", "```\nexample\n```" + space + "\n\n" + body, "ask coordinator parent"],
     ["an example", "```\nexample\n```" + space + "\n```\n" + body + "```\n", "user"],
-  ] as const)
-    for (const [form, args] of [
-      ["orchestrator", [...ladder, "orchestrator", "--coordination", "1"]],
-      [
-        "orchestrator stop",
-        ["--available", "x:nope", ...ladder.slice(2), "orchestrator", "--coordination", "1"],
-      ],
-      ["stacked stop", stackedMiss],
-    ] as const)
-      ranked.push({
-        name: `${form}, ${name} ended by U+${space.charCodeAt(0).toString(16)}`,
-        args: [...args],
-        assets: plain,
-        home: { "plans/a.md": "# Garden\n\n" + text },
-        ...thread,
-        python,
-      });
+  ] as const) {
+    const shared = {
+      assets: plain,
+      home: { "plans/a.md": "# Garden\n\n" + text },
+      ...thread,
+      python,
+    };
+    const ending = `${name} ended by U+${space.charCodeAt(0).toString(16)}`;
+    const stop = ["--available", "x:nope", ...coordination];
+    ranked.push({ ...shared, name: `orchestrator stop, ${ending}`, args: stop });
+    ranked.push({ ...shared, name: `stacked stop, ${ending}`, args: stackedMiss });
+    // A ladder can write a receipt, so it reads only the plans the journal can recheck.
+    (space === "\u001c" ? ranked : deferred).push({
+      ...shared,
+      name: `ladder, ${ending}`,
+      args: launch,
+    });
+  }
 
-await compare(ranked, []);
+// Python's Unicode version decides whether these ids print.
+const newer = (target: string) => ({
+  assets: plain,
+  ...thread,
+  home: { "plans/a.md": plan("thread-1", target) },
+});
+ranked.push({
+  ...newer("\u{1f600}".repeat(100) + "\u{1faea}"),
+  name: "ladder, a long coordinator newer than Unicode 16",
+  args: launch,
+  python: "ask the user first",
+});
+const unsettled = "coordinator thread needs Python";
+for (const [form, args] of [
+  ["stacked", work("claude:claude-sonnet-5-5", "hard/low", "--surface-rule", "stacked")],
+  ["plain", work("claude:claude-sonnet-5-5", "hard/low")],
+  ["orchestrator", ["--available", "x:nope", ...coordination]],
+] as const)
+  for (const target of ["parent\u{1fae0}", "\u{1f600}".repeat(100) + "\u{1faea}"])
+    deferred.push({
+      ...newer(target),
+      name: `${form} stop, a coordinator ending in U+${target.codePointAt(target.length - 2)?.toString(16)}`,
+      args: [...args],
+      reason: unsettled,
+    });
+
+await compare(ranked, deferred);

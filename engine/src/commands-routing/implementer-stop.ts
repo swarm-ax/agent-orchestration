@@ -5,9 +5,9 @@ import { preference } from "../core/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { exhaustedTier, type ScanOffers } from "./exhausted-tier.ts";
 import { calibrated, capabilityLine, markHandbacks } from "./history.ts";
-import { coordinatorApproval, coordinatorTarget } from "./ladder-coordinator.ts";
+import { coordinatorApproval } from "./ladder-coordinator.ts";
 import { ledgerLines } from "./ledger-lines.ts";
-import { NO_USABLE_MODEL, noteLines } from "./rank.ts";
+import { catalogSkip, NO_USABLE_MODEL, noteLines } from "./rank.ts";
 import {
   bands,
   compareOffers,
@@ -16,6 +16,7 @@ import {
   type RankCall,
 } from "./reviewer-rank.ts";
 import type { SelectHost } from "./select-host.ts";
+import { stopCoordinator } from "./stop-coordinator.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 export const STACKED = "surface: conversation (stacked)";
@@ -26,8 +27,8 @@ export type Asking = {
   host: SelectHost;
   env: RoutingEnv;
   harness: string;
-  /** Who gets a question when only some Pythons accept the coordinator's id. */
-  unsettled?: "user";
+  /** Ask the user when only some Pythons accept the coordinator's id. */
+  asksUser?: boolean;
 };
 
 const poolGated = (reason: string): boolean =>
@@ -59,12 +60,12 @@ function spendable({ scan, assets, shared }: ScanOffers, { now, resolve }: Selec
 
 /** Python sends a question to the coordinator an owned plan names, else to the user. */
 function ask(
-  { host, env, harness, unsettled }: Asking,
+  { host, env, harness, asksUser = false }: Asking,
   question: string,
   rest: string,
   user: string,
 ): string {
-  const target = coordinatorTarget(host, env, harness, unsettled);
+  const target = stopCoordinator(host, env, harness, asksUser);
   return action(target === undefined ? user : coordinatorApproval(target, question, rest));
 }
 
@@ -149,6 +150,15 @@ export function noOfferStop(given: NoOffer, asking: Asking): RoutingResult | und
   ]);
 }
 
+/** Offers outside the catalog, beside gated ones at most: this stop never read the plans before. */
+function uncatalogued({ notes, granted }: ScanOffers["scan"], { assets }: SelectHost): boolean {
+  if (granted.size > 0) return false;
+  const absent = catalogSkip(undefined, false);
+  const gated = notes.some(([, reason]) => reason === GATED);
+  if (gated && preference(assets, "pay_per_use") === "ask") return false;
+  return notes.every(([, reason]) => reason === GATED || reason === absent);
+}
+
 /**
  * The stop of a call that names a surface or a UI preference. With neither it names a plan item,
  * whose stop records a gate. A UI or family preference reorders the offers below the tier, which
@@ -162,7 +172,7 @@ export function formStop(
 ): RoutingResult | undefined {
   const { rows, notes } = given.offers.scan;
   if (rows.length > 0 || !(surface || ui)) return undefined;
-  const asks: Asking = { ...asking, unsettled: "user" };
+  const asks: Asking = { ...asking, asksUser: uncatalogued(given.offers.scan, asking.host) };
   if (surface) return noOfferStop({ ...given, first: [STACKED] }, asks);
   const reordered = asking.host.rows.length > 0 && notes.some(([, reason]) => belowFloor(reason));
   return reordered ? undefined : noOfferStop(given, asks);
