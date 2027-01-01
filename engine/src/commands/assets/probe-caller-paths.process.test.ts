@@ -3,17 +3,15 @@ import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { jsonl, quarantine } from "../../../tooling/process-fixtures/probe-capabilities.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { dispatchSliceC } from "../../slice-router/entry.ts";
+import { runNodePorted } from "../../slice-router/wire-node.ts";
 import { runProbeCommand } from "./probe.ts";
 
-const ORCH = fileURLToPath(
-  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
-);
-const CLI = fileURLToPath(new URL("../../cli.ts", import.meta.url));
+const ORCH = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+const CLI = join(import.meta.dirname, "../../cli.ts");
 const PYTHON = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
 const SAMPLE_KEY = pythonRegex('"idempotency_key":\\s*"[a-f0-9]{32}"', "g");
 const NOW = "2026-12-31T10:00:00+00:00";
@@ -401,6 +399,32 @@ void test("unknown home, a directory and a masked init defer before a lock or sa
     });
     assert.equal(actual.status, "defer");
     assert.deepEqual(tree(f), before);
+  }
+});
+
+void test("unresolved probe write targets defer without writing an engine failure marker", async (t) => {
+  for (const argv of [
+    ["--assets", "a.yaml", "--ledger", "a.yaml/l.jsonl", "--provider", "codex"],
+    ["--assets", "a.yaml", "--ledger", "nope/../l.jsonl", "--provider", "codex"],
+    ["--init", "--assets", "nope/../n.yaml"],
+  ]) {
+    await t.test(argv.join(" "), async (caseContext) => {
+      const f = fixture(caseContext, {
+        "work/a.yaml": CODEX,
+        "home/.codex/sessions/2026/12/31/rollout-one.jsonl": SESSION + "\n",
+      });
+      const before = tree(f);
+      const output: string[] = [];
+      const result = await runNodePorted(["probe", ...argv, "--now", NOW], {
+        cwd: f.cwd,
+        env: { ...f.env, AGENT_ORCHESTRATION_ASSETS: "a.yaml" },
+        stdout: (text) => output.push(text),
+        stderr: (text) => output.push(text),
+      });
+      assert.equal(result, undefined);
+      assert.deepEqual(tree(f), before);
+      assert.deepEqual(output, []);
+    });
   }
 });
 

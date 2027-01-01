@@ -438,12 +438,12 @@ async function withoutPython(original: readonly string[], options: WireOptions):
     write(options.stdout, process.stdout, help);
     return 0;
   }
-  const path = knownAssetsPath(env, callerCwdForProbe(cmd, cwd));
+  const path = knownAssetsPath(env, callerCwdForProbe(cmd, cwd), subArgv);
   const read = options.read ?? readFile;
   const pre = root ?? usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read);
   if (pre?.status === "handled") return writeUsage(options, pre);
   if (!admitted) return refuseDeferred(options, argv, "--harness");
-  const loaded = wireAssets(path, read);
+  const loaded = wireAssets(path, read, cmd);
   if ("error" in loaded) return refuse(options, loaded.error);
   const probe = cmd === "probe" ? { original, snapshot: undefined } : undefined;
   const route = routeContext(loaded.assets, env, options, probe);
@@ -459,20 +459,14 @@ async function withoutPython(original: readonly string[], options: WireOptions):
     shadow: false,
     held: "",
     record: () => {},
-    ...absentLegacyAssets(path, cmd),
+    // Existing handlers can read this path as absent because its parent is an executable file.
+    ...(path === undefined ? { assetsPath: `${process.execPath}/assets.yaml` } : {}),
   });
   return result ?? refuse(options, "TypeScript did not answer the command");
 }
 
 const callerCwdForProbe = (command: string | undefined, cwd: string): string | undefined =>
   command === "probe" ? cwd : undefined;
-
-function absentLegacyAssets(path: string | undefined, command: string | undefined) {
-  return path === undefined && command !== "probe"
-    ? { assetsPath: `${process.execPath}/assets.yaml` }
-    : {};
-}
-
 function earlyProbe(
   original: readonly string[],
   { cmd, subArgv, argv, env }: ReturnType<typeof invocation>,

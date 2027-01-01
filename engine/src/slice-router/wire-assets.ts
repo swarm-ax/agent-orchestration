@@ -68,17 +68,24 @@ export function readFile(path: string): Uint8Array | undefined {
   }
 }
 
-export function knownAssetsPath(env: Env, probeCwd?: string): string | undefined {
+type Argv = readonly string[];
+export function knownAssetsPath(env: Env, probeCwd?: string, argv?: Argv): string | undefined {
   const home = env.HOME ?? "";
-  const path = home === "" && (env[ASSETS_ENV] ?? "") === "" ? undefined : assetsPath(env, home);
-  return path === undefined || probeCwd === undefined ? path : probeRawPath(probeCwd, path);
+  const configured =
+    home === "" && (env[ASSETS_ENV] ?? "") === "" ? undefined : assetsPath(env, home);
+  if (probeCwd === undefined) return configured;
+  const probe = configured === undefined && argv !== undefined ? inspectProbeArgv(argv) : undefined;
+  const path = probe?.status === "parsed" ? probe.flags.get("--assets") : configured;
+  return typeof path === "string" ? probeRawPath(probeCwd, path) : undefined;
 }
 
 export function wireAssets(
   path: string | undefined,
   read: ReadBytes,
+  command?: string,
 ): { assets: unknown } | { error: string } {
-  if (path === undefined) return { assets: {} };
+  if (path === undefined)
+    return command === "probe" ? { error: "probe needs the caller assets path" } : { assets: {} };
   try {
     const loaded = loadAssets(path, read);
     return loaded.ok ? { assets: plain(loaded.assets) } : { error: loaded.message };
@@ -111,10 +118,8 @@ export function optedIn(
   probeCwd?: string,
 ): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
   if (env.AO_ENGINE === "python") return undefined;
-  if (probeCwd !== undefined && !probeCwd.startsWith("/")) return undefined;
   const path = knownAssetsPath(env, probeCwd);
-  if (encodingProblem(argv, env) !== undefined || (path === undefined && probeCwd === undefined))
-    return undefined;
+  if (path === undefined || encodingProblem(argv, env) !== undefined) return undefined;
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return undefined;
   const settings = runtimeSettings(loaded.assets, env, options);

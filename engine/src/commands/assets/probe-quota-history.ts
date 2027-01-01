@@ -5,7 +5,7 @@ import * as store from "../ledger/store.ts";
 import { deferNow, deferralReason } from "../shared/result.ts";
 import { checkProbeLayout, checkProbeMarkers } from "./probe-ledger-layout.ts";
 import type { QuotaSampleRow, Env } from "./probe-live-args.ts";
-import { probeFileInRealParent, probePath } from "./probe-paths.ts";
+import { admitPath, probeFileInRealParent, probePath } from "./probe-paths.ts";
 import { sampleBatch } from "./probe-quota-batch.ts";
 import { checkHost, checkWriter, hostEnv } from "./probe-quota-target.ts";
 
@@ -47,7 +47,8 @@ export function preflightQuotaHistory(
   const { ledger, cwd, iso, min } = input;
   if (!cwd.startsWith("/") || ledger === "") deferNow("ledger path needs Python");
   const path = probePath(cwd, ledger).raw;
-  const destination = probeFileInRealParent(path);
+  const bindLedger = () => probeFileInRealParent(path);
+  const destination = admitPath(bindLedger);
   const limit = rotation(input, destination);
   checkProbeMarkers(destination, input.splitPolicy ?? "refuse");
   if (!Number.isSafeInteger(min) || min < 0) deferNow("quota sampling interval needs Python");
@@ -63,8 +64,7 @@ export function preflightQuotaHistory(
     if (attempted) throw new Error("quota history publication already attempted");
     attempted = true;
     if (samples.length === 0) return;
-    if (checkLayout(probeFileInRealParent(path), limit) !== real)
-      deferNow("quota history path changed");
+    if (checkLayout(bindLedger(), limit) !== real) deferNow("quota history path changed");
     checkHost(env, real);
     if (sink) return sink(samples);
     store.prepareLedgerDir(real);
@@ -73,8 +73,7 @@ export function preflightQuotaHistory(
       real,
       () => {
         try {
-          if (checkLayout(probeFileInRealParent(path), limit) !== real)
-            deferNow("quota history path changed");
+          if (checkLayout(bindLedger(), limit) !== real) deferNow("quota history path changed");
           checkHost(env, real);
           const current = host.value === undefined ? host : store.prepareHostId(env);
           return batch(samples)(current.ensure());

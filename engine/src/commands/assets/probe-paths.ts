@@ -4,14 +4,13 @@ import { dirname } from "node:path";
 import { ASSETS_ENV, DEFAULT_ASSETS } from "../../core/assets.ts";
 import { expandUser, pyJoin, pyNormpath } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
+import { AssetsTargetError } from "./lock.ts";
 import type { Env, ParsedLiveProbe } from "./probe-live-args.ts";
 import { resolveAssetsTarget } from "./transaction.ts";
 
 export type ProbePath = Readonly<{ shown: string; raw: string; lexical: string }>;
-
 type ProbeAccountIdentity = { kind: "known"; name: string; home: string } | { kind: "unknown" };
 export type ProbeIdentitySource = ProbeAccountIdentity | (() => ProbeAccountIdentity);
-
 export function localProbeAccount(): ProbeAccountIdentity {
   try {
     const { uid, username, homedir } = userInfo();
@@ -26,7 +25,6 @@ function checkPath(value: string): void {
   if (value.includes("\0") || value.includes("\ufffd") || Buffer.from(value).toString() !== value)
     deferNow("probe path needs Python");
 }
-
 export const probeRawPath = (cwd: string, shown: string): string | undefined =>
   cwd.startsWith("/") ? pyJoin(cwd, shown) : undefined;
 export function probePath(cwd: string, shown: string): ProbePath {
@@ -47,7 +45,6 @@ export type ProbeCaller = {
   readonly home: string | undefined;
   readonly userPath: (path: string, admit?: boolean, unknownHome?: string) => ProbePath;
 };
-
 export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource): ProbeCaller {
   if (!cwd.startsWith("/")) deferNow("live probe cwd");
   checkPath(cwd);
@@ -86,15 +83,21 @@ export function probeFiles(
   const raw = args.assets ?? caller.env[ASSETS_ENV] ?? "";
   const assets = raw === "" ? caller.userPath(`~/${DEFAULT_ASSETS}`) : probePath(caller.cwd, raw);
   const sibling = dirname(assets.lexical);
-  const ledger = args.ledger === undefined ? undefined : probePath(caller.cwd, args.ledger).raw;
   return {
     assets,
-    ledger: ledger ?? pyJoin(sibling, "ledger.jsonl"),
+    ledger: probePath(caller.cwd, args.ledger ?? pyJoin(sibling, "ledger.jsonl")).raw,
     catalog: args.catalog === undefined ? undefined : probePath(caller.cwd, args.catalog).raw,
     cacheDir: pyJoin(sibling, "usage-cache"),
   };
 }
-
 export const settingsFile = (home: ProbePath, file: string): string => pyJoin(home.lexical, file);
 export const probeFileInRealParent = (raw: string): string =>
   resolveAssetsTarget(raw, undefined, { requireOpenable: true, followLeaf: false });
+export function admitPath(resolve: () => string): string {
+  try {
+    return resolve();
+  } catch (error) {
+    if (error instanceof AssetsTargetError) deferNow("probe path needs Python");
+    throw error;
+  }
+}
