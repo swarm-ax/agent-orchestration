@@ -52,3 +52,11 @@ export function vetoedFrame(line: string): boolean {
   const env = record(context) && record(context.env) ? context.env : process.env;
   return process.env.AO_ALLOW_PYTHON === "0" || env.AO_ALLOW_PYTHON === "0";
 }
+
+export function guardedInput(input: Buffer): boolean {
+  try {
+    return guardedRequest(JSON.parse(input.toString("utf8")));
+  } catch {
+    return false;
+  }
+}

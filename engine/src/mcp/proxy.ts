@@ -14,6 +14,7 @@ const deferred = '{"status":"defer"}\n';
 
 export function canForwardToDaemon(request: unknown, env: NodeJS.ProcessEnv): boolean {
   // The daemon can still defer to Python. Keep restricted calls in the guarded proxy.
+  if (guardedRequest(request) && pythonBlocked(env)) return false;
   return env.AO_ALLOW_PYTHON !== "0" && requestEngineError(request, env) === undefined;
 }
 

@@ -104,9 +104,9 @@ function daemonPreferences(input: string): (name: string, fallback?: YamlValue) 
   };
 }
 
-export function parsedSettings(input: string): Settings {
+export function parsedSettings(input: string, cache = true): Settings {
   const key = cacheKey(input);
-  const hit = cached(key);
+  const hit = cache ? cached(key) : undefined;
   if (hit) return hit;
   const daemon = daemonPreferences(input);
   const mode = daemon("mode", "off");
@@ -130,6 +130,6 @@ export function parsedSettings(input: string): Settings {
     throw new Error(
       "Invalid delay; action: set preferences.daemon.group_commit_ms to an integer from 0 to 25",
     );
-  remember(key, value);
+  if (cache) remember(key, value);
   return value;
 }
