@@ -167,8 +167,9 @@ function readRefs(assets: HistoryAssets, want: string, only: string, last: numbe
     tiers: createFastTierState(assets),
   };
   const keep = retention();
-  const ring: TierEntry[] = [];
+  const ring = new Map<number, TierEntry>();
   let oldest = 0;
+  let ringSize = 0;
   for (const [pos, row, chars] of entriesOf(assets.folder)) {
     const { event } = row;
     recordTierFriction(row, found.tiers);
@@ -178,7 +179,11 @@ function readRefs(assets: HistoryAssets, want: string, only: string, last: numbe
         const entry = captureTierRow(row, found.tiers, last === null || last >= 1024);
         if (last === null) applyTierEntry(entry, found.tiers);
         else {
-          ring[oldest] = entry;
+          if (entry === undefined) ring.delete(oldest);
+          else {
+            ring.set(oldest, entry);
+            ringSize = Math.max(ringSize, oldest + 1);
+          }
           oldest = (oldest + 1) % last;
         }
       }
@@ -202,7 +207,7 @@ function readRefs(assets: HistoryAssets, want: string, only: string, last: numbe
     run.pos = pos;
     applyRow(run, row, chars, keep);
   }
-  for (const entry of ring) applyTierEntry(entry, found.tiers);
+  for (let slot = 0; slot < ringSize; slot++) applyTierEntry(ring.get(slot), found.tiers);
   return found;
 }
 
