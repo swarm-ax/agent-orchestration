@@ -230,6 +230,13 @@ const cases: Case[] = [
     done(SHORT, ["--full"]),
   ]),
   d(
+    "complete of a verified non-GitHub short forge ref with --full defers untouched",
+    [done("example.org/o/r#5", ["--full"])],
+    {
+      setup: remote("https://example.org/o/r.git"),
+    },
+  ),
+  d(
     "complete of a verified URL ref with --full and an unsafe lock defers untouched",
     [done(URL, ["--full"])],
     {
