@@ -41,8 +41,8 @@ export type CliDeps = Omit<WatchedWaitDeps, "github"> & {
   requiredPrChecks?: readonly string[] | undefined;
 };
 const USAGE =
-  "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-name <name>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | overlap <pr> --head <sha> | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--block] [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
-  "wait exit codes: merged=0 watching=0 ejected=1 error=2 head-changed=3 withdrawn=4 closed=5 timeout=8";
+  "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-name <name>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | overlap <pr> --head <sha> | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
+  "wait exit codes: merged=0 ejected=1 error=2 head-changed=3 withdrawn=4 closed=5 timeout=8";
 type RestPull = Pick<PullSnapshot, "number" | "headSha" | "labels">;
 const WORKFLOW = "land-queue.yml";
 const MAX_HOURS = 168;

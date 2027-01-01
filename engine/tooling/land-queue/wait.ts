@@ -12,20 +12,14 @@ export type WaitDeps = {
   sleep?: (ms: number) => Promise<unknown>;
   now?: () => number;
   graceMs?: number;
-  notifyByService?: (pulls: readonly Status[]) => Promise<boolean>;
   starting?: (prs: readonly number[]) => Promise<void>;
   queued?: (pr: number, head: string) => Promise<void>;
-  exited?: (
-    pr: number,
-    head: string,
-    outcome: Exclude<Outcome, "timeout" | "watching">,
-  ) => Promise<void>;
+  exited?: (pr: number, head: string, outcome: Exclude<Outcome, "timeout">) => Promise<void>;
 };
 
 const QUEUE_LABELS = [DEFAULT_CONFIG.landLabel, DEFAULT_CONFIG.urgentLabel];
 const EXIT_CODES = {
   merged: 0,
-  watching: 0,
   ejected: 1,
   "head-changed": 3,
   withdrawn: 4,
@@ -59,11 +53,10 @@ function parseWait(args: readonly string[], usage: string) {
       interval: { type: "string" },
       timeout: { type: "string" },
       json: { type: "boolean" },
-      block: { type: "boolean" },
     },
   });
   const prs = [...new Set(positionals.map(integer))];
-  const { head, json, block } = values;
+  const { head, json } = values;
   const interval = integer(values.interval ?? "30");
   const timeout = values.timeout === undefined ? Infinity : integer(values.timeout);
   if (
@@ -76,7 +69,7 @@ function parseWait(args: readonly string[], usage: string) {
     (values.timeout !== undefined && !Number.isSafeInteger(timeout))
   )
     throw new Error(usage);
-  return { prs, head, json, block, interval, timeout };
+  return { prs, head, json, interval, timeout };
 }
 
 const MAX_EJECTION_DETAILS = 5;
@@ -130,8 +123,6 @@ function describe(result: Result): string {
         `next: ${result.next}`,
       ].join("\n");
     }
-    case "watching":
-      return `watching: ${result.prs?.map((number) => `#${number}`).join(", ")} queue-watch will notify this thread`;
     case "timeout":
       return `timeout: ${result.prs?.map((number) => `#${number}`).join(", ")}`;
     case "closed":
@@ -203,15 +194,8 @@ async function poll(
   prs: number[],
   head: string | undefined,
   window: WaitWindow,
-  notifyByService: WaitDeps["notifyByService"],
 ): Promise<Result | undefined> {
   const pulls = await Promise.all(prs.map((pr) => deps.github.pullStatusRest(pr, window)));
-  if (
-    notifyByService !== undefined &&
-    pulls.every((pull) => pullResult(pull, head) === undefined) &&
-    (await notifyByService(pulls))
-  )
-    return { outcome: "watching", pr: null, head: null, prs };
   for (const pull of pulls) {
     const result = await departure(deps, pull, head, window);
     if (result !== undefined) return result;
@@ -224,7 +208,7 @@ export async function waitForQueue(
   deps: WaitDeps,
   usage: string,
 ): Promise<number> {
-  const { prs, head, json, block, interval, timeout } = parseWait(args, usage);
+  const { prs, head, json, interval, timeout } = parseWait(args, usage);
   const { out, sleep = setTimeout, now = Date.now } = deps;
   const timeoutMs = timeout * 1000;
   const deadline = now() + timeoutMs;
@@ -233,16 +217,9 @@ export async function waitForQueue(
       ? Math.min(2_000, Math.max(1, Math.floor(timeoutMs / 4)))
       : 0;
   const finish = async (result: Result) => {
-    const payload =
-      result.outcome === "watching" ? { outcome: result.outcome, prs: result.prs } : result;
-    out(json === true ? JSON.stringify(payload) : describe(result));
+    out(json === true ? JSON.stringify(result) : describe(result));
     const about = result.expectedHead ?? result.head;
-    if (
-      result.pr !== null &&
-      about !== null &&
-      result.outcome !== "timeout" &&
-      result.outcome !== "watching"
-    )
+    if (result.pr !== null && about !== null && result.outcome !== "timeout")
       await deps.exited?.(result.pr, about, result.outcome);
     return EXIT_CODES[result.outcome];
   };
@@ -252,8 +229,7 @@ export async function waitForQueue(
   try {
     await deps.starting?.(prs);
     for (let tick = 0; ; tick++) {
-      const notify = tick === 0 && block !== true ? deps.notifyByService : undefined;
-      const result = await poll(deps, prs, head, window, notify);
+      const result = await poll(deps, prs, head, window);
       if (result !== undefined) return await finish(result);
       const available = deadline - now() - reserveMs;
       if (available <= 0) break;

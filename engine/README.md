@@ -16,13 +16,7 @@ The Python tests verify the shared wire and hazard fixtures. To update fixtures 
 
 ## Waiting for the land queue
 
-Run `node engine/tooling/land-queue/cli.ts wait <pr> --head <sha>` from the
-repository root. When queue-watch is enabled, healthy, and already watching
-the queued head for this thread, the command exits with code 0 and prints
-`watching:` with the PR number. With `--json` it returns
-`{"outcome":"watching","prs":[<pr>]}`. For multiple PRs, all must qualify.
-A caller that needs a terminal result can pass `--block`. Polling manually
-while the service is watching can produce a second notice for the same event.
+A manual `node engine/tooling/land-queue/cli.ts wait <pr>` can produce a second notice while queue-watch is active. When `enqueue` says the service will notify the thread, you can skip the manual wait.
 
 ## Native development
 

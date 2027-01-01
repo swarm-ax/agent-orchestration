@@ -36,7 +36,7 @@ export function hookRevision(path: string): string {
     : `folder:${folder.dev}:${folder.ino}:${folder.ctimeMs}`;
 }
 
-export { readWatch, recordPath } from "./store.ts";
+export { recordPath };
 
 function cancelOwn(path: string, record: PullRecord, thread: string, now: number): null {
   const pending = record.pending.filter((notice) => notice.thread !== thread);

@@ -200,8 +200,8 @@ export function readRecord(path: string): PullRecord | undefined {
   return record;
 }
 
-/** Reads the active watch without scanning other files. */
-export function readWatch(dir: string, { repo, pr }: Pick<Watch, "repo" | "pr">): Watch | null {
+/** Reads the current identity after a compare-and-swap, without scanning other files. */
+export function readWatch(dir: string, { repo, pr }: Watch): Watch | null {
   return readRecord(recordPath(dir, repo, pr))?.watch ?? null;
 }
 
@@ -379,6 +379,23 @@ export const dropNotice = (dir: string, notice: Notice, now: number): boolean =>
     record.pending = pending;
     return true;
   });
+
+/** Retire a confirmed dequeue only if the next visit can be watched in the same write. */
+export function restoreRequeuedWatch(dir: string, notice: Notice, now: number): boolean {
+  const path = recordPath(dir, notice.repo, notice.pr);
+  return exclusively(dir, () => {
+    const record = readRecord(path);
+    const pending = record?.pending.find(({ id }) => id === notice.id);
+    if (record === undefined || pending === undefined) return true;
+    const { head, labels } = pending;
+    if (record.watch !== null || head === null || labels === undefined || labels.length === 0)
+      return false;
+    record.watch = newWatch(dir, { ...pending, head, labels });
+    record.pending = record.pending.filter(({ id }) => id !== pending.id);
+    save(path, record, now);
+    return true;
+  });
+}
 
 /** To call after the delivery: a crash in between repeats the notice. `false` when it is gone. */
 export const markDelivered = (dir: string, notice: Notice, now: number): boolean =>

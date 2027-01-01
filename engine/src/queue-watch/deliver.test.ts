@@ -224,6 +224,47 @@ void test("only a fresh same-head queue label makes a dequeued notice obsolete",
   }
 });
 
+void test("a GitHub-only requeue restores the watch and its next dequeue is announced once", async (t) => {
+  const { f, dir, end, run, record, messages, time } = fixture(t);
+  const first = end();
+  f.forge = () => reply({ ...pull, labels: [{ name: "land" }] });
+  await run();
+  const second = record()?.watch;
+  assert.ok(second);
+  assert.notEqual(second.id, first.id);
+  assert.deepEqual({ ...second, id: first.id }, first);
+  assert.deepEqual(record()?.pending, []);
+  assert.deepEqual(messages, []);
+
+  const check = createCheck(
+    dir,
+    {
+      cancel() {},
+      get: (path) => Promise.resolve(reply(path.includes("?") ? [pull] : pull)),
+    },
+    () => START + 65_000,
+  );
+  await check(new AbortController().signal);
+  assert.equal(record()?.pending[0]?.id, second.id);
+  time(START + 110_000);
+  f.forge = () => reply();
+  await run();
+  await run();
+  assert.equal(messages.length, 1);
+  assert.equal(record()?.delivered[0]?.notice.id, second.id);
+});
+
+void test("requeue with a replacement watch sends the old notice and preserves the replacement", async (t) => {
+  const { f, end, run, register, record, messages } = fixture(t);
+  const first = end();
+  const replacement = register({ thread: "other-thread" });
+  f.forge = () => reply({ ...pull, labels: [{ name: "land" }] });
+  await run();
+  assert.equal(messages.length, 1);
+  assert.deepEqual(record()?.watch, replacement);
+  assert.equal(record()?.delivered[0]?.notice.id, first.id);
+});
+
 void test("a legacy dequeued notice without queue labels stays deliverable", async (t) => {
   const { f, dir, end, run, messages, record } = fixture(t);
   const watch = end();
