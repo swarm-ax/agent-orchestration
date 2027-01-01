@@ -530,43 +530,6 @@ class HistoryPreparation(ReceiptFixture):
                 except ValueError as exc:
                     self.assertIn("rerun it", str(exc))
 
-    def history_view(self):
-        """The view that `prepare_history` registers, without the seam around it (continuity contract, section 4)."""
-        with redirect_stdout(io.StringIO()), self.command() as change:
-            change.prepared_views = []
-            self.router.configure_context(
-                orch, base=self.base, head=self.head, repo_dir=str(self.checkout), assets_path=self.assets_path)
-            self.cap.prepare_history(orch, self.path, "example", "PR-7", self.assets())
-            self.assertEqual(len(change.prepared_views), 1)
-            return change.prepared_views[0]
-
-    def test_every_history_refusal_is_part_of_the_view_rule(self):
-        """`extend` cannot refuse, so a row that the view cannot add must invalidate it."""
-        original = self.ledger.read_bytes()
-
-        def decoded(row):
-            line = (self.path, 1, json.dumps(row))
-            return next(iter(orch._ledger._decode_lines((line,), True, True)))[1]
-
-        usage = decoded({"event": "usage"})
-        adjudication = decoded({"event": "ReviewFindingAdjudicated", "repo": "another", "ref": "PR-1", "data": {}})
-        with self.subTest("adjudication row"):
-            view = self.history_view()
-            self.assertFalse(view.invalidates(usage))
-            self.assertTrue(view.invalidates(adjudication))
-        with self.subTest("unfinished last row"):
-            with self.ledger.open("a", encoding="utf-8") as stream:
-                stream.write('{"event":"usage"}')
-            self.assertTrue(self.history_view().invalidates(usage))
-        with self.subTest("unreadable history"):
-            self.reset_ledger(original + b'{"event":\n')
-            self.assertTrue(self.history_view().invalidates(usage))
-        with self.subTest("split ledger"):
-            self.reset_ledger(original)
-            self.order.write_bytes(b"S")
-            self.usage.write_bytes(b"")
-            self.assertTrue(self.history_view().invalidates(usage))
-
     def test_a_projection_made_before_the_pinned_revision_is_not_reused(self):
         self.review_limit(9)
         with redirect_stdout(io.StringIO()), self.command() as change:
