@@ -51,7 +51,11 @@ const CHECKOUT = '"${CHECKOUT:?}"';
 const FULL_REF = '"${FULL_REF:?}"';
 
 /** The hold of a reviewer `select` whose `--ref` names no verified repository, else undefined. */
-function shortRefHold(argv: readonly string[], env: RoutingEnv): RoutingResult | undefined {
+function shortRefHold(
+  argv: readonly string[],
+  env: RoutingEnv,
+  prefix: readonly string[] = [],
+): RoutingResult | undefined {
   if (argv.includes("--help") || argv.includes("-h")) return undefined;
   const options = readOptions(argv);
   const text = (name: string) => options.get(name)?.value ?? "";
@@ -72,7 +76,7 @@ function shortRefHold(argv: readonly string[], env: RoutingEnv): RoutingResult |
     if (env.selectCapture !== undefined) env.selectCapture.argvRejected = true;
     deferNow("flag needs argparse");
   }
-  return handled(3, [action(refusal(argv, held, ref, root, dir))]);
+  return handled(3, [action(refusal(argv, held, ref, root, dir, prefix))]);
 }
 
 /** What to run instead. Every command printed runs as it stands, or stops until the variables the
@@ -83,16 +87,22 @@ function refusal(
   { raw, item, claim, choices, provable, local }: ShortRef,
   root: string,
   dir: Option | undefined,
+  prefix: readonly string[] = [],
 ): string {
   // The ref goes in later: its old value needs no variable, nor does a checkout to replace.
   const blank = argv.map((arg, at) => (at === held.at ? "" : arg));
-  const { words, note } = rerunArgs(blank, "orch.py select");
+  const prefixed = prefix.length > 0;
+  const { words: allWords, note } = prefixed
+    ? rerunArgs([...prefix, "select", ...blank])
+    : rerunArgs(blank, "orch.py select");
+  const head = prefixed ? [...allWords.slice(0, prefix.length), "select"] : ["select"];
+  const words = prefixed ? allWords.slice(prefix.length + 1) : allWords;
   const run = (ref: string, elsewhere = false): string => {
     const next = [...words];
     next[held.at] = held.prefix + ref;
     if (elsewhere && dir !== undefined) next[dir.at] = dir.prefix + CHECKOUT;
     else if (elsewhere) next.unshift("--repo-dir " + CHECKOUT);
-    return "run orch.py select " + next.join(" ");
+    return "run orch.py " + [...head, ...next].join(" ");
   };
   const lead = `hold selection; ${echoed(raw)} names no verified repository, so no later command could match its review rows; nothing was written; `;
   const same = (full: string) =>
@@ -110,6 +120,20 @@ function refusal(
   const pull = `for a pull request set CHECKOUT to a checkout with its fetch remote${set}, then ${run(literal ? quoted(raw) : FULL_REF, true)}`;
   const ways = literal ? [pull, work] : [work, pull];
   return lead + lacks + same("the --ref you run with") + ways.join(" or, ");
+}
+
+/** The short-ref hold alone, for prefixed `select` calls whose other forms stay Python's. */
+export function holdSelectShortRef(
+  argv: readonly string[],
+  env: RoutingEnv,
+  prefix: readonly string[] = [],
+): RoutingResult | undefined {
+  let held: RoutingResult | undefined;
+  const checked = guarded(() => {
+    held = shortRefHold(argv, env, prefix);
+    return held ?? handled(0, []);
+  }, argv);
+  return held !== undefined || checked.kind === "defer" ? checked : undefined;
 }
 
 /** The `select` command: the hold comes before everything `runSelect` answers or leaves to Python. */
