@@ -106,7 +106,7 @@ function selectionRefusal(
     let assets: ReturnType<typeof receiptAssets>;
     try {
       const journal = openDispatchJournal(prepared, checkout, observedFile(rawObs, checkout));
-      assets = receiptAssets(checkout, prepared.assetsPath, flagValue(args, "--harness"));
+      assets = receiptAssets(checkout, prepared.assetsPath, flagValue(args, "--harness"), journal);
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, use);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);

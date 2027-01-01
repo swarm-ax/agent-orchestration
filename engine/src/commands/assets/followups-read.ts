@@ -12,21 +12,28 @@ import { cap, field, planHolds } from "./followups-render.ts";
 
 export { shellQuote as shQuote } from "../../supervision/text.ts";
 const expirePreference = "followups.expire_after_days";
+export function followupExpiryDays(assets: YamlMap, harness?: string): number {
+  const raw = effectivePreference(assets, expirePreference, harness);
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 7;
+}
 export function isExpired(
   entry: YamlMap,
   assets: YamlMap,
   nowMs: number,
-  harness: string | undefined,
+  harness?: string,
 ): boolean {
-  const raw = effectivePreference(assets, expirePreference, harness);
-  const days = typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 7;
+  const days = followupExpiryDays(assets, harness);
   const stamp = dateMs(entry);
   return days > 0 && stamp !== undefined && (nowMs - stamp) / 1000 > days * 86_400;
 }
-export function stampUnseen(entries: YamlValue[], nowIso: string): boolean {
+export function stampUnseen(
+  entries: YamlValue[],
+  nowIso: string,
+  unseen = (entry: YamlMap) => dateMs(entry) === undefined,
+): boolean {
   let changed = false;
   for (const [i, entry] of entries.entries()) {
-    if (entry instanceof Map && dateMs(entry) === undefined) {
+    if (entry instanceof Map && unseen(entry)) {
       entries[i] = cloneMap(entry).set("seen_at", nowIso);
       changed = true;
     }
@@ -60,7 +67,7 @@ export function listFollowups(assets: YamlMap, entries: YamlMap[], ctx: ListingC
     throw error;
   }
 }
-export function followupSummary(
+function followupSummary(
   assets: YamlMap,
   entries: YamlMap[],
   now: models.Now,
@@ -68,29 +75,58 @@ export function followupSummary(
 ): { lines: string[]; holds: string[]; count: number } {
   const { flags } = ctx.args;
   const effective = effectiveAssets(assets, ctx.harness);
-  const { available } = ctx;
   effective.assets.delete("harnesses");
   const path = ctx.catalog || skillFile("catalog.yaml");
   const catalog = existsSync(path)
     ? models.loadCatalog(path, ctx.assetsPath)
     : new Map<string, YamlValue>();
   const projected = scopedProviders(effective.assets, ctx.harness);
-  const view = models.viewed(projected, []);
-  const ready = readiness(view.assets, catalog, available, now, view.poolId);
-  const full = flags.has("--full");
-  const dueOnly = flags.has("--due");
+  return renderFollowups(projected, entries, now, {
+    catalog,
+    available: ctx.available,
+    plans: ctx.plans,
+    full: flags.has("--full"),
+    dueOnly: flags.has("--due"),
+  });
+}
+
+type ReportOptions = {
+  catalog: YamlMap;
+  available: string[] | undefined;
+  plans: string;
+  full: boolean;
+  dueOnly: boolean;
+  checkActivePauses?: boolean;
+};
+
+/** Render a read-only decision from one effective asset view and its loaded catalog. */
+export function renderFollowups(
+  assets: YamlMap,
+  entries: YamlMap[],
+  now: models.Now,
+  { catalog, available, plans, full, dueOnly, checkActivePauses = false }: ReportOptions,
+): { lines: string[]; holds: string[]; count: number } {
+  const view = models.viewed(assets, []);
+  const ready = readiness(view.assets, catalog, available, now, view.poolId, !dueOnly);
   const checked = entries
     .map((entry) => ({ entry, ...ready(entry) }))
     .filter((e) => !dueOnly || e.usable !== "");
-  const holdEntries = checked.map(({ entry }) => entry);
-  const holds = planHolds(ctx.plans, holdEntries);
-  const exposed = models.exposedModels(catalog, projected, available);
+  const paused = planHolds(plans, checkActivePauses ? entries : checked.map(({ entry }) => entry));
+  const holds = new Set<string>();
+  const needsLabels =
+    !dueOnly ||
+    (full && available !== undefined && checked.some(({ entry }) => !paused.has(entry)));
+  const exposed = needsLabels ? models.exposedModels(catalog, assets, available) : undefined;
   const groups = new Map<string, string[]>();
   const due: string[] = [];
   const pending: string[] = [];
   let count = 0;
   for (const { entry, matched, usable } of checked) {
-    if (holds.has(entry)) continue;
+    const hold = paused.get(entry);
+    if (hold !== undefined) {
+      holds.add(hold);
+      continue;
+    }
     const kind = field(entry, "kind", "review");
     const ref = field(entry, "ref", "");
     const raw = field(entry, "needs", available === undefined ? "None" : "");
@@ -114,7 +150,7 @@ export function followupSummary(
   const grouped = Array.from(groups, ([key, refs]) => key + cap(refs, full).join(", "));
   const lines = cap(due.concat(grouped), full).concat(pending);
   if (!dueOnly && !lines.length) lines.push("no followups");
-  return { lines: cap(lines, full), holds: [...new Set(holds.values())], count };
+  return { lines: cap(lines, full), holds: [...holds], count };
 }
 
 export function needLabel(

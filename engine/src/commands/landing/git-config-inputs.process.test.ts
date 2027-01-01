@@ -102,8 +102,14 @@ for (const forge of [false, true]) {
       });
     }
     for (const [name, mutate] of Object.entries({ ...relevant, ...(forge ? {} : localOnly) })) {
-      void test(`relevant checkout change defers land-check: ${name}, ${where}`, (t) => {
-        assert.equal(landCheck(t, mutate, forge, linked).status, "defer");
+      void test(`relevant checkout change stops land-check after locking: ${name}, ${where}`, (t) => {
+        assert.deepEqual(landCheck(t, mutate, forge, linked), {
+          status: "handled",
+          exitCode: 1,
+          stdout:
+            "action: landing could not finish after locking; check the ledger and rerun land-check\n",
+          stderr: "",
+        });
       });
     }
   }

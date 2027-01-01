@@ -37,7 +37,7 @@ export const toFieldValue = (v: YamlValue): YamlFieldValue => {
 };
 
 const SUBSECOND = pythonRegex(String.raw`^(....-..-..T..:..:..)\.[0-9]+(?=[+-])`);
-export const displaySecond = (iso: string): string => iso.replace(SUBSECOND, "$1");
+const displaySecond = (iso: string): string => iso.replace(SUBSECOND, "$1");
 const updatedLine = pythonRegex(String.raw`^updated:\s*`);
 const versionLine = pythonRegex(String.raw`^version:\s*`);
 const emptyList = pythonRegex(String.raw`\[\s*\]`);
