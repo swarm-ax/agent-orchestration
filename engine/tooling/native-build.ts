@@ -143,6 +143,8 @@ function coverageDiagnostic(diagnostic: Diagnostic): Diagnostic {
   return diagnostic;
 }
 
+const MAX_OUTPUT = 16 * 1024 * 1024;
+
 type Compiled = { status: number | null; stdout: string; stderr: string; error?: Error };
 
 const compilerArgs = (command: "coverage" | "build", args: string[], entry: string) => [
@@ -159,11 +161,21 @@ const compilerArgs = (command: "coverage" | "build", args: string[], entry: stri
 async function coverage(env: NodeJS.ProcessEnv, entry = nativeEntry): Promise<void> {
   const args = compilerArgs("coverage", ["--fail-on", "divergences"], entry);
   const result = await new Promise<Compiled>((done, failed) => {
-    const child = spawn("scriptc", args, { env });
+    // No stdin, as a compiler that reads it must see its end.
+    const child = spawn("scriptc", args, { env, stdio: ["ignore", "pipe", "pipe"] });
     const out = { stdout: "", stderr: "" };
+    let error: Error | undefined;
     for (const name of ["stdout", "stderr"] as const)
-      child[name].setEncoding("utf8").on("data", (chunk: string) => (out[name] += chunk));
-    child.once("error", failed).once("close", (status) => done({ status, ...out }));
+      child[name].setEncoding("utf8").on("data", (chunk: string) => {
+        if (error) return;
+        out[name] += chunk;
+        if (out[name].length <= MAX_OUTPUT) return;
+        error = new Error(`scriptc coverage ${name} is over ${MAX_OUTPUT} characters (ENOBUFS)`);
+        child.kill();
+      });
+    child
+      .once("error", failed)
+      .once("close", (status) => done({ status, ...out, ...(error && { error }) }));
   });
   compiled("coverage", entry, env, result);
 }
@@ -172,7 +184,7 @@ function build(args: string[], env: NodeJS.ProcessEnv): string {
   const result = spawnSync("scriptc", compilerArgs("build", args, nativeEntry), {
     encoding: "utf8",
     env,
-    maxBuffer: 16 * 1024 * 1024,
+    maxBuffer: MAX_OUTPUT,
   });
   return compiled("build", nativeEntry, env, result);
 }

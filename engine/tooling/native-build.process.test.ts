@@ -530,6 +530,14 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
   assert.match(result.stderr, /ENOENT/u);
 });
 
+await test("a coverage run ends at its output limit and reads no stdin", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  writeFileSync(box.compiler, "#!/bin/sh\ncat >/dev/null\nyes | head -c 17000000\n");
+  const result = box.build();
+  assert.match(result.stderr, /coverage stdout is over \d+ characters \(ENOBUFS\)/u);
+  assert.equal(box.defines(), "");
+});
+
 await test("a second lowering stops the build, and missing timing records only warn", (t) => {
   const box = checkout(t, '  version: "1.2.3"');
   const states = join(box.root, "states");
