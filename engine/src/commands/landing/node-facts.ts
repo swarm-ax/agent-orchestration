@@ -117,7 +117,8 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
         // `requirePlanProof` has checked the branch name and that `origin` is the only remote.
         const branch = r.preflight.current.get("base_ref");
         if (typeof branch !== "string") return defer("plan transfer live branch");
-        const unchanged = watchRef(git, d, "refs/remotes/origin/" + branch);
+        const ref = "refs/remotes/origin/" + branch;
+        const target = watchRef(git, d, ref);
         opts.plan.watch(files.realpath(lp), () => {
           let same = false;
           try {
@@ -126,7 +127,7 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
           } catch {
             // An unreadable live range cannot confirm the decision.
           }
-          return same ? unchanged : defer(ld.INPUTS_CHANGED);
+          return same ? target() : defer(ld.INPUTS_CHANGED);
         });
       }
       opts.onPrepared?.(r.preflight);

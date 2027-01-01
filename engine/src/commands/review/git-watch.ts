@@ -206,11 +206,21 @@ function validateConfig(
   }
 }
 
+/** As `readPlain`, sealing a link too. Git reads a link to `refs/...` as a symbolic ref. */
+function readLinked(journal: ReadJournal, path: string): Buffer | undefined {
+  const read = journal.readFile(path);
+  if (read.kind === "absent") return undefined;
+  const link = read.kind === "dangling" ? read.link : read.symlink ? fs.readlinkSync(path) : "";
+  if (link.startsWith("refs/")) return Buffer.from("ref: " + link);
+  return read.kind === "file" ? read.bytes : undefined;
+}
+
 function followSymrefChain(
   journal: ReadJournal,
   commonDir: string,
   bytes: Buffer,
   chain?: string[],
+  links = false,
 ): void {
   const visited = new Set<string>();
   let text = utf8.decode(bytes);
@@ -234,14 +244,38 @@ function followSymrefChain(
     for (const part of parts) {
       dir = join(dir, part);
       if (lstat(dir) === null) return watchAbsent(journal, dir);
-      watchDir(journal, dir);
+      watchDir(journal, dir, links);
     }
-    const target = readPlain(journal, join(dir, leaf));
+    const path = join(dir, leaf);
+    const target = links ? readLinked(journal, path) : readPlain(journal, path);
     if (target === undefined) return;
 
     text = utf8.decode(target);
   }
   chain?.push(text.trim());
+}
+
+// A large repository's packed refs pass the journal's default limit.
+const MAX_PACKED_REFS_BYTES = 256 * 1024 * 1024;
+
+/** The ref's tip, if it has one, by file reads alone. Git follows linked ref directories and files, so
+ * these may be links. A file that changes during the reads is unsupported. */
+export function trackingRef(root: string, ref: string): string | undefined {
+  const journal = createReadJournal({ maxFileBytes: MAX_PACKED_REFS_BYTES });
+  const [, common] = gitDirs(journal, realpath(root));
+  const chain: string[] = [];
+  followSymrefChain(journal, common, Buffer.from("ref: " + ref), chain, true);
+  const last = chain.at(-1) ?? unsupported();
+  let tip: string | undefined;
+  if (last.startsWith("refs/")) {
+    const packed = readLinked(journal, join(common, "packed-refs")) ?? Buffer.alloc(0);
+    const end = packed.indexOf(Buffer.from(` ${last}\n`));
+    if (end > 0) {
+      const start = packed.lastIndexOf(Buffer.from("\n"), end - 1) + 1;
+      tip = packed.subarray(start, end).toString("latin1");
+    }
+  } else tip = last;
+  return journal.verify() ? tip : unsupported();
 }
 
 function watchRemotes(journal: ReadJournal, commonDir: string, limit: number): void {

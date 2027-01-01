@@ -2,7 +2,7 @@
 export * from "./tail-guard.ts";
 export * from "./ledger-scan.ts";
 export * from "./read-journal.ts";
-export { watchPlainGit, type PlainGitOptions } from "./git-watch.ts";
+export { trackingRef, watchPlainGit, type PlainGitOptions } from "./git-watch.ts";
 export {
   GOVERNANCE_DROPPED_EVENTS,
   loadGovernanceArchive,

@@ -9,14 +9,17 @@ import { named, type LandArgs } from "./command.ts";
 import { LANDING_RECHECK_ATTEMPTS } from "./forge/recheck.ts";
 import type { projectPlan } from "./plan-projection.ts";
 import type { IdentityRouter } from "./ports.ts";
-import { publishReceipt, type ReceiptRequest } from "./receipt-publication.ts";
+import {
+  decideUntilPublished,
+  publishReceipt,
+  ReceiptChanged,
+  type ReceiptPorts,
+  type ReceiptRequest,
+} from "./receipt-session.ts";
 import { HOLD, INPUTS_CHANGED } from "./stop.ts";
 
 type Projection = ReturnType<typeof projectPlan>;
-type Ports = Pick<ReceiptRequest, "locks" | "realpath" | "current" | "inputs"> & {
-  readonly stage: NonNullable<ReceiptRequest["output"]>["stage"];
-  readonly deadline: () => number | undefined;
-};
+type Ports = ReceiptPorts & Pick<ReceiptRequest, "inputs">;
 type Settle = Readonly<{
   hold: (reason: string, action: string) => number;
   reset: () => void;
@@ -39,7 +42,6 @@ export type PlanSession = Readonly<{
   settle: (s: Settle, decide: () => number) => number;
 }>;
 
-class PlanChanged extends Defer {}
 class PlanChurn extends Defer {}
 
 const approves = (found: Projection): boolean =>
@@ -108,18 +110,11 @@ export function planSession(a: LandArgs, ports: Ports): PlanSession | undefined 
       const request = { ...checks, deadline: deadline(), ledger, prepareTarget, validateEffect };
       if (publishReceipt({ ...request, output }) === "published") return;
       invalidated = true;
-      throw new PlanChanged("review ledger changed");
+      throw new ReceiptChanged("review ledger changed");
     },
     settle(s, decide) {
       started = true;
-      for (;;) {
-        try {
-          return decide();
-        } catch (error) {
-          if (!(error instanceof PlanChanged)) return settled(s, error, reloads);
-          s.reset();
-        }
-      }
+      return decideUntilPublished(decide, s.reset, (error) => settled(s, error, reloads));
     },
   };
 }
