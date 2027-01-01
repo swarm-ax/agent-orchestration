@@ -30,9 +30,18 @@ export function exchangeFailure(status: number | null, stderr: string): Result {
 }
 
 /** @public Migration primitive, also exercised by the installed artifact probe. */
-export function atomicExchange(a: string, b: string): Result {
+export function atomicExchange(a: string, b: string, end?: number): Result {
+  if (!a.startsWith("/") || !b.startsWith("/")) return exchangeFailure(2, "");
+  return execute([a, b], end);
+}
+
+export function scanLocks(dir: string, names: string[], end: number): Result {
+  return execute(["--scan", dir, ...names], end);
+}
+
+function execute(args: string[], end?: number): Result {
   if (payload === "") return failure("unsupported", "ENOSYS", "no embedded Linux exchange helper");
-  if (a.includes("\0") || b.includes("\0")) return failure("invalid", "EINVAL", "NUL in path");
+  if (args.some((arg) => arg.includes("\0"))) return failure("invalid", "EINVAL", "NUL in path");
   let dir = "";
   try {
     dir = mkdtempSync("/tmp/ao-exchange-");
@@ -44,7 +53,11 @@ export function atomicExchange(a: string, b: string): Result {
         "DIGEST_MISMATCH",
         "extracted exchange helper failed SHA-256 verification",
       );
-    const run = spawnSync(bin, [a, b], { env: {}, encoding: "utf8" });
+    const timeout = end === undefined ? 0 : Math.ceil(end - performance.now());
+    if (end !== undefined && timeout <= 0) return failure("error", "ETIMEDOUT", "deadline elapsed");
+    const run = spawnSync(bin, args, { env: {}, encoding: "utf8", timeout });
+    if (args[0] === "--scan" && (run.status === 4 || run.status === 1))
+      return failure("error", run.status === 4 ? "EBUSY" : "EIO", run.stderr);
     if (run.error !== undefined)
       return failure(
         "unsupported",

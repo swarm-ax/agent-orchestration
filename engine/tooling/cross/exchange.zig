@@ -30,11 +30,57 @@ fn writeStderr(msg: []const u8) void {
     }
 }
 
+fn lockName(name: []const u8) bool {
+    if (std.mem.eql(u8, name, ".sweep.lock")) return true;
+    if (name.len != 8 or !std.mem.startsWith(u8, name, "lock-")) return false;
+    for (name[5..]) |c| if (!std.ascii.isDigit(c) and (c < 'a' or c > 'f')) return false;
+    return true;
+}
+
+fn regular(dir: i32, name: [*:0]const u8, flags: u32) ?linux.Statx {
+    var st: linux.Statx = undefined;
+    const wanted: linux.STATX = .{ .TYPE = true, .NLINK = true, .UID = true, .SIZE = true, .INO = true };
+    if (linux.errno(linux.statx(dir, name, flags, wanted, &st)) != .SUCCESS) return null;
+    const mask: u32 = @bitCast(wanted);
+    if (@as(u32, @bitCast(st.mask)) & mask != mask or !linux.S.ISREG(st.mode) or st.uid != linux.geteuid() or st.nlink != 1 or st.size != 0) return null;
+    return st;
+}
+
+fn probe(dir: i32, name: [:0]const u8) u8 {
+    if (!lockName(name)) return 2;
+    const before = regular(dir, name.ptr, linux.AT.SYMLINK_NOFOLLOW) orelse return 1;
+    const opened = linux.openat(dir, name.ptr, .{ .NOFOLLOW = true, .NONBLOCK = true }, 0);
+    if (linux.errno(opened) != .SUCCESS) return 1;
+    const fd: i32 = @intCast(opened);
+    defer _ = linux.close(fd);
+    const held = regular(fd, "", linux.AT.EMPTY_PATH) orelse return 1;
+    if (before.ino != held.ino or before.dev_major != held.dev_major or before.dev_minor != held.dev_minor) return 1;
+    return switch (linux.errno(linux.flock(fd, 2 | 4))) { // LOCK_EX | LOCK_NB
+        .SUCCESS => 0,
+        .AGAIN => 4,
+        else => 1,
+    };
+}
+
 pub fn main(init: std.process.Init.Minimal) u8 {
     var it = init.args.iterate();
     _ = it.next();
     const a = it.next() orelse return 2;
     const b = it.next() orelse return 2;
+    if (std.mem.eql(u8, a, "--scan") and validPath(b)) {
+        const opened = linux.openat(linux.AT.FDCWD, b.ptr, .{ .DIRECTORY = true, .NOFOLLOW = true }, 0);
+        if (linux.errno(opened) != .SUCCESS) return 1;
+        const dir: i32 = @intCast(opened);
+        defer _ = linux.close(dir);
+        while (it.next()) |name| {
+            const status = probe(dir, name);
+            if (status != 0) {
+                if (status != 2) writeStderr(name);
+                return status;
+            }
+        }
+        return 0;
+    }
     if (it.next() != null) return 2;
     if (!validPath(a) or !validPath(b) or std.mem.eql(u8, a, b) or isAncestor(a, b) or isAncestor(b, a))
         return 2;
