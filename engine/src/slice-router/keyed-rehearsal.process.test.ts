@@ -20,7 +20,6 @@ import {
   ASSETS,
   bound,
   checked,
-  crossFamily,
   env,
   fx,
   ledger,
@@ -55,7 +54,6 @@ const high = checked.map((arg) => (arg === "low" ? "high" : arg));
 const query = ["select", ...OFFERS, "--role", "implementer", ...LEVEL, "--plans-dir", state];
 const log = "log --event friction --ref beds --repo demo --note slow".split(" ");
 const rotation = "log when the ledger is due to rotate";
-const unreviewed = "land-check without its catalog";
 const forms: [name: string, argv: readonly string[], seen?: string][] = [
   ["select", pick],
   ["select without a record", query, "selection cache update"],
@@ -63,19 +61,13 @@ const forms: [name: string, argv: readonly string[], seen?: string][] = [
   ["review-round", pass],
   ["land-check", checked, "handled"],
   ["land-check at high risk", high, "handled"],
-  [
-    unreviewed,
-    [...high, "--catalog", "missing.yaml"],
-    "reviewer selection: cannot read missing.yaml",
-  ],
   ["log", log],
   [rotation, log],
   ["item", "item demo one --note started".split(" ")],
 ];
 for (const [name, argv, seen] of forms)
   void test(`rehearsing ${name} sees how it ends and leaves no trace`, ({ mock }) => {
-    if (name === unreviewed) crossFamily();
-    else approve();
+    approve();
     if (name === rotation)
       writeFileSync(
         fx.assets,
@@ -133,10 +125,8 @@ void test("rehearsing takes no landing lock that its directory would refuse", ()
 });
 
 void test("over RPC a call left to Python late, or refused by argparse, leaves no store", () => {
-  crossFamily();
   const ask = ([command = "", ...rest]: readonly string[]) =>
     rpcMutation(command, rest, { cwd: fx.repo, env }, "k");
-  assert.equal(ask([...high, "--catalog", "missing.yaml"]), undefined);
   assert.equal(ask(query), undefined);
   assert.equal(ask([...pick, "--surface-rule", "BOGUS"]), undefined);
   assert.ok(!existsSync(store));

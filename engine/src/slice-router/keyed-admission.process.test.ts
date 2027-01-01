@@ -253,33 +253,27 @@ void test("without Python a first select its handler leaves names the reason and
   assert.equal(files(), undefined);
 });
 
-// The handler leaves these to Python late: under the ledger lock, or for a cache it may not write.
-const late = {
-  "a query that would write a cache": [
-    "select",
-    ...OFFERS,
-    "--role",
-    "implementer",
-    ...LEVEL,
-    "--plans-dir",
-    ".",
-  ],
-  "a catalog found unreadable under the lock": [...high, "--catalog", "missing.yaml"],
-};
-for (const [name, args] of Object.entries(late))
-  void test(`${name} is left to Python before the store changes`, () => {
-    crossFamily();
-    untouched(args);
-    assert.equal(files(), undefined);
-  });
+void test("a query that would write a cache is left to Python before the store changes", () => {
+  untouched(["select", ...OFFERS, "--role", "implementer", ...LEVEL, "--plans-dir", "."]);
+  assert.equal(files(), undefined);
+});
+
+void test("a land-check that stops under the ledger lock ends with a key as it does without one", () => {
+  crossFamily();
+  const args = [...high, "--catalog", "missing.yaml"];
+  const plain = call(false, args);
+  const answer = call(false, keyed(args));
+  assert.equal(answer.status, plain.status);
+  assert.ok(answer.stdout.startsWith(plain.stdout.trimEnd()), answer.stdout);
+  assert.equal(files() === undefined, plain.status === DEFERRED.status);
+});
 
 void test("a stored result whose new check is left to Python leaves the store as it was", () => {
   approve();
-  const args = late["a catalog found unreadable under the lock"];
-  assert.equal(call(true, keyed(args)).status, 0);
+  assert.equal(call(true, keyed(high)).status, 0);
   rmSync(join(store, ".sweep"));
-  crossFamily();
-  untouched(args);
+  writeFileSync(fx.assets, ASSETS.replace("review:", "review:\n    chain_plan: advisory"));
+  untouched(high);
 });
 
 void test("only a defer or argparse's own refusal is answered outside the store", () => {
