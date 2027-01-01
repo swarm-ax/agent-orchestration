@@ -65,7 +65,6 @@ export type RecoveryPlan = {
   reason: string;
   check: () => void;
   git: rev.Git;
-  pending?: ReadonlySet<number>;
 };
 function firstReview(w: DeltaWalk, direct: ReadonlySet<number>): number {
   const needed = new Set<string>();
@@ -81,17 +80,15 @@ function firstReview(w: DeltaWalk, direct: ReadonlySet<number>): number {
 }
 function containedPlan(w: DeltaWalk, matching: readonly Pair[], direct: ReadonlySet<number>) {
   const [hasIndexed, qualifiedFull] = [w.all.some(indexedFinding), new Set<number>()];
-  if (!hasIndexed) return { start: Infinity, qualifiedFull, hasIndexed, possiblePending: false };
+  if (!hasIndexed) return { start: Infinity, qualifiedFull, hasIndexed };
   const [first, qualifies] = [firstReview(w, direct), qualifier(w)];
   const cutoff = matching.findLast(([, r]) => exactTarget(w, r) && full(w, r) && qualifies(r));
   const start = Math.max(first, cutoff?.[0] ?? 0);
-  let possiblePending = false;
   for (const [n, row] of [...w.rows].reverse()) {
     if (n <= start) break;
     if (full(w, row) && qualifies(row)) qualifiedFull.add(n);
-    if (!direct.has(n) && !w.ready(row)) possiblePending = true;
   }
-  return { start, qualifiedFull, hasIndexed, possiblePending };
+  return { start, qualifiedFull, hasIndexed };
 }
 function innerFindings(w: DeltaWalk, s: Delta, before: number): Row[] {
   const keep = ([m, r]: Pair) =>
@@ -218,12 +215,12 @@ function checkLinearRanges(
   }
 }
 type PlanScope = Pick<RecoveryPlan, "start" | "direct" | "qualifiedFull">;
-function uncachedAfter(w: DeltaWalk, p: PlanScope, openOnly: boolean) {
+function uncachedAfter(w: DeltaWalk, p: PlanScope) {
   const keys = new Set<string>();
   for (const [n, row] of w.rows) {
     if (n <= p.start) continue;
     const open = !p.direct.has(n) && !w.ready(row);
-    if (openOnly ? !open : !open && !p.qualifiedFull.has(n)) continue;
+    if (!open && !p.qualifiedFull.has(n)) continue;
     const r = rangeOf(row);
     if (!w.cached(r)) keys.add(keyOf(r));
   }
@@ -240,23 +237,31 @@ export function checkRecoveryHistory(
     defer(reason);
   const { byBase, deltas } = groupByBase(w);
   if (byBase.size > 3 || deltas.length > 3) defer(reason);
+  const [from, head] = deltas[0] ?? [];
+  const other = w.all.filter((r) => r.base !== w.target.base);
+  const open = w.all.filter((r) => !w.ready(r) && r.head !== from && !exactTarget(w, r));
+  const directDelta = matching.some(([, r]) => exactTarget(w, r) && deltaOf(r));
+  const excluded =
+    byBase.size > 2 ||
+    deltas.length !== 1 ||
+    head !== w.target.head ||
+    matching.filter(([, r]) => deltaOf(r)).length > 1 ||
+    other.some(
+      (r) =>
+        !indexedFinding(r) || w.ready(r) || r.head === from || (r.head === head && r.base !== from),
+    ) ||
+    new Set(open.map((r) => keyOf(rangeOf(r)))).size > 1;
+  if (directDelta && excluded) defer(reason);
   const { check, git } = guardRecovery(w, reason);
   checkExplicitFixes(w, matching, reason);
   const direct = new Set(matching.map(([n]) => n));
-  const { start, qualifiedFull, hasIndexed, possiblePending } = containedPlan(w, matching, direct);
+  const { start, qualifiedFull, hasIndexed } = containedPlan(w, matching, direct);
   const plan: RecoveryPlan = { direct, start, qualifiedFull, hasIndexed, reason, check, git };
-  const sure = authorPass.asks ? sureReadyReviews(w, matching) : [];
-  const willDefer = sure.length > 0 && !sure.every(([, r]) => byAuthor(r));
-  if (willDefer && (!possiblePending || uncachedAfter(w, plan, true) > 2)) authorPass.check(sure);
-  if (hasCachedMerge(w)) defer(reason);
-  if (hasIndexed && uncachedAfter(w, plan, false) > 4) defer(reason);
-  let pending: ReadonlySet<number> | undefined;
-  if (willDefer && possiblePending) {
-    pending = contained(w, plan);
-    if (pending.size === 0) authorPass.check(sure);
-  }
+  if (authorPass.asks) authorPass.check(sureReadyReviews(w, matching));
+  const reads = hasIndexed ? uncachedAfter(w, plan) : 0;
+  if (hasCachedMerge(w) || reads > (directDelta ? 2 : 4)) defer(reason);
   checkLinearRanges(w, git, byBase, deltas, reason);
-  return pending ? { ...plan, pending } : plan;
+  return plan;
 }
 // _pending scans backwards, including the current row before asking if it was superseded.
 function contained(w: DeltaWalk, plan: RecoveryPlan) {
@@ -334,7 +339,7 @@ export function recover(
 ): Row[] {
   const cutoff = matching.findLast(([, row]) => full(w, row));
   const { links, intermediate } = predecessors(w, plan.direct, cutoff?.[0] ?? 0);
-  const pending = plan.pending ?? contained(w, plan);
+  const pending = contained(w, plan);
   if (links.size && !pending.size) beforeReplay();
   const [related, linkList] = [new Map<string, boolean>(), Array.from(links.values())];
   const match = (r: Range, l: Range) =>
