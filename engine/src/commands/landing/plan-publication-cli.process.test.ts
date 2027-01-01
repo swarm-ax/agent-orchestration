@@ -195,30 +195,39 @@ for (const [engine, command] of ENGINES)
   }
 
 for (const [engine, command] of ENGINES)
-  void test(`${engine} holds when policy changes inside the last Git read`, (t) => {
-    const fx = fixture(t);
-    fx.reset([]);
-    writeFileSync(
-      join(fx.bin, "git"),
-      `#!/bin/sh
+  for (const adapter of ADAPTERS)
+    for (const [name, change, code] of [
+      ["assets comment", "echo '# note' >> assets", 0],
+      ["assets followups", "printf 'followups:\\n  - text: later\\n' >> assets", 0],
+      ["AGENTS.md touch", "touch AGENTS.md", 0],
+      ["assets policy", "echo 'new_policy: true' >> assets", 3],
+      ["checkout policy", "echo '- Land: manual' >> AGENTS.md", 3],
+    ] as const)
+      void test(`${engine}, ${adapter}: ${name} during the final Git read`, (t) => {
+        const fx = fixture(t, "plan-x", adapter !== "github");
+        fx.reset([]);
+        writeFileSync(
+          join(fx.bin, "git"),
+          `#!/bin/sh
 case "$*" in
  *'refs/remotes/origin/main^{commit}')
     if test -e '${fx.ledger}.write.lock.sqlite'; then
-      echo '- Land: manual' >> '${fx.repo}/AGENTS.md'
+      ${change.replace(">> assets", `>> '${fx.assets}'`)} || exit 2
       echo changed > '${fx.done}'
     fi;;
 esac
 PATH="\${PATH#*:}" exec git "$@"
 `,
-      { mode: 0o755 },
-    );
-    const result = alone(fx, command);
-    assert.ok(existsSync(fx.done));
-    assert.equal(result.exitCode, 3, result.stdout + result.stderr);
-    assert.ok(
-      result.stdout.includes(
-        "landing inputs changed before writing the landing receipt; retry with",
-      ),
-    );
-    assert.equal(fx.receiptText(), STALE);
-  });
+          { mode: 0o755 },
+        );
+        const result = alone(fx, command);
+        assert.ok(existsSync(fx.done));
+        assert.equal(result.exitCode, code, result.stdout + result.stderr);
+        if (code === 3)
+          assert.ok(
+            result.stdout.includes(
+              "landing inputs changed before writing the landing receipt; retry with",
+            ),
+          );
+        assert.equal(fx.receiptText() === STALE, code === 3);
+      });
