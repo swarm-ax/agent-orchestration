@@ -1,5 +1,7 @@
 """Admission decisions and recovery for projected identity facts."""
 
+from contextlib import contextmanager
+import os
 import shlex
 
 
@@ -260,8 +262,71 @@ def policy_revision(assets):
     return hashlib.sha256(json.dumps(policy, sort_keys=True, default=str).encode()).digest()
 
 
+def checkout_revision(core, a, root, assets):
+    """Sample live inputs independently of the command's memoized Git reads."""
+    core._landing_base._clear_git_cache(core)
+    stamp = core._sibling_module("orch_store")._segment_stamp
+    catalog = core._opt_str(a, "catalog") or core.DEF_CATALOG
+    refs = core._git(root, "--no-replace-objects", "for-each-ref", "--format=%(refname) %(objectname) %(symref)")
+    base = core._opt_str(a, "base")
+    tip = core._git(root, "--no-replace-objects", "rev-parse", "--verify", "--end-of-options", base) if base else None
+    return (os.path.realpath(root), os.path.realpath(assets), stamp(catalog), refs, tip,
+            core._review_commit(root, "HEAD"), tuple(core._forge.fetch_repositories(core, root)),
+            _checkout_stamps(root, assets))
+
+
+@contextmanager
+def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None):
+    """Prepare without either lock. Only the accepted attempt may decide or write."""
+    store = core._ledger.backend(path)
+    stamp = core._sibling_module("orch_store")._segment_stamp
+    change = core._refs.current_change()
+
+    def manifest():
+        return (store.revision((store.path, store.usage)), stamp(store.order), store._mode())
+
+    def current():
+        if os.path.realpath(path) != store.path or not inputs():
+            raise ValueError(retry)
+        now = manifest()
+        if now == before:
+            return True
+        # Only a complete tail on an existing, unordered stream can preserve positions.
+        return (invalidates is not None and before[1:] == now[1:] == (None, None)
+                and not os.path.exists(store.usage) and active
+                and store._unaffected(before[0], now[0], store.path, invalidates, validate=True))
+
+    def guard():
+        if not current():
+            raise ValueError(retry)
+
+    for attempt in range(8):
+        if attempt:
+            del result
+            reset()
+        before = manifest()
+        active = dict(before[0]).get(store.path) is not None
+        result = prepare()
+        if not current():
+            continue
+        with core._reviews_lock(path) as hold:
+            if hold is not None:
+                raise ValueError(retry)
+            if current():
+                change.prepared_guard = guard
+                try:
+                    yield result
+                finally:
+                    del change.prepared_guard
+                return
+    raise ValueError(retry)
+
+
 def revision(core, path, root, assets):
-    import os
+    return core._ledger.backend(path).stream_revision(path), _checkout_stamps(root, assets)
+
+
+def _checkout_stamps(root, assets):
 
     def stamp(name):
         try:
@@ -291,7 +356,7 @@ def revision(core, path, root, assets):
                 target = ref.read_text().strip()
                 if target.startswith("ref: refs/") and ".." not in target:
                     paths.append(common / target[5:])
-    return core._ledger.backend(path).stream_revision(path), tuple(stamp(p) for p in paths)
+    return tuple(stamp(p) for p in paths)
 
 
 def validate_effect(core, *, live=None):
@@ -305,6 +370,10 @@ def validate_effect(core, *, live=None):
             raise ValueError(hold)
         return
     path, root, assets, original = state.effects["revision"]
+    if guard := getattr(change, "prepared_guard", None):
+        guard()
+        if live is None:
+            return
     current = revision(core, path, root, assets)
     request = state.bundle.snapshot.request
     links = state.context.get("linked_issue_live_links")

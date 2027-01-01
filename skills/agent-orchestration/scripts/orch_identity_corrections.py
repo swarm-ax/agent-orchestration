@@ -474,7 +474,7 @@ def _view(stack, stream, size):
     return stack.enter_context(mmap.mmap(stream.fileno(), size, access=mmap.ACCESS_READ)) if size else b""
 
 
-def load_bindings(core, path, *, aliases=None):
+def load_bindings(core, path, *, aliases=None, publish=True):
     """Validate corrections against the whole decision stream, reusing each unchanged segment's scan."""
     history = core._sibling_module("orch_selection_history")
     path = os.path.realpath(path)
@@ -522,7 +522,7 @@ def load_bindings(core, path, *, aliases=None):
                 matches.setdefault(key, []).extend(((ordinal, pos), row) for pos, row in rows)
     archives_after = {name: entry for name, _, _, entry, _ in segments if name is not None}
     active_after = next((entry for name, _, _, entry, _ in segments if name is None), None)
-    if enabled and (archives_after != archives_before or active_after != active_before):
+    if publish and enabled and (archives_after != archives_before or active_after != active_before):
         with suppress(OSError, ValueError, RecursionError):
             data = json.dumps({"version": version, "archives": archives_after, "active": active_after},
                               separators=(",", ":"))

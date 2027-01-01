@@ -428,6 +428,13 @@ class JsonlStore(StorageBackend):
         target = self.usage if split_usage else self.path
         limit = settings.usage_rotate_bytes if split_usage else settings.rotate_bytes
         paths = (self.path,) if decisions_only else (self.path, self.usage)
+        change = self.ledger._refs and self.ledger._refs.current_change()
+        if change and getattr(change, "prepared_guard", None) and change.args.cmd == "scope":
+            # A layout switch rotates the active file. Validate before that first effect.
+            rows, result = prepare()
+            with self.both_locks():
+                self._write(target, rows, None, limit, paired, switch=desired)
+            return result
         for _ in range(settings.optimistic_attempts):
             self._prepare(desired)
             with ExitStack() as stack:
@@ -456,13 +463,15 @@ class JsonlStore(StorageBackend):
                 self._write(target, rows, mode, limit, paired)
             return result
 
-    def _write(self, target, rows, mode, limit, paired):
+    def _write(self, target, rows, mode, limit, paired, *, switch=None):
         change = self.ledger._refs and self.ledger._refs.current_change()
         guarded = ("review-round", "review-cap", "implementation", "escalate", "select", "select-receipt", "dispatch-check")
         binding = change and change.args.cmd == "dispatch-check" and any(
             r.get("event") in ("select", "review-cap", "gate") for r in rows)
         if binding or (change and change.admission and any(r.get("event") in guarded for r in rows)):
             change.core._sibling_module("orch_identity_admission").validate_effect(change.core)
+        if switch:
+            mode = self._switch_locked(switch)
         self._write_rows(target, rows, mode, limit, paired)
         if (snap_mod := getattr(self.ledger, "_snapshot", None)) is not None:
             snap_mod.invalidate_active(self.path)

@@ -166,7 +166,7 @@ def ensure_bundle(
         return None
     state = _state(change)
     _record_reader(state, reader)
-    if state.bundle is not None:
+    if state.bundle is not None or state.context.get("prepared_failure"):
         return state.bundle
     try:
         ctx = state.context

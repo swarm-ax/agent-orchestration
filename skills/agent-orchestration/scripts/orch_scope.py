@@ -1,6 +1,8 @@
 """Diff scope checks and implementation receipts."""
 
+from contextlib import redirect_stdout
 import fnmatch
+import io
 import os
 import re
 
@@ -111,6 +113,10 @@ def _implementation_receipts(core, path, repo, ref, aliases, *, legacy=False, re
 
 def _scope_author(core, a, root, base, head):
     ap = core._opt_str(a, "assets") or core.def_assets()
+    admission = core._sibling_module("orch_identity_admission")
+    router = core._sibling_module("orch_identity_shadow_router")
+    change = core._refs.current_change()
+    original = admission.checkout_revision(core, a, root, ap)
     catalog = core.load_catalog_with_local(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap)
     aliases = core._repo_aliases(core._assets_at(ap))
     repo = core._log_repo(None, aliases, root)
@@ -126,13 +132,58 @@ def _scope_author(core, a, root, base, head):
            "role": a.author_role, "provider": effective[0], "model": model["id"],
            "effort": effective[2], "family": core.review_family(model)}
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with core._reviews_lock(path):
-        router = core._sibling_module("orch_identity_shadow_router")
+
+    retry = "identity evidence changed; rerun " + core._orch_command(
+        a, "scope", preserve=("repo", "base", "head", "ref", "author", "author_role", "assets", "catalog", "ledger"))
+    request = vars(a).copy()
+
+    def inputs():
+        return (vars(a) == request and admission.checkout_revision(core, a, root, ap) == original
+                and core._review_commit(root, core._opt_str(a, "head") or "HEAD") == head
+                and core._git(root, "--no-replace-objects", "merge-base", "--", a.base, head) == (0, base + "\n")
+                and (core._opt_str(a, "head") or core._git(root, "status", "--porcelain=v1", "--untracked-files=no") == (0, "")))
+
+    def prepare():
         router.configure_context(core, base=base, head=head, repo_dir=root, assets_path=ap)
+        if not router.ensure_bundle(core, repo=repo, path=path, reader="scope"):
+            router._state(change).context["prepared_failure"] = True
+            return None
+        # Receipt matching can emit an advisory and record shadow differences.
+        # Keep both private until admission succeeds.
+        output = io.StringIO()
+        with core._refs.change_input(core, a), redirect_stdout(output):
+            lookup = core._refs.current_change()
+            lookup.preparing = True
+            router._state(lookup).bundle = router._state(change).bundle
+            try:
+                previous = _implementation_receipt(core, path, repo, ref, aliases, base, head)
+            except (ValueError, OSError) as exc:
+                previous = exc.with_traceback(None)
+            return previous, lookup, output.getvalue()
+
+    def reset():
+        change._scope_state = None
+        change.source_requests.clear()
+        vars(change).pop("corrections", None)
+        vars(change).pop("remotes", None)
+
+    def invalidates(entry):
+        return (entry.get("event") != "usage" or entry.get("repo") not in (None, repo)
+                or core._sibling_module("orch_identity_locality_io").extract_row_commits(entry))
+
+    with admission.prepared_lock(core, path, inputs=inputs, prepare=prepare, reset=reset, retry=retry,
+                                 invalidates=invalidates) as result:
         if hold := router.admission_hold(core, repo=repo, path=path, reader="scope"):
             core._action(hold)
             return 3
-        previous = _implementation_receipt(core, path, repo, ref, aliases, base, head)
+        previous, lookup, advisory = result
+        change.differences.extend(lookup.differences)
+        change.reported = lookup.reported
+        change.source_observations.update(lookup.source_observations)
+        router._state(change).mismatches.extend(router._state(lookup).mismatches)
+        print(advisory, end="")
+        if isinstance(previous, Exception):
+            raise previous
         if previous and any(previous.get(key) != value for key, value in row.items()):
             raise ValueError("use the original effective author for this range or reconcile its scope receipt")
         if not previous:
