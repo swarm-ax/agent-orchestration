@@ -1,5 +1,4 @@
 import type { Job } from "./actions.ts";
-import { AGGREGATES } from "./actions.ts";
 import { planAttributedBisect } from "./attribution.ts";
 import type { PullFiles } from "./attribution.ts";
 import type { Cycle } from "./certify.ts";
@@ -36,10 +35,7 @@ export async function attributedStep(
       );
     let partition = attribute();
     if (partition.reason === "no-match") {
-      const job = jobs.find(
-        (item) =>
-          item.conclusion === "failure" && item.id !== undefined && !AGGREGATES.includes(item.name),
-      );
+      const job = jobs.find((item) => item.id !== undefined);
       if (job?.id !== undefined && cycle.actions.jobLogTail)
         partition = attribute(await cycle.actions.jobLogTail(job.id));
     }
