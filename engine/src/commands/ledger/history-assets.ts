@@ -95,6 +95,12 @@ function followupsOf(assets: YamlMap, source: string): HistoryAssets["followups"
   });
 }
 
+function hasApprovedFastGrants(assets: YamlMap): boolean {
+  const approved = preference(assets, "approved_fast");
+  if (approved === undefined || approved === null) return false;
+  return !Array.isArray(approved) || approved.length > 0;
+}
+
 /**
  * assets.yaml, only in the shapes that change nothing but the pending follow-ups. `guard` sees every
  * file this opens before it is opened, and throws to leave it closed. With `aliases`, repository and
@@ -148,16 +154,13 @@ export function historyAssets(
     }
     requireStandardTiers(host);
   };
-  const approved = preference(assets, "approved_fast");
-  const hasApprovedFast =
-    approved === undefined || approved === null ? false : !Array.isArray(approved) || approved.length > 0;
   return {
     folder: dirname(path),
     followups: followupsOf(assets, text),
     repoKey: view === undefined ? repoKey : (name) => view.repoKey(name),
     checkTiers,
     flagUnapprovedFast: preference(assets, "usage.flag_unapproved_fast") !== false,
-    hasApprovedFast,
+    hasApprovedFast: hasApprovedFastGrants(assets),
     assets,
     rotateAt,
     text,

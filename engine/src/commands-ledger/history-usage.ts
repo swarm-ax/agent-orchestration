@@ -153,6 +153,50 @@ function targetFields(
   return group.fields;
 }
 
+function addRawFields(
+  keys: readonly string[],
+  usage: Row,
+  fields: FieldAcc[],
+  hide: boolean,
+): void {
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i] ?? "";
+    const extracted = extractField(usage[key], key === "usd");
+    const acc = fields[i];
+    if (acc !== undefined) addMetric(acc, extracted.prov, extracted.value, hide);
+  }
+}
+
+function makeCompact(keys: readonly string[], row: Row, usage: Row, model: string): CompactUsage {
+  const isFast = isFastTierUsageRow(row) && hasTierProvider(row);
+  return {
+    model,
+    fields: keys.map((key) => extractField(usage[key], key === "usd")),
+    tiered: Object.hasOwn(row, "service_tier"),
+    fastThread: isFast ? (row.tier_thread as string) : undefined,
+  };
+}
+
+function applyOrdered(
+  ordered: readonly CompactUsage[],
+  byModel: boolean,
+  metricAccs: FieldAcc[],
+  groups: Map<string, Group>,
+  tierState: ReturnType<typeof createFastTierState>,
+  hide: boolean,
+): void {
+  for (const entry of ordered) {
+    if (entry.tiered) tierState.tiered = true;
+    if (entry.fastThread !== undefined) tierState.fastThreads.push(entry.fastThread);
+    const fields = targetFields(byModel, metricAccs, groups, entry.model);
+    for (let i = 0; i < entry.fields.length; i++) {
+      const field = entry.fields[i];
+      const acc = fields[i];
+      if (acc !== undefined && field !== undefined) addMetric(acc, field.prov, field.value, hide);
+    }
+  }
+}
+
 function scanUsage(
   folder: string,
   role: string,
@@ -181,22 +225,10 @@ function scanUsage(
     if (last === undefined) {
       count++;
       recordTierUsage(row, tierState);
-      const fields = targetFields(byModel, metricAccs, groups, name);
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[i] ?? "";
-        const extracted = extractField(usage[key], key === "usd");
-        const acc = fields[i];
-        if (acc !== undefined) addMetric(acc, extracted.prov, extracted.value, hide);
-      }
+      addRawFields(keys, usage, targetFields(byModel, metricAccs, groups, name), hide);
       continue;
     }
-    const isFast = isFastTierUsageRow(row) && hasTierProvider(row);
-    const compact: CompactUsage = {
-      model: name,
-      fields: keys.map((key) => extractField(usage[key], key === "usd")),
-      tiered: Object.hasOwn(row, "service_tier"),
-      fastThread: isFast ? (row.tier_thread as string) : undefined,
-    };
+    const compact = makeCompact(keys, row, usage, name);
     if (ring.length < last) ring.push(compact);
     else {
       ring[oldest] = compact;
@@ -207,17 +239,7 @@ function scanUsage(
   if (last !== undefined) {
     const ordered = oldest === 0 ? ring : ring.slice(oldest).concat(ring.slice(0, oldest));
     count = ordered.length;
-    for (const entry of ordered) {
-      if (entry.tiered) tierState.tiered = true;
-      if (entry.fastThread !== undefined) tierState.fastThreads.push(entry.fastThread);
-      const fields = targetFields(byModel, metricAccs, groups, entry.model);
-      for (let i = 0; i < entry.fields.length; i++) {
-        const field = entry.fields[i];
-        const acc = fields[i];
-        if (acc !== undefined && field !== undefined)
-          addMetric(acc, field.prov, field.value, hide);
-      }
-    }
+    applyOrdered(ordered, byModel, metricAccs, groups, tierState, hide);
   }
 
   return { count, metricAccs, groups, tierState };

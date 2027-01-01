@@ -110,7 +110,12 @@ const matching: [string, string[], Record<string, string>][] = [
       "assets.yaml": "providers: []\n",
       [archive]: fastFriction("thread-1") + fastFriction("thread-2"),
       [active]:
-        usage({ model: "alpha", provider: "codex", service_tier: "fast", tier_thread: "thread-1" }) +
+        usage({
+          model: "alpha",
+          provider: "codex",
+          service_tier: "fast",
+          tier_thread: "thread-1",
+        }) +
         usage({ model: "alpha", source: "codex", service_tier: "fast", tier_thread: "thread-1" }) +
         usage({
           model: "alpha",

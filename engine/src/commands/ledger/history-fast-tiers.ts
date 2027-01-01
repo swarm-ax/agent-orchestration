@@ -4,9 +4,9 @@
 // unapproved-fast-tier friction row and no approved_fast grants could match.
 import { createHash } from "node:crypto";
 
+import { strip as pyStrip } from "../../core/yaml.ts";
 import type { Row } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { strip as pyStrip } from "../../core/yaml.ts";
 import { deferNow } from "../shared/result.ts";
 
 /** `orch_usage.RUN_ID`: only a usage row with such a `tier_thread` is weighed. */
