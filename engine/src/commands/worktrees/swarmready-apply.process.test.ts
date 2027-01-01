@@ -181,10 +181,6 @@ void test("a scoped preview fails when Swarmready gives no verdict for the reque
     ],
     [[row(path), preference], "Next: swarmready help worktree"],
     [[row("/w/ab", { next: "git worktree list" })], "Next: git worktree list"],
-    [
-      [row(path, { reason: "inspection-timeout", next: "git worktree list" })],
-      "inspection-timeout. Next: git worktree list",
-    ],
     [[], "Next: git -C "],
   ] as const) {
     const { report } = await run(t, { operation: "preview", path }, [[...rows]]);
@@ -192,6 +188,46 @@ void test("a scoped preview fails when Swarmready gives no verdict for the reque
     assert.deepEqual(report.rows, []);
     assert.ok((report.line ?? "").startsWith("action: "), report.line);
     assert.ok((report.line ?? "").includes(expected), report.line);
+  }
+});
+
+void test("a checkout keep remains visible when inspection or policy is incomplete", async (t) => {
+  const path = "/w/a";
+  for (const reason of [
+    "inspection-timeout",
+    "inspection-incomplete",
+    "unverified-policy",
+    "stat-timeout",
+  ]) {
+    const kept = row(path, { reason });
+    const { report } = await run(t, { operation: "preview", path }, [[kept]]);
+    assert.equal(report.ok, true, report.line);
+    assert.deepEqual(report.rows, [kept]);
+    assert.equal(report.retired, 0);
+  }
+});
+
+void test("a scoped preview shows only the matching keep beside an error", async (t) => {
+  const path = "/w/a";
+  const error = { message: "inspection failed", nextAction: "git worktree list" };
+  const kept = row(path, { reason: "inspection-timeout" });
+  for (const [reported, expected] of [
+    [kept, kept],
+    [
+      { ...eligible(path), next: "swarmready worktree retire --apply" },
+      row(path, { reason: "inspection-incomplete" }),
+    ],
+  ] as const) {
+    const body = JSON.stringify({ data: [row("/w/other"), reported], error });
+    const { report, repo } = await run(t, { operation: "preview", path }, [{ status: 1, body }]);
+    const safe =
+      reported.verdict === "keep"
+        ? expected
+        : { ...expected, next: `git -C ${repo} worktree list --porcelain` };
+    assert.deepEqual(report.rows, [safe]);
+    assert.equal(report.failed, true);
+    assert.equal(report.retired, 0);
+    assert.equal(report.line, "action: inspection failed Next: git worktree list");
   }
 });
 
