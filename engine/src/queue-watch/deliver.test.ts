@@ -39,7 +39,7 @@ void test("a question opened during the fresh forge observation holds a dequeued
     f.safety = { target: "clear", listener: "none", proof: null };
     events.length = 0;
     await run();
-    assert.deepEqual(events, ["safety", "forge", "safety", "send"]);
+    assert.deepEqual(events, ["safety", "forge", "safety", "safety", "send"]);
     assert.equal(record()?.delivered[0]?.notice.id, watch.id);
     assert.equal(record()?.delivered[0]?.notice.held, undefined);
   }
@@ -268,7 +268,13 @@ void test("unavailable with null head, refusal and a send-record cut preserve a 
   await restarted();
   await restarted();
   assert.equal(messages.length, 3);
-  assert.equal(new Set(messages).size, 1);
+  const withoutRepeat = (message: string) =>
+    message
+      .split("\n")
+      .filter((line) => !line.startsWith("Possible repeat:"))
+      .join("\n");
+  assert.equal(new Set(messages.map(withoutRepeat)).size, 1);
+  assert.equal(messages.filter((message) => message.includes("Possible repeat:")).length, 2);
   const message = messages[0] ?? "";
   assert.ok(message.startsWith("Automatic tool notice. This answers no question."));
   const key = message
@@ -367,7 +373,13 @@ void test("a refused batch backs off each member while a new notice stays eligib
   time(START + 90_000);
   await run();
   assert.equal(messages.length, 3);
-  assert.equal(messages[2], messages[0]);
+  assert.equal(
+    messages[2]
+      ?.split("\n")
+      .filter((line) => !line.startsWith("Possible repeat:"))
+      .join("\n"),
+    messages[0],
+  );
   assert.equal(record()?.delivered.length, 1);
   assert.equal(record(2)?.delivered.length, 1);
 });

@@ -50,6 +50,8 @@ export type Notice = {
   /** The labels that were absent at dequeue. Older notices may omit them. */
   labels?: string[];
   held?: NoticeHold;
+  /** An attempt was prepared and its acceptance has not been recorded. */
+  sendIntent?: true;
 };
 export type PullRecord = {
   watch: Watch | null;
@@ -150,7 +152,8 @@ const isNotice = (name: string, notice: Notice): boolean =>
   isText(notice.outcome, notice.url) &&
   isTime(notice.detectedAt) &&
   (notice.labels === undefined || (Array.isArray(notice.labels) && isText(...notice.labels))) &&
-  validHold(notice.held);
+  validHold(notice.held) &&
+  (notice.sendIntent === undefined || notice.sendIntent === true);
 
 const textOf = (record: PullRecord): string => `${JSON.stringify(record)}\n`;
 
@@ -404,6 +407,7 @@ export const markDelivered = (dir: string, notice: Notice, now: number): boolean
     if (sent === undefined) return false;
     record.pending = record.pending.filter(({ id }) => id !== notice.id);
     delete sent.held;
+    delete sent.sendIntent;
     record.delivered.push({ notice: sent, deliveredAt: new Date(now).toISOString() });
     return true;
   });
