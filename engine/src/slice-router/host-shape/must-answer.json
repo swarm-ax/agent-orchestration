@@ -1028,6 +1028,33 @@
     "stage": 3
   },
   {
+    "args": [
+      "board",
+      "--publish",
+      "board.json",
+      "--plans-dir",
+      "{box}/home/board-json/plans",
+      "--now",
+      "2026-12-01T03:30:00Z"
+    ],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
+    "args": [
+      "board",
+      "--reconcile",
+      "--publish",
+      "board.json",
+      "--plans-dir",
+      "{box}/home/board-json/plans",
+      "--now",
+      "2026-12-01T03:30:00Z"
+    ],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
     "args": ["board", "--reconcile"],
     "expect": "handled",
     "stage": 3

@@ -38,8 +38,9 @@ void test("a manual bulk retire previews, applies the eligible paths once and re
   assert.deepEqual(first.user, { retire: "advise", autoRetireEnabled: false });
   assert.deepEqual(first.ownership.requiredSources, ["plans", "ledger"]);
   const command = first.ownership.command as string[];
-  assert.match(command[0] ?? "", pythonRegex(String.raw`agent-orchestration\/scripts\/orch$`));
-  assert.deepEqual(command.slice(1), [
+  assert.equal(command[0], process.execPath);
+  assert.ok(command[1]?.endsWith("/src/cli.ts") === true);
+  assert.deepEqual(command.slice(2), [
     "worktrees",
     "ownership",
     "--repo-dir",
@@ -219,7 +220,16 @@ void test("a missing or unverified binary never runs", async (t) => {
 
 void test("the real runner reaches an executable and reads its rows", async (t) => {
   const { dir, repo, assetsFile, env } = scratch(t);
-  const binary = join(dir, "swarmready");
+  const binary = join(dir, "bin", "swarmready");
+  fs.mkdirSync(join(dir, "bin"));
+  fs.writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({
+      name: "@swarm-ax/swarmready-tools",
+      version: "999.0.0",
+      bin: { swarmready: "bin/swarmready" },
+    }),
+  );
   const answer = JSON.stringify({ data: [row("/w/a")], error: null });
   fs.writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' '${answer}'\n`, { mode: 0o755 });
   const report = await retireWorktrees({

@@ -2,13 +2,13 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { providerInstance, type LogAssets } from "./log-assets.ts";
+import { tieredRowLine, type Tier } from "./log-fast.ts";
 import type { Item, Row } from "./log-item.ts";
 import type { Receipt } from "./log-receipt.ts";
 import { git, type Where } from "./log-repo.ts";
 import type { Rungs } from "./log-rungs.ts";
 import { carried, CORE, rubricOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
-import { rowLine } from "./note.ts";
 
 const SURFACES = ["subagent", "conversation"];
 const COUNT = pythonRegex(String.raw`^(?:0|[1-9][0-9]{0,8})\Z`);
@@ -47,7 +47,11 @@ export function rowOf(
   item: Item,
   prior: Row | undefined,
   fallback: string,
-  tail: Record<string, unknown>,
+  tail: {
+    selection: Record<string, unknown>;
+    tier: Tier;
+    outcome: Record<string, unknown>;
+  },
 ): string {
   const outcome = text(flags, "--outcome");
   const unflagged = count(text(flags, "--unflagged"));
@@ -86,7 +90,7 @@ export function rowOf(
   if (event === "complete" && prior !== undefined)
     row.ref_identity = prior.has("ref_identity") ? item.own : item.inherited(item.ref);
   if (event === "complete" && prior === undefined) row.select_missing = true;
-  return rowLine({ ...row, ...tail });
+  return tieredRowLine({ ...row, ...tail.selection }, tail.tier, tail.outcome);
 }
 
 /** The row's keys from `role` to the tier: inherited rubric, anchored head, pool and run id. */

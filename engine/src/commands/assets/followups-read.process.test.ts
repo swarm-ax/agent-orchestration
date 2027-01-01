@@ -406,12 +406,21 @@ await test("R3 F2: an inaccessible plans path defers before observation", (t) =>
   }
 });
 
-await test("R3 F3: paused legacy item tables defer before observation", (t) => {
+await test("paused legacy item tables use their Ref column", (t) => {
+  const body =
+    "| Item | State | Needs owner | Ref |\n| --- | --- | --- | --- |\n| First | pending | no | pending-ref |\n";
+  const out = compare(t, [], heading + active + recorded, undefined, (home) => {
+    writePausedPlan(home, "p.md", body);
+  });
+  assert.ok(out.includes("action: hold plan p until the owner resumes it"));
+});
+
+await test("an irregular legacy item table defers before observation", (t) => {
   const home = seed(t, heading + active);
   writePausedPlan(
     home,
     "p.md",
-    "| Item | State | Needs owner |\n| --- | --- | --- |\n| First | pending | no |\n",
+    "| Item | State | Needs owner |\n| --- | --- | --- |\n| First | pending |\n",
   );
   assert.deepEqual(runFollowups(args(home, []), { home }), {
     status: "defer",
