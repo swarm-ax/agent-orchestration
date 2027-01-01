@@ -134,7 +134,12 @@ export function parseResults(
 // An external probe ancestor is not owned by this batch.
 export async function queuedMembers(github: Deps["github"], wal: ActiveWal): Promise<boolean[]> {
   const open = await github.openPulls();
-  const queued = new Set(open.filter((pull) => pull.labels.some(isQueueLabel)).map(keyOf));
+  // Explicit shadow probes synthesize queue labels for the selected open heads.
+  const queued = new Set(
+    open
+      .filter((pull) => wal.shadowSelection === true || pull.labels.some(isQueueLabel))
+      .map(keyOf),
+  );
   return wal.pulls.filter((pull) => pull.external !== true).map((pull) => queued.has(keyOf(pull)));
 }
 

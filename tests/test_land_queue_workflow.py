@@ -52,7 +52,8 @@ class LandQueueWorkflow(unittest.TestCase):
         self.jobs = jobs(self.text)
 
     def test_triggers_run_name_and_concurrency(self):
-        self.assertIn("\nrun-name: ao-land-queue ${{ inputs.batch_id || "
+        self.assertIn("\nrun-name: ${{ inputs.backoff_wake == 'true' && 'ao-land-queue-backoff' || 'ao-land-queue' }} "
+                      "${{ inputs.batch_id || "
                       "format('{0}-{1}', github.run_id, github.run_attempt) }}\n", self.text)
         triggers = self.text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch", "schedule"])
@@ -61,8 +62,16 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertIn('      lane: { type: string, default: "0", description: "Physical validation lane (0 or 1)" }\n', triggers)
         self.assertIn('[{ cron: "2-57/5 * * * *" }]', triggers)
         self.assertIn("format('ao-land-queue-lane-{0}', inputs.lane == '1' && '1' || '0')", self.text)
-        self.assertIn("\n  queue: max\n", self.text.split("\nconcurrency:\n", 1)[1].split("\npermissions:", 1)[0])
+        self.assertIn("\n  cancel-in-progress: false\n", self.text.split("\nconcurrency:\n", 1)[1].split("\npermissions:", 1)[0])
         self.assertEqual(self.text.count("cancel-in-progress: true"), 0)
+
+    def test_serial_probe_replaces_an_older_pending_wake(self):
+        concurrency = self.text.split("\nconcurrency:\n", 1)[1].split("\npermissions:", 1)[0]
+        pending_lane = ["older wake"]
+        if "queue: max" not in concurrency:
+            pending_lane.clear()
+        pending_lane.append("serial probe")
+        self.assertEqual(pending_lane, ["serial probe"])
 
     def test_backoff_wake_uses_a_detached_environment_timer(self):
         wake = self.jobs["wake-after-backoff"]

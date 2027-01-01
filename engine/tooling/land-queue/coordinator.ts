@@ -179,7 +179,15 @@ function launch({ repo, now }: Pick<Deps, "repo" | "now">, input: Input, draft: 
   const ids = { batchId, baseSha, candidateSha: tipSha, tempBranch, validationRunId: runId };
   const counts = { attempt: runAttempt, infraRetries: 0, updatedAt: now(), ...extra };
   const requeueCounts = wal?.requeueCounts ?? {};
-  const next: ActiveWal = { version: 1, ...ids, ...counts, pulls: walPulls, requeueCounts };
+  const shadowSelection = prefix === SHADOW && input.prNumbers.length > 0;
+  const next: ActiveWal = {
+    version: 1,
+    ...ids,
+    ...counts,
+    pulls: walPulls,
+    requeueCounts,
+    ...(shadowSelection && { shadowSelection: true }),
+  };
   const { refSha } = save(next, draft.refSha);
   const pushed = pushRef(repo, `${tipSha}:${ref}`, `${ref}:`, /^!\t.*\t\[(?:remote )?rejected\]/mu);
   if (!/^\*\t/mu.test(pushed)) {

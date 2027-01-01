@@ -6,7 +6,10 @@ export type WalPull = Record<"headSha" | "originalBase", string> &
 type Ledger = { requeueCounts: Record<string, number>; updatedAt: number };
 type Batch = Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", string> &
   Record<"attempt" | "infraRetries", number> &
-  Partial<Record<"validationRunId" | "notBeforeMs", number>> & { pulls: WalPull[] };
+  Partial<Record<"validationRunId" | "notBeforeMs", number>> & {
+    pulls: WalPull[];
+    shadowSelection?: true;
+  };
 export type ActiveWal = Ledger & Batch & { version: 1 };
 export type IdleWal = Ledger &
   Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", null> & { version: 1; pulls: [] };
@@ -47,7 +50,8 @@ const isBatch = (batch: Batch) =>
   isText(batch.tempBranch) &&
   BRANCH.test(batch.tempBranch) &&
   [batch.attempt, batch.infraRetries].every(isCount) &&
-  [batch.validationRunId, batch.notBeforeMs].every(isOptionalCount);
+  [batch.validationRunId, batch.notBeforeMs].every(isOptionalCount) &&
+  [undefined, true].includes(batch.shadowSelection);
 const isIdle = (wal: IdleWal) =>
   ([wal.baseSha, wal.candidateSha, wal.tempBranch] as unknown[]).every((v) => v === null) &&
   Array.isArray(wal.pulls) &&

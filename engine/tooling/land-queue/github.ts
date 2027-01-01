@@ -244,8 +244,17 @@ function build(options: Options) {
   }
   async function wakeWorkflow(file: string, ref: string): Promise<"waiting" | "dispatched"> {
     const path = `${workflowPath(file, "runs")}?branch=${encodeURIComponent(ref)}&per_page=20`;
-    const { workflow_runs } = await request<{ workflow_runs: { status: string }[] }>("GET", path);
-    if (workflow_runs.some(({ status }) => UNSTARTED.includes(status))) return "waiting";
+    const { workflow_runs } = await request<{
+      workflow_runs: { status: string; display_title?: string }[];
+    }>("GET", path);
+    if (
+      workflow_runs.some(
+        ({ status, display_title }) =>
+          UNSTARTED.includes(status) &&
+          display_title?.startsWith("ao-land-queue-backoff ") !== true,
+      )
+    )
+      return "waiting";
     await request("POST", workflowPath(file, "dispatches"), { ref });
     return "dispatched";
   }

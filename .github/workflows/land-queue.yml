@@ -1,5 +1,5 @@
 name: ao-land-queue
-run-name: ao-land-queue ${{ inputs.batch_id || format('{0}-{1}', github.run_id, github.run_attempt) }}
+run-name: ${{ inputs.backoff_wake == 'true' && 'ao-land-queue-backoff' || 'ao-land-queue' }} ${{ inputs.batch_id || format('{0}-{1}', github.run_id, github.run_attempt) }}
 # Dormant until LAND_QUEUE_LIVE is 'true': shadow mode pushes land/shadow-* only and never writes to main or a pull
 # request. Live mode lands batches from land/batch-*. LAND_QUEUE_PAUSED == 'true' stops both.
 on:
@@ -15,12 +15,12 @@ on:
   schedule: [{ cron: "2-57/5 * * * *" }]
 
 # Two lanes validate in parallel. State writers queue without evicting each other when suites fail together.
-# A delayed wake cannot hold a validation lane or replace a pending probe.
+# The timer has its own group. In a validation lane a new serial probe can replace a pending wake.
 concurrency:
   group: >-
     ${{ inputs.backoff_wake == 'true' && format('ao-land-queue-wake-{0}', github.run_id) ||
         format('ao-land-queue-lane-{0}', inputs.lane == '1' && '1' || '0') }}
-  queue: max
+  cancel-in-progress: false
 
 permissions: {}
 
