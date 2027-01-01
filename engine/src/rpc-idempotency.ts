@@ -118,6 +118,10 @@ function syncsAlone(
   return durable;
 }
 
+/** A stored queue operation is checked at the forge and writes nothing beside the store. */
+const besideOf = (command: string, ns: KeyedArgs["ns"]) =>
+  (ns.operation ?? ns.clear_followup ?? null) === null ? BESIDE[command] : "run";
+
 const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
   const assets = { preferences: { runtime: { engine: "ts" } } };
   const route = { env, assets, nativeAvailable: false, nodeAvailable: true };
@@ -194,11 +198,7 @@ export function keyedMutation(
         durable: durable ? caller : undefined,
         revalidate: gate?.revalidate,
         admit,
-        // A stored queue operation is checked at the forge and writes nothing here.
-        beside:
-          (parsed.ns.operation ?? parsed.ns.clear_followup ?? null) === null
-            ? BESIDE[command]
-            : "run",
+        beside: besideOf(command, parsed.ns),
       },
     );
   } catch {
