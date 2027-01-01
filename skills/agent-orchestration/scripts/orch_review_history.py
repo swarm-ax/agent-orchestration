@@ -77,8 +77,7 @@ def prepare_history(core, path, repo, ref, assets):
     state = router._state(change)
     for name in ("shadow_rows", "shadow_strict_invalid"):
         state.context.pop(name, None)
-    if state.bundle and state.effects["revision"][3] != core._sibling_module("orch_identity_admission").revision(
-            core, *state.effects["revision"][:3]):
+    if state.bundle is not None and state.bundle is getattr(change, "prepared_prior", None):
         state.bundle = None
     try:
         held.rows = core._sibling_module("orch_selection_history").ranking_rows(core, path, strict=True)
@@ -90,7 +89,7 @@ def prepare_history(core, path, repo, ref, assets):
     failed = not router.ensure_bundle(core, reader="cap", path=path, repo=repo)
     if failed:
         state.context["prepared_failure"] = True
-    held.end = _continuous(core, held, state)
+    held.end = None if state.effects.get("active_absent") else getattr(held.rows, "end", None)
     bundle = state.bundle
     held.invalidates = router.prepared_evidence(core, change, aliases)[1] if bundle else lambda row: True
     held.extend = lambda manifest: _extend_prepared(core, held, manifest)
@@ -110,16 +109,6 @@ def prepare_history(core, path, repo, ref, assets):
                 held.error = exc.with_traceback(None)
         held.output = output.getvalue()
     change.prepared_history = held
-
-
-def _continuous(core, held, state):
-    """The end of the view, if the projection and the view saw the same active file and no rotation followed."""
-    end = getattr(held.rows, "end", None)
-    if not end or not state.bundle:
-        return None
-    seen = state.effects["revision"][3][0][-1][1]
-    now = core._ledger.backend(held.path).stream_revision(held.path)[-1][1]
-    return end if seen and now and tuple(seen[:2]) == tuple(now[:2]) == end[:2] else None
 
 
 def _appended(path, end, manifest):
