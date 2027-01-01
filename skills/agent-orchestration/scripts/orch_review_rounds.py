@@ -631,6 +631,7 @@ def _prepare_round(core, a, root, stack, original):
             lookup = staged.lookup = core._refs.current_change()
             lookup.defer_cache = []
             router._state(lookup).bundle = bundle
+            router._state(lookup).effects.update(router._state(change).effects)
             try:
                 head = _review_commit(core, root, a.head) if a.head else None
                 revision = head or (a.base if a.base and a.head else "HEAD")

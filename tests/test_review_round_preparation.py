@@ -158,3 +158,46 @@ class ReviewRoundPreparation(ReceiptFixture):
         self.assertIn("rerun review-round", out)
         self.assertEqual(calls, ["review-round"])
         self.assertEqual(self.rounds(), [])
+
+    def test_head_moves_while_waiting_even_with_explicit_head(self):
+        with self.competitor(lambda: self.git("commit", "--allow-empty", "-qm", "new HEAD")):
+            out = self.record("mine", self.head, rc=1)
+        self.assertIn("rerun review-round", out)
+        self.assertEqual(self.rounds(), [])
+
+    def test_supplied_range_becomes_dirty_while_waiting(self):
+        with self.competitor(lambda: (self.checkout / "index.txt").write_text("changed\n")):
+            out = self.record("mine", self.head, rc=1)
+        self.assertIn("rerun review-round", out)
+        self.assertEqual(self.rounds(), [])
+
+    def test_second_conflict_holds_before_admission(self):
+        row = self.snapshot_of_competitor(lambda: self.record("other", self.head, result="findings"))
+        scan = self.scans.project_ledger_scope
+        router = orch._sibling_module("orch_identity_shadow_router")
+
+        def churn(*args, **kwargs):
+            result = scan(*args, **kwargs)
+            if self.locked:
+                self.append(row)
+            return result
+
+        with mock.patch.object(self.scans, "project_ledger_scope", churn), mock.patch.object(
+                router, "admission_hold", wraps=router.admission_hold) as admit, self.competitor(
+                    lambda: self.append(row), fallback=True):
+            out = self.record("mine", self.head, rc=1)
+        self.assertIn("rerun review-round", out)
+        admit.assert_not_called()
+        self.assertEqual(self.rounds(), ["other", "other"])
+
+    def test_after_append_failure_never_retries(self):
+        append = orch._append_ledger
+
+        def fail(*args, **kwargs):
+            append(*args, **kwargs)
+            raise OSError("after append")
+
+        with mock.patch.object(orch, "_append_ledger", fail), self.competitor(lambda: None):
+            out = self.record("mine", self.head, rc=1)
+        self.assertIn("restore ledger access", out)
+        self.assertEqual(self.rounds(), ["mine"])
