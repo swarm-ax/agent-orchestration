@@ -279,21 +279,26 @@ export function watchInputs(
   forgeTarget = false,
   sameAssets?: (final?: boolean) => boolean,
 ): (final?: boolean) => void {
-  const journal = guard.createReadJournal();
   const policy = guard.createReadJournal();
-  const agents = f.pyJoin(root, "AGENTS.md");
-  const before = wrapDefer(() => policy.readFile(agents));
-  if (sameAssets !== undefined) policy.addCheck(sameAssets);
-  for (const path of [...inputs, f.pyJoin(root, ".agents/orchestration.md")])
-    wrapDefer(() => journal.readFile(path));
   const finalPolicy = guard.createReadJournal();
-  finalPolicy.addCheck(() => {
-    const now = guard.probeFile(agents);
-    if (before.kind === "file") return now.kind === "file" && now.hash === before.hash;
-    if (before.kind === "dangling") return now.kind === "dangling" && now.link === before.link;
-    return now.kind === "absent";
-  });
-  if (sameAssets !== undefined) finalPolicy.addCheck(() => sameAssets(true));
+  if (sameAssets !== undefined) {
+    policy.addCheck(sameAssets);
+    finalPolicy.addCheck(() => sameAssets(true));
+  }
+  for (const path of [
+    ...inputs,
+    f.pyJoin(root, "AGENTS.md"),
+    f.pyJoin(root, ".agents/orchestration.md"),
+  ]) {
+    const before = wrapDefer(() => policy.readFile(path));
+    // After Git only the content counts: a touch or an identical rewrite changes no decision.
+    finalPolicy.addCheck(() => {
+      const now = guard.probeFile(path);
+      if (before.kind === "file") return now.kind === "file" && now.hash === before.hash;
+      if (before.kind === "dangling") return now.kind === "dangling" && now.link === before.link;
+      return now.kind === "absent";
+    });
+  }
   const checkout = guard.createReadJournal();
   try {
     // Local landings resolve mutable branch and remote refs during preflight.
@@ -307,8 +312,7 @@ export function watchInputs(
   // The checkout veto belongs before effect validation. Recheck policy, assets and
   // forge-state after Git without vetoing a concurrent same-tip backend migration.
   return (final = false) => {
-    if (journal.verify() && (final ? finalPolicy.verify() : policy.verify() && checkout.verify()))
-      return;
+    if (final ? finalPolicy.verify() : policy.verify() && checkout.verify()) return;
     if (final)
       throw new f.PyValueError("landing inputs changed before writing the landing receipt");
     defer(INPUTS_CHANGED);
