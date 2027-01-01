@@ -35,6 +35,7 @@ export function nodeCompositorPorts(
   const { exp, apOf, ledgerOf, lockPath } = nf.landingPaths(o, files);
   let snap = nr.governanceSnapshot(activeLedger, o.env);
   let plan: nr.PlanSession | undefined;
+  let direct: nr.RefSession | undefined;
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
   let verifyInputs: () => void = () => undefined;
   let precheckChanges: (() => void) | undefined;
@@ -71,7 +72,7 @@ export function nodeCompositorPorts(
       if (h !== undefined) throw new f.PyOSError(h);
     };
     const [git, exec] = [nf.nodeCheckoutGit(envO, pre.repoDir), o.exec ?? spawnUtf8Exec];
-    const entries = snap.entries();
+    const [entries, append] = [snap.entries(), opts.mergeChainAppend ?? defMC];
     return {
       o: Object.assign({}, envO, { assets: pre.assets }),
       a,
@@ -83,7 +84,8 @@ export function nodeCompositorPorts(
       recheck,
       planRef: pol.binding?.label,
       plan,
-      appendMC: opts.mergeChainAppend ?? defMC,
+      direct,
+      appendMC: direct?.append(append) ?? append,
       ...(entries ? { entries } : {}),
     };
   };
@@ -105,13 +107,12 @@ export function nodeCompositorPorts(
       ...recheck,
       lock: (dl, work) => {
         const stable = recheck.lock(dl, work);
-        verifyInputs();
+        if (direct?.repeated() !== true) verifyInputs();
         return stable;
       },
     },
     settle: (c, decide) => {
       const [a, pre] = [c[0], c[1] as NodePre];
-      if (plan === undefined) return decide();
       const hold = (reason: string, action: string) => {
         a["_last_hold_reason"] = reason;
         return pre.gate.hold(reason, action);
@@ -122,6 +123,7 @@ export function nodeCompositorPorts(
         pre.gate.landingDecision = null;
         pre.gate.setInputs?.(undefined);
       };
+      if (plan === undefined) return direct?.settle(reset, decide) ?? decide();
       const retry = () => ld.landCheckCommand(pre.replay);
       return plan.settle({ hold, reset, retry, onTimeout: opts.onLockTimeout }, decide);
     },
@@ -139,6 +141,7 @@ export function nodeCompositorPorts(
       precheckChanges = undefined;
       activeLedger = path;
       plan = undefined;
+      direct = undefined;
       snap = nr.governanceSnapshot(path, o.env);
       const result = work(snap);
       snap.persist();
@@ -205,14 +208,15 @@ export function nodeCompositorPorts(
       const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
       const catalogPath = ld.optStr(a, "catalog") ?? "";
       const catalog = { assetsPath: ap, catalogPath };
-      plan = nr.planSession(a, {
+      const receipts = {
         locks,
         stage: files.stageText,
         realpath: () => files.realpath(activeLedger),
         current: () => snap.advanceIfUnaffected(snap.revision()),
-        inputs: () => verifyInputs(),
         deadline: () => gitDl ?? undefined,
-      });
+      };
+      plan = nr.planSession(a, { ...receipts, inputs: () => verifyInputs() });
+      direct = nr.refSession(a, lr, receipts);
       const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared, plan };
       const facts = nf.nodePreflightFacts(env, { ...ports });
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
@@ -221,6 +225,7 @@ export function nodeCompositorPorts(
       // A plan's holds replay the arguments as given, before the range is inferred into `a`.
       const replay = a["plan"] === true ? { ...res.replay } : res.replay;
       Object.assign(a, res.a);
+      direct?.watch(nr.watchTarget(nf.nodeCheckoutGit(envO, repoDir), repoDir, res.target));
       const prepared: NodePre["prepared"] = res.prepared
         ? { item: res.prepared.item, state: res.prepared.state, saved: res.saved }
         : null;
@@ -242,15 +247,7 @@ export function nodeCompositorPorts(
         snap.ensureLoaded();
         return snap.entries() ?? [];
       };
-      const pfO = {
-        a,
-        replay,
-        repoDir,
-        assets,
-        rawAssets,
-        targetPolicy: policy,
-        ledgerPath,
-      };
+      const pfO = { a, replay, repoDir, assets, rawAssets, targetPolicy: policy, ledgerPath };
       const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
         nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git);
