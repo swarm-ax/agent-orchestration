@@ -204,8 +204,6 @@ export type PlanHost = {
   request?: Set<string>;
   /** Every thread an unlocated active item names, listed or not. */
   named: Set<string>;
-  /** Active items that name neither a checkout nor a thread. */
-  unattributed: Set<string>;
 };
 type PlanContext = PlanHost & {
   repo: string;
@@ -267,7 +265,7 @@ function planFile(path: string, context: PlanContext): Claim[] {
 function unlocated(
   { at, path, id }: { at: string; path: string; id: string },
   named: string[],
-  { ids: listed, request, named: threadsNamed, unattributed }: PlanHost,
+  { ids: listed, request, named: threadsNamed }: PlanHost,
 ): void {
   const threads = [...new Set(named.map((thread) => thread.trim()))].filter(
     (thread) => thread !== "",
@@ -275,7 +273,6 @@ function unlocated(
   const missing = `active item ${id} has no ownership locator`;
   if (threads.length === 0) {
     note(`note: plans: ${at}: ${missing} and no thread; unclaimed checkouts stay protected`);
-    unattributed.add(at);
     return;
   }
   for (const thread of threads) threadsNamed.add(thread);

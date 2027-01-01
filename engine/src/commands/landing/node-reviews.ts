@@ -192,7 +192,8 @@ export const defaultClosing = (o: p9a.NodeLandingEnv, lp: string, cwd: string): 
   return { reviewRows: () => rev.ledgerEntries(lp, ev).map(([, r]) => rev.reviewRow(r)), recorder };
 };
 
-export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
+export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | number {
+  const rc = { ...context, git: p6b.rangeSnapshot(context.git) };
   const [{ lp: p, ledgerPath: lp }, pre, { a, planRef }] = [rc.pol, rc.pre, rc];
   if (chainAdv(pre.assets) || chainAdv(p.approvalAssets)) defer("chain_plan advisory");
   const opts = p.options as unknown as p6b.VerificationOptions;

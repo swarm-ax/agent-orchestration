@@ -383,7 +383,15 @@ for (const phase of ["before lock", "under lock", "receipt"]) {
     if (phase === "receipt")
       assert.ok(expectResult(f, result, 3).includes(identity), JSON.stringify(result));
     else {
-      assert.deepEqual(result, { status: "defer", reason: "landing inputs changed" });
+      if (phase === "under lock")
+        assert.deepEqual(result, {
+          status: "handled",
+          exitCode: 1,
+          stdout:
+            "action: landing could not finish after locking; check the ledger and rerun land-check\n",
+          stderr: "",
+        });
+      else assert.deepEqual(result, { status: "defer", reason: "landing inputs changed" });
       assert.equal(fs.readFileSync(f.ledger, "utf8"), initial);
     }
   });
