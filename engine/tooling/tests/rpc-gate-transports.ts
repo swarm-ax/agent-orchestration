@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { LanePool } from "../../src/daemon-pool.ts";
 import { workerProcess } from "../../src/daemon-worker.ts";
+import { fileFlock } from "../../src/idempotency-store.ts";
 import { transportSend } from "../../src/mcp/proxy.ts";
 import {
   dispatchSliceA,
@@ -27,10 +28,16 @@ export function direct({ params: { command, argv } }: Request, { cwd, env }: Cal
     : isSliceB(command)
       ? dispatchSliceB
       : dispatchSliceC;
-  const answer = runKeyed(command, argv, handler, {
-    cwd,
-    route: { env, assets: {}, nativeAvailable: false, nodeAvailable: true },
-  });
+  const answer = runKeyed(
+    command,
+    argv,
+    handler,
+    {
+      cwd,
+      route: { env, assets: {}, nativeAvailable: false, nodeAvailable: true },
+    },
+    fileFlock,
+  );
   return answer?.status === "handled"
     ? { status: answer.exitCode, stdout: answer.stdout, stderr: answer.stderr }
     : undefined;
