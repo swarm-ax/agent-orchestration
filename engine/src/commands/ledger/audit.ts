@@ -260,9 +260,9 @@ export function auditLines(
   const findings = [...gaps.done()];
   const drops = daily.done();
   const receiptFindings = receipts.done();
-  const lines = findings.flatMap(([reason, { count, shown }]) => [
+  const lines = findings.flatMap(([reason, { count, shown: details }]) => [
     `ledger: ${count} ${reason}`,
-    ...(full || count <= 1 ? shown : [...shown, `… ${count - 1} more (rerun with --full)`]).map(
+    ...(full || count <= 1 ? details : [...details, `… ${count - 1} more (rerun with --full)`]).map(
       (row) => `  ${row}`,
     ),
   ]);
