@@ -389,6 +389,7 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
     def attempt():
         nonlocal tail
         change.prepared_history, tail = None, invalidates
+        change.prepared_prior = getattr(getattr(change, "_scope_state", None), "bundle", None)
         result = prepare()
         if held := change.prepared_history:
             tail = held.invalidates if invalidates is None else lambda row: held.invalidates(row) or invalidates(row)

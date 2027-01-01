@@ -183,11 +183,11 @@ def ensure_bundle(
         eff_remotes = ctx.get("fetch_remotes")
         if eff_remotes is None:
             eff_remotes = _command_remotes(change, eff_repo_dir)
-        shadow_rows = ctx.get("shadow_rows")
+        shadow_rows, absent = ctx.get("shadow_rows"), False
         if shadow_rows is not None:
             raw_rows = shadow_rows
         elif not eff_ledger or not os.path.exists(eff_ledger):
-            raw_rows = ()
+            raw_rows, absent = (), bool(eff_ledger)
         else:
             raw_rows = None
         assets_view = core._asset_view(eff_raw_assets) if eff_raw_assets is not None else {}
@@ -225,6 +225,7 @@ def ensure_bundle(
             load_corrections=True, pre_derived_request=change.source_requests.get(eff_repo),
         )
         state.effects["revision"] = eff_ledger, eff_repo_dir, eff_assets_path, rev
+        state.effects["active_absent"] = absent
         state.effects["policy"] = core._sibling_module("orch_identity_admission").policy_revision(eff_raw_assets)
         state.bundle = bundle
         state.projection_count += 1
