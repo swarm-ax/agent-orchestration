@@ -11,7 +11,14 @@ import {
   within,
   type Range,
 } from "./delta-ranges-match.ts";
-import { byAuthor, deltaOf, rangeOf, type DeltaWalk, type Pair } from "./delta-ranges-walk.ts";
+import {
+  byAuthor,
+  deltaOf,
+  rangeOf,
+  type Delta,
+  type DeltaWalk,
+  type Pair,
+} from "./delta-ranges-walk.ts";
 
 const openRows = (w: DeltaWalk): Pair[] => w.rows.filter(([, row]) => !w.ready(row));
 /** Whether a finding of another base may belong to the chain. */
@@ -123,7 +130,7 @@ function recoveryReason(
   w: DeltaWalk,
   open: readonly Pair[],
   heads: Set<string>,
-  delta: Range,
+  delta: Delta,
   ready: boolean,
 ): string | undefined {
   const inside = ([, r]: Pair) => r.base === delta.base && heads.has(String(r.head));
