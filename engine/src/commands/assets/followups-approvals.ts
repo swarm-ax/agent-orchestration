@@ -9,7 +9,10 @@ import { parseInstant } from "../../supervision/text.ts";
 import { inferredFamily, quotaGroups } from "./followup-pools.ts";
 import { scalarText } from "./followups-render.ts";
 
-const hour24 = pythonRegex(String.raw`^[0-9]{4}-?[0-9]{2}-?[0-9]{2}[^0-9]24`);
+/** Hour 24, which only Python 3.14 reads. */
+export const hour24 = pythonRegex(
+  String.raw`^[0-9]{4}-?(?:[0-9]{2}-?[0-9]{2}|W[0-9]{2}(?:-?[0-9])?)[^0-9]24`,
+);
 const duration = pythonRegex(String.raw`^([1-9][0-9]{0,5})([mhdw])\Z`);
 const seconds: Record<string, number> = { m: 60, h: 3600, d: 86400, w: 604800 };
 const aliases = new Map([
@@ -23,10 +26,11 @@ const percent = (v: YamlValue | undefined): v is number =>
   typeof v === "number" && v >= 0 && v <= 100;
 type PoolId = (id: string) => string;
 
-function fixedTime(raw: YamlValue | undefined): number | undefined {
-  if (typeof raw !== "string" || raw.startsWith("0000")) return undefined;
-  const stamp = hour24.test(raw) ? undefined : parseInstant(raw);
-  // The approval reader also knows week dates and hour 24, but drops microseconds.
+/** When a dated approval ends. Hour 24 names no time. */
+export function fixedTime(raw: YamlValue | undefined): number | undefined {
+  if (typeof raw !== "string" || raw.startsWith("0000") || hour24.test(raw)) return undefined;
+  const stamp = parseInstant(raw);
+  // The approval reader also knows week dates, but drops microseconds.
   return stamp?.offset === true ? stamp.micros / 1000 : models.approvalExpiry(raw);
 }
 

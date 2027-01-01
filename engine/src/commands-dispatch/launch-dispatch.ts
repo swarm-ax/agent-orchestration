@@ -175,7 +175,7 @@ function dispatchCheckedPlan(
 ): DispatchResult {
   const { spec, specAbs, target } = ready;
   requireSupportedSpec(spec, options);
-  const assets = staticLaunchAssets(env.assetsPath, env);
+  const assets = staticLaunchAssets(env.assetsPath, env, options.clock?.ms);
   if (assets === undefined) deferNow("probe runs before launch resolution");
   const repoDir = spec.repo !== undefined ? resolve(dirname(specAbs), spec.repo) : env.cwd;
   const policy = briefs.selectedPolicy(repoDir, env);

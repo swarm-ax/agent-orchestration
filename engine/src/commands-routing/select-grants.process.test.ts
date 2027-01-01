@@ -100,6 +100,26 @@ for (const [grant, assets] of Object.entries(grants))
       });
     });
 
+for (const [grant, effort] of [
+  ["an unmet complexity", "low"],
+  ["a met risk", "low"],
+  ["a pool's models", "low"],
+] as const)
+  void test(`select grants: ${grant}, an override refused at ${effort}`, () => {
+    fixture((b) => {
+      writeFileSync(b.env.assetsPath, grants[grant] ?? "");
+      const start = readFileSync(b.ledger, "utf8");
+      const args = (forms.override ?? []).map((arg) =>
+        arg === "standard" ? "hard" : arg.replace("@high", `@${effort}`),
+      );
+      const native = runSelect(args, b.env);
+      assert.ok(native.kind === "defer", JSON.stringify(native));
+      assert.equal(native.reason, "override refusal under a grant needs Python");
+      assert.equal(readFileSync(b.ledger, "utf8"), start);
+      assert.equal(pythonSelect(b, args).status, 1);
+    });
+  });
+
 // The retry reads the grants again, so a row that lands before the lock is answered natively.
 for (const form of ["tracked worker", "tracked reviewer", "self-selection", "override"])
   void test(`select grants race: ${form}`, () => {

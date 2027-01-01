@@ -8,7 +8,9 @@ import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
 
 /** An `until` that names a reset rather than a time (`APPROVAL_RESET`, or `next-reset`). */
-const RESET = pythonRegex(String.raw`^(?:next-reset|reset(?::[A-Za-z0-9][A-Za-z0-9_-]*)?)\Z`);
+export const RESET = pythonRegex(
+  String.raw`^(?:next-reset|reset(?::[A-Za-z0-9][A-Za-z0-9_-]*)?)\Z`,
+);
 
 /** `pending_approval_notes` ranks again for each unbound approval of this kind. */
 function pendingApproval(assets: YamlMap): boolean {

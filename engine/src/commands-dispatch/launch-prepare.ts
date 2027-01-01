@@ -1,13 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { loadAssets, type YamlMap } from "../core/entry.ts";
 import { prepareBriefPreview } from "./launch-brief.ts";
 import { requireBriefPaths, type BriefOptions } from "./launch-compiled.ts";
 import {
   checkExplicitOutput,
   executionError,
-  hasCodexHome,
   outputTarget,
   refuseExecution,
   type OutputTarget,
@@ -16,6 +13,8 @@ import { cleanupLaunchPayload, cleanupStaleLaunchPayloads } from "./launch-paylo
 import { resolveLaunchHarness } from "./launch-resolve.ts";
 import { readCatalogSpec, type ParsedLaunchSpec } from "./launch-spec.ts";
 import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
+
+export { staticLaunchAssets } from "./launch-static.ts";
 
 function readSpecOrFail(
   specPath: string,
@@ -95,32 +94,4 @@ function executionRefusal(
     return handled(1, [action("set brief_inputs in SPEC before using --print-brief or --run-id")]);
   }
   return undefined;
-}
-
-function isStaticProvider(item: unknown): boolean {
-  if (!(item instanceof Map)) return false;
-  const status: unknown = item.get("status");
-  if (item.has("probe") || (status !== undefined && status !== "ok")) return false;
-  const groups: unknown = item.get("groups");
-  return (
-    !Array.isArray(groups) ||
-    groups.every(
-      (g) => g instanceof Map && (g.get("status") === undefined || g.get("status") === "ok"),
-    )
-  );
-}
-
-export function staticLaunchAssets(assetsPath: string, env: DispatchEnv): YamlMap | undefined {
-  if (!existsSync(assetsPath) || hasCodexHome(env)) return undefined;
-  const loaded = loadAssets(
-    assetsPath,
-    (file) => (existsSync(file) ? readFileSync(file) : undefined),
-    true,
-  );
-  if (!loaded.ok) return undefined;
-  const approvals = loaded.assets.get("approvals");
-  const providers = loaded.assets.get("providers");
-  if (Array.isArray(approvals) && approvals.length > 0) return undefined;
-  if (Array.isArray(providers) && !providers.every(isStaticProvider)) return undefined;
-  return loaded.assets;
 }

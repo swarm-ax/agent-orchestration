@@ -1,9 +1,9 @@
-import { preference } from "../core/entry.ts";
-import { strip } from "../core/yaml.ts";
+import { preference, strip } from "../core/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { capNotes, dispatchRef } from "./rank.ts";
 import { rankReviewer, overrideOffers, rungOf, type RankCall } from "./reviewer-rank.ts";
 import { scores } from "./reviewer-view.ts";
+import { hasConditionalApproval } from "./select-fast-tier.ts";
 import type { SelectHost } from "./select-host.ts";
 import type { SelectOverride } from "./select-options.ts";
 import { rankTracked, type TrackedPick } from "./tracked-rank.ts";
@@ -72,6 +72,9 @@ export function rankOverride(
   if (rated === undefined || rated[1] < floor) {
     if (baseline.stage === undefined && baseline.reserveBaseline === true)
       deferNow("reserve override refusal needs Python");
+    // Python names the approval it misses, then the grants that do not apply.
+    if (hasConditionalApproval(host.assets))
+      deferNow("override refusal under a grant needs Python");
     finish(
       handled(1, [
         "error: override target is not eligible",

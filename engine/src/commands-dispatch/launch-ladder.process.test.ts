@@ -22,6 +22,9 @@ type Case = {
   offers?: string;
   pool?: string;
   approvals?: string;
+  fast?: string;
+  claude?: string;
+  stale?: string;
 };
 
 function box(t: test.TestContext, given: Case) {
@@ -35,10 +38,11 @@ function box(t: test.TestContext, given: Case) {
   const prefs = [
     ...(given.prefs === undefined ? [] : [`  orchestrator:\n    ${given.prefs}\n`]),
     ...(given.approvals === undefined ? [] : [`  approved_emergency: [${given.approvals}]\n`]),
+    ...(given.fast === undefined ? [] : [`  approved_fast: [${given.fast}]\n`]),
   ];
   writeFileSync(
     assetsPath,
-    `version: 1\nproviders:\n  - id: codex\n    status: ok\n${given.pool === undefined ? "" : `    ${given.pool}\n`}  - id: claudeAgent\n    status: ok\n${prefs.length === 0 ? "" : `preferences:\n${prefs.join("")}`}`,
+    `version: 1\nproviders:\n  - id: codex\n    status: ok\n${given.pool === undefined ? "" : `    ${given.pool}\n`}  - id: claudeAgent\n    status: ok\n${given.claude ?? ""}${prefs.length === 0 ? "" : `preferences:\n${prefs.join("")}`}`,
   );
   writeFileSync(
     join(cwd, "brief.txt"),
@@ -70,6 +74,9 @@ function box(t: test.TestContext, given: Case) {
 
 function compare(t: test.TestContext, given: Case): { stdout: string; defer?: string } {
   const ctx = box(t, given);
+  const initial = readFileSync(ctx.assetsPath, "utf8");
+  const stale = given.stale ?? "";
+  if (stale !== "") writeFileSync(ctx.payload, stale);
   const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", ...ARGS], {
     cwd: ctx.cwd,
     env: ctx.env,
@@ -77,16 +84,21 @@ function compare(t: test.TestContext, given: Case): { stdout: string; defer?: st
   });
   const read = () => (existsSync(ctx.payload) ? readFileSync(ctx.payload, "utf8") : undefined);
   const expected = read();
+  const refreshed = readFileSync(ctx.assetsPath, "utf8");
   rmSync(ctx.payload, { force: true });
+  if (stale !== "") writeFileSync(ctx.payload, stale);
+  writeFileSync(ctx.assetsPath, initial);
   const ts = runLaunch(ARGS, ctx);
   if (ts.status === "defer") {
-    assert.equal(read(), undefined, "a deferred launch writes nothing");
+    assert.equal(read() ?? "", stale, "a deferred launch writes nothing");
+    assert.equal(readFileSync(ctx.assetsPath, "utf8"), initial);
     return { stdout: py.stdout, defer: ts.reason };
   }
   assert.equal(ts.stdout, py.stdout);
   assert.equal(ts.stderr, py.stderr);
   assert.equal(ts.exitCode, py.status, py.stdout + py.stderr);
   assert.equal(read(), expected);
+  assert.equal(readFileSync(ctx.assetsPath, "utf8"), refreshed, "the probe's approval refresh");
   return { stdout: py.stdout };
 }
 
@@ -144,7 +156,6 @@ const GRANTS: Record<string, string> = {
   "unmet by the task": "{target: claude-fable-5-2, when: {risk: [high]}}",
   "on the orchestrator": '{target: "claudeAgent:*", when: {role: [orchestrator]}}',
   "on a reading nobody took": '{target: "claudeAgent:*", when: {min_headroom: 10}}',
-  "that is not bound yet": "{target: claude-fable-5-2, until: next-reset}",
   "past ten notes": Array.from(
     { length: 12 },
     (_, at) => `{target: claude-fable-5-2, when: {min_headroom: ${at + 1}}}`,
@@ -164,6 +175,74 @@ for (const [label, approvals] of Object.entries(GRANTS))
       const result = compare(t, { ...given, approvals, offers });
       assert.equal(result.defer, undefined);
     });
+
+const window = (resets: string) =>
+  `    windows: [{window: 5h, used_percent: 10, resets_at: "${resets}", observed_at: "2026-11-26T11:59:00+00:00"}]\n`;
+const bound = (used: number, resets: string) =>
+  `bound: [{scope: "('claudeAgent', None, 18000)", used_percent: ${used}, resets_at: "${resets}"}]`;
+const LATER = "2026-11-26T15:00:00+00:00";
+/** Every form `until` takes; the probe inside `launch` may rewrite the `refreshed` ones. */
+const UNTIL: Record<string, { until: string; refreshed: boolean }> = {
+  "a live date": { until: `"${LATER}"`, refreshed: false },
+  "a live date in Z": { until: '"2026-11-27T00:00:00Z"', refreshed: false },
+  "a live compact date": { until: '"20261127T000000+0000"', refreshed: false },
+  "a live date with a space": { until: '"2026-11-27 00:00:00.000001+00:00"', refreshed: false },
+  "a live week date": { until: '"2026-W49-1T00:00:00+00:00"', refreshed: false },
+  "a date without an offset": { until: '"2026-11-27T00:00:00"', refreshed: false },
+  "a day": { until: "2026-11-25", refreshed: false },
+  "no time at all": { until: "someday", refreshed: false },
+  "a broken reset name": { until: '"reset:-"', refreshed: false },
+  "an ended date": { until: '"2026-11-26T11:00:00+00:00"', refreshed: true },
+  "the present instant": { until: '"2026-11-26T12:00:00+00:00"', refreshed: true },
+  "an unbound reset": { until: "next-reset", refreshed: true },
+  "a reset already seen": {
+    until: `next-reset, ${bound(90, "2026-11-26T10:00:00+00:00")}`,
+    refreshed: true,
+  },
+  "a reset still ahead": { until: `next-reset, ${bound(10, LATER)}`, refreshed: true },
+  "a reset past its backstop": {
+    until: `next-reset, ${bound(10, LATER)}, backstop: "2026-11-26T11:00:00Z"`,
+    refreshed: true,
+  },
+  "any reset": { until: "reset", refreshed: true },
+  "a named reset": { until: '"reset:5h"', refreshed: true },
+  "an unknown reset": { until: '"reset:weekly"', refreshed: true },
+};
+for (const [label, { until, refreshed }] of Object.entries(UNTIL))
+  for (const role of ["implementer", "orchestrator"])
+    for (const list of ["approvals", "fast"] as const)
+      await test(`launch refreshes approvals like Python: ${list} until ${label}, ${role}`, (t) => {
+        const target = list === "fast" ? "claudeAgent" : '"claudeAgent:*"';
+        const given = { role, offers: FABLE_OFFERS, claude: window(LATER) };
+        const result = compare(t, { ...given, [list]: `{target: ${target}, until: ${until}}` });
+        // `launch` leaves every host with an approved fast tier to Python.
+        const other = list === "fast" ? "assets shape" : undefined;
+        assert.equal(result.defer, refreshed ? "probe runs before launch resolution" : other);
+      });
+
+// Python 3.14 reads hour 24 and older versions drop the entry, so no answer fits both.
+await test("launch leaves an approval until hour 24 to Python", (t) => {
+  const approvals = '{target: "claudeAgent:*", until: "2026-11-27T24:00:00+00:00"}';
+  const result = compare(t, { role: "implementer", offers: FABLE_OFFERS, approvals });
+  assert.equal(result.defer, "probe runs before launch resolution");
+});
+
+const REFUSED: Record<string, Case> = {
+  "without an approval": {},
+  "with an approval the task meets": { approvals: GRANTS["met by the task"] ?? "" },
+  "with an approval the task misses": { approvals: GRANTS["unmet by the task"] ?? "" },
+  "with more notes than are shown": { approvals: GRANTS["past ten notes"] ?? "" },
+  "with an unknown offer": { offers: "codex:gpt-9" },
+  "over a stale payload": { stale: '{"clientRequestId": "launch-old", "modelSelection": {}}\n' },
+};
+for (const [label, given] of Object.entries(REFUSED))
+  await test(`launch matches Python: a refused implementer ${label}`, (t) => {
+    const offers = "claudeAgent:claude-fable-5-2";
+    const result = compare(t, { role: "implementer", offers, ...given });
+    assert.equal(result.defer, undefined);
+    assert.ok(result.stdout.startsWith("note: "));
+    if (given.stale !== undefined) assert.ok(result.stdout.includes("removed stale payload"));
+  });
 
 await test("launch leaves a manual reset pool to Python", (t) => {
   const result = compare(t, { role: "implementer", pool: "manual_reset: true" });

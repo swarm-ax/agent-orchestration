@@ -18,15 +18,24 @@ export function formatResolveFailure(
   cliHarness: string | undefined,
   specHarness: string,
 ): DispatchResult {
+  const cleaned =
+    r.kind === "missing-effort-key" || r.kind === "no-dispatchable-model"
+      ? cleanupStaleLaunchPayloads(specAbs, cliHarness ?? (specHarness || "t3"))
+      : [];
   if (r.kind === "missing-effort-key") {
-    const cleaned = cleanupStaleLaunchPayloads(specAbs, cliHarness ?? (specHarness || "t3"));
     return handled(r.exitCode, [
       ...(r.errors ?? []),
       ...cleaned,
       `error: 1 problem(s); action: ${r.action}`,
     ]);
   }
-  return handled(r.exitCode, [...r.preNotes, ...r.notes, ...(r.errors ?? []), action(r.action)]);
+  return handled(r.exitCode, [
+    ...r.preNotes,
+    ...r.notes,
+    ...(r.errors ?? []),
+    ...cleaned,
+    action(r.action),
+  ]);
 }
 
 export type ResolvedOffer = Extract<LaunchResolveResult, { kind: "resolved" }>;

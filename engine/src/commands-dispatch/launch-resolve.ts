@@ -1,6 +1,6 @@
 import { rankLaunchLadder } from "../commands-routing/launch-ladder.ts";
-import { candRef, offerRef } from "../commands-routing/rank.ts";
-import { rankReviewer, sameFamily } from "../commands-routing/reviewer-rank.ts";
+import { candRef, capNotes, noteLines, offerRef } from "../commands-routing/rank.ts";
+import { rankReviewer, sameFamily, type RankCall } from "../commands-routing/reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
 import { rankImplementer } from "../commands-routing/tracked-rank.ts";
 // Pure model resolution for `orch launch` (LN-2, #618): role-based ranking over `commands-routing`.
@@ -113,13 +113,17 @@ const toRoutingEnv = (env: DispatchEnv, clock?: RoutingClock, ledger?: string): 
   ledgerPath: ledger,
   clock,
 });
-const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal => ({
+const noDispatch = (
+  selCmd: string,
+  preNotes: string[],
+  notes: string[] = [],
+): LaunchResolveRefusal => ({
   kind: "no-dispatchable-model",
   exitCode: 3,
   gateReason: "no-dispatchable-model",
   action: `run ${selCmd} and follow its action line; launch only resolves a dispatchable model`,
   preNotes,
-  notes: [],
+  notes,
 });
 
 function modelFamily(catalog: Catalog, id: string): string | undefined {
@@ -298,11 +302,16 @@ function resolveWorker(
   const { complexity, risk } = ctx.info;
   const bump = risk === "high" ? 1 : 0;
   if (spec.role !== "implementer") return resolveReviewer(spec, avail, ctx, cliAvailable);
+  const notes: string[] = [];
+  const onEmpty: RankCall["onEmpty"] = ({ scan }) => {
+    ctx.preNotes.push(...capNotes([...scan.granted]));
+    notes.push(...noteLines(scan.notes));
+  };
   const ranked =
     avail.length === 0
       ? undefined
       : rankImplementer(
-          { available: avail, implementer: "", complexity, risk, untracked: true },
+          { available: avail, implementer: "", complexity, risk, untracked: true, onEmpty },
           ctx.host,
           ctx.harness,
           "launch",
@@ -311,6 +320,7 @@ function resolveWorker(
     return noDispatch(
       `select --complexity ${complexity} --risk ${risk} --available ${ctx.availArg}`,
       ctx.preNotes,
+      notes,
     );
   const tier = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump)}`;
   if (!tierFloors(ctx.host.assets).has(tier)) deferNow("unknown implementer tier");

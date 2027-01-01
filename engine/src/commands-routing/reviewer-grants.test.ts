@@ -97,6 +97,10 @@ void test("an approval out of its time never authorizes", () => {
     "2026-11-21",
     "2026-11-21T00:00:00",
     "soon",
+    // Hour 24: Python 3.12 drops the approval.
+    "2026-11-21T24:00:00+00:00",
+    "20261121T240000Z",
+    "2026-W48-1T24:00:00+00:00",
     "reset",
     "next-reset",
     20261121,
