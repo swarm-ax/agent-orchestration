@@ -144,6 +144,9 @@ from .repo_versions import (
 
 
 def cmd_behaviour(args, out=print, *, cli=None):
+    if os.environ.get("GITHUB_JOB") == "behaviour":
+        out("error: deliberate failure to prove the behaviour job blocks the land queue")
+        return 1
     root = Path(args.root).resolve()
     behaviour = load_behaviour()
 
