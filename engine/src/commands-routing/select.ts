@@ -19,6 +19,7 @@ import {
   offeredPairs,
   parseRung,
   offerReader,
+  ownerOutput,
   eligiblePairs,
   requireEmptySandbox,
   selectJournal,
@@ -157,6 +158,7 @@ function selectItem(
   request: SelectRequest,
   resolved: Offers,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult {
   if (!resolved.pairs.length && resolved.discovery.length)
     deferNow("all excluded item may write a gate");
@@ -179,7 +181,7 @@ function selectItem(
   };
   // guarded handles CommandDeferral (including reviewer Defer) around the whole selection.
   const initial = resolved.c6 !== undefined ? { ...call, c6: resolved.c6 } : call;
-  return selectReviewer(initial, env, refresh);
+  return selectReviewer(initial, env, owner, refresh);
 }
 
 type SelectRequest = {
@@ -278,30 +280,36 @@ function selectWithOffers(
   env: RoutingEnv,
   onInputRefusal?: () => void,
 ): RoutingResult {
+  const owner = ownerOutput(flags, () => resolved.context.actionHarness);
   const res = guarded(
-    () => evaluateSelection(flags, request, resolved, env),
+    () => evaluateSelection(flags, request, resolved, env, owner),
     request.argv,
     onInputRefusal,
   );
   // A retry may have replaced the context. Never print a note on defer.
   const { note } = resolved.context;
-  if (note === "" || res.kind !== "handled") return res;
+  if ((note === "" && !owner.note) || res.kind !== "handled") return res;
   return {
     kind: "handled",
     exitCode: res.exitCode,
-    stdout: res.stdout,
+    stdout: owner.note + res.stdout,
     stderr: note + res.stderr,
   };
 }
 
-function implementerForm(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {
+function implementerForm(
+  flags: Flags,
+  resolved: Offers,
+  env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
+): RoutingResult {
   const { pairs } = resolved;
   const excluded = ["--phase", "--current", "--rubric", "--repo", "--repo-dir", "--run-id"];
   if (excluded.some((key) => flags.has(key)) || flags.has("--ref") !== flags.has("--plan"))
     deferNow("tracked or phased selection");
   if (badPairs(pairs).length) deferNow("malformed implementer offers");
   requirePlainPolicy(env.repoRoot || env.cwd);
-  return selectImplementer(flags, pairs, env, resolved.context.harness);
+  return selectImplementer(flags, pairs, env, resolved.context.harness, owner);
 }
 
 /**
@@ -372,6 +380,7 @@ function evaluateSelection(
   request: SelectRequest,
   resolved: Offers,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult {
   if (text(flags, "--role") === "orchestrator" && SELF_REF.test(text(flags, "--ref"))) {
     const selfOffers = (offers: Offers) => ({
@@ -379,7 +388,7 @@ function evaluateSelection(
       inputs: offers.inputs ?? deferNow("missing select inputs"),
       harness: offers.context.harness,
     });
-    return selectOrchestratorRef(flags, selfOffers(resolved), env, () => {
+    return selectOrchestratorRef(flags, selfOffers(resolved), env, owner, () => {
       const next = resolveSelectOffers(flags, request, env);
       if ("held" in next) finish(next.held);
       resolved.context = next.context;
@@ -395,14 +404,15 @@ function evaluateSelection(
       paths: resolved.paths,
     },
     env,
+    owner,
   );
   if (query !== undefined) return query;
   if (!flags.has("--override") && specialImplementer(flags))
-    return implementerForm(flags, resolved, env);
+    return implementerForm(flags, resolved, env, owner);
   // Only the implementer ranking reads `--ui`.
   if (flags.has("--ui") && !uiIgnored(flags)) deferNow("--ui needs Python");
   const item = itemFlag(flags, env);
-  if (item !== undefined) return selectItem(item, flags, request, resolved, env);
+  if (item !== undefined) return selectItem(item, flags, request, resolved, env, owner);
   return evaluateUntracked(flags, resolved, env);
 }
 

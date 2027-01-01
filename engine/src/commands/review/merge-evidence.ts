@@ -1,7 +1,7 @@
 // `merge-resolution` evidence validation for `review-round --merge-from`:
 // ports the `merge=True` path of `validate_review_evidence` (`orch_review_receipts.py`) and
 // `_check_range_diff`, `_range_diff_prerequisites`, `_checked_range_diffs` (`orch_review_ranges.py`).
-import { family, loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
+import { family, type Catalog } from "../../reviewer-selection/entry.ts";
 import { optStr, orchCommand, type LandArgs } from "../landing/command.ts";
 import {
   MergeChainVerificationError,
@@ -31,7 +31,6 @@ import {
 import { qualifyingReview, receiptModel } from "./qualifying.ts";
 import { Defer } from "./report-text.ts";
 import { reviewRowShape, runKey, shown, type Retry } from "./resolutions.ts";
-import { catalogFile } from "./review-identity.ts";
 
 export { preservesPatch, reviewEntries, reviewOutcome };
 export type { ReviewOptions };
@@ -46,7 +45,7 @@ export interface MergeEvidenceContext {
   readonly preserves: (source: CommitRange, target: CommitRange) => boolean;
   readonly requested?: readonly [unknown, unknown] | undefined;
   readonly a: LandArgs;
-  readonly ap: string;
+  readonly catalog: () => Catalog;
   readonly env?: Env;
   readonly chainAutomaticMerges: boolean;
   readonly crossFamilyHighRisk: boolean;
@@ -311,7 +310,7 @@ export function validateMergeEvidence(
   const authorRuns = new Set<string>([...ctx.implementerRuns, ...ctx.orchestratorRuns()]);
   let catalog: Catalog;
   try {
-    catalog = loadCatalog(catalogFile(ctx.a.catalog), ctx.ap);
+    catalog = ctx.catalog();
   } catch (error) {
     if (error instanceof Defer) throw error;
     return "pass a readable --catalog for range-diff evidence";

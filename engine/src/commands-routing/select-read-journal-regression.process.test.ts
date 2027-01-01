@@ -470,7 +470,7 @@ const answered = question.replace("[]", '[{"at":"2026-01-01","question":"Ship?",
 for (const alias of [false, true])
   await test(
     alias
-      ? "two names for one question still defer"
+      ? "two names for one question resolve once"
       : "a new answer before the receipt invalidates the selection",
     () =>
       fixture((b) => {
@@ -489,10 +489,8 @@ for (const alias of [false, true])
           argv.map((value) => (value === PULL ? "cut" : value)),
         );
         assert.equal(attempts, alias ? 0 : 1);
-        assert.deepEqual(result, {
-          kind: "defer",
-          reason: "an owner decision may be open for this ref",
-        });
+        assert.equal(result.kind, "handled");
+        assert.ok(result.stdout.includes(alias ? "(alias.md/A)" : "(question.md/A)"));
       }),
   );
 

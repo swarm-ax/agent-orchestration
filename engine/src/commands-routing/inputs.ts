@@ -5,6 +5,7 @@ import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import type { DiscoveryAdmission } from "../host/discovery-guard.ts";
 import { parseAvailableFileContent } from "../host/discovery.ts";
 import type { SelectInputs } from "./select-journal.ts";
+export { ownerOutput } from "./owner-result.ts";
 export { selectJournal, type SelectInputs } from "./select-journal.ts";
 export { withAssetsFlag } from "../host/discovery-action.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
