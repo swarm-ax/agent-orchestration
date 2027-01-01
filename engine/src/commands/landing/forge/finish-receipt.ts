@@ -45,8 +45,12 @@ export function writeReceipt(
     const operation = plan.useQueue || a["adapter"] === "github" ? "merge" : "queue or merge";
     next = `pass the receipt to land-check --receipt FILE --operation ${operation}`;
   }
-  ports.queue.validateEffect(null);
-  files.atomicText(path, receipt);
+  const validate = () => ports.queue.validateEffect(null);
+  if (ports.publish) ports.publish(path, receipt, validate);
+  else {
+    validate();
+    files.atomicText(path, receipt);
+  }
   for (const line of lines) out(line);
   return next + plan.suffix;
 }

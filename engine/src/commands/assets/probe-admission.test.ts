@@ -71,10 +71,21 @@ for (const run of [runLiveProbeCommand, runProbeCommand]) {
     });
   }
 }
-void test("direct entry cannot construct a network sampler", (t) => {
+void test("direct entry uses public Claude sampling and defers when transport is absent", (t) => {
   const f = fixture(t, "providers:\n  - id: claude\n    probe: {kind: claude, config_dir: .}\n");
-  assert.equal(runLiveProbeCommand(f.args, { env: f.options.env ?? {} }).status, "defer");
-  assert.deepEqual(fs.readdirSync(f.home), ["assets.yaml"]);
+  const missing = runLiveProbeCommand(f.args, { env: f.options.env ?? {} });
+  assert.equal(missing.status, "handled");
+  assert.equal(missing.exitCode, 0);
+  assert.ok(missing.stdout.includes("claude: unverified (no OAuth credentials in .)"));
+  const f2 = fixture(t, "providers:\n  - id: claude\n    probe: {kind: claude, config_dir: .}\n");
+  fs.writeFileSync(join(f2.home, ".credentials.json"), '{"accessToken":"fixture"}');
+  const blocked = runLiveProbeCommand([...f2.args, "--provider=claude"], {
+    cwd: f2.home,
+    env: f2.options.env ?? {},
+  });
+  assert.equal(blocked.status, "defer");
+  assert.equal(blocked.reason, "Claude usage transport needs Python");
+  assert.deepEqual(fs.readdirSync(f2.home).sort(), [".credentials.json", "assets.yaml"]);
 });
 void test("a late defer is terminal even without a visible write", (t) => {
   const f = fixture(t);

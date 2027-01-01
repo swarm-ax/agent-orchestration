@@ -1,18 +1,26 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  symlinkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { hasFastTierDefault } from "./probe-accounts.ts";
+import { fastTierDefaults } from "./probe-fast-tier.ts";
 import { runLiveProbeCommand } from "./probe-live.ts";
 import { runProbeCapabilities } from "./probe.ts";
 
-const ORCH = fileURLToPath(
-  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
-);
+const ORCH = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const NOW = "2026-12-25T12:00:00Z";
 const EMPTY_ASSETS = "version: 1\nproviders:\n";
 
@@ -25,6 +33,8 @@ function sandbox(t: TestContext): string {
 function baseEnv(home: string, extra?: Record<string, string | undefined>): Record<string, string> {
   const env: Record<string, string> = {
     HOME: home,
+    CODEX_HOME: join(home, ".codex"),
+    CLAUDE_CONFIG_DIR: join(home, ".claude"),
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     TZ: "UTC",
     LC_ALL: "C",
@@ -73,6 +83,10 @@ function snapshotTree(root: string): Record<string, string> {
 void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => {
   const dir = sandbox(t);
   const cases: readonly [string, "codex" | "claude", string, boolean][] = [
+    ["c-casefold.toml", "codex", 'service_tier="ſtandard"', false],
+    ["c-strip.toml", "codex", 'service_tier="\u0085auto\u0085"', false],
+    ["c-bom-tier.toml", "codex", 'service_tier="\uFEFFdefault"', true],
+    ["c-blank.toml", "codex", 'service_tier="\u0085"', false],
     ["c-empty.toml", "codex", "", false],
     ["c-model.toml", "codex", 'model = "gpt-5"\n', false],
     ["c-default.toml", "codex", 'service_tier = "default"\n', false],
@@ -112,8 +126,8 @@ void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => 
       true,
     ],
     ["c-escaped-key.toml", "codex", '"service\\u005ftier" = "fast"\n', true],
-    ["c-multiline.toml", "codex", 'note = """hello"""\n', true],
-    ["c-dotted.toml", "codex", 'profiles.work.service_tier = "default"\n', true],
+    ["c-multiline.toml", "codex", 'note = """hello"""\n', false],
+    ["c-dotted.toml", "codex", 'profiles.work.service_tier = "default"\n', false],
     ["j-empty.json", "claude", "{}", false],
     ["j-false.json", "claude", '{"fastMode": false}', false],
     ["j-other.json", "claude", '{"theme": "dark"}', false],
@@ -131,7 +145,9 @@ void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => 
 });
 
 void test("probe --capabilities handles non-fast config.toml and settings.json with Python parity", (t) => {
-  const configs: readonly [string, string, string][] = [
+  const configs: readonly [string, string | Buffer, string][] = [
+    [".codex/config.toml", Buffer.from([0xff]), "invalid UTF-8"],
+    [".codex/config.toml", 'prompt = """hi"""\n', "codex multiline TOML"],
     [".codex/config.toml", 'model = "gpt-5"\n', "codex model only"],
     [".codex/config.toml", 'service_tier = "default"\n', "codex default tier"],
     [".codex/config.toml", '[profiles.fast]\nservice_tier = "fast"\n', "unselected fast profile"],
@@ -197,7 +213,6 @@ void test("probe --capabilities still defers on active fast-tier or ambiguous TO
       'profile = "work"\nprofiles = { work = { "service\\u005ftier" = \'fast\' } }\n',
       "R6: codex inline profiles table with escaped service_tier",
     ],
-    [".codex/config.toml", 'prompt = """hi"""\n', "codex multiline TOML"],
     [".claude/settings.json", '{"fastMode": true}\n', "claude fastMode true"],
     [".claude/settings.json", '{"x": NaN, "fastMode": true}\n', "R5: claude NaN with fastMode"],
     [".claude/settings.json", '\uFEFF{"fastMode": true}\n', "R5: claude UTF-8 BOM with fastMode"],
@@ -433,4 +448,103 @@ void test("runLiveProbeCommand allows untargeted probe.codex_home with non-fast 
     readFileSync(join(tsDir, "assets.yaml"), "utf8").replaceAll(tsDir, "<D>"),
     readFileSync(join(pyDir, "assets.yaml"), "utf8").replaceAll(pyDir, "<D>"),
   );
+});
+
+void test("capabilities skip opening nonregular and oversized settings", (t) => {
+  const root = sandbox(t);
+  const path = join(root, "config.toml");
+  writeFileSync(path, "#".repeat(1 << 20));
+  assert.equal(hasFastTierDefault(path, "codex"), false);
+  writeFileSync(path, "#".repeat((1 << 20) + 1));
+  assert.equal(hasFastTierDefault(path, "codex"), true);
+  assert.equal(hasFastTierDefault("/dev/null", "codex"), true);
+});
+
+void test("configured defaults match the frozen oracle without changing any file or mtime", (t) => {
+  const fast = 'service_tier="priority"\n';
+  const inputs = [
+    fast,
+    "service_tier='standard'",
+    "service_tier='future'",
+    "service-tier='fast'",
+    'profile="a"\nprofiles.a.service_tier="""fa\\\r\n st"""',
+    'profile="a"\nprofiles={a.service_tier="\\u0066ast"}',
+    'profile="a"\n[profiles]\na={service_tier="fast"}',
+    'profile="a"\n' + fast + "profiles.a.service_tier=[]",
+    'profile="b"\n' + fast + '[[profiles.b]]\nservice_tier="auto"',
+    fast + "x=[0o7,0xF_F,1e2,2024-02-29 12:34:56Z,\n# note\n]",
+    fast + "x=1\nx=2",
+    fast + "[x]\n[x]",
+    "\uFEFF" + fast,
+    Buffer.from([0xff]),
+    "absent",
+    "directory",
+    "denied",
+    "link",
+    "huge",
+  ];
+  const setup = (): string => {
+    const root = sandbox(t);
+    for (const [i, input] of inputs.entries()) {
+      const path = join(root, String(i), "config.toml");
+      mkdirSync(dirname(path));
+      if (input === "absent") continue;
+      if (input === "directory") mkdirSync(path);
+      else if (input === "link") symlinkSync("../0/config.toml", path);
+      else if (input === "denied") {
+        writeFileSync(path, fast);
+        chmodSync(path, 0);
+      } else writeFileSync(path, input === "huge" ? fast + "#".repeat(1 << 20) : input);
+    }
+    return root;
+  };
+  const snapshot = (root: string) =>
+    ["", ...readdirSync(root, { recursive: true, encoding: "utf8" })].sort().map((name) => {
+      const path = join(root, name);
+      const info = lstatSync(path, { bigint: true });
+      return [
+        name,
+        info.mtimeNs,
+        info.mode,
+        info.isFile() && (info.mode & 0o400n) !== 0n ? readFileSync(path) : null,
+      ];
+    });
+  const py = setup();
+  const before = snapshot(py);
+  const oracle = spawnSync(
+    "python3",
+    [
+      "-c",
+      [
+        "import json, os, sys, orch_core, orch_usage_tiers",
+        "out = []",
+        "for i in range(int(sys.argv[1])):",
+        "  os.environ['CODEX_HOME'] = os.path.abspath(str(i))",
+        "  out.append([[p,f,s,t] for p,_,f,s,t in orch_usage_tiers._fast_provider_defaults(orch_core, {}, {})])",
+        "print(json.dumps(out))",
+      ].join("\n"),
+      String(inputs.length),
+    ],
+    {
+      cwd: py,
+      encoding: "utf8",
+      env: { ...baseEnv(py), PYTHONPATH: dirname(ORCH), PYTHONDONTWRITEBYTECODE: "1" },
+    },
+  );
+  assert.equal(oracle.status, 0, oracle.stderr);
+  assert.deepEqual(snapshot(py), before);
+  const expected = JSON.parse(oracle.stdout) as string[][][];
+  assert.equal(expected[0]?.[0]?.[3], "priority");
+  const root = setup();
+  const initial = snapshot(root);
+  for (const [i, input] of inputs.entries()) {
+    const env = { ...baseEnv(root), CODEX_HOME: join(root, String(i)) };
+    const read = () =>
+      fastTierDefaults(new Map(), { catalog: new Map(), cwd: root, env }).map(
+        ({ provider, field, standard, tier }) => [provider, field, standard, tier],
+      );
+    if (input === "huge") assert.throws(read, { message: "tier settings file needs Python" });
+    else assert.deepEqual(read(), expected[i], String(i));
+  }
+  assert.deepEqual(snapshot(root), initial);
 });

@@ -273,17 +273,19 @@ class PlansByRefSlice1Tests(unittest.TestCase):
     SCAN_STEP = 16
     SCAN_RATIO_LIMIT = 36
     SCAN_MIN_CPU = 0.02
+    # Catches a constant-factor slowdown; the ratio check catches growth. Loaded runners have needed just over 1 s.
+    SCAN_CAP_CPU = 1.5
 
     @staticmethod
     def _scan_cpu(qmod, sample):
-        """Best CPU time of 3 scans of `sample` (one when the first is already over a second) and the matched IDs."""
+        """Best CPU time of 3 scans of `sample` (fewer once one is over twice the cap) and the matched IDs."""
         best = None
         for _ in range(3):
             t0 = time.process_time()
             got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta")]
             elapsed = time.process_time() - t0
             best = elapsed if best is None else min(best, elapsed)
-            if best > 1.0:
+            if best > 2 * PlansByRefSlice1Tests.SCAN_CAP_CPU:
                 break
         return best, got
 
@@ -443,7 +445,7 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         ):
             sample = make(1)
             elapsed, got = self._scan_cpu(qmod, sample)
-            self.assertLess(elapsed, 1.0, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
+            self.assertLess(elapsed, self.SCAN_CAP_CPU, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
             self.assertEqual(got, expected_ids, sample[:40])
             # Best-of-3 CPU times, one ratio, at most 6 scans per input and no retry. Inputs under SCAN_MIN_CPU are too
             # cheap to time and are not checked.

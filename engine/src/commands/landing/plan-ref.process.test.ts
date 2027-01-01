@@ -524,12 +524,16 @@ for (const route of [
     }
     assert.equal(python.exitCode, route === "exact" ? 0 : 3, python.stdout);
     assert.deepEqual(direct, { status: "handled", ...python });
-    assert.equal(calls, readFileSync(fx.calls, "utf8"));
+    assert.equal(calls, readFileSync(fx.calls, "utf8").repeat(route === "exact" ? 2 : 1));
+    if (route === "exact")
+      assert.ok(files.some(([name]) => name === "ledger.jsonl.write.lock.sqlite"));
     const comparable = (items: typeof files) =>
-      items.map(([name, data]) => [
-        name,
-        name.endsWith(".lock.sqlite") ? data.startsWith("SQLite format 3") : data,
-      ]);
+      items
+        .filter(([name]) => name !== "ledger.jsonl.write.lock.sqlite")
+        .map(([name, data]) => [
+          name,
+          name.endsWith(".lock.sqlite") ? data.startsWith("SQLite format 3") : data,
+        ]);
     assert.deepEqual(comparable(files), comparable(fx.files()));
     if (route === "exact") {
       reset();

@@ -27,6 +27,7 @@ export type GateContext = {
 };
 
 export const HOLD = "hold landing; ";
+export const INPUTS_CHANGED = "landing inputs changed";
 
 /** `gate.hold(reason, action, record=record)`. */
 export const hold = (reason: string, action: string | null, record = true): LandingStop => ({
