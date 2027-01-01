@@ -1,3 +1,4 @@
+import { userInfo } from "node:os";
 import { dirname } from "node:path";
 
 import { ASSETS_ENV, DEFAULT_ASSETS } from "../../core/assets.ts";
@@ -13,13 +14,25 @@ export type ProbeAccountIdentity =
   | { kind: "unknown" };
 export type ProbeIdentitySource = ProbeAccountIdentity | (() => ProbeAccountIdentity);
 
+export function localProbeAccount(): ProbeAccountIdentity {
+  try {
+    const { uid, username, homedir } = userInfo();
+    if (uid === process.getuid?.()) return { kind: "known", name: username, home: homedir };
+  } catch {
+    // An invocation may have no passwd entry.
+  }
+  return { kind: "unknown" };
+}
+
 function checkPath(value: string): void {
   if (value.includes("\0") || value.includes("\ufffd") || Buffer.from(value).toString() !== value)
     deferNow("probe path needs Python");
 }
 
+export const probeRawPath = (cwd: string, shown: string): string | undefined =>
+  cwd.startsWith("/") ? pyJoin(cwd, shown) : undefined;
 export function probePath(cwd: string, shown: string): ProbePath {
-  const raw = pyJoin(cwd, shown);
+  const raw = probeRawPath(cwd, shown) ?? deferNow("live probe cwd");
   checkPath(raw);
   return { shown, raw, lexical: pyNormpath(raw) };
 }
@@ -75,12 +88,10 @@ export function probeFiles(
   const raw = args.assets ?? caller.env[ASSETS_ENV] ?? "";
   const assets = raw === "" ? caller.userPath(`~/${DEFAULT_ASSETS}`) : probePath(caller.cwd, raw);
   const sibling = dirname(assets.lexical);
+  const ledger = args.ledger === undefined ? undefined : probePath(caller.cwd, args.ledger).raw;
   return {
     assets,
-    ledger:
-      args.ledger === undefined
-        ? pyJoin(sibling, "ledger.jsonl")
-        : probePath(caller.cwd, args.ledger).raw,
+    ledger: ledger ?? pyJoin(sibling, "ledger.jsonl"),
     catalog: args.catalog === undefined ? undefined : probePath(caller.cwd, args.catalog).raw,
     cacheDir: pyJoin(sibling, "usage-cache"),
   };

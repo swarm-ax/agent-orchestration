@@ -281,11 +281,10 @@ function readProbeAssets(
 ): string | undefined {
   if (target === undefined) return undefined;
   try {
-    const { real } = target;
-    if (requireExisting) return dec(defaults.readCapabilityAssets(raw, real));
-    const snap = ops.readFile(real);
+    if (requireExisting) return dec(defaults.readCapabilityAssets(raw, target.real));
+    const snap = ops.readFile(target.real);
     if (target.exists !== (snap !== undefined)) res.deferNow("assets changed during the probe");
-    h.checkProbeAccess(real);
+    h.checkProbeAccess(target.real);
     return snap === undefined ? undefined : dec(snap.bytes);
   } catch {
     res.deferNow("assets");
@@ -316,7 +315,7 @@ function loadPreflight(p: h.ParsedLiveProbe, caller: ProbeCaller, o?: LiveProbeO
     harness,
     given,
     targeted,
-    p: { ...p, catalog },
+    p,
     catalog: loadedCatalog,
     clock,
     nowIso: clock.iso,

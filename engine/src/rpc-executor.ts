@@ -338,14 +338,11 @@ export function executeRpc(
   }
   const caller = resolveCaller(context);
   if (!caller) return execute(request, undefined);
-  const extra = typeof options === "function" ? { permit: options } : options;
-  const probeContextMissing =
-    "remote" in extra &&
-    extra.remote === true &&
-    (!record(context) ||
-      typeof context.cwd !== "string" ||
-      !context.cwd.startsWith("/") ||
-      caller.env === process.env);
+  const extra: RpcOptions & { permit?: Permit } =
+    typeof options === "function" ? { permit: options } : options;
+  const absolute =
+    record(context) && typeof context.cwd === "string" && context.cwd.startsWith("/");
+  const probeContextMissing = extra.remote === true && (!absolute || caller.env === process.env);
   return withCallerProcessState(caller, (valid) =>
     execute(request, valid ? { ...caller, pipe, ...extra, probeContextMissing } : undefined),
   );

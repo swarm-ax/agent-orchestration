@@ -1,11 +1,9 @@
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
-import { userInfo } from "node:os";
 
 import { inspectProbeArgv } from "../commands/assets/probe-argv.ts";
-import type { ProbeAccountIdentity } from "../commands/assets/probe-paths.ts";
+import { localProbeAccount, probeRawPath } from "../commands/assets/probe-paths.ts";
 import { canonicalHelp } from "../commands/shared/canonical-help.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
-import { pyJoin } from "../commands/shared/paths.ts";
 import {
   ASSETS_ENV,
   assetsPath,
@@ -74,8 +72,7 @@ export function knownAssetsPath(env: Env, probeCwd?: string): string | undefined
   const home = env.HOME ?? "";
   if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
   const path = assetsPath(env, home);
-  if (probeCwd === undefined) return path;
-  return probeCwd.startsWith("/") ? pyJoin(probeCwd, path) : undefined;
+  return probeCwd === undefined ? path : probeRawPath(probeCwd, path);
 }
 
 export function wireAssets(
@@ -128,16 +125,6 @@ export function optedIn(
     runtimeSettings(loaded.assets, { ...env, _AO_RELEASED: undefined }, options).engine ===
       "python";
   return { assets: loaded.assets, engine: settings.engine, released };
-}
-
-function localProbeAccount(): ProbeAccountIdentity {
-  try {
-    const { uid, username, homedir } = userInfo();
-    if (uid === process.getuid?.()) return { kind: "known", name: username, home: homedir };
-  } catch {
-    // An invocation may have no passwd entry.
-  }
-  return { kind: "unknown" };
 }
 
 export function routeContext(
