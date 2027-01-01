@@ -5,7 +5,9 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { createReadJournal } from "../commands/review/read-journal.ts";
-import { stopCoordinator } from "./stop-coordinator.ts";
+import { coordinatorApproval } from "./ladder-coordinator.ts";
+import type { SelectHost } from "./select-host.ts";
+import { ask } from "./stop-coordinator.ts";
 
 const plan = (owner: string, target: string): string =>
   `# Plan\n\n## Current state\n\n- Owner thread: ${owner}\n- Reports to: ${target}\n`;
@@ -21,13 +23,26 @@ function withPlan(text: string, run: (plansDir: string) => void): void {
   }
 }
 
-const ask = (plansDir: string, thread: string, asksUser = false, journal = createReadJournal()) =>
-  stopCoordinator(
-    { plansDir, queryPlansDir: undefined, journal },
-    { cwd: "/", assetsPath: "/assets.yaml", repoRoot: "/repo", env: { T3CODE_THREAD_ID: thread } },
-    "t3",
-    asksUser,
+const asked = (plansDir: string, thread: string, asksUser = false, journal = createReadJournal()) =>
+  ask(
+    {
+      // The stop reads no other part of the host.
+      host: { plansDir, queryPlansDir: undefined, journal } as unknown as SelectHost,
+      env: {
+        cwd: "/",
+        assetsPath: "/assets.yaml",
+        repoRoot: "/repo",
+        env: { T3CODE_THREAD_ID: thread },
+      },
+      harness: "t3",
+      asksUser,
+    },
+    "q",
+    "d",
+    "user",
   );
+const USER = "action: user";
+const COORDINATOR = `action: ${coordinatorApproval("coord-1", "q", "d")}`;
 
 void test("an id only some Pythons print is left to Python, or to the user", () => {
   const id = "p\u{1fae9}";
@@ -37,11 +52,11 @@ void test("an id only some Pythons print is left to Python, or to the user", () 
     ["\ufffd", "coord-1"],
   ] as const)
     withPlan(plan(thread, target), (plansDir) => {
-      assert.equal(ask(plansDir, thread, true), undefined);
-      assert.throws(() => ask(plansDir, thread), { message: "coordinator thread needs Python" });
+      assert.equal(asked(plansDir, thread, true), USER);
+      assert.throws(() => asked(plansDir, thread), { message: "coordinator thread needs Python" });
     });
   // With no coordinator to name, every Python asks the user.
-  withPlan(plan("t-1", "coord-1"), (plansDir) => assert.equal(ask(plansDir, id), undefined));
+  withPlan(plan("t-1", "coord-1"), (plansDir) => assert.equal(asked(plansDir, id), USER));
 });
 
 void test("the journal rechecks only the coordinator it answered", () => {
@@ -51,7 +66,7 @@ void test("the journal rechecks only the coordinator it answered", () => {
   ] as const)
     withPlan(plan("t-1", "coord-1"), (plansDir) => {
       const journal = createReadJournal();
-      assert.equal(ask(plansDir, "t-1", false, journal), "coord-1");
+      assert.equal(asked(plansDir, "t-1", false, journal), COORDINATOR);
       writeFileSync(join(plansDir, "b.md"), plan(thread, "coord-2"));
       assert.equal(journal.verify(), unchanged);
     });

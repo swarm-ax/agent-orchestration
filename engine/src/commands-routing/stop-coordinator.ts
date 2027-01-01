@@ -34,7 +34,7 @@ function validTarget(raw: string, thread: string): string | undefined {
  * whether an id prints: that is left to Python, unless `asksUser` keeps an answer the engine
  * already gave without reading the plans.
  */
-export function stopCoordinator(
+function stopCoordinator(
   host: Pick<SelectHost, "plansDir" | "queryPlansDir" | "journal">,
   env: RoutingEnv,
   harness: string,
