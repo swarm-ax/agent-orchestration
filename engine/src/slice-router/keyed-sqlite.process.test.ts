@@ -37,7 +37,7 @@ import {
   frame,
   home,
   key,
-  ledger,
+  ledger as ledgerPath,
   log,
   parse,
   read,
@@ -405,7 +405,7 @@ void test("a URL note is redacted once and replayed from SQLite", async () => {
   assert.deepEqual(await call(args), first);
   assert.deepEqual(host(), saved);
   assert.equal(effects(), 1);
-  assert.ok(read(ledger).includes('"note":"https:x"'));
+  assert.ok(read(ledgerPath).includes('"note":"https:x"'));
 });
 
 void test("file-flock is the default, and only sqlite selects SQLite", async () => {
