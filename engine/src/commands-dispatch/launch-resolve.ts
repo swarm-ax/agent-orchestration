@@ -269,7 +269,9 @@ function resolveReviewer(
   const dropped = new Set([
     ...sameFamily(pick.stage, false, rt),
     ...sameFamily(pick.stage, true, rt),
+    ...pick.granted,
   ]);
+  ctx.preNotes.push(...pick.granted);
   const implLabel = known ? implId : "previous implementation";
   return ctx.finish({
     provider: pick.rung.slice(0, colon),

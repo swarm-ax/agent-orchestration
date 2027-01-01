@@ -21,6 +21,7 @@ type Case = {
   coordination?: number;
   offers?: string;
   pool?: string;
+  approvals?: string;
 };
 
 function box(t: test.TestContext, given: Case) {
@@ -31,11 +32,13 @@ function box(t: test.TestContext, given: Case) {
   mkdirSync(join(cwd, ".agents"));
   writeFileSync(join(cwd, ".agents/orchestration.md"), "- Repo-name: orchard\n");
   const assetsPath = join(state, "assets.yaml");
-  const prefs =
-    given.prefs === undefined ? "" : `preferences:\n  orchestrator:\n    ${given.prefs}\n`;
+  const prefs = [
+    ...(given.prefs === undefined ? [] : [`  orchestrator:\n    ${given.prefs}\n`]),
+    ...(given.approvals === undefined ? [] : [`  approved_emergency: [${given.approvals}]\n`]),
+  ];
   writeFileSync(
     assetsPath,
-    `version: 1\nproviders:\n  - id: codex\n    status: ok\n${given.pool === undefined ? "" : `    ${given.pool}\n`}  - id: claudeAgent\n    status: ok\n${prefs}`,
+    `version: 1\nproviders:\n  - id: codex\n    status: ok\n${given.pool === undefined ? "" : `    ${given.pool}\n`}  - id: claudeAgent\n    status: ok\n${prefs.length === 0 ? "" : `preferences:\n${prefs.join("")}`}`,
   );
   writeFileSync(
     join(cwd, "brief.txt"),
@@ -44,6 +47,7 @@ function box(t: test.TestContext, given: Case) {
   const spec = [
     `role: ${given.role ?? "orchestrator"}`,
     "title: coordinate orchard",
+    ...(given.role === "reviewer" ? ["implementer: claude-opus-5-5"] : []),
     "repo: .",
     "brief: brief.txt",
     `rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: ${given.coordination ?? 1} }`,
@@ -133,6 +137,33 @@ for (const [label, given] of Object.entries(CASES))
     t.diagnostic(result.defer ?? "native");
     if (label !== "float max_escalations") assert.equal(result.defer, undefined);
   });
+
+const FABLE_OFFERS = `claudeAgent:claude-fable-5-2, ${OFFERS}`;
+const GRANTS: Record<string, string> = {
+  "met by the task": "{target: claude-fable-5-2, when: {complexity: [trivial, standard]}}",
+  "unmet by the task": "{target: claude-fable-5-2, when: {risk: [high]}}",
+  "on the orchestrator": '{target: "claudeAgent:*", when: {role: [orchestrator]}}',
+  "on a reading nobody took": '{target: "claudeAgent:*", when: {min_headroom: 10}}',
+  "that is not bound yet": "{target: claude-fable-5-2, until: next-reset}",
+  "past ten notes": Array.from(
+    { length: 12 },
+    (_, at) => `{target: claude-fable-5-2, when: {min_headroom: ${at + 1}}}`,
+  ).join(", "),
+};
+for (const [label, approvals] of Object.entries(GRANTS))
+  for (const given of [
+    {},
+    { ladder: '["claudeAgent:claude-fable-5-2@high", "codex:gpt-6-2-sol@high"]' },
+    { ladder: '["codex:gpt-6-2-sol@max"]' },
+    { role: "implementer" },
+    { role: "reviewer" },
+  ])
+    await test(`launch matches Python: a grant ${label}, ${JSON.stringify(given)}`, (t) => {
+      // A skipped offer beside a reviewer pick is still left to Python.
+      const offers = given.role === "reviewer" ? OFFERS : FABLE_OFFERS;
+      const result = compare(t, { ...given, approvals, offers });
+      assert.equal(result.defer, undefined);
+    });
 
 await test("launch leaves a manual reset pool to Python", (t) => {
   const result = compare(t, { role: "implementer", pool: "manual_reset: true" });

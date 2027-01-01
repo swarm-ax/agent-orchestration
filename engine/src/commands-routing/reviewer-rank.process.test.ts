@@ -119,6 +119,21 @@ const picked: Case[] = [
     offers: [OPUS, SOL],
     preferences: ["approved_emergency:", "  - claude-opus-5-5@max"],
   },
+  {
+    name: "a grant on the role",
+    offers: [SOL],
+    preferences: granted(["claude-opus-5-5@max", "{role: [implementer]}"]),
+  },
+  {
+    name: "a grant for a pool's models",
+    offers: [SOL],
+    preferences: granted(['"codex:*"', HARD]),
+  },
+  {
+    name: "a grant for the models of the author's pool",
+    offers: [OPUS, SOL],
+    preferences: granted(['"claude:*"', HARD]),
+  },
   { name: "high risk", offers: [OPUS, SOL], risk: "high" },
   {
     name: "a grant for an offered model does not cover this call",
@@ -167,22 +182,6 @@ const left: [Case, string][] = [
   ],
   [
     {
-      name: "a grant on the role",
-      offers: [SOL],
-      preferences: granted(["claude-opus-5-5@max", "{role: [implementer]}"]),
-    },
-    "a grant condition",
-  ],
-  [
-    {
-      name: "a grant for a pool's models",
-      offers: [SOL],
-      preferences: granted(['"claude:*"', HARD]),
-    },
-    "a conditional grant target",
-  ],
-  [
-    {
       name: "a manual reset over an offer that may not review",
       offers: [SOL, "gm:gemini-pro-orchestrator-neon"],
       implementer: "gemini-4-neon",
@@ -197,14 +196,6 @@ const left: [Case, string][] = [
   [
     { name: "instance caps", offers: [SOL], pools: pool("codex", "max_concurrent: 2") },
     "instance caps",
-  ],
-  [
-    {
-      name: "a pending grant",
-      offers: [SOL],
-      preferences: ["approved_emergency:", "  - {target: claude-opus-5-5@max, until: next-reset}"],
-    },
-    "a pending grant",
   ],
 ];
 

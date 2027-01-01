@@ -79,6 +79,8 @@ export type Pick = {
   quotaReasonMask: Map<string, number>;
   followup?: { needs: string };
   notes: string[];
+  /** The lines of `notes` on grants that do not apply, which `launch` prints first. */
+  granted: string[];
   action: string;
   hasCooldown?: boolean;
   hasSkipNotes?: boolean;
@@ -383,6 +385,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
     const scoreBreakdown = scores(rated, host.plansDir);
     const mask = new Map<string, number>();
     for (const reason of REASONS) mask.set(reason, scan.excluded.get(reason)?.size ?? 0);
+    const grantLines = capNotes([...scan.granted]);
     const fresh = stage === 1 ? "" : "; use a fresh review context";
     return {
       stage,
@@ -403,9 +406,10 @@ function rank(call: RankCall, host: SelectHost): Pick {
               ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
               ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
               ...sameFamily(stage, native, rt),
-              ...capNotes([...scan.granted]),
+              ...grantLines,
               ...(row.serviceTier?.advisory === undefined ? [] : [row.serviceTier.advisory]),
             ],
+      granted: grantLines,
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),
       ...(scan.notes.some(([, why]) => !why.startsWith("over pace: "))

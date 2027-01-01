@@ -83,7 +83,7 @@ function offers(call: RankCall, host: SelectHost) {
 
 export type TrackedPick = Omit<
   ReviewPick,
-  "stage" | "pair" | "catalogId" | "effort" | "followup"
+  "stage" | "granted" | "pair" | "catalogId" | "effort" | "followup"
 > & {
   stage: undefined;
   followup: undefined;
@@ -108,9 +108,12 @@ export function rankImplementer(
   }
   const { rt: tier, floor } = rankedOffers;
   const scanned = { offers: rankedOffers, host, available: call.available, tier, floor };
-  const { row, rows, measured, notes } = ranked(scan, evidence, harness, (pick) =>
-    reserveNotes(pick, scan.rows, scanned, caller === "select"),
-  );
+  const { row, rows, measured, notes } = ranked(scan, evidence, harness, (pick) => [
+    ...reserveNotes(pick, scan.rows, scanned, caller === "select"),
+    // `launch` prints the grants before the offers' notes, and reads no reviewer or follow-up.
+    ...(caller === "launch" ? capNotes([...scan.granted]) : []),
+  ]);
+  if (caller === "launch") return { row, rows, measured, notes, poolId, scan, hasCooldown };
   previewNotes(rankedOffers, row, call, host.catalog);
   const due = dueFollowups(
     host.catalog,
