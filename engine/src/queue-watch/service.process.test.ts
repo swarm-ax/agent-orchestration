@@ -261,7 +261,7 @@ for (const [cut, write, after, priorSend, repeat] of [
     const keys = lines.filter((line) => line.startsWith("Fact key: "));
     assert.equal(keys.length, priorSend && repeat ? 2 : 1);
     assert.equal(new Set(keys).size, 1);
-    assert.ok(keys[0]?.includes(id ?? "missing-id"));
+    assert.equal(keys[0]?.includes(id ?? "missing-id"), true);
   });
 }
 
