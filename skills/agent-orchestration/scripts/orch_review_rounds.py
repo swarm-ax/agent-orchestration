@@ -247,9 +247,24 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
     inv = core._sibling_module("orch_identity_admission").tail_invalidates(core, repos=names, refs=(record["ref"],), nums=core.re.findall(r"\d+", str(record["ref"] or "")), aliases=aliases, assets=assets, runs=(run_id, *(record.get("resolves") or ())))
     with core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path) as snap:
         snap.ensure_loaded(store)
-        configure = core._sibling_module("orch_identity_shadow_router").configure_context
-        pinned = (snap, store, lambda: inv, lambda: configure(core, force_refresh=True, repo_name=record["repo"]))
-        with core._reviews_lock(path, None, pinned):
+        router = core._sibling_module("orch_identity_shadow_router")
+        state = router._active_state(core)
+        plan_only = state and state.effects.get("plan_only")
+        deadline = None
+        if plan_only:
+            deadline = state.effects.get("lock_deadline") or core._landing_base._lock_ceiling()
+            state.effects["lock_deadline"] = deadline
+
+        def reload():
+            if plan_only:
+                admission = core._sibling_module("orch_identity_admission")
+                admission.repeat_preparation(state, *state.effects["authority"])
+            router.configure_context(core, force_refresh=True, repo_name=record["repo"])
+
+        pinned = (snap, store, lambda: inv, reload)
+        with core._reviews_lock(path, deadline, pinned):
+            if plan_only:
+                state.effects["entered"] = True
             core._repo_identity.ref_rows(core, path, record["ref"], names, repo_dir, None, strict=True)
             names.update(core._alias_repo(name, aliases) for name in tuple(names))
             peers = {}
@@ -583,10 +598,40 @@ def review_round_cmd(core, a):
         core._action(f"hold review-round; {hold}")
         return 3
     try:
-        return _load_selection(core, a) or _review_round(core, a)
+        if (a.base or a.head or a.brief or a.cap or a.text_only or a.close_and_redesign
+                or a.selection or a.from_report or a.land or a.forge_state):
+            return _load_selection(core, a) or _review_round(core, a)
+        return _unranged_round(core, a)
     except core._sibling_module("orch_policy_version").SkillVersionHold as exc:
         core._action(f"hold review-round; {exc}")
         return 3
+
+
+def _unranged_round(core, a):
+    """Only the local plan can have read a default tip before a plain round takes the lock."""
+    admission = core._sibling_module("orch_identity_admission")
+    router = core._sibling_module("orch_identity_shadow_router")
+    change = core._refs.current_change()
+    if not change:
+        return _review_round(core, a)
+    state = router._state(change)
+    state.effects["plan_only"] = True
+    original = vars(a).copy()
+    try:
+        return _review_round(core, a)
+    except admission.RepeatPreparation as repeat:
+        # Both context managers have exited. No decision, report or ledger write has escaped.
+        path = state.effects["revision"][0]
+        core._sibling_module("orch_ledger_snapshot").invalidate_active(path)
+        core._landing_base._clear_git_cache(core)
+        vars(a).clear()
+        vars(a).update(original)
+        vars(change).clear()
+        vars(change).update(vars(core._refs.Change(core, a)))
+        fresh = router._state(change)
+        fresh.effects.update(plan_only=True, outside_repeats=1, authority=repeat.args,
+                             lock_deadline=state.effects.get("lock_deadline"))
+        return _review_round(core, a)
 
 
 def _round_policy(core, a, target, root, aliases, repo, assets):
@@ -654,6 +699,15 @@ def _review_round(core, a):
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
     with core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path):
         router = core._sibling_module("orch_identity_shadow_router")
+        state = router._active_state(core)
+        if state and state.effects.get("plan_only"):
+            bundle = router.ensure_bundle(core, repo=repo, path=path, reader="review-round")
+            # A stale overlap could otherwise return before reaching the lock.
+            if bundle and bundle.snapshot.plan_refsw and bundle.snapshot.plan_refsw.hold_action:
+                try:
+                    core._sibling_module("orch_identity_admission").refresh_revision(core, *state.effects["revision"])
+                except ValueError as exc:
+                    return _report_review_record_error(core, exc)
         if hold := router.admission_hold(core, repo=repo, path=path, reader="review-round"):
             core._action(hold)
             return 3

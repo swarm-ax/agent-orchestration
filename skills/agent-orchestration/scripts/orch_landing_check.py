@@ -121,6 +121,9 @@ def _check_landing(core, a):
                     a._landing_evidence_revision = None if rc else snap._revision
                 if rc is not None:
                     return rc
+            except ValueError as exc:
+                a._last_hold_reason = "review-identity"
+                return preflight.gate.hold("review-identity", f"hold landing; {exc}")
             except TimeoutError:
                 a._last_hold_reason = "checks-pending"
                 return preflight.gate.hold("checks-pending", "hold landing; wait-checks budget expired")

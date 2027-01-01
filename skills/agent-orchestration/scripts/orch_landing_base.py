@@ -407,6 +407,11 @@ def _unchanged_lock(core, path, deadline, snap, store, invalidates, reload):
     raise LandingLockBusy("rerun the command; review ledger changed continuously")
 
 
+def _lock_ceiling():
+    raw = (os.environ.get("AO_REVIEWS_LOCK_TIMEOUT_MS") or "").strip()
+    return time.monotonic() + (int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else 60_000) / 1000
+
+
 @contextmanager
 def bounded_file_lock(core, path, deadline=None):
     """Exclusive lock; a `.lock.sqlite` one is polled with jittered backoff, up to `deadline` or else a 60 s ceiling."""
@@ -416,8 +421,7 @@ def bounded_file_lock(core, path, deadline=None):
             yield
         return
     lock = core._sqlite_lock if sqlite else core._file_lock
-    raw = (os.environ.get("AO_REVIEWS_LOCK_TIMEOUT_MS") or "").strip()
-    pause, ceiling = 0.01, time.monotonic() + (int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else 60_000) / 1000
+    pause, ceiling = 0.01, _lock_ceiling()
     while True:
         with ExitStack() as held:
             try:

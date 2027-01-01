@@ -19,6 +19,7 @@ class ScopeProjectionBundle:
     fetch_remotes: tuple[str, ...]
     transfers: object
     present_commits: frozenset[str] = frozenset()
+    inferred_plan: bool = False
 
 
 def load_scope_modules(core):
@@ -470,6 +471,7 @@ def project_ledger_scope(
             repo_name = local
             req_row = derive_request_row(core, raw_ref, project=repo_name, fetch_remotes=eff_remotes,
                                          explicit_checkout=explicit_checkout, position=req_pos)
+    inferred_plan = False
     checkout_base = checkout_tip = None
     if repo_dir and any(e.event == "implementation" and e.row.derivation is not None
                         and getattr(e.row.derivation.kind, "value", None) == "local" for e in scope_entries):
@@ -477,6 +479,7 @@ def project_ledger_scope(
             def plan_lineage(older, newer):
                 return core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", older, newer)[0] == 0
         if not base and not head:
+            inferred_plan = True
             rc, refs = core._git(repo_dir, "--no-replace-objects", "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes")
             tips = {line.split()[-1] for line in refs.splitlines() if line.split()[0].endswith("/HEAD")}
             if not rc and len(tips) == 1:
@@ -555,7 +558,7 @@ def project_ledger_scope(
         permission_view=permission_view,
         fetch_remotes=eff_remotes,
         transfers=transfers,
-        present_commits=evidence.present_commits,
+        present_commits=evidence.present_commits, inferred_plan=inferred_plan,
     )
 
 

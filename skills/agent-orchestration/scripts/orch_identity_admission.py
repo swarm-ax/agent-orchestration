@@ -1,6 +1,7 @@
 """Admission decisions and recovery for projected identity facts."""
 
 from contextlib import contextmanager
+from enum import Enum
 import os
 import shlex
 
@@ -500,12 +501,58 @@ def record_inputs(core, state, bundle, raw_assets, assets_view):
         state.effects["consulted"] = scope_io.consulted_commits(core, bundle.snapshot, core._repo_aliases(assets_view))
 
 
-def refresh_revision(core, path, root, assets, original):
+class CheckoutDecision(Enum):
+    STABLE = "stable"
+    REPEAT = "repeat"
+    HOLD = "hold"
+
+
+def checkout_decision(core, root, before, after, *, plan_only, bundle):
+    """Only a proven forward move can be irrelevant or require fresh plan inference."""
+    if before == after:
+        return CheckoutDecision.STABLE
+    if not plan_only or not bundle or before[:-1] != after[:-1]:
+        return CheckoutDecision.HOLD
+    request = bundle.snapshot.request
+    if request.supplied_base or request.supplied_head or request.target:
+        return CheckoutDecision.HOLD
+    defaults = before[6]
+    if not defaults or defaults is _UNREADABLE or len(before[-1]) != len(after[-1]):
+        return CheckoutDecision.HOLD
+    for (ref, (chain, old)), (name, (links, new)) in zip(before[-1], after[-1]):
+        if name != ref or links != chain:
+            return CheckoutDecision.HOLD
+        if old == new:
+            continue
+        if (ref not in defaults or not isinstance(old, str) or not isinstance(new, str)
+                or not core.COMMIT_SHA.fullmatch(old) or not core.COMMIT_SHA.fullmatch(new)
+                or core._git(root, "--no-replace-objects", "merge-base", "--is-ancestor", old, new)[0]):
+            return CheckoutDecision.HOLD
+    return CheckoutDecision.REPEAT if bundle.inferred_plan else CheckoutDecision.STABLE
+
+
+class RepeatPreparation(Exception):
+    """Unwind the lock and snapshot before starting the single outside repeat."""
+
+
+def repeat_preparation(state, root, checkout):
+    if state.effects.get("entered") or state.effects.get("outside_repeats"):
+        raise ValueError(_DRIFT)
+    raise RepeatPreparation(root, checkout)
+
+
+def refresh_revision(core, path, root, assets, original, *, preparing=True):
     current = revision(core, path, root, assets)
     state = core._sibling_module("orch_identity_shadow_router")._active_state(core)
-    if current[1] != original[1] or state.effects.get("authority", (root, current[1])) != (root, current[1]):
+    if state.effects.get("authority", (root, original[1])) != (root, original[1]):
         raise ValueError(_DRIFT)
-    return current
+    decision = checkout_decision(core, root, original[1], current[1],
+                                 plan_only=state.effects.get("plan_only"), bundle=state.bundle)
+    if decision is CheckoutDecision.REPEAT and preparing:
+        repeat_preparation(state, root, current[1])
+    if decision is not CheckoutDecision.STABLE:
+        raise ValueError(_DRIFT)
+    return current[0], original[1]
 
 
 def validate_effect(core, *, live=None, verified_base=None):
@@ -523,7 +570,7 @@ def validate_effect(core, *, live=None, verified_base=None):
         guard()
         if live is None:
             return
-    current = revision(core, path, root, assets)
+    current = refresh_revision(core, path, root, assets, original, preparing=False)
     request = state.bundle.snapshot.request
     links = state.context.get("linked_issue_live_links")
     drift = live is not None and (
