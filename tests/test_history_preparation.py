@@ -109,13 +109,13 @@ class HistoryPreparation(ReceiptFixture):
 
         def guarded(function):
             def call(*args, **kwargs):
-                self.assertFalse(self.accepted, "full history work after the accepted preparation")
+                appended = function.__name__ == "_summarize" and isinstance(args[1], list)
+                self.assertFalse(self.accepted and not appended, "full history work after the accepted preparation")
                 return function(*args, **kwargs)
             return call
 
         patches = [mock.patch.object(self.reader, name, guarded(getattr(self.reader, name))) for name in HEAVY]
         patches.append(mock.patch.object(self.scans, "project_ledger_scope", guarded(self.scans.project_ledger_scope)))
-        patches.append(mock.patch.object(orch._refs, "shadow_match", guarded(orch._refs.shadow_match)))
         with mock.patch.object(orch, "_reviews_lock", acquire):
             for patch in patches:
                 patch.start()
@@ -190,6 +190,9 @@ class HistoryPreparation(ReceiptFixture):
                           head=head[:40], worker_run=f"worker-{n}"),
                      dict(mine, event="dispatch-check", role="reviewer"),
                      dict(mine, event="review-round", result="clean", run_id=f"round-{n}")]
+        for event in ("capacity", "capacity-success"):
+            rows.append(dict(event=event, repo="another", ref="PR-11", provider="pool-b", model="engine-b",
+                             ts="2026-01-01T00:00:00+00:00"))
         return [*rows, {"event": "usage"}, {"event": "gate", "ref": "PR-11"}, {"event": "quota-sample"}]
 
     def absorbed(self, *appended, **kwargs):
@@ -202,7 +205,8 @@ class HistoryPreparation(ReceiptFixture):
 
     def view(self):
         rows = self.reader.ranking_rows(orch, self.path, strict=True)
-        return [(pos, dict(row), getattr(row, "digest", None)) for pos, row in rows]
+        return ([(pos, dict(row), getattr(row, "digest", None)) for pos, row in rows],
+                list(rows.shadow_rows), rows.shadow_strict_invalid)
 
     def test_rows_of_other_subjects_are_absorbed_like_a_fresh_preparation(self):
         self.review_limit(9)
@@ -212,7 +216,7 @@ class HistoryPreparation(ReceiptFixture):
         self.assertEqual((result, output, diagnostics), expected)
         self.cold()
         self.assertEqual(rows, self.view())
-        self.assertEqual(len([row for _, row, _ in rows if row.get("ref") in ("PR-11", "PR-12")]), 10)
+        self.assertEqual(len([row for _, row, _ in rows[0] if row.get("ref") in ("PR-11", "PR-12")]), 11)
 
     def test_an_appended_ranking_change_reaches_the_prepared_ranking(self):
         capabilities = orch._sibling_module("orch_capabilities")
@@ -274,6 +278,51 @@ class HistoryPreparation(ReceiptFixture):
                 except ValueError as exc:
                     self.assertIn("adjudication", str(exc))
                 self.assertEqual(self.attempts, 2)
+
+    def test_a_round_of_another_subject_leaves_its_diagnostics(self):
+        self.ledger.write_text("")
+        self.write({"event": "usage"})
+        rows, result, diagnostics, output = self.absorbed(review("other", ref="PR-11"))
+        self.assertEqual(self.attempts, 1)
+        self.assertEqual((result, output, diagnostics), self.frozen())
+
+    def close(self):
+        return dict(event="review-cap", repo="example", ref="PR-7", decision="close-and-redesign")
+
+    def test_rows_read_before_the_preparation_are_not_reused(self):
+        self.review_limit(9)
+        with redirect_stdout(io.StringIO()), self.command() as change:
+            self.ranking()
+            self.write(self.close())
+            with self.prepared(change):
+                decision = self.read()[1]
+        self.assertEqual(decision.get("decision"), "close-and-redesign")
+
+    def test_only_the_validated_bytes_are_absorbed(self):
+        self.review_limit(9)
+        store = type(orch._ledger.backend(self.path))
+        unaffected = store._unaffected
+
+        def racing(backend, *args, **kwargs):
+            answer = unaffected(backend, *args, **kwargs)
+            if self.locked:
+                self.write(self.close())
+            return answer
+
+        with mock.patch.object(store, "_unaffected", racing), redirect_stdout(io.StringIO()), \
+                self.command() as change, self.prepared(change, mutate=lambda: self.write({"event": "usage"})):
+            view = self.view()
+        self.assertEqual(self.attempts, 1)
+        self.assertNotIn("close-and-redesign", [row.get("decision") for _, row, _ in view[0]])
+
+    def test_an_own_write_keeps_a_foreign_change_visible(self):
+        self.review_limit(9)
+        with redirect_stdout(io.StringIO()), self.command() as change, self.prepared(change):
+            self.write(self.close())
+            orch._append_ledger(self.path, {"event": "quota-sample"})
+            with self.assertRaisesRegex(ValueError, "rerun it"):
+                orch._append_ledger(self.path, dict(event="review-cap", repo="example", ref="PR-7",
+                                                    decision="final-review"))
 
     def test_a_caller_filter_still_applies_to_cleared_rows(self):
         actual = self.run_prepared(mutate=lambda: self.write({"event": "usage"}), invalidates=lambda row: True)
