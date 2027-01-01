@@ -132,10 +132,14 @@ function boundActive(
 
 /** The highest use among the pool's readings, when every one of them is known. */
 export function tightestUse(pool: YamlMap | undefined): number | undefined {
-  const used = (pool === undefined ? [] : readingScopes(pool, undefined))
-    .flatMap(scopeSamples)
-    .map((sample) => sample.get("used_percent"));
-  return used.length > 0 && used.every(percent) ? Math.max(...used) : undefined;
+  const scopes = pool === undefined ? [] : readingScopes(pool, undefined);
+  let tightest: number | undefined;
+  for (const sample of scopes.flatMap(scopeSamples)) {
+    const used = sample.get("used_percent");
+    if (!percent(used)) return undefined;
+    tightest = Math.max(tightest ?? 0, used);
+  }
+  return tightest;
 }
 
 /** Whether a grant's `when` holds with quota readings alone; any task condition fails it. */
