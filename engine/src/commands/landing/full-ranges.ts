@@ -339,7 +339,8 @@ export function checkRanges(ctx: CheckCtx, rows: Row[], a: Row, moved?: () => bo
   // landingRows rejects legacy deltas and nonempty or malformed resolutions before classification.
   const legacy = rawRc.pol.lp.legacyItem;
   if (exact && legacy && rows.every((r) => r.ref === legacy.ref || !deltas.hasEvidence(r))) return;
-  const rc = { ...rawRc, git: deltas.strict(rawRc.git) };
+  const w = deltas.watchRecovery(deltas.strict(rawRc.git), moved);
+  const rc = { ...rawRc, git: w.git };
   if (
     rows.some(
       (r) => rev.truthy(r.cap_decision) && !(r.cap_decision === "land" && r.result === "clean"),
@@ -357,14 +358,13 @@ export function checkRanges(ctx: CheckCtx, rows: Row[], a: Row, moved?: () => bo
   checkRangeObjects({ ...rc }, rows, base, head);
   try {
     const checked = classify(rc, rows);
-    const { reviews, inheritedFindings } = fullRanges({ ...rc }, checked, base, head, true, moved);
-    checkRecovery({ ...rc, git: deltas.matcherGit(rc.git, checked) }, reviews, inheritedFindings, {
-      base,
-      head,
-    });
+    const m = fullRanges({ ...rc }, checked, base, head, true, w.enter);
+    const mg = deltas.matcherGit(rc.git, checked);
+    checkRecovery({ ...rc, git: mg }, m.reviews, m.inheritedFindings, { base, head });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }
+  w.finish();
 }
 
 export function recoveryCommands(rc: RC, q: { rows: Rows; fix: boolean }): { text: string }[] {

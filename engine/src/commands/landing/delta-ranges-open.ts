@@ -74,14 +74,12 @@ export function checkOpen(
   w: DeltaWalk,
   matching: readonly Pair[],
   authorPass: AuthorPass,
-): (beforeReplay: () => void, reviewsBlocking: boolean) => rev.Row[] {
+): (beforeReplay: () => void) => rev.Row[] {
   const reason = recoveryRoute(w, matching);
   if (reason === undefined)
-    return (beforeReplay, reviewsBlocking) =>
-      chainFindings(w, matching, authorPass, beforeReplay, reviewsBlocking);
+    return (beforeReplay) => chainFindings(w, matching, authorPass, beforeReplay);
   const plan = checkRecoveryHistory(w, matching, reason, authorPass);
-  return (beforeReplay, reviewsBlocking) =>
-    recover(w, matching, plan, reviewsBlocking, beforeReplay);
+  return (beforeReplay) => recover(w, matching, plan, beforeReplay);
 }
 /** Python also carries findings back to a predecessor that the landing range matches. */
 function returns(w: DeltaWalk, heads: readonly string[]): boolean {
@@ -172,7 +170,6 @@ function chainFindings(
   matching: readonly Pair[],
   authorPass: AuthorPass,
   beforeReplay: () => void,
-  reviewsBlocking: boolean,
 ): rev.Row[] {
   const [open, pair] = [openRows(w), matching.find(([, row]) => deltaOf(row) !== undefined)];
   const delta = pair && deltaOf(pair[1]);
@@ -185,7 +182,7 @@ function chainFindings(
   const reason = recoveryReason(w, open, heads, delta, ready);
   if (reason !== undefined && (w.crossed || w.all.some((r) => w.scoped(r.head)))) {
     const plan = checkRecoveryHistory(w, matching, reason, authorPass);
-    return recover(w, matching, plan, reviewsBlocking, beforeReplay);
+    return recover(w, matching, plan, beforeReplay);
   }
   if (reason !== undefined) return ready ? defer(reason) : inherited(w, heads, first, reason);
   if (ready) return [];

@@ -4,20 +4,18 @@ import { family } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import { listed } from "./delta-ranges-evidence.ts";
-import { ancestor, keyOf, readOnly, within, type Range } from "./delta-ranges-match.ts";
+import { ancestor, keyOf, within, type Range } from "./delta-ranges-match.ts";
 import * as wk from "./delta-ranges-walk.ts";
 import { PyValueError } from "./forge/errors.ts";
 import { loadCat } from "./node-review-context.ts";
 import { preserves } from "./replay-probe.ts";
 import { receiptFor } from "./review-authors.ts";
-
 const { byAuthor, deltaOf, indexedFinding, rangeOf } = wk;
 type Row = rev.Row;
 type Delta = wk.Delta;
 type DeltaWalk = wk.DeltaWalk;
 type Pair = wk.Pair;
 const exactTarget = (w: DeltaWalk, r: Row) => r.base === w.target.base && r.head === w.target.head;
-
 // _last_full_review. A clean verdict can itself block for follow-ups or redesign.
 function full(w: DeltaWalk, row: Row): boolean {
   if (deltaOf(row) || rev.truthy(row._implementer_run)) return false;
@@ -26,17 +24,17 @@ function full(w: DeltaWalk, row: Row): boolean {
   const capped = Number(row._cap_round) >= w.options.max_rounds && rev.identifiedReviewRun(row);
   return row.result === "findings" && w.ready(row) && capped && keys.join() === "follow-up";
 }
-
 // _contained_fix_qualifier for full reviews. No delta link or fix is being certified here.
 function qualifier(w: DeltaWalk) {
   const { pol, pre, entries } = w.from;
-  if (!entries) return defer("scoped predecessor qualification");
-  const receipt = receiptFor(pol.lp, entries, () => defer("scoped predecessor qualification"));
-  const read = (range: Range) => {
+  const deferScope = () => defer("scoped predecessor qualification");
+  if (!entries) return deferScope();
+  const receipt = receiptFor(pol.lp, entries, deferScope);
+  const read = ({ base, head }: Range) => {
     try {
-      return receipt(range.base, range.head);
-    } catch (error) {
-      if (!(error instanceof PyValueError)) throw error;
+      return receipt(base, head);
+    } catch (e) {
+      if (!(e instanceof PyValueError)) throw e;
       return defer("conflicting scope on a contributing range");
     }
   };
@@ -46,29 +44,29 @@ function qualifier(w: DeltaWalk) {
     const own = read(rangeOf(row));
     const author = Object.keys(own).length ? own : enclosing;
     if (!pol.lp.required && !Object.keys(author).length) return true;
-    if (row.role !== "reviewer") return false;
-    if (author.role !== "implementer" && author.role !== "orchestrator") return false;
-    const catalog = loadCat(pre);
-    const name = family(rev.receiptModel(catalog, author));
+    if (
+      row.role !== "reviewer" ||
+      (author.role !== "implementer" && author.role !== "orchestrator")
+    )
+      return false;
+    const cat = loadCat(pre);
+    const name = family(rev.receiptModel(cat, author));
     if (name === undefined) return false;
-    if (name === row.family && row.relation === "same-family")
-      return defer("scoped predecessor qualification");
-    return rev.qualifyingReview([row], [row], catalog, author, name) !== undefined;
+    if (name === row.family && row.relation === "same-family") deferScope();
+    return rev.qualifyingReview([row], [row], cat, author, name) !== undefined;
   };
 }
-
 export type AuthorPass = { check: (reviews: readonly Pair[]) => void; asks: boolean };
 export type RecoveryPlan = {
   direct: ReadonlySet<number>;
   start: number;
   qualifiedFull: ReadonlySet<number>;
   hasIndexed: boolean;
+  reason: string;
   check: () => void;
   git: rev.Git;
   pending?: ReadonlySet<number>;
 };
-
-// _first_review (orch_review_containment.py): earliest linked review, independent of cutoff.
 function firstReview(w: DeltaWalk, direct: ReadonlySet<number>): number {
   const needed = new Set<string>();
   let first = Infinity;
@@ -81,7 +79,6 @@ function firstReview(w: DeltaWalk, direct: ReadonlySet<number>): number {
   }
   return first;
 }
-
 function containedPlan(w: DeltaWalk, matching: readonly Pair[], direct: ReadonlySet<number>) {
   const [hasIndexed, qualifiedFull] = [w.all.some(indexedFinding), new Set<number>()];
   if (!hasIndexed) return { start: Infinity, qualifiedFull, hasIndexed, possiblePending: false };
@@ -96,81 +93,67 @@ function containedPlan(w: DeltaWalk, matching: readonly Pair[], direct: Readonly
   }
   return { start, qualifiedFull, hasIndexed, possiblePending };
 }
-
 function innerFindings(w: DeltaWalk, s: Delta, before: number): Row[] {
-  const isInner = ([m, r]: Pair) =>
+  const keep = ([m, r]: Pair) =>
     m < before && r.base === s.base && r.head !== s.from && r.head !== s.head && indexedFinding(r);
-  const candidates = w.rows.filter(isInner);
+  const candidates = w.rows.filter(keep);
   if (!candidates.length) return [];
   const inner = w.commits({ base: s.from, head: s.head }, "--ancestry-path");
   return candidates.flatMap(([, r]) => (inner.has(String(r.head)) ? [r] : []));
 }
-
 // _delta_review_requirements(..., historical=True) when no row on the chain has resolves.
 function hasHistoricalFinding(w: DeltaWalk, n: number, delta: Delta): boolean {
   const [heads, spans] = [new Set<string>([delta.from]), [delta]];
   for (const [m, prior] of [...w.rows].reverse()) {
     if (m >= n || prior.base !== delta.base || !heads.has(String(prior.head))) continue;
     const span = deltaOf(prior);
-    if (span) {
-      heads.add(span.from);
-      spans.push(span);
-    }
+    if (!span) continue;
+    heads.add(span.from);
+    spans.push(span);
   }
   for (const span of spans) for (const r of innerFindings(w, span, n)) heads.add(String(r.head));
-  return w.rows.some(
-    ([m, r]) => m < n && r.base === delta.base && heads.has(String(r.head)) && !w.ready(r),
-  );
+  const isReq = ([m, r]: Pair) =>
+    m < n && r.base === delta.base && heads.has(String(r.head)) && !w.ready(r);
+  return w.rows.some(isReq);
 }
-
 // _delta_predecessors (orch_review_range_evidence.py). Only earlier exact rows extend a link.
 function predecessors(w: DeltaWalk, direct: ReadonlySet<number>, cutoff: number) {
-  const [reached, links, intermediate] = [
-    new Map<string, boolean>(),
-    new Map<string, Range>(),
-    new Set<string>(),
-  ];
+  const reached = new Map<string, boolean>(),
+    links = new Map<string, Range>(),
+    intermediate = new Set<string>();
   for (const [n, row] of [...w.rows].reverse()) {
     const via = reached.get(keyOf(rangeOf(row)));
-    if (!direct.has(n) && via === undefined) continue;
-    const delta = deltaOf(row);
+    const delta = direct.has(n) || via !== undefined ? deltaOf(row) : undefined;
     if (!delta) continue;
     const source = { base: delta.base, head: delta.from };
     if (!w.rows.some(([m, r]) => m < n && r.base === source.base && r.head === source.head))
       continue;
     const later = via === true;
     if (!indexedFinding(row) && n < cutoff && !later && hasHistoricalFinding(w, n, delta)) continue;
-    const sourceKey = keyOf(source);
-    links.set(sourceKey, source);
-    reached.set(sourceKey, reached.get(sourceKey) === true || later || n > cutoff);
+    const key = keyOf(source);
+    links.set(key, source);
+    reached.set(key, reached.get(key) === true || later || n > cutoff);
     for (const r of innerFindings(w, delta, Infinity)) intermediate.add(keyOf(rangeOf(r)));
   }
   return { links, intermediate };
 }
-
 function sureReadyReviews(w: DeltaWalk, matching: readonly Pair[]): readonly Pair[] {
   if (!matching.every(([, r]) => w.ready(r))) return [];
-  const covered = ([n, r]: Pair) => {
+  const ok = ([n, r]: Pair) => {
     const d = deltaOf(r);
-    return (
-      !d ||
-      (w.covers(d.base, d.from, n) && !w.rows.some(([, p]) => p.base === d.base && !w.ready(p)))
-    );
+    const cleanBase = (b: string) => !w.rows.some(([, p]) => p.base === b && !w.ready(p));
+    return !d || (w.covers(d.base, d.from, n) && cleanBase(d.base));
   };
-  return matching.filter(covered);
+  return matching.filter(ok);
 }
-
 function hasCachedMerge(w: DeltaWalk): boolean {
-  const merged = (r: Range) => (w.cached(r, "--merges")?.size ?? 0) > 0;
-  return (
-    merged(w.target) ||
-    w.all.some((row) => {
-      const d = deltaOf(row);
-      return merged(rangeOf(row)) || (d !== undefined && merged({ base: d.from, head: d.head }));
-    })
-  );
+  const m = (r: Range) => (w.cached(r, "--merges")?.size ?? 0) > 0;
+  const rowM = (r: Row) => {
+    const d = deltaOf(r);
+    return m(rangeOf(r)) || (d !== undefined && m({ base: d.from, head: d.head }));
+  };
+  return m(w.target) || w.all.some(rowM);
 }
-
 function checkExplicitFixes(w: DeltaWalk, matching: readonly Pair[], reason: string): void {
   if (!w.all.some((r) => listed(r).length)) return;
   const last = w.all.at(-1);
@@ -181,60 +164,71 @@ function checkExplicitFixes(w: DeltaWalk, matching: readonly Pair[], reason: str
     matching.some(([, r]) => deltaOf(r) !== undefined || listed(r).length > 0);
   if (bad || !qualifier(w)(last)) defer(reason);
 }
-
 function guardRecovery(w: DeltaWalk, reason: string) {
-  let replayed = false;
   const check = () => {
-    if (!replayed && w.from.ledgerChanged?.() === true) defer(reason);
+    if (w.from.ledgerChanged?.() === true) defer(reason);
   };
   const git: rev.Git = (args, input) => {
     check();
-    if (args[0] === "merge-tree") replayed = true;
     return w.from.git(args, input);
   };
   check();
   w.guardReads(check);
   return { check, git };
 }
-
-function cachedContainedHold(w: DeltaWalk, matching: readonly Pair[], plan: RecoveryPlan) {
-  const opens = w.rows.filter(([, r]) => !w.ready(r));
-  const [open, m] = [opens[0], matching[0]?.[1]];
-  if (
-    !open ||
-    !m ||
-    opens.length !== 1 ||
-    matching.length !== 1 ||
-    plan.qualifiedFull.size ||
-    !plan.hasIndexed
-  )
-    return undefined;
-  const [n, row] = open;
-  if (!exactTarget(w, m) || row.head !== w.target.head || n <= plan.start || plan.direct.has(n))
-    return undefined;
-  const [src, tgt] = [w.cached(rangeOf(row)), w.cached(w.target)];
-  return src !== undefined && src.size > 0 && tgt !== undefined && within(src, tgt) ? n : undefined;
-}
-
-function checkLinearRanges(w: DeltaWalk, git: rev.Git, reason: string): void {
-  if (w.commits(w.target, "--merges").size || !ancestor(git, w.target.base, w.target.head))
-    defer(reason);
-  const tgt = w.cached(w.target);
+function groupByBase(w: DeltaWalk) {
+  const byBase = new Map<string, Set<string>>([[w.target.base, new Set([w.target.head])]]);
+  const seen = new Set<string>(),
+    deltas: (readonly [string, string])[] = [];
   for (const row of w.all) {
-    const r = rangeOf(row),
-      c = w.cached(r);
-    const inTgt = tgt !== undefined && c !== undefined && within(c, tgt);
-    if (!inTgt && w.commits(r, "--merges").size) defer(reason);
-    const d = deltaOf(row);
-    if (!d) continue;
-    if (
-      w.commits({ base: d.from, head: d.head }, "--merges").size ||
-      !ancestor(git, d.from, d.head)
-    )
+    const [b, h, d] = [String(row.base), String(row.head), deltaOf(row)];
+    const set = byBase.get(b) ?? new Set<string>();
+    set.add(h);
+    byBase.set(b, set);
+    const k = d ? d.from + ".." + d.head : "";
+    if (d && !seen.has(k)) {
+      seen.add(k);
+      deltas.push([d.from, d.head]);
+    }
+  }
+  return { byBase, deltas };
+}
+function checkLinearRanges(
+  w: DeltaWalk,
+  git: rev.Git,
+  byBase: ReadonlyMap<string, ReadonlySet<string>>,
+  deltas: readonly (readonly [string, string])[],
+  reason: string,
+): void {
+  const hasMerge = (args: string[]) => {
+    const out = git(["rev-list", "--merges", "-1", ...args]);
+    return out.code !== 0 || out.text.trim() !== "";
+  };
+  for (const base of byBase.keys()) {
+    const set = byBase.get(base);
+    const list = set ? Array.from(set) : [];
+    if (list.every((head) => w.cached({ base, head }, "--merges")?.size === 0)) continue;
+    if (hasMerge([...list, "^" + base])) defer(reason);
+  }
+  if (!ancestor(git, w.target.base, w.target.head)) defer(reason);
+  for (const [from, head] of deltas) {
+    if (w.cached({ base: from, head }, "--merges")?.size !== 0 && hasMerge([from + ".." + head]))
       defer(reason);
+    if (!ancestor(git, from, head)) defer(reason);
   }
 }
-
+type PlanScope = Pick<RecoveryPlan, "start" | "direct" | "qualifiedFull">;
+function uncachedAfter(w: DeltaWalk, p: PlanScope, openOnly: boolean) {
+  const keys = new Set<string>();
+  for (const [n, row] of w.rows) {
+    if (n <= p.start) continue;
+    const open = !p.direct.has(n) && !w.ready(row);
+    if (openOnly ? !open : !open && !p.qualifiedFull.has(n)) continue;
+    const r = rangeOf(row);
+    if (!w.cached(r)) keys.add(keyOf(r));
+  }
+  return keys.size;
+}
 export function checkRecoveryHistory(
   w: DeltaWalk,
   matching: readonly Pair[],
@@ -244,40 +238,40 @@ export function checkRecoveryHistory(
   const bad = (r: Row) => r._rewritten === true || deltaOf(r)?.from === r.head;
   if ((!w.crossed && !w.all.some((r) => w.scoped(r.head))) || w.paths.length || w.all.some(bad))
     defer(reason);
+  const { byBase, deltas } = groupByBase(w);
+  if (byBase.size > 3 || deltas.length > 3) defer(reason);
   const { check, git } = guardRecovery(w, reason);
   checkExplicitFixes(w, matching, reason);
   const direct = new Set(matching.map(([n]) => n));
   const { start, qualifiedFull, hasIndexed, possiblePending } = containedPlan(w, matching, direct);
+  const plan: RecoveryPlan = { direct, start, qualifiedFull, hasIndexed, reason, check, git };
   const sure = authorPass.asks ? sureReadyReviews(w, matching) : [];
-  const willDeferPass = sure.length > 0 && !sure.every(([, r]) => byAuthor(r));
-  if (willDeferPass && !possiblePending) authorPass.check(sure);
+  const willDefer = sure.length > 0 && !sure.every(([, r]) => byAuthor(r));
+  if (willDefer && (!possiblePending || uncachedAfter(w, plan, true) > 2)) authorPass.check(sure);
   if (hasCachedMerge(w)) defer(reason);
-  const plan: RecoveryPlan = { direct, start, qualifiedFull, hasIndexed, check, git };
+  if (hasIndexed && uncachedAfter(w, plan, false) > 4) defer(reason);
   let pending: ReadonlySet<number> | undefined;
-  if (willDeferPass && possiblePending) {
+  if (willDefer && possiblePending) {
     pending = contained(w, plan);
     if (pending.size === 0) authorPass.check(sure);
   }
-  const single = cachedContainedHold(w, matching, plan);
-  if (single !== undefined) return { ...plan, pending: new Set([single]) };
-  checkLinearRanges(w, git, reason);
+  checkLinearRanges(w, git, byBase, deltas, reason);
   return pending ? { ...plan, pending } : plan;
 }
-
 // _pending scans backwards, including the current row before asking if it was superseded.
 function contained(w: DeltaWalk, plan: RecoveryPlan) {
   const pending = new Set<number>();
   if (!plan.hasIndexed) return pending;
   const [target, fullRanges] = [w.commits(w.target), [] as Range[]];
   let reviews: ReadonlySet<string>[] | undefined;
-  const addReview = (range: Range, out: ReadonlySet<string>[]) => {
-    const c = w.commits(range);
+  const add = (r: Range, out: ReadonlySet<string>[]) => {
+    const c = w.commits(r);
     if (c.size && within(c, target)) out.push(c);
   };
   for (const [n, row] of [...w.rows].reverse()) {
     if (n <= plan.start) break;
     if (plan.qualifiedFull.has(n)) {
-      if (reviews) addReview(rangeOf(row), reviews);
+      if (reviews) add(rangeOf(row), reviews);
       else fullRanges.push(rangeOf(row));
     }
     if (plan.direct.has(n) || w.ready(row)) continue;
@@ -285,55 +279,54 @@ function contained(w: DeltaWalk, plan: RecoveryPlan) {
     if (!source.size || !within(source, target)) continue;
     if (!reviews) {
       reviews = [];
-      for (const r of fullRanges) addReview(r, reviews);
+      for (const r of fullRanges) add(r, reviews);
     }
     if (!reviews.some((review) => within(source, review))) pending.add(n);
   }
   return pending;
 }
-
 const superseded = (cutoff: Pair | undefined, n: number, row: Row): boolean =>
   cutoff !== undefined &&
   n <= cutoff[0] &&
   (cutoff[1].result === "clean" || !Object.hasOwn(row.finding_classes ?? {}, "regression-vs-base"));
-
-const anyLink = (git: rev.Git, r: Range, links: readonly Range[], probe: boolean) =>
-  links.some((l) => preserves(git, r, l, probe, probe) || preserves(git, l, r, probe, probe));
-
-function checkPreReplayMerges(
-  w: DeltaWalk,
-  git: rev.Git,
-  c: {
-    cutoff: Pair | undefined;
-    pending: ReadonlySet<number>;
-    links: ReadonlyMap<string, Range>;
-    intermediate: ReadonlySet<string>;
-    related: Map<string, boolean>;
-  },
-): void {
-  const linkList = Array.from(c.links.values());
-  const skip = (r: Row) =>
-    w.ready(r) || r.base === w.target.base || r.head === w.target.head || !rev.resolutionTarget(r);
-  for (const [n, row] of w.rows) {
-    if (skip(row) || (!c.pending.has(n) && superseded(c.cutoff, n, row))) continue;
-    if (!w.commits({ base: String(row.head), head: w.target.head }, "--merges").size) continue;
-    const range = rangeOf(row),
-      key = keyOf(range);
-    if (c.pending.has(n) || c.intermediate.has(key) || c.links.has(key))
-      defer("inherited merge recovery");
-    if (c.related.get(key) === false) continue;
-    const { git: read, asked } = readOnly(git);
-    if (c.related.get(key) === true || anyLink(read, range, linkList, true) || asked())
-      defer("inherited merge recovery");
-    c.related.set(key, false);
-  }
+export type RecoveryWatch = {
+  git: rev.Git;
+  enter: (() => boolean) | undefined;
+  finish: () => void;
+};
+export function watchRecovery(raw: rev.Git, moved?: () => boolean): RecoveryWatch {
+  let [replayed, entered] = [false, false];
+  const git: rev.Git = (args, input) => {
+    if (args[0] === "merge-tree" || args.includes("--remerge-diff")) replayed = true;
+    return raw(args, input);
+  };
+  const enter = moved
+    ? () => {
+        entered = true;
+        return !replayed && moved();
+      }
+    : undefined;
+  const finish = () => {
+    if (entered && !replayed && moved?.() === true) defer("ledger changed during recovery");
+  };
+  return { git, enter, finish };
 }
-
+// Read-only match: defers before any merge-tree replay or overlapping check-attr.
+function probeOne(git: rev.Git, old: Range, next: Range, reason: string): boolean {
+  const tree = (sha: string) => git(["rev-parse", sha + "^{tree}"]).text.trim();
+  const adj =
+    old.head === next.base &&
+    ancestor(git, old.base, old.head) &&
+    ancestor(git, next.base, next.head);
+  if (adj) return tree(old.head) === tree(next.head);
+  const read: rev.Git = (args, input) =>
+    args[0] === "merge-tree" || args[0] === "check-attr" ? defer(reason) : git(args, input);
+  return preserves(read, old, next, true, false);
+}
 export function recover(
   w: DeltaWalk,
   matching: readonly Pair[],
   plan: RecoveryPlan,
-  reviewsBlocking: boolean,
   beforeReplay: () => void,
 ): Row[] {
   const cutoff = matching.findLast(([, row]) => full(w, row));
@@ -341,14 +334,15 @@ export function recover(
   const pending = plan.pending ?? contained(w, plan);
   if (links.size && !pending.size) beforeReplay();
   const [related, linkList] = [new Map<string, boolean>(), Array.from(links.values())];
-  if (linkList.length && !reviewsBlocking)
-    checkPreReplayMerges(w, plan.git, { cutoff, pending, links, intermediate, related });
+  const match = (r: Range, l: Range) =>
+    probeOne(plan.git, r, l, plan.reason) || probeOne(plan.git, l, r, plan.reason);
   const matches = (range: Range) => {
     const key = keyOf(range);
     if (intermediate.has(key) || links.has(key)) return true;
     const known = related.get(key);
     if (known !== undefined) return known;
-    const found = anyLink(plan.git, range, linkList, false);
+    if (related.size >= 4) defer(plan.reason);
+    const found = linkList.some((l) => match(range, l));
     related.set(key, found);
     return found;
   };

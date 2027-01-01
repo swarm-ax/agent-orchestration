@@ -10,6 +10,7 @@ import { DeltaWalk, deltaOf, rangeOf, runOf, unresolved, type Pair } from "./del
 import type { RC } from "./node-reviews.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 export { byAuthor } from "./delta-ranges-walk.ts";
+export { watchRecovery } from "./delta-recovery.ts";
 export { automatic, preserves } from "./replay-probe.ts";
 export {
   classifyRows,
@@ -116,10 +117,7 @@ export function landing(
   const mayPass = () => {
     if (reviews.every(([, row]) => c.walk.ready(row))) authorPass.check(reviews);
   };
-  const inherited = findings(
-    mayPass,
-    reviews.some(([, row]) => !c.walk.ready(row)),
-  );
+  const inherited = findings(mayPass);
   if (inherited.length === 0) mayPass();
   return { reviews, inheritedFindings: inherited, head: target.head, lines };
 }

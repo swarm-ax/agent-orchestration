@@ -145,7 +145,10 @@ void test("a blocking review that only ORT finds preserved in the delta source",
     { ...cleanRow(ref, upstream, next, "other"), ...findings },
     { ...cleanRow(ref, base, head, "two"), delta_from: source },
   ];
-  fx.parity(rows, 3, "review findings: other", { base, head });
+  fx.defers(rows, "cross-base delta", { base, head });
+  const { py } = fx.run(rows, base);
+  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("review findings: other"), py.stdout);
 });
 
 // Both sides add the path, so the probe conflicts without a content merge; ORT renormalizes.
@@ -169,5 +172,8 @@ void test("a blocking review preserved only after ORT renormalizes both addition
     { ...cleanRow(ref, upstream, next, "other"), ...findings },
     { ...cleanRow(ref, base, head, "two"), delta_from: source },
   ];
-  fx.parity(rows, 3, "review findings: other", { base, head });
+  fx.defers(rows, "cross-base delta", { base, head });
+  const { py } = fx.run(rows, base);
+  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("review findings: other"), py.stdout);
 });
