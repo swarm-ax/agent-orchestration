@@ -94,25 +94,47 @@ def _history_key(core, change, path, repo, ref, aliases):
     return os.path.realpath(path), repo, cap_ref_key(core, ref), aliases, frozenset(change.checkout_names)
 
 
+def _changes_history(core, row, repo, aliases, mixed):
+    """Whether an appended row can reach the prepared history, the ranking rows or the identity projection.
+
+    Proof for the rows it clears. The default strict ranking rows, the only view served from preparation
+    (history, adjudications, selection ranking), keep no `usage` or `gate` event. A consumer that reuses the
+    usage or backlog view adds its own rule. The projection and correction matching skip both events. The projection
+    still reads every row's commits, and reads committed repository names once any row names another project.
+    A row without commits that names no project, names this one, or joins a ledger that already names another
+    (`mixed`) changes neither. Every other event, including `quota-sample`, prepares again.
+    """
+    if row.get("event") not in ("gate", "usage"):
+        return True
+    if core._sibling_module("orch_identity_locality_io").extract_row_commits(row):
+        return True
+    named = row.get("repo")
+    return not (mixed or not named or core._alias_repo(named, aliases) == core._alias_repo(repo, aliases))
+
+
 def prepare_history(core, path, repo, ref, assets):
     """Call from `prepare` of `prepared_lock`, so that `history` and strict `ranking_rows` read nothing under the lock.
 
-    Output, diagnostics and errors wait for the first `history` call of the accepted attempt.
+    Output, diagnostics and errors wait for the first `history` call of the accepted attempt. That attempt
+    tolerates a bounded ledger tail of rows `_changes_history` clears. A consumer that prepares anything else
+    passes its own `invalidates`, and both must clear a row.
     """
     change = core._refs.current_change()
     router = core._sibling_module("orch_identity_shadow_router")
     aliases = core._repo_aliases(assets)
     held = SimpleNamespace(key=_history_key(core, change, path, repo, ref, aliases), path=os.path.realpath(path),
-                           rows=None, parts=None, error=None, output="", lookup=None)
-    # Consumers hold on admission first, so project from the ledger as that call does, before any ranking read.
+                           rows=None, parts=None, error=None, output="", lookup=None, mixed=False)
+    held.invalidates = lambda row: _changes_history(core, row, repo, aliases, held.mixed)
     failed = not router.ensure_bundle(core, reader="cap", path=path, repo=repo)
     if failed:
-        # A failed projection must not be rebuilt under the lock.
         router._state(change).context["prepared_failure"] = True
     try:
         held.rows = core._sibling_module("orch_selection_history").ranking_rows(core, path, strict=True)
     except (ValueError, OSError) as exc:
         held.error = exc.with_traceback(None)
+    own = core._alias_repo(repo, aliases)
+    held.mixed = any(isinstance(name := row.get("repo"), str) and name.strip() and core._alias_repo(name, aliases) != own
+                     for _, row in held.rows or ())
     if held.error is None:
         output = io.StringIO()
         with core._refs.change_input(core, change.args), redirect_stdout(output):
