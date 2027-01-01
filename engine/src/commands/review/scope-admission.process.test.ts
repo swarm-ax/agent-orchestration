@@ -138,6 +138,12 @@ for (const [name, cwd, targetFile, mutate] of [
       writeFileSync(file, `# pack-refs with: peeled fully-peeled sorted\n${base} refs/tags/v0\n`),
   ],
   [
+    "origin/HEAD rewritten with same target",
+    repo,
+    join(repo, ".git/refs/remotes/origin/HEAD"),
+    (file: string) => writeFileSync(file, readFileSync(file, "utf8") + "\n"),
+  ],
+  [
     "origin/HEAD changed",
     repo,
     join(repo, ".git/refs/remotes/origin/HEAD"),

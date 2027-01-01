@@ -229,7 +229,10 @@ void test("scope exits 1 instead of deferring when the writer lock times out", (
   const parsed = JSON.parse(child.stdout) as { status: string; exitCode?: number; stdout?: string };
   assert.equal(parsed.status, "handled", child.stdout);
   assert.equal(parsed.exitCode, 1, child.stdout);
-  assert.ok(parsed.stdout !== undefined && parsed.stdout.includes("busy for >0.005s"), child.stdout);
+  assert.ok(
+    parsed.stdout !== undefined && parsed.stdout.includes("busy for >0.005s"),
+    child.stdout,
+  );
   assert.ok(parsed.stdout.includes("rerun scope"), child.stdout);
   assert.equal(readFileSync(path, "utf8"), "");
 });
