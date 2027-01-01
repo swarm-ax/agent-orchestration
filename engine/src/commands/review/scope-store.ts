@@ -80,8 +80,9 @@ export function recordScope(
   const run = (): CommandResult => {
     const real = ledgerPath(realPathOf(path), true);
     const canon = options?.canonRepo;
-    const readPrior = () => {
+    const readPrior = (locked = false) => {
       const related = createScopeRelation(row, raw, resolved, {
+        locked,
         assets: config.map,
         where,
         git: options?.git,
@@ -126,7 +127,7 @@ export function recordScope(
         if (!unchanged()) {
           const same = pre.scopeRevision(real);
           try {
-            current = readPrior();
+            current = readPrior(true);
           } catch {
             current = undefined;
           }
