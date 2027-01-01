@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 
+import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   floatRepr,
@@ -17,7 +18,7 @@ import {
   dict,
   EMPTY,
   finite,
-  plain,
+  nestedText,
   plainDict,
   readRecord,
   reflected,
@@ -69,8 +70,16 @@ function epochSeconds(now: s.ProbeNow): number {
     : (whole * 1000 + Math.round((now.ms - whole) * 1000)) / 1_000_000;
 }
 
-function clock(ms: number): string {
-  return `${s.utcSeconds(ms).slice(11, 16)}Z`;
+/** The second `datetime.fromtimestamp` shows. It first rounds to the microsecond. */
+function wholeSecond(stamp: number): number {
+  const whole = Math.trunc(stamp);
+  return whole + Math.floor(Math.round((stamp - whole) * 1e6) / 1e6);
+}
+
+const outsideUtc = (stamp: number) => Number.isNaN(s.utcEpoch(wholeSecond(stamp) * 1000));
+
+function clock(stamp: number): string {
+  return `${s.utcSeconds(wholeSecond(stamp) * 1000).slice(11, 16)}Z`;
 }
 
 function standardWindow(value: Value, window: string, now: s.ProbeNow): s.UsageWindow | undefined {
@@ -189,20 +198,17 @@ const noted = (reason: string, last: string): s.ProbeSampleOutcome => ({
   error: `unverified (${reason})${last}`,
 });
 
-/** `str(value)`. Text inside a container that Python's Unicode tables decide keeps its characters. */
-function pyShown(value: Value): string {
-  try {
-    return pyStr(value);
-  } catch {
-    return s.pyText(value === undefined ? value : plain(value));
-  }
-}
+const repr = (value: PyJson) => (typeof value === "string" ? pyRepr(value) : pyStr(value));
+
+/** `str(value)`. */
+const pyShown = (value: Value): string =>
+  typeof value === "string" ? value : nestedText(value ?? null, repr);
 
 // The suffix depends only on the cache, so it is worded before any request.
 function lastKnown(result: PyObject | undefined, fetched: number): string {
   if (!result) return "";
   const [used, window] = [result.get("used_percent"), result.get("window")];
-  return `; last known ${pyShown(used)}% of ${pyShown(window)} at ${clock(fetched * 1000)}`;
+  return `; last known ${pyShown(used)}% of ${pyShown(window)} at ${clock(fetched)}`;
 }
 
 export function probeClaude(
@@ -238,8 +244,7 @@ function readCache(path: string | undefined, token: string) {
   const fetched = toFloat(entry.get("fetched_at")) ?? NaN;
   const cached = entry.get("result");
   const result = isDict(cached) && finite(fetched) ? cached : undefined;
-  if (result && Number.isNaN(s.utcEpoch(fetched * 1000)))
-    deferNow("Claude cache fetch time outside UTC range");
+  if (result && outsideUtc(fetched)) deferNow("Claude cache fetch time outside UTC range");
   return { entry, result, fetched };
 }
 
@@ -261,13 +266,12 @@ function cachedUsage(
   )
     return { ok: true, result: plainDict(result) };
   const backoff = toFloat(entry.get("backoff_until")) ?? 0;
-  if (ts < backoff && Number.isNaN(s.utcEpoch(backoff * 1000)))
+  if (ts < backoff && outsideUtc(backoff))
     deferNow("Claude usage cache timestamp outside UTC range");
   const last = lastKnown(result, fetched);
-  if (ts < backoff) return noted(`HTTP 429, backing off until ${clock(backoff * 1000)}`, last);
+  if (ts < backoff) return noted(`HTTP 429, backing off until ${clock(backoff)}`, last);
   // Admit the largest possible Retry-After before starting a charged request.
-  if (Number.isNaN(s.utcEpoch((ts + 86400) * 1000)))
-    deferNow("Claude usage clock outside UTC range");
+  if (outsideUtc(ts + 86400)) deferNow("Claude usage clock outside UTC range");
   const reply = request();
   if (reply === undefined) deferNow("Claude usage transport needs Python");
   return settle(reply, now, path, { entry, last }, token);
@@ -285,7 +289,7 @@ function settle(
   try {
     if (reply.status === 429) {
       const until = ts + retrySeconds(reply.retryAfter, ts);
-      const out = noted(`HTTP 429, backing off until ${clock(until * 1000)}`, cache.last);
+      const out = noted(`HTTP 429, backing off until ${clock(until)}`, cache.last);
       const entry = new Map(cache.entry).set("backoff_until", new PyFloat(until));
       rewriteCache(path, entry);
       return out;

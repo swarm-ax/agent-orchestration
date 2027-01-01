@@ -57,6 +57,7 @@ const samples: unknown[] = [
   }),
   { ...standard(5), ...extra({ utilization: 85, weekly: { utilization: 100 } }) },
   { ...standard(7, "2025-01-01"), ...extra({ utilization: 10 }) },
+  { ...extra({ utilization: 0 }), spend: { percent: 33 } },
   {
     spend: {
       enabled: true,
@@ -134,6 +135,15 @@ const spent = (used: string, limit: string, exponent: string) =>
   `{"spend":{"enabled":true,"percent":5,"used":{"amount_minor":${used},"exponent":${exponent}},"limit":{"amount_minor":${limit},"exponent":${exponent}}}}`;
 const credits = (used: string, limit: string, places: string) =>
   `{"extra_usage":{"is_enabled":true,"utilization":5,"used_credits":${used},"monthly_limit":${limit},"decimal_places":${places}}}`;
+const curl = (home: string, raw: string) =>
+  writeFileSync(
+    join(home, "curl"),
+    `#!/bin/sh
+while IFS= read -r line; do :; done
+echo 1 >> "$HOME/count"
+${stubReply(raw, "200", '{"server":["x"]\n}')}`,
+    { mode: 0o700 },
+  );
 void test("Claude preserves precision types and rejects invalid JSON on the wire", (t) => {
   const env = sandbox(t);
   credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
@@ -180,7 +190,12 @@ void test("Claude preserves precision types and rejects invalid JSON on the wire
     [credits("1", `1${"0".repeat(400)}`, "2"), false],
     [credits("NaN", "1", "true"), false],
     [credits("1", "2", '2,"currency":2.0'), true],
-    [credits("1", "2", '2,"currency":["🌿",1.0]').replace("1.0", '"x"'), true],
+    // A currency prints each member as Python's repr does.
+    ...[
+      '["🌿",1.0]',
+      '["é",9007199254740993,1e-7,-0.0,NaN,true,null,"it\'s",[],{}]'.replace("'", "\\u0027"),
+      '{"é":1.0,"b":[9007199254740993,{"🌿":"\\u200b\\n"}]}',
+    ].map((currency) => [credits("125", "2", `2,"currency":${currency}`), true] as const),
     [spent("NaN", "1", "7"), true],
     ['{"five_hour":{"utilization":7,"resets_at":20270102.0}}', true],
     // Python reads the text of a number as a date.
@@ -214,14 +229,7 @@ void test("Claude preserves precision types and rejects invalid JSON on the wire
   ] as const) {
     rmSync(cacheDir, { recursive: true, force: true });
     writeFileSync(count, "");
-    writeFileSync(
-      join(env.HOME, "curl"),
-      `#!/bin/sh
-while IFS= read -r line; do :; done
-echo 1 >> "$HOME/count"
-${stubReply(raw, "200", '{"server":["x"]\n}')}`,
-      { mode: 0o700 },
-    );
+    curl(env.HOME, raw);
     const got = probeClaude({}, NOW, ctx, { env: { ...env, PATH: env.HOME } });
     assert.equal(readFileSync(count, "utf8"), "1\n");
     if (!valid) assert.deepEqual(got, { ok: false, error: "unverified (usage request failed)" });
@@ -236,6 +244,31 @@ ${stubReply(raw, "200", '{"server":["x"]\n}')}`,
       );
     }
     assert.equal(existsSync(cacheDir), valid);
+  }
+});
+
+// Supported Python versions stop at different depths, so this spells the expected text itself.
+void test("Claude prints a currency nested deeper than the call stack", (t) => {
+  const env = sandbox(t);
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  const cacheDir = join(env.HOME, "cache");
+  const count = join(env.HOME, "count");
+  for (const depth of [4000, 40_000]) {
+    for (const [raw, shown] of [
+      ["[".repeat(depth) + "1.0" + "]".repeat(depth), undefined],
+      ['{"a":'.repeat(depth) + "1.0" + "}".repeat(depth), "{'a': "],
+    ] as const) {
+      writeFileSync(count, "");
+      curl(env.HOME, credits("125", "2", `2,"currency":${raw}`));
+      const ctx = { cacheDir, cacheTtl: 300, fresh: true };
+      const got = probeClaude({}, NOW, ctx, { env: { ...env, PATH: env.HOME } });
+      const text = shown === undefined ? raw : raw.replaceAll('{"a":', shown);
+      const note = `${text}: used 1.25, limit 0.02`;
+      assert.ok(got.ok && got.result.status_note === note);
+      assert.equal(readFileSync(count, "utf8"), "1\n");
+      const file = readFileSync(join(cacheDir, readdirSync(cacheDir)[0] ?? ""), "utf8");
+      assert.ok(file.includes(`"status_note": "${note}"}`));
+    }
   }
 });
 

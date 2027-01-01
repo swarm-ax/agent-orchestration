@@ -6,10 +6,12 @@ import test, { type TestContext } from "node:test";
 import { deferralReason } from "../shared/result.ts";
 import { parseLiveProbeNow } from "./probe-live-args.ts";
 import {
+  FUTURE,
   NOW,
   credentials,
   oracle,
   sandbox,
+  spelled,
   stubReply,
 } from "./probe-sampler-claude-fixture.process.test.ts";
 import { probeClaude } from "./probe-sampler-claude.ts";
@@ -185,6 +187,7 @@ void test("Claude refuses a cache that reflects the token before sending", (t) =
     [{ result: { ...good, windows: [{ window: TOKEN }] }, fetched_at: at }, 0],
     [{ result: { ...good, [`k-${TOKEN}`]: 1 }, fetched_at: at }, 0],
     [{ result: good, fetched_at: at, note: TOKEN }, 0],
+    [{ result: good, fetched_at: at, note: `a ${TOKEN} b` }, 0],
     [{ result: good, fetched_at: at, note: "harmless" }, 1],
   ] as const) {
     const before = JSON.stringify(entry);
@@ -218,6 +221,8 @@ void test("Claude reads caches with extra, missing or mistyped fields like Pytho
     [{ result: { windows: [window] }, fetched_at: at }, 1],
     [{ result: good, fetched_at: at, backoff_until: String(at + 60) }, 1],
     [{ result: good, fetched_at: at, backoff_until: null }, 1],
+    [{ result: { windows: [window, { ...window, resets_at: FUTURE }] }, fetched_at: at }, 1],
+    [{ result: { windows: [window, { resets_at: "2026-12-01" }] }, fetched_at: at }, 0],
     [{ result: window, fetched_at: at }, 0],
     [{ result: { ...good, windows: {} }, fetched_at: at }, 0],
     [{ result: null, fetched_at: at }, 0],
@@ -287,6 +292,15 @@ void test("Claude keeps the numeric spelling of a cache in its note and its rewr
     result("9007199254740993", "2.0"),
     result("[1.0,2,null]", '{"a":-0.0,"b":"c"}'),
     result('["🌿"]', '{"🌿":2}'),
+    result('["é",1.0,9007199254740993]', '{"🌿":1.0,"b":[9007199254740993,{"c":-0.0}]}'),
+    result('["it\\u0027s","a\\"b","\\u200b\\n",[],{}]', "[1e22,1e-7,true,null,-Infinity]"),
+    // Python rounds a stamp to the microsecond before it reads the minute.
+    ...["499.9999998", "499.9999993", "499.9999995", "500.0000004"].map((end) =>
+      result("2", '"5h"').replace(":1}", `:1798150${end}}`),
+    ),
+    ...["-1e-7", "-0.0000006", "-1.5", "-60", "253402300799.99997"].map((stamp) =>
+      result("2", '"5h"').replace(":1}", `:${stamp}}`),
+    ),
     `{"result":null,"fetched_at":${at}}`,
     `{"result":{"windows":[{"used_percent":1.0,"window":"5h"}]},"fetched_at":${at}.0}`,
     `{"fetched_at":true,"backoff_until":1,"schema":2.0}`,
@@ -311,6 +325,119 @@ void test("Claude keeps the numeric spelling of a cache in its note and its rewr
         readFileSync(join(cacheDir, name), "utf8"),
         readFileSync(join(py, name), "utf8"),
       );
+    }
+  }
+});
+
+/** Run both sides once on the same cache file. Neither may change it. */
+function both(t: TestContext) {
+  const { env, cacheDir } = setup(t);
+  const py = join(env.HOME, "py");
+  oracle(env, "claude", [{ _cache_dir: py }, 200, { five_hour: { utilization: 9 } }, null]);
+  const [name = ""] = readdirSync(py);
+  mkdirSync(cacheDir);
+  return (before: string, fresh: boolean, sent: number, status = 503) => {
+    for (const dir of [py, cacheDir]) writeFileSync(join(dir, name), before);
+    const cfg = { _cache_dir: py, _fresh: fresh, calls: sent };
+    const expected = oracle(env, "claude", [cfg, status, null, null]);
+    let calls = 0;
+    const request = () => {
+      calls++;
+      return { status };
+    };
+    const got = probeClaude({}, NOW, { cacheDir, fresh, cacheTtl: 300 }, { env, request });
+    assert.equal(calls, sent, before.slice(0, 200));
+    for (const dir of [py, cacheDir]) assert.equal(readFileSync(join(dir, name), "utf8"), before);
+    return { got, expected };
+  };
+}
+
+void test("Claude returns a fresh cache with every digit of its integers", (t) => {
+  const run = both(t);
+  for (const fields of [
+    '"windows":[{}],"used_percent":12345678901234567',
+    '"windows":[{"used_percent":9007199254740993,"window":"5h"}],"used_percent":-9007199254740993',
+    '"windows":[{"extra":[9007199254740993,{"n":123456789012345678901234567890}]}],"x":1.0',
+    '"windows":[{"resets_at":null}],"plan":{"limits":[9007199254740992,9007199254740991,2.5]}',
+    '"windows":[{}],"s":["🌿",1e-7,true,null,[],{}],"__proto__":{"a":9007199254740993}',
+  ]) {
+    const before = `{"result":{${fields}},"fetched_at":1798150500,"schema":2}`;
+    const { got, expected } = run(before, false, 0);
+    assert.equal(spelled(got), expected, before);
+  }
+});
+
+void test("Claude rounds a wait to the microsecond before naming its minute", (t) => {
+  const run = both(t);
+  for (const end of ["559.9999998", "559.9999993", "560", "619.9999999"]) {
+    const { got, expected } = run(`{"schema":2,"backoff_until":1798150${end}}`, false, 0);
+    assert.equal(JSON.stringify(got), expected, end);
+  }
+});
+
+void test("Claude names every refused status with the cache it kept", (t) => {
+  const run = both(t);
+  for (const status of [300, 304, 399, 400, 599]) {
+    const { got, expected } = run("{}", false, 1, status);
+    assert.equal(JSON.stringify(got), expected);
+  }
+});
+
+// A cache may nest deeper than the call stack. Supported Python versions stop at different
+// depths, so this spells the expected text itself.
+void test("Claude reads and rewrites a cache nested deeper than the call stack", (t) => {
+  const { env, cacheDir } = setup(t);
+  let calls = 0;
+  const probe = (status: number, fresh = true) => {
+    calls = 0;
+    const request = () => {
+      calls++;
+      return { status, retryAfter: "90" };
+    };
+    return probeClaude({}, NOW, { cacheDir, fresh, cacheTtl: 300 }, { env, request });
+  };
+  probe(429);
+  const file = join(cacheDir, readdirSync(cacheDir)[0] ?? "");
+  const until = NOW.ms / 1000 + 90;
+  for (const depth of [4000, 40_000]) {
+    for (const [open, close, shown] of [
+      ["[", "]", "["],
+      ['{"a": ', "}", "{'a': "],
+    ] as const) {
+      const value = `${open.repeat(depth)}1.0${close.repeat(depth)}`;
+      const text = `${shown.repeat(depth)}1.0${close.repeat(depth)}`;
+      for (const [result, last] of [
+        [`{"used_percent": ${value}, "window": "5h"}`, `${text}% of 5h`],
+        [`{"used_percent": 5.0, "window": ${value}}`, `5.0% of ${text}`],
+      ] as const) {
+        const before = `{"result": ${result}, "fetched_at": 1}`;
+        for (const [status, reason, after] of [
+          [503, "HTTP 503", before],
+          [
+            429,
+            "HTTP 429, backing off until 22:16Z",
+            before.replace("1}", `1, "backoff_until": ${until}.0}`),
+          ],
+        ] as const) {
+          writeFileSync(file, before);
+          const got = probe(status);
+          assert.ok(
+            !got.ok && got.error === `unverified (${reason}); last known ${last} at 00:00Z`,
+          );
+          assert.equal(calls, 1);
+          assert.ok(readFileSync(file, "utf8") === after);
+        }
+      }
+      writeFileSync(
+        file,
+        `{"result":{"windows":[{}],"extra":${value}},"fetched_at":${NOW.ms / 1000}}`,
+      );
+      const got = probe(500, false);
+      assert.equal(calls, 0);
+      let inner: unknown = got.ok ? Object.entries(got.result).at(-1)?.[1] : undefined;
+      let levels = 0;
+      for (; typeof inner === "object" && inner !== null; levels++) inner = Object.values(inner)[0];
+      assert.deepEqual([levels, inner], [depth, 1]);
     }
   }
 });

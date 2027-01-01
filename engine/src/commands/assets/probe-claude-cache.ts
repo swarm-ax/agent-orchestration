@@ -31,17 +31,57 @@ export function toFloat(value: Value): number | undefined {
   return typeof value === "number" || typeof value === "boolean" ? Number(value) : undefined;
 }
 
-/** The plain form callers read, as `JSON.parse` gives it. */
-export function plainDict(value: PyObject): Record<string, unknown> {
-  const fields: [string, unknown][] = [];
-  value.forEach((item, key) => fields.push([key, plain(item)]));
-  return Object.fromEntries(fields);
+// A cache may nest deeper than the call stack, so the walks below keep their own list.
+
+/** The plain form callers read, as `JSON.parse` gives it. An int past 2**53 stays a `PyInt`. */
+export function plainDict(root: PyObject): Record<string, unknown> {
+  const found: PyJson[] = [root];
+  const note = (item: PyJson) => {
+    if (isList(item) || isDict(item)) found.push(item);
+  };
+  for (let at = 0; at < found.length; at++) {
+    const item = found[at];
+    if (isList(item)) item.forEach((member) => note(member));
+    else if (isDict(item)) item.forEach((member) => note(member));
+  }
+  // Every member comes after its container, so the last one found is built first.
+  const built = new Map<PyJson, unknown>();
+  const plain = (item: PyJson): unknown =>
+    item instanceof PyFloat ? item.value : (built.get(item) ?? item);
+  let out: Record<string, unknown> = {};
+  for (let item = found.pop(); item !== undefined; item = found.pop()) {
+    if (isList(item)) built.set(item, item.map(plain));
+    if (!isDict(item)) continue;
+    const fields: [string, unknown][] = [];
+    item.forEach((member, key) => fields.push([key, plain(member)]));
+    out = Object.fromEntries(fields);
+    built.set(item, out);
+  }
+  return out;
 }
 
-export function plain(value: PyJson): unknown {
-  if (isList(value)) return value.map(plain);
-  if (isDict(value)) return plainDict(value);
-  return value instanceof PyFloat || value instanceof PyInt ? toFloat(value) : value;
+/** The text of a value with the separators `repr` and `json.dumps` share. `leaf` spells a key and
+ * whatever is not a container. */
+export function nestedText(root: PyJson, leaf: (value: PyJson) => string): string {
+  let out = "";
+  const pending: { text: string; value: Value }[] = [{ text: "", value: root }];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { text, value } = next;
+    out += text;
+    const inner: typeof pending = [];
+    const comma = () => (inner.length ? ", " : "");
+    if (isList(value)) {
+      out += "[";
+      pending.push({ text: "]", value: undefined });
+      value.forEach((item) => inner.push({ text: comma(), value: item }));
+    } else if (isDict(value)) {
+      out += "{";
+      pending.push({ text: "}", value: undefined });
+      value.forEach((item, key) => inner.push({ text: `${comma()}${leaf(key)}: `, value: item }));
+    } else if (value !== undefined) out += leaf(value);
+    for (let item = inner.pop(); item !== undefined; item = inner.pop()) pending.push(item);
+  }
+  return out;
 }
 
 export function readRecord(path: string): PyObject {
@@ -93,7 +133,7 @@ export function saveCache(path: string | undefined, entry: s.ProbeConfig): void 
 
 /** Save an entry read before. It keeps the types it was read with. */
 export function rewriteCache(path: string | undefined, entry: PyObject): void {
-  write(path, () => pyDumps(entry));
+  write(path, () => nestedText(entry, pyDumps));
 }
 
 export function reflected(value: PyJson, token: string): boolean {
