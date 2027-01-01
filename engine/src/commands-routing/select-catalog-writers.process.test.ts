@@ -61,8 +61,10 @@ const afterReceipt: Record<string, (b: Box) => void> = {
     writeFileSync(b.env.assetsPath, text + "preferences:\n  ledger:\n    layout: split\n");
   },
   "a linked index": (b) => {
-    renameSync(index(b), index(b) + ".real");
-    execFileSync("ln", ["-s", index(b) + ".real", index(b)]);
+    // One rename: the index never goes missing under the engine, which checks it before the lock.
+    writeFileSync(index(b) + ".real", gateIndex(forge));
+    execFileSync("ln", ["-s", index(b) + ".real", index(b) + ".link"]);
+    renameSync(index(b) + ".link", index(b));
   },
 };
 for (const [name, change] of Object.entries(afterReceipt))
