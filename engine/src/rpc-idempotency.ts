@@ -8,7 +8,6 @@ import { durability, physical } from "./idempotency-durable.ts";
 import {
   encode,
   isDurableFailure,
-  sqliteReceipts,
   type Completion,
   type IdempotencyBackend,
   type Outcome,
@@ -140,9 +139,9 @@ export function keyedMutation(
   argv: string[],
   caller: Caller,
   key: string,
+  selectBackend: BackendSelector,
   cli?: KeyedRun,
   gate?: KeyedGate,
-  selectBackend?: BackendSelector,
 ): Outcome {
   try {
     const parsed: KeyedArgs | undefined = gate
@@ -190,7 +189,7 @@ export function keyedMutation(
       : () =>
           parsed.refusal !== undefined ||
           rehearse(() => run(command, parsed.clean, { ...caller, env }))?.status !== "defer";
-    const backend = selectBackend ? selectBackend(caller.env, root) : sqliteReceipts;
+    const backend = selectBackend(caller.env, root);
     return backend(
       root,
       key,

@@ -19,7 +19,7 @@ export const MIGRATING_SUFFIX = ".migrating";
 const STAGING = ".sqlite.staging";
 const RECEIPT_NAME = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
 const LOCK_NAME = pythonRegex(String.raw`^(?:\.sweep\.lock|lock-[a-f0-9]{3})\Z`);
-const SIDECARS = ["-journal", "-wal", "-shm"] as const;
+const SIDECARS: readonly string[] = ["-journal", "-wal", "-shm"];
 const { O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_RDONLY, O_RDWR, R_OK, W_OK, X_OK } =
   fs.constants;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

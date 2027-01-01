@@ -43,7 +43,7 @@ export function rpcMutation(
   key: string,
 ): ReturnType<typeof keyedMutation> {
   if (!keyedGates.has(command))
-    return keyedMutation(command, argv, caller, key, undefined, undefined, selectReceiptBackend);
+    return keyedMutation(command, argv, caller, key, selectReceiptBackend);
   const { cwd, env } = caller;
   if (env.AO_DAEMON_BACKEND === "python" || argv.includes("--json")) return;
   const pipe = caller.pipe === true;
@@ -71,5 +71,5 @@ export function rpcMutation(
   const { probe } = gate;
   const admit = () => probe !== undefined && !unkeyed(probe());
   const opts = { ...gate, admit };
-  return keyedMutation(command, argv, caller, key, undefined, opts, selectReceiptBackend);
+  return keyedMutation(command, argv, caller, key, selectReceiptBackend, undefined, opts);
 }

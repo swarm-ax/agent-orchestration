@@ -42,7 +42,7 @@ export function runKeyed(
   argv: readonly string[],
   dispatch: Dispatch,
   context: Parameters<Dispatch>[2],
-  selectBackend?: BackendSelector,
+  selectBackend: BackendSelector,
 ): ReturnType<Dispatch> | undefined {
   const { cwd, route } = context;
   const isGate = keyedGates.has(command);
@@ -72,7 +72,7 @@ export function runKeyed(
       return false;
     });
   const gateOpt = gate && { ...gate, admit };
-  const reply = keyedMutation(command, rest, caller, key, run, gateOpt, selectBackend);
+  const reply = keyedMutation(command, rest, caller, key, selectBackend, run, gateOpt);
   if (reply === undefined) return deferred;
   if (!("result" in reply))
     return { status: "handled", exitCode: 1, stdout: `action: ${reply.message}\n`, stderr: "" };
