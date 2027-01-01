@@ -25,7 +25,7 @@ export function checkLocks(real: string): void {
   deferOnUnsafeLock(real + LEDGER_LOCK);
 }
 
-/** Only after the read-only checks: create the ledger directory and lock it for the second read. */
+/** Only after the read-only checks: create the ledger directory and take the reviews lock before writer admission. */
 export function withScopeLock<T>(real: string, locks: ReviewsLock | undefined, work: () => T): T {
   mkdirSync(dirname(real), { recursive: true });
   return underReviewsLock(real, locks, work);

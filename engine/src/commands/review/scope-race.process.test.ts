@@ -1,4 +1,4 @@
-// Recheck late receipts under the reviews lock without changing the other writer's ledger.
+// Recheck late receipts and admission inputs under the reviews and writer locks without changing the other writer's ledger.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
