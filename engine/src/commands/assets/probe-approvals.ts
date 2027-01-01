@@ -17,9 +17,12 @@ const APPROVAL_RESET = pythonRegex(
 );
 const ISO_START = pythonRegex(String.raw`^[0-9]{4}`);
 const DATE = String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}`;
-const CLOCK = String.raw`[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]+)?)?`;
+const HOUR = String.raw`(?:[01][0-9]|2[0-3])`;
+const CLOCK = String.raw`[TX ]${HOUR}:[0-5][0-9](?::[0-5][0-9](?:[.,][0-9]+)?)?`;
 const NAIVE = pythonRegex(String.raw`^${DATE}(?:${CLOCK})?\Z`);
-const OFFSET = pythonRegex(String.raw`^${DATE}${CLOCK}(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`);
+const ZONE = String.raw`(?:Z|[+-]${HOUR}(?:[0-5][0-9]|:[0-5][0-9](?::[0-5][0-9])?)?)`;
+const BASIC = String.raw`[0-9]{8}T${HOUR}[0-5][0-9][0-5][0-9]`;
+const OFFSET = pythonRegex(String.raw`^(?:${DATE}${CLOCK}|${BASIC})${ZONE}\Z`);
 const CONDITION_VALUES = new Map([
   ["complexity", ["trivial", "standard", "hard", "frontier"]],
   ["risk", ["low", "medium", "high"]],
@@ -54,9 +57,19 @@ export function validFields(entry: YamlMap, fast: boolean): boolean {
   return true;
 }
 
+export function invalidReset(entry: YamlMap): boolean {
+  if (entry.get("until") !== "next-reset") return false;
+  const bound = entry.get("bound");
+  const backstop = entry.get("backstop");
+  return (
+    (Array.isArray(bound) && bound.length === 0) ||
+    (typeof backstop === "string" && NAIVE.test(backstop))
+  );
+}
+
 export function approvalDeadline(
   until: YamlValue | undefined,
-): { ms: number; iso: string } | undefined {
+): { micros: bigint; iso: string } | undefined {
   // Python's approval parser requires an offset. Naive dates and non-string values are invalid.
   if (typeof until !== "string" || NAIVE.test(until)) return undefined;
   if (!OFFSET.test(until)) {
@@ -64,11 +77,7 @@ export function approvalDeadline(
     if (ISO_START.test(until)) deferNow("approval deadline needs Python");
     return undefined;
   }
-  const stamp = approvalStamp(until);
-  if (stamp === undefined) return undefined;
-  const micros = Number(stamp.micros);
-  if (!Number.isSafeInteger(micros)) deferNow("approval deadline outside native time range");
-  return { ms: micros / 1000, iso: stamp.iso };
+  return approvalStamp(until);
 }
 
 type ApprovalPlan = {
@@ -105,7 +114,8 @@ export function planProbeApprovals(
       const until = entry.get("until");
       const deadline = approvalDeadline(until);
       const reset = typeof until === "string" && APPROVAL_RESET.test(until);
-      if (!reset && (deadline === undefined || deadline.ms > clock.now.ms)) return true;
+      if (!reset && (deadline === undefined || deadline.micros > clock.micros)) return true;
+      if (invalidReset(entry)) return true;
       const target = entry.get("target");
       if (!validFields(entry, fast) || !validTarget(target, fast)) {
         if (reset) deferNow("unsupported reset approval");

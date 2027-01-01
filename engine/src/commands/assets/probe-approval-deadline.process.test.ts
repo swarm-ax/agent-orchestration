@@ -100,9 +100,14 @@ type Case = {
 };
 
 const NEEDS_PYTHON = "approval deadline needs Python";
-const FAR_RANGE = "approval deadline outside native time range";
 
 const deadlines: Case[] = [
+  {
+    name: "week date still defers before sampling",
+    fields: { until: "2026-W51-7T00:00:00+00:00" },
+    outcome: "expired",
+    defer: NEEDS_PYTHON,
+  },
   ...[
     ["Z", "12:00"],
     ["+00:00", "12:00"],
@@ -140,13 +145,11 @@ const deadlines: Case[] = [
     name: `alternate ISO spelling ${until}`,
     fields: { until },
     outcome: "expired",
-    defer: NEEDS_PYTHON,
   })),
   ...["0001", "9999"].map((year): Case => ({
     name: `far-range year ${year}`,
     fields: { until: `${year}-01-01T00:00:00Z` },
     outcome: year === "0001" ? "expired" : "retained",
-    defer: FAR_RANGE,
   })),
 ];
 
@@ -176,13 +179,11 @@ const resets: Case[] = [
     name: "next-reset with a naive backstop",
     fields: { until: "next-reset", backstop: "2026-12-25T12:00:00" },
     outcome: "retained",
-    defer: "unsupported approval backstop",
   },
   {
     name: "next-reset with an empty baseline and reached backstop",
     fields: { until: "next-reset", bound: [], backstop: NOW },
     outcome: "retained",
-    defer: "unsupported approval binding",
   },
 ];
 

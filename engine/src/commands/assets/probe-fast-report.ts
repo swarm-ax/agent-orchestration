@@ -7,7 +7,7 @@ import { casefold } from "../../plan-catalog/states.ts";
 import { pools, providerConfig } from "../../reviewer-selection/entry.ts";
 import { boundGrantActive } from "../ops/check-approval-scopes.ts";
 import { headroomAllows } from "./followups-approvals.ts";
-import { approvalDeadline, POOL_ID, validFields } from "./probe-approvals.ts";
+import { approvalDeadline, invalidReset, POOL_ID, validFields } from "./probe-approvals.ts";
 import { resolvePoolId, type FastTierDefault } from "./probe-fast-tier.ts";
 import { formatProbeOutput, shellQuote, type ProbeEmit } from "./probe-live-args.ts";
 import { cpLen, isPyPrintable, pyAsciiInner, pyShown } from "./probe-text.ts";
@@ -23,7 +23,7 @@ const RANKS = new Map([
 type Grant = {
   readonly entry: YamlMap | undefined;
   readonly rank: number;
-  readonly end: { readonly ms: number; readonly iso: string } | undefined;
+  readonly end: ReturnType<typeof approvalDeadline>;
 };
 export type FastTierReport = { readonly notes: string[]; readonly actions: string[] };
 
@@ -35,7 +35,7 @@ function poolGrants(assets: YamlMap, id: string): Grant[] {
     const entry = item instanceof Map ? item : undefined;
     const target = entry === undefined ? item : entry.get("target");
     if (typeof target !== "string" || !POOL_ID.test(target)) continue;
-    if (entry !== undefined && !validFields(entry, true)) continue;
+    if (entry !== undefined && (invalidReset(entry) || !validFields(entry, true))) continue;
     const end = approvalDeadline(entry?.get("until"));
     if (entry?.has("until") === true && end === undefined && entry.get("until") !== "next-reset")
       continue;
@@ -57,12 +57,16 @@ function approved(
   if (wanted === undefined) return false;
   const pool = providerConfig(pools(assets), id);
   if (wanted === 1 && pool?.get("service_tier") === "fast") return true;
+  const nowMicros =
+    nowMs === undefined
+      ? undefined
+      : BigInt(Math.trunc(nowMs)) * 1000n + BigInt(Math.round((nowMs % 1) * 1000));
   return grants.some(
     ({ entry, rank, end }) =>
       rank >= wanted &&
       (entry?.get("until") === "next-reset"
         ? nowMs !== undefined && boundGrantActive(entry, assets, id, nowMs)
-        : end === undefined || (nowMs !== undefined && nowMs < end.ms)) &&
+        : end === undefined || (nowMicros !== undefined && nowMicros < end.micros)) &&
       (entry === undefined || headroomAllows(entry, pool)),
   );
 }
@@ -90,7 +94,7 @@ export function fastTierReport(
     const location = reportLocation(path, label);
     let expiry: Grant["end"];
     for (const { end } of grants)
-      if (end !== undefined && (expiry === undefined || end.ms > expiry.ms)) expiry = end;
+      if (end !== undefined && (expiry === undefined || end.micros > expiry.micros)) expiry = end;
     if (!approved(assets, id, grants, tier, nowMs)) {
       const reason =
         expiry === undefined
