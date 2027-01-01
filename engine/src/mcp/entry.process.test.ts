@@ -20,12 +20,16 @@ const json = (value: unknown): Json => {
   return value;
 };
 
-function session(messages: unknown[], env: NodeJS.ProcessEnv = {}) {
+function session(
+  messages: unknown[],
+  env: NodeJS.ProcessEnv = {},
+  timeout = PROCESS_HANG_TIMEOUT_MS,
+) {
   const input = messages.map((message) => JSON.stringify(message)).join("\n") + "\n";
   const run = spawnSync(process.execPath, [entry], {
     input,
     encoding: "utf8",
-    timeout: PROCESS_HANG_TIMEOUT_MS,
+    timeout,
     killSignal: "SIGKILL",
     cwd: repository,
     env: { ...process.env, ...env },
@@ -171,6 +175,7 @@ await test("a call past the timeout fails with the next action and the server ke
         AO_MCP_CALL_TIMEOUT_MS: "1000",
         PATH: `${fake}:${process.env.PATH ?? ""}`,
       },
+      10_000, // timeout-contract: the server must time out before the 30-second child exits
     );
     assert.equal(status, 0);
     assert.equal(results.get(1)?.isError, true);

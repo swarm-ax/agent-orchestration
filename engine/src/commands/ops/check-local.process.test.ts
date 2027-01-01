@@ -1,11 +1,12 @@
 // Differential parity of `check` on a host with a `catalog.local.yaml`: generated local catalogs
+// must either match `python3 -I orch.py check` byte for byte or defer.
+
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-// must either match `python3 -I orch.py check` byte for byte or defer.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runOrchPython } from "../../../tooling/python-oracle-worker.ts";
 import { runOpsCommand } from "./entry.ts";

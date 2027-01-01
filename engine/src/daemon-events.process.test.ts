@@ -208,7 +208,7 @@ for (const transport of ["UDS", "HTTP"]) {
 
 await test("repeated event reads allow idle exit", async (t) => {
   const { child, post } = await launch(t, undefined, "1");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: enforce idle exit while event reads keep arriving
   let reads = 0;
   for (; reads < 12; reads++) {
     try {

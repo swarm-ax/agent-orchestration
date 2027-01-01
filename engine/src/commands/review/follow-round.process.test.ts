@@ -1,4 +1,9 @@
 // L3 of #617 (CRA #1329 P2-1): `followRound`, what the Node router runs for `review-round` under an
+// opted-in engine. It reads the ledger, repository, ref and run the way Python's argparse and
+// `_log_repo` do, marks the ledger, lets Python run, and bridges what Python appended. Anything it
+// could read otherwise returns `undefined` before Python starts, so `main` runs Python alone as it
+// does today. A stand-in for Python appends the rows Python would.
+
 import assert from "node:assert/strict";
 import {
   appendFileSync,
@@ -13,10 +18,6 @@ import {
 import { join, relative } from "node:path";
 import { test } from "node:test";
 
-// opted-in engine. It reads the ledger, repository, ref and run the way Python's argparse and
-// `_log_repo` do, marks the ledger, lets Python run, and bridges what Python appended. Anything it
-// could read otherwise returns `undefined` before Python starts, so `main` runs Python alone as it
-// does today. A stand-in for Python appends the rows Python would.
 import {
   listRecentPrLineage,
   openSafeLineageReader,

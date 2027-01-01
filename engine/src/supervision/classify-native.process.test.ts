@@ -1,4 +1,8 @@
 // The supervision entry built by scriptc answers `tick` as Node does for an in-progress item whose
+// Threads cell is empty (`no-thread`): the native build once stopped there with exit 1, on a null
+// written into a string slot. scriptc builds for the host with clang; without it on PATH the build
+// cannot run, and the test is skipped with that reason.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -8,9 +12,6 @@ import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// Threads cell is empty (`no-thread`): the native build once stopped there with exit 1, on a null
-// written into a string slot. scriptc builds for the host with clang; without it on PATH the build
-// cannot run, and the test is skipped with that reason.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 
 const engine = fileURLToPath(new URL("../..", import.meta.url));

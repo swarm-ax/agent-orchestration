@@ -1,4 +1,7 @@
 // End-to-end and unit tests for `orch hook stop` through src/native.ts.
+// Covers fast exits, harness guards, all three output formats, external-only wait detection
+// via S1 snapshot contract + waiting-external logic, fail-open behavior, counters, and privacy.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -15,8 +18,6 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
-// Covers fast exits, harness guards, all three output formats, external-only wait detection
-// via S1 snapshot contract + waiting-external logic, fail-open behavior, counters, and privacy.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   assetsYaml,

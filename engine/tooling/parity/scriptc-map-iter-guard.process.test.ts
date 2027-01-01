@@ -1,4 +1,7 @@
 // The scriptc#5798 guard on scriptc's real IR: it rejects every Map entries-iterator loop form,
+// allows the safe ones, fails closed on IR it cannot read, and the safe rewrites print Node's values
+// in --optimization release and speed builds. Delete with the guard once #5798 is fixed upstream.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,8 +11,6 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// allows the safe ones, fails closed on IR it cannot read, and the safe rewrites print Node's values
-// in --optimization release and speed builds. Delete with the guard once #5798 is fixed upstream.
 import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { emitIr, guardNativeIr, MAP_ITER_ACTION, mapIterLoops } from "./scriptc-map-iter-guard.ts";
 

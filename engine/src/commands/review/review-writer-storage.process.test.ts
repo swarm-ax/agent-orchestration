@@ -1,4 +1,9 @@
 // The review append on a real ledger under the assets' ledger preferences. Python's own append
+// (`_append_ledger` under `command_settings`) runs on a twin ledger and every segment both leave is
+// compared: the size the ledger rotates at, the archive number, and the row. Then another process
+// rotates the ledger while the port waits for the writers' lock, and writers of both runtimes append
+// across rotations without losing, repeating or misplacing a row.
+
 import assert from "node:assert/strict";
 import {
   mkdirSync,
@@ -13,10 +18,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-// (`_append_ledger` under `command_settings`) runs on a twin ledger and every segment both leave is
-// compared: the size the ledger rotates at, the archive number, and the row. Then another process
-// rotates the ledger while the port waits for the writers' lock, and writers of both runtimes append
-// across rotations without losing, repeating or misplacing a row.
 import {
   PROCESS_HANG_TIMEOUT_MS,
   spawn,

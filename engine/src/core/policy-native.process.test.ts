@@ -1,4 +1,7 @@
 // The scriptc build reads a declared policy with no field check as Node does: it once threw there, so
+// every native call in a checkout with a policy went to Python as `handler failed`. scriptc builds
+// for the host with clang; without it on PATH the build cannot run, and the test is skipped.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -8,8 +11,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { buildNativeProbe } from "../../tooling/parity/native-probe.ts";
-// every native call in a checkout with a policy went to Python as `handler failed`. scriptc builds
-// for the host with clang; without it on PATH the build cannot run, and the test is skipped.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 
 const engine = fileURLToPath(new URL("../..", import.meta.url));

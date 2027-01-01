@@ -338,6 +338,8 @@ def check_python_sources(root, report):
 
 
 _PROCESS_CALLS = {"spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync"}
+_PROCESS_TIMEOUT_MS_CALLS = {"executePipe", "runMutateCheck", "runOrchPython", "runPythonOracle",
+                             "spawnExec", "spawnTextExec", "spawnUtf8Exec"}
 _PYTHON_PROCESS_CALLS = {
     "run_cli", "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output",
 }
@@ -377,16 +379,18 @@ def typescript_process_timeout_lines(source):
             callee = tokens[i - 1][0] if i else ""
             purpose = ""
             if value == "(" and callee in _PROCESS_CALLS:
-                purpose = "process"
-            if value == "{" and parent == ("(", "process"):
-                purpose = "options"
+                purpose = "timeout"
+            if value == "(" and callee in _PROCESS_TIMEOUT_MS_CALLS:
+                purpose = "timeoutMs"
+            if value == "{" and parent[0] == "(" and parent[1]:
+                purpose = parent[1]
             frames.append((value, purpose))
         elif value in (")", "]", "}") and frames and frames[-1][0] == {")": "(", "]": "[", "}": "{"}[value]:
             frames.pop()
-        elif value == "timeout" and i + 3 < len(tokens):
+        elif value in {"timeout", "timeoutMs"} and i + 3 < len(tokens):
             following = tuple(m[0] for m in tokens[i + 1:i + 4])
-            option = frames and frames[-1] == ("{", "options") and following[0] == ":" and following[2] in (",", "}")
-            signal = (i >= 2 and tokens[i - 2][0] == "AbortSignal" and tokens[i - 1][0] == "."
+            option = frames and frames[-1] == ("{", value) and following[0] == ":" and following[2] in (",", "}")
+            signal = (value == "timeout" and i >= 2 and tokens[i - 2][0] == "AbortSignal" and tokens[i - 1][0] == "."
                       and following[0] == "(" and following[2] == ")")
             number = following[1].replace("_", "")
             if (option or signal) and number.isdecimal() and int(number) < 120_000:
@@ -409,14 +413,15 @@ def check_process_timeouts(root, report):
             except (OSError, UnicodeError) as exc:
                 report.warning("test-process-timeout", f"{rel}: {exc}; restore a readable UTF-8 test file")
                 continue
-            if not re.search(r"\btimeout\s*[:=(]\s*[.0-9]", source):
+            if not re.search(r"\btimeout(?:Ms)?\s*[:=(]\s*[.0-9]", source):
                 continue
             lines = source.splitlines()
             for lineno in sorted(set(scan(source))):
                 if not _TIMEOUT_CONTRACT.search(lines[lineno - 1]):
                     report.warning("test-process-timeout",
-                                   f"{rel}:{lineno}: use {constant} for a hang cutoff "
-                                   "or add an inline timeout-contract: comment explaining the timing assertion")
+                                   f"{rel}:{lineno}: does this test depend on expiration or a timing bound? "
+                                   "If so, add an inline timeout-contract: comment explaining the assertion. "
+                                   f"Otherwise, use {constant} for the hang cutoff.")
 
 
 def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):

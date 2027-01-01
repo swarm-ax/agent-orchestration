@@ -1,4 +1,6 @@
 // review-pack's lineage section starts where review-round r1 starts (#617 B3c-1): the admission
+// rule of resolveLineageStart, on the read-only snapshot, with a visible store failure.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -7,7 +9,6 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// rule of resolveLineageStart, on the read-only snapshot, with a visible store failure.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { openStateStore, recordInferredLineage } from "../state-store/entry.ts";

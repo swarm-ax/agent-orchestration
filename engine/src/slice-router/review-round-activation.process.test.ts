@@ -1,4 +1,6 @@
 // #617 B7a P10a: review-round activation under `ts` only, wire-node fallback to followRound,
+// and explicit proof that a `hybrid` call NEVER writes with both engines.
+
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -14,7 +16,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
-// and explicit proof that a `hybrid` call NEVER writes with both engines.
 import {
   PROCESS_HANG_TIMEOUT_MS,
   execFileSync,

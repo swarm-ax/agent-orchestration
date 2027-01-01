@@ -1,4 +1,7 @@
 // `log --event retro --phase start` against the real orch.py: the same exit code, stdout, stderr and
+// tree (the retro lock file and the ledger bytes included). The random claim and idempotency keys are
+// masked. A `d` case defers and writes nothing. The last test races both writers on one ledger.
+
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -6,8 +9,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-// tree (the retro lock file and the ledger bytes included). The random claim and idempotency keys are
-// masked. A `d` case defers and writes nothing. The last test races both writers on one ledger.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {

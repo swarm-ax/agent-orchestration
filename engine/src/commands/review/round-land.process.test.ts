@@ -1,4 +1,6 @@
 // End-to-end & differential tests for review-round --land (O18-3, Part of #618).
+// Verifies autonomous AO_ALLOW_PYTHON=0 execution (0 Python calls) and parity with AO_ENGINE=python.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -14,7 +16,6 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-// Verifies autonomous AO_ALLOW_PYTHON=0 execution (0 Python calls) and parity with AO_ENGINE=python.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../../tooling/test-cli-entry.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";

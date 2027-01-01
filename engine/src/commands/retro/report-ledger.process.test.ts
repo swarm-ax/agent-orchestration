@@ -1,4 +1,6 @@
 // The plain `retro-check --repo R` report against `orch.py`: the same bytes and exit code; neither
+// writes. Forms the port does not model defer.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -14,7 +16,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-// writes. Forms the port does not model defer.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runRetroUpstream } from "./entry.ts";
 

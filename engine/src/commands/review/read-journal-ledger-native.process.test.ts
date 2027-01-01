@@ -1,4 +1,6 @@
 // Verifies PR-J1 (`normStamp` in `tail-guard.ts` + `createLedgerRecorder` in `ledger-scan.ts`)
+// in a real scriptc native binary, including `select --run-id` writing a receipt with bigint stamps.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +11,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { buildNativeProbe } from "../../../tooling/parity/native-probe.ts";
-// in a real scriptc native binary, including `select --run-id` writing a receipt with bigint stamps.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 
 const engine = fileURLToPath(new URL("../../..", import.meta.url));

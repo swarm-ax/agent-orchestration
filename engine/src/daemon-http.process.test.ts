@@ -321,7 +321,7 @@ await test("HTTP retires a replaced scripts checkout before dispatch", async (t)
   const { dir, start } = isolate(t);
   const child = start("60", "0");
   const data = await ready(child);
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: retire the stale checkout before idle exit
   assert.equal((await send(data)).status, 200);
   renameSync(dir + "/skills", dir + "/skills.old");
   cpSync(dir + "/skills.old", dir + "/skills", { recursive: true });
@@ -431,7 +431,7 @@ for (const exit of ["SIGTERM", "idle", "crash"]) {
     const child = start(exit === "idle" ? "1" : "60", "0");
     const data = await ready(child);
     const { remote } = await client(dir);
-    const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+    const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: deliver the final snapshot before idle exit
     const registered = once(child.stdout, "data", {
       signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
     });
@@ -493,7 +493,7 @@ await test("an active trickle cannot extend the HTTP response deadline", async (
       Authorization: "Bearer " + data.token,
       "X-Orch-Client-Version": data.engine_version,
     },
-    signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
+    signal: AbortSignal.timeout(10_000), // timeout-contract: the response deadline must beat independent HTTP timers
   });
   const response = once(req, "response");
   req.write("{");

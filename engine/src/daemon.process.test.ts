@@ -770,7 +770,7 @@ await test("source shutdown drains a keyed write despite SIGTERM", async (t) => 
     ),
   );
   const child = start();
-  const signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(10_000); // timeout-contract: drain the keyed write and stop before idle exit
   await once(child.stdout, "data", { signal });
   const health = await remote(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }));
   assert.ok(health !== undefined);
@@ -797,7 +797,7 @@ await test("source shutdown drains a keyed write despite SIGTERM", async (t) => 
 await test("rejected hellos cannot keep the daemon alive", async (t) => {
   const { start } = isolate(t);
   const child = start("1");
-  const signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(10_000); // timeout-contract: bound idle exit despite repeated rejected hellos
   await once(child.stdout, "data", { signal });
   const closed = once(child, "close", { signal });
   const send = () => {

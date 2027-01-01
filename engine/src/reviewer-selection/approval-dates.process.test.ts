@@ -1,8 +1,9 @@
 // Every reader of an approval date against `_timestamp`, `parse_time` and `_ts` of each Python on
+// this host.
+
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// this host.
 import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../tooling/process-timeout.fixture.ts";
 import { followupApprovalAccess } from "../commands/assets/followups-approvals.ts";
 import { probeTime } from "../commands/assets/probe-clock.ts";

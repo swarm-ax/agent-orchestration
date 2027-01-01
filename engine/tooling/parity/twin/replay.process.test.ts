@@ -1,4 +1,19 @@
 // #617 twin replay T2: calls replayed on both engines over a fake home. Python's writes reach only
+// its copy, no real path changes (the whole home is hashed before and after), an answer the engine
+// gives is compared, a deferred call must leave the engine's copy as it was, a resync carries
+// Python's writes over to the engine's copy and undoes the engine's, an id the calls found keeps
+// its value, a time is pinned where the form takes `--now` and hidden elsewhere, and the work
+// folder is gone afterwards. Neither side reaches a daemon socket, and a home under /tmp and real
+// folders behind links replay alike. A call whose folder the boxes cannot reach is not compared. A
+// native binary's call that it hands to Python, printing nothing, counts as deferred, its answer is
+// compared like Node's, and a run cut at its time limit is no answer. A call the engine answers
+// otherwise runs on Python again from the same start: only a time Python's two runs show at two
+// precisions, and the engine at the second's, is excused, so such a time makes a call not
+// reproducible, while a random value still diverges, and the third copy keeps Python's state for
+// the next call. A first or second Python run cut at its time limit tells nothing, and the second
+// run's later window hides no time of the first runs. Without a working bwrap the replay refuses
+// before it copies anything.
+
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -15,23 +30,8 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
-// its copy, no real path changes (the whole home is hashed before and after), an answer the engine
-// gives is compared, a deferred call must leave the engine's copy as it was, a resync carries
-// Python's writes over to the engine's copy and undoes the engine's, an id the calls found keeps
-// its value, a time is pinned where the form takes `--now` and hidden elsewhere, and the work
-// folder is gone afterwards. Neither side reaches a daemon socket, and a home under /tmp and real
-// folders behind links replay alike. A call whose folder the boxes cannot reach is not compared. A
-// native binary's call that it hands to Python, printing nothing, counts as deferred, its answer is
-// compared like Node's, and a run cut at its time limit is no answer. A call the engine answers
-// otherwise runs on Python again from the same start: only a time Python's two runs show at two
-// precisions, and the engine at the second's, is excused, so such a time makes a call not
-// reproducible, while a random value still diverges, and the third copy keeps Python's state for
-// the next call. A first or second Python run cut at its time limit tells nothing, and the second
-// run's later window hides no time of the first runs. Without a working bwrap the replay refuses
-// before it copies anything.
 import { bwrapWorks, REFUSAL } from "./box.ts";
 import {
-  PROCESS_HANG_TIMEOUT_MS,
   inFakeHome,
   ORCH,
   STAMPS,
@@ -336,7 +336,7 @@ void test("a Python run cut at its time limit leaves the call diverged; a cut fi
       ...fixture.options,
       orch,
       engine: [process.execPath, engine],
-      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
+      timeoutMs: 5_000, // timeout-contract: the slow Python calls must expire
     };
     const calls = [["slow"], ["cutfirst"]].map((argv) => ({ argv, cwd: fixture.work }));
     const rows = replayed(fixture, calls, options);

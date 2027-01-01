@@ -47,7 +47,7 @@ void test("enabled is read without treating the state lock as a running service"
 for (const entry of ENTRIES) {
   void test(
     `${entry.split("/").at(-1)} stops despite a descendant holding gh stdout`,
-    { timeout: PROCESS_HANG_TIMEOUT_MS },
+    { timeout: 5_000 }, // timeout-contract: exit before the 60-second descendant releases stdout
     async (t) => {
       const f = fixture(t, 'sleep 60 &\necho "$$ $!">"$HOME/descendant"\nexit 0');
       addWatch(f.dir, WATCH, Date.now());

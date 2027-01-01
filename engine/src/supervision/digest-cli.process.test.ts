@@ -1,4 +1,7 @@
 // `node src/supervision/entry.ts supervise digest` as a process: an assets path or a read mark that
+// is a FIFO is refused instead of blocking, and a reader that closes stdout (EPIPE) gets one error line, exit 0,
+// no stack trace, and the read mark stays where it was.
+
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -16,8 +19,6 @@ import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// is a FIFO is refused instead of blocking, and a reader that closes stdout (EPIPE) gets one error line, exit 0,
-// no stack trace, and the read mark stays where it was.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));

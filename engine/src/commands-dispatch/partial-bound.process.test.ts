@@ -1,11 +1,4 @@
 // A partial observation, or one whose worker is no ID, on a receipt that already has its `select`
-import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import test from "node:test";
-import { promisify } from "node:util";
-
-import { guardDefer } from "../../tooling/parity/write-guard.ts";
 // row, against orch.py (B11b).
 //
 // Answered: the replay's verdict (`ok` or `unverified`), the `mismatch` hold of `--resumed`, and
@@ -15,6 +8,14 @@ import { guardDefer } from "../../tooling/parity/write-guard.ts";
 // an observed turn that is no ID, a non-resumed effort edit, a binding of another ref, a retro
 // reservation, a bound shorthand receipt, a gate index that turns invalid at the gate lock.
 // Never: a pass where Python refuses, or any write by a deferred call.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { promisify } from "node:util";
+
+import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { PROCESS_HANG_TIMEOUT_MS, execFile, spawn } from "../../tooling/process-timeout.fixture.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";

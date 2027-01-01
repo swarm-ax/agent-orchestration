@@ -1,4 +1,6 @@
 // Differential: every fixture through the Node shim (run.sh) and through `orch hook pre-tool-use`
+// via the real src/native.ts entry, plus the compiled executable when ORCH_BIN names one.
+
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
@@ -7,7 +9,6 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-// via the real src/native.ts entry, plus the compiled executable when ORCH_BIN names one.
 import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { polls, processCases, safe } from "./fixtures.ts";
 

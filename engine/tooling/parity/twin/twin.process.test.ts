@@ -1,4 +1,13 @@
 // #617 twin replay T3a: the report over synthetic transcripts whose calls carry sentinel values.
+// The report names the engine and prints only counts and fixed words: no sentinel reaches stdout or
+// stderr, no path outside the private work folder changes, and the work folder is gone afterwards.
+// Without a working bwrap it prints the refusal instead, under the same guarantees. Transcripts it
+// cannot read are counted, not printed, and a report with no form but `other` passing on real
+// calls, or without the commands orch.py takes, exits 1, and so does one whose calls were all
+// deferred. Given a native binary, or `--chain`, its report says so. A call of exactly
+// `--self-check` is counted as excluded, not replayed. Its only stderr line, at the end of so few
+// calls, is its progress: counts and seconds by phase.
+
 import assert from "node:assert/strict";
 import {
   mkdirSync,
@@ -14,14 +23,6 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
-// The report names the engine and prints only counts and fixed words: no sentinel reaches stdout or
-// stderr, no path outside the private work folder changes, and the work folder is gone afterwards.
-// Without a working bwrap it prints the refusal instead, under the same guarantees. Transcripts it
-// cannot read are counted, not printed, and a report with no form but `other` passing on real
-// calls, or without the commands orch.py takes, exits 1, and so does one whose calls were all
-// deferred. Given a native binary, or `--chain`, its report says so. A call of exactly
-// `--self-check` is counted as excluded, not replayed. Its only stderr line, at the end of so few
-// calls, is its progress: counts and seconds by phase.
 import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../process-timeout.fixture.ts";
 import { bwrapWorks, REFUSAL } from "./box.ts";
 import { snapshot, touched } from "./tree.ts";

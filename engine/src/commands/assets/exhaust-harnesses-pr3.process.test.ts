@@ -1,10 +1,11 @@
 // Differential and under-lock parity tests for PR 3/3 of #3235:
+// `admit.ts` `allowHarnesses` + type-tagged `preferences.ledger` guard key (`absent == {}`).
+
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-// `admit.ts` `allowHarnesses` + type-tagged `preferences.ledger` guard key (`absent == {}`).
 import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { admitAssetsMapping } from "./admit.ts";

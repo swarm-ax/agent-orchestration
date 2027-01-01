@@ -1,4 +1,9 @@
 // Differential parity for shared reader `plans/records.ts` (PR 5c-2):
+// - readReceipts / pendingRequests / openRequests accept every receipt shape Python accepts
+//   (milestone dicts with non-string values / integer keys; launch/complete carrying milestone keys)
+// - defer-plan, tick-single-plan, and pause-scan handle `ref ` pauses and foreign Ref cells
+//   natively via pauseMatcher / pauseScope / matchingPauseScope instead of deferring.
+
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -14,10 +19,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
-// - readReceipts / pendingRequests / openRequests accept every receipt shape Python accepts
-//   (milestone dicts with non-string values / integer keys; launch/complete carrying milestone keys)
-// - defer-plan, tick-single-plan, and pause-scan handle `ref ` pauses and foreign Ref cells
-//   natively via pauseMatcher / pauseScope / matchingPauseScope instead of deferring.
 import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { loadSelectedPlan } from "../../commands-routing/defer-plan.ts";
 import { requireNoPause } from "../../commands-routing/pause-scan.ts";

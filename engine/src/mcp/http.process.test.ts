@@ -165,7 +165,7 @@ await test("MCP HTTP handles oversized bodies, unknown topics, malformed JSON an
   );
   assert.equal(noAuth.status, 401);
 
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: retire on source edits before idle exit
   appendFileSync(dir + "/engine/src/daemon.ts", "\n");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);

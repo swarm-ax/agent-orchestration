@@ -1,4 +1,6 @@
 // Differential parity of the ported `check` against `python3 -I orch.py check`: what the port
+// handles must match byte for byte apart from TS retirement warnings.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -7,7 +9,6 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-// handles must match byte for byte apart from TS retirement warnings.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runOpsCommand } from "./entry.ts";
 

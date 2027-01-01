@@ -100,7 +100,7 @@ await test("a matching version in another checkout still falls back locally", as
 for (const file of ["/engine/src/cli.ts", "/skills/agent-orchestration/scripts/orch.py"]) {
   await test("editing a loaded source stops the daemon: " + file, async (t) => {
     const { dir, child } = await startCopy(t, file.endsWith(".py"));
-    const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+    const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: retire on source changes before idle exit
     appendFileSync(dir + file, "\n");
     await closed;
     assert.ok(
@@ -119,7 +119,7 @@ await test("metadata-only changes keep the daemon alive, but edits stop it", asy
   chmodSync(file, mode);
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal(child.exitCode, null, child.errors);
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: retire on a content edit before idle exit
   appendFileSync(file, "\n");
   await closed;
   assert.ok(child.errors.includes("Source changed at " + JSON.stringify(file)), child.errors);
@@ -128,7 +128,7 @@ await test("metadata-only changes keep the daemon alive, but edits stop it", asy
 await test("a source modified during startup stops the listener", async (t) => {
   const { child } = await launchCopy(t, true);
   if (child.exitCode === null && child.signalCode === null)
-    await once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+    await once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: retire during startup before idle exit
   assert.equal(child.exitCode, 0);
   assert.equal(existsSync(socketPath()), false);
 });
@@ -165,7 +165,7 @@ done.touch()
 `,
   );
   const child = start();
-  const signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(10_000); // timeout-contract: finish signal-driven worker shutdown promptly
   const pid = Number((await once(child.stdout, "data", { signal }))[0]);
   assert.ok(Number.isSafeInteger(pid) && pid > 0);
   const closed = once(child, "close", { signal });
@@ -183,7 +183,7 @@ for (const folder of ["engine", "skills"]) {
     const { dir, cli, input, child } = await startCopy(t);
     const copy = await client(dir);
     assert.ok((await copy.remote(query(1))) !== undefined);
-    const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+    const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: retire on checkout replacement before idle exit
     renameSync(dir + "/" + folder, dir + "/previous");
     cpSync(dir + "/previous", dir + "/" + folder, { recursive: true });
     const result = spawnSync(process.execPath, [cli, "--rpc"], { input, encoding: "utf8" });
@@ -277,7 +277,7 @@ await test("watch exhaustion inside a recursive callback shuts down with one rep
   );
   const child = start();
   await once(child.stdout, "data");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: retire on watch exhaustion before idle exit
   writeFileSync(dir + "/engine/src/watch-limit", "");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);
@@ -303,7 +303,7 @@ fs.watch = function (file, ...rest) {
   process.env.NODE_OPTIONS = "--require=" + dir + "/watch-denied.cjs";
   const child = start();
   await once(child.stdout, "data");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: exit promptly with the watch error
   mkdirSync(denied);
   await closed;
   assert.equal(child.exitCode, 1, child.errors);
@@ -602,7 +602,7 @@ for line in sys.stdin.buffer:
   );
   assert.ok(skew.includes("-32001") && skew.includes("VERSION_SKEW"), skew);
 
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: retire on a bridge edit before idle exit
   const bridgeFile = dir + "/engine/bridge.py";
   appendFileSync(bridgeFile, "\n");
   await closed;
@@ -652,7 +652,7 @@ fs.watch = function (file, ...rest) {
       }
     }
   });
-  await once(child, "exit", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  await once(child, "exit", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: exit promptly after startup watch failure
   assert.equal(child.exitCode, 1, child.errors);
   assert.ok(child.errors.includes("action: raise fs.inotify.max_user_watches"), child.errors);
   assert.equal(existsSync(pidFile), true, "expected synthetic worker to start before ENOSPC");

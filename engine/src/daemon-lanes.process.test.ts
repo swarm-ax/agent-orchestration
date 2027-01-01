@@ -200,7 +200,7 @@ _implementation = type("I", (), {"command_dispatcher": staticmethod(_D)})()
   );
   const event = await ready.next();
   assert.ok(event.child_pid !== null && event.child_pid > 0);
-  const exited = once(bridge, "exit", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const exited = once(bridge, "exit", { signal: AbortSignal.timeout(5_000) }); // timeout-contract: reap grandchildren before their 30-second sleep ends
   bridge.kill("SIGTERM");
   await exited;
   assert.ok(bridge.pid !== undefined);
@@ -484,7 +484,7 @@ await test("saturation rejects malformed id, returns Server busy, and SIGTERM st
     '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}',
   );
 
-  const exited = once(child, "exit", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const exited = once(child, "exit", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: stop the active worker and descendants before idle exit
   child.kill("SIGTERM");
   await exited;
   const allReplies = await Promise.all([firstPromise, ...queuedAndOverflow]);

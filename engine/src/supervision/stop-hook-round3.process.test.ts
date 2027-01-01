@@ -1,4 +1,10 @@
 // Round 3 regression tests for `orch hook stop`:
+// - Verbatim docs wrapper script (rc-2, missing, spaces + double quote, mid-run rotation, off switch)
+// - Same-slug plans across two dirs (never leak unrelated plan)
+// - Multiple linked plans (check every linked plan, not only the first classifier row)
+// - Dispatch receipts (`reserved` launch and unreadable receipt suppress readiness)
+// - Concurrent counter updates (8 batches x 20 processes at <= 6 parallel, exact 20/20 per batch)
+
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -15,11 +21,6 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 
-// - Verbatim docs wrapper script (rc-2, missing, spaces + double quote, mid-run rotation, off switch)
-// - Same-slug plans across two dirs (never leak unrelated plan)
-// - Multiple linked plans (check every linked plan, not only the first classifier row)
-// - Dispatch receipts (`reserved` launch and unreadable receipt suppress readiness)
-// - Concurrent counter updates (8 batches x 20 processes at <= 6 parallel, exact 20/20 per batch)
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 
 const NATIVE_ENTRY = join(import.meta.dirname, "..", "native.ts");

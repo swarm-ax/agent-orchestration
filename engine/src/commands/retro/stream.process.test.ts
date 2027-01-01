@@ -1,4 +1,6 @@
 // `retro-check --release` on a mature ledger (over 1 MiB, rotated, or written meanwhile) against
+// `orch.py`: the same answer and the same rows in every segment; a deferral writes nothing.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs, { readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -20,7 +22,6 @@ import {
   type Box,
   type Segments,
 } from "../../../tooling/process-fixtures/retro-release.fixture.ts";
-// `orch.py`: the same answer and the same rows in every segment; a deferral writes nothing.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 
 /** Rows of other events, `size` bytes of them or a little more. */

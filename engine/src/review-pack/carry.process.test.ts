@@ -1,4 +1,7 @@
 // The certified-blob carry end to end (#617 B3c-2, #1329 audit P2-1): review-pack observes the
+// pack's blobs at the pinned head, collapses the files an admissible donor certified, and says
+// which files the carry leaves out and why, or why the carry is unavailable.
+
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -14,8 +17,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-// pack's blobs at the pinned head, collapses the files an admissible donor certified, and says
-// which files the carry leaves out and why, or why the carry is unavailable.
 import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import {

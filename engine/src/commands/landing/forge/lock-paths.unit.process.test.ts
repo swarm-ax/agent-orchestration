@@ -1,4 +1,6 @@
 // Autonomous TS unit tests for D-L5-locks (zero Python dependency).
+// Covers all 8 cases from tests/test_gates_lock.py and 5 cases from tests/test_landing_lock_paths.py.
+
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
@@ -17,7 +19,6 @@ import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
-// Covers all 8 cases from tests/test_gates_lock.py and 5 cases from tests/test_landing_lock_paths.py.
 import { PROCESS_HANG_TIMEOUT_MS, spawn } from "../../../../tooling/process-timeout.fixture.ts";
 import { recordGate, type Gate, type GatePorts } from "../../ledger/gate-state.ts";
 import { tryLockDb } from "../../shared/lock-db.ts";

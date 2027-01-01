@@ -1,4 +1,6 @@
 // #617 twin replay T3a: reading a Codex cell takes time in line with its length, so a long object
+// before a call cannot stall the extraction.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-// before a call cannot stall the extraction.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
 
 const CALLS = join(import.meta.dirname, "calls.ts");

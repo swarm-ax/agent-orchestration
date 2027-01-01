@@ -151,7 +151,7 @@ await test("daemon serves persistent ledger RPC routes and cleans up on SIGTERM"
     method: "daemon.ledger.close",
   });
   assert.deepEqual(closeReply.result, { ok: true, closed: 1 });
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: tear down a live daemon on SIGTERM before idle exit
   child.kill("SIGTERM");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);

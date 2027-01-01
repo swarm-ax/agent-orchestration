@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   GIT_NONINTERACTIVE_ENV,
   decodeOutput,
@@ -173,7 +174,7 @@ await test("the text-only runner refuses input instead of altering it", () => {
     args: ["--version"],
     cwd: ".",
     env: {},
-    timeoutMs: 1000,
+    timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     input: Uint8Array.of(0xff),
   });
   assert.equal(outcome.kind, "error");

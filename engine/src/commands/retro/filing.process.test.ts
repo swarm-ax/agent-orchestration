@@ -1,4 +1,6 @@
 // `retro-check --file` and the `--assets`/`--ledger` forms against `orch.py`: the same rows,
+// `--now` pinned, and the answer and every ledger row must agree.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-// `--now` pinned, and the answer and every ledger row must agree.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runRetroUpstream } from "./entry.ts";

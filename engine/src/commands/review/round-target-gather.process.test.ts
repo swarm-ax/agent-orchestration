@@ -1,4 +1,6 @@
 // `review-round` reads the target tip natively (Wave 6 RR-2): its answer and ledger rows equal
+// Python's, and a case the engine cannot answer leaves the host untouched.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -6,7 +8,6 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-// Python's, and a case the engine cannot answer leaves the host untouched.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { makeBox, makeRepo, NOW, pinUuid } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";

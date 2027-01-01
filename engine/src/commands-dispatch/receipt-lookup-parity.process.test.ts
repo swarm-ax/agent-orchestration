@@ -1,4 +1,6 @@
 // Differential parity tests for PR 5c-1 (`receipt-lookup.ts`) against `orch.py`, plus an
+// `AO_ALLOW_PYTHON=0` end-to-end check on the ported paths.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -15,7 +17,6 @@ import {
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-// `AO_ALLOW_PYTHON=0` end-to-end check on the ported paths.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runDispatchCheck } from "./entry.ts";
 

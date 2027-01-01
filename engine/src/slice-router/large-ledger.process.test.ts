@@ -1,4 +1,7 @@
 // The read forms over a ledger larger than a real host's smallest: archives and an active file of
+// more than 32 MiB together, generated here and never committed. Each must be answered by the
+// engine exactly as Python answers it (#618, L2a).
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -19,8 +22,6 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { after } from "node:test";
 
-// more than 32 MiB together, generated here and never committed. Each must be answered by the
-// engine exactly as Python answers it (#618, L2a).
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runLedgerCommand } from "../commands-ledger/entry.ts";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";

@@ -1,11 +1,12 @@
 // The host fixture the escalate differentials share: each case runs the engine and Python on the
+// same box and compares the exit code, both streams and every file, or proves the defer wrote nothing.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-// same box and compares the exit code, both streams and every file, or proves the defer wrote nothing.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { dispatchSliceA } from "../slice-router/entry.ts";

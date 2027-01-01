@@ -1,4 +1,6 @@
 // `orch hook lifecycle` through the real src/native.ts entry (and the compiled executable when
+// ORCH_BIN names one): same output as the direct receiver, one appended row, always exit 0.
+
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -9,7 +11,6 @@ import process from "node:process";
 import test from "node:test";
 import type { TestContext } from "node:test";
 
-// ORCH_BIN names one): same output as the direct receiver, one appended row, always exit 0.
 import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 
 const entry = join(import.meta.dirname, "native.ts");

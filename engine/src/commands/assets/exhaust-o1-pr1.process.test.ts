@@ -1,11 +1,12 @@
 // O1 PR 1: `--available @file`, existing resume follow-ups, due follow-ups on a worker dispatch and
+// the selection-flag refusals, each against the Python oracle.
+
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-// the selection-flag refusals, each against the Python oracle.
 import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";

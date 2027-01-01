@@ -1,4 +1,6 @@
 // `retro-check --dispatch` against `orch.py`: the same ledger, `--now` pinned, and the answer and
+// every ledger row must agree; a deferred form may not create a lock or touch the ledger.
+
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -17,7 +19,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-// every ledger row must agree; a deferred form may not create a lock or touch the ledger.
 import {
   PROCESS_HANG_TIMEOUT_MS,
   spawn,

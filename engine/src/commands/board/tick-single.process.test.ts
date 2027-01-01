@@ -1,4 +1,6 @@
 // The single snapshot tick (`tick-single.ts`) against `orch.py` on the must-answer synthetic host:
+// the answered shapes byte for byte, every other shape deferred before any lock or write.
+
 import assert from "node:assert/strict";
 import {
   appendFileSync,
@@ -17,7 +19,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
 
-// the answered shapes byte for byte, every other shape deferred before any lock or write.
 import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import {
   buildHost,

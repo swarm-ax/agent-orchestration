@@ -413,7 +413,7 @@ void test("contract: kills TERM-ignoring hung launcher promptly with SIGKILL", (
     `if [ "$1" = "item" ]; then trap '' TERM; exec sleep 60; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const env = { AO_SMOKE_TIMEOUT_MS: "500", AO_SMOKE_TIMEOUT_TARGET: "row:item" };
-  const ctx = runSmoke({ launcher, env, timeout: PROCESS_HANG_TIMEOUT_MS });
+  const ctx = runSmoke({ launcher, env, timeout: 10_000 }); // timeout-contract: bound termination before the 60-second sleeper exits
   t.after(() => (cleanup(ctx.root), cleanup(dir)));
   assert.equal(ctx.res.status, 1, ctx.out);
   assert.match(ctx.out, /^FAIL item:.*process terminated by signal or timeout/mu);

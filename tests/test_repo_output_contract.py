@@ -68,7 +68,10 @@ class RepoContract(unittest.TestCase):
             'spawnSync("node", [], { timeout: 5 }); // timeout-contract: exercise expiration\n'
             'execFileSync("node", [], { timeout: PROCESS_HANG_TIMEOUT_MS });\n'
             'once(child, "close", { signal: AbortSignal.timeout(5_000) });\n'
-            'const fixture = { timeout: 1_000, min: 100, max: 500 };\n',
+            'const fixture = { timeout: 1_000, min: 100, max: 500 };\n'
+            'runOrchPython([], { timeoutMs: 15_000 });\n'
+            'runPythonOracle([], { timeoutMs: 5 }); // timeout-contract: exercise expiration\n'
+            'const options = { timeoutMs: 1_000 };\n',
             encoding="utf-8",
         )
         report = self.repo.run_checks(root)
@@ -78,8 +81,10 @@ class RepoContract(unittest.TestCase):
             "tests/test_child.py:2",
             "engine/src/child.process.test.ts:2",
             "engine/src/child.process.test.ts:6",
+            "engine/src/child.process.test.ts:8",
         ])
-        self.assertTrue(all("timeout-contract:" in line and "PROCESS_HANG_TIMEOUT" in line
+        self.assertTrue(all(line.index("does this test depend") < line.index("timeout-contract:")
+                            < line.index("PROCESS_HANG_TIMEOUT")
                             for line in findings))
 
     def broken(self, root):

@@ -197,7 +197,7 @@ void test("SIGTERM ends an in-flight reconcile at once", async (t) => {
   const { child, reconcile, seen } = await daemonWith(t, {});
   void reconcile("o/a", 60_000);
   await until(() => seen().sent > 0, 5_000, "no forge read within 5 s: check the daemon's errors");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: stop before the in-flight 60-second caller deadline
   child.kill("SIGTERM");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);

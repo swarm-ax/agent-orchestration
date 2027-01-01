@@ -1,21 +1,4 @@
 // #617 twin replay: the ids a call finds reach past what an answer shows. A process sees its cwd
-import assert from "node:assert/strict";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  truncateSync,
-  writeFileSync,
-} from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import process from "node:process";
-import test from "node:test";
-
 // and its real folders past the links on the way. A run cut, crashed or handed over still printed
 // what it printed. Each side's TMPDIR lasts from call to call, under a scratch folder that may hold
 // an id. A file too big to scan leaves no call equal from then on. Each id a later call shows here
@@ -33,6 +16,24 @@ import test from "node:test";
 // A link whose whole path the kernel refuses, though the shorter path a process is given reaches
 // it, a file read short wherever its ids are scanned, an entry Python's second run leaves unread
 // and a run cut at the cap on all it prints leave every verdict unknown too.
+
+import assert from "node:assert/strict";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import process from "node:process";
+import test from "node:test";
+
 import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
 import { bwrapWorks } from "./box.ts";
 import { replay, type ReplayOptions } from "./replay.ts";
@@ -334,7 +335,7 @@ function inFakeHome(check: (options: ReplayOptions, top: string, work: string) =
     const engineSide = [process.execPath, engine];
     // Wide enough that a loaded runner does not turn a call into a divergence; `slow` hangs 30 s.
     check(
-      { real, env, now, scratch, orch, engine: engineSide, timeoutMs: PROCESS_HANG_TIMEOUT_MS },
+      { real, env, now, scratch, orch, engine: engineSide, timeoutMs: 10_000 }, // timeout-contract: cut off the 30-second slow and hush fixtures
       top,
       work,
     );

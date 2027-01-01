@@ -1,4 +1,9 @@
 // The scriptc build decides a deeply nested ledger line as Python's decoder would: its own JSON
+// reader stops at a depth Python and Node pass, so the batch tick once answered `action: none` where
+// Python switched a fast run, and every build skipped a line on which Python raises RecursionError.
+// scriptc builds for the host with clang; without it on PATH the build cannot run, and the test is
+// skipped.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -8,10 +13,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { buildNativeProbe } from "../../../tooling/parity/native-probe.ts";
-// reader stops at a depth Python and Node pass, so the batch tick once answered `action: none` where
-// Python switched a fast run, and every build skipped a line on which Python raises RecursionError.
-// scriptc builds for the host with clang; without it on PATH the build cannot run, and the test is
-// skipped.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 
 const engine = fileURLToPath(new URL("../../..", import.meta.url));

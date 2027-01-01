@@ -8,6 +8,7 @@ import { tryLoadAssetsMap } from "../../src/host/discovery-guard.ts";
 import { buildDiscoveryCache, writeDiscoveryCache } from "../../src/host/discovery.ts";
 import { prepareBridgeArgv } from "../../src/slice-router/bridge-discovery.ts";
 import { resetWrite } from "../../src/slice-router/wrote.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { runOrchPython, type OrchRun } from "../python-oracle-worker.ts";
 export const jsonLine = (row: Record<string, unknown>): string => `${JSON.stringify(row)}\n`;
 export const provenRound = (
@@ -110,7 +111,7 @@ export function pythonSelect(b: Box, args: string[], bridge = false): OrchRun {
   const r = runOrchPython(prepared?.argv ?? command, {
     cwd: b.work,
     env: { ...b.env.env, _AO_HANDED_OFF: "1" },
-    timeoutMs: 60_000,
+    timeoutMs: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(r.error);
   return r;

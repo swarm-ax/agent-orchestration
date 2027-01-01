@@ -1,11 +1,12 @@
 // `defer` and `escalate` refusals over a plain assets.yaml: handled cases match orch.py and write
+// nothing; every verdict, and any state Python reads first, hands over.
+
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-// nothing; every verdict, and any state Python reads first, hands over.
 import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { skillFile } from "../skill-dir.ts";
 import { dispatchSliceA } from "../slice-router/entry.ts";
