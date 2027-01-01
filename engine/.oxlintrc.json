@@ -102,8 +102,14 @@
     "unicorn/prefer-node-protocol": "error",
     "unicorn/prefer-string-replace-all": "error"
   },
-  "jsPlugins": ["./tooling/regex-rule.ts"],
+  "jsPlugins": ["./tooling/regex-rule.ts", "./tooling/prototype-rule.ts"],
   "overrides": [
+    {
+      "files": ["src/**/*"],
+      "rules": {
+        "prototype/compare-directly": "error"
+      }
+    },
     {
       "files": ["src/queue-watch/service-entry.ts"],
       "rules": {

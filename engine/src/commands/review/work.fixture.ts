@@ -319,6 +319,7 @@ function install(): void {
   installText();
   installArrays();
   for (const sample of [[].values(), ""[Symbol.iterator](), new Map().values(), new Set().values()])
+    // oxlint-disable-next-line prototype/compare-directly -- This Node-only fixture instruments the builtin iterator methods.
     wrap(Object.getPrototypeOf(sample) as object, "next", one);
   for (const key of ["get", "set", "has", "delete"]) wrap(Map.prototype, key, one);
   for (const key of ["add", "has", "delete"]) wrap(Set.prototype, key, one);
@@ -327,15 +328,15 @@ function install(): void {
   wrap(Object, "fromEntries", (_self, _args, result) => keysOf(result), derived);
   wrap(TextDecoder.prototype, "decode", (_self, [input]) => size(input));
   wrap(Uint8Array.prototype, "indexOf", scanned);
-  wrap(Reflect.getPrototypeOf(Buffer.alloc(0)) as object, "indexOf", scanned);
+  wrap(Buffer.prototype as object, "indexOf", scanned);
 }
 
 const proxies = new WeakMap<object, object>();
 const behind = new WeakMap<object, object>();
-const plain = (value: object) => {
-  const prototype = Reflect.getPrototypeOf(value);
-  return Array.isArray(value) || prototype === Object.prototype || prototype === null;
-};
+const plain = (value: object) =>
+  Array.isArray(value) ||
+  Reflect.getPrototypeOf(value) === Object.prototype ||
+  Reflect.getPrototypeOf(value) === null;
 /** A proxy that counts each read of `value`; a deep one also counts reads of what it holds. */
 function counter<T extends object>(value: T, deep: boolean): T {
   const known = proxies.get(value);

@@ -463,6 +463,7 @@ void test("C12: Python and TS writes respect the review lock", { timeout: 60000 
   const probeDb = join(sb.dir, "proto.sqlite");
   const probeOpen = openOrCreateLineageStore(probeDb, { nowMs: 1 });
   assert.equal(probeOpen.kind, "ok");
+  // oxlint-disable-next-line prototype/compare-directly -- This Node-only test instruments the actual SQLite connection.
   const sqlite = Object.getPrototypeOf(probeOpen.store.db) as Connection;
   probeOpen.store.close();
   const lockPath = `${sb.ledger}.reviews.lock.sqlite`;
