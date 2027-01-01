@@ -1,5 +1,35 @@
 # Orchestrator changelog
 
+## 0.152.6
+
+- Native `land-check` compares merged file contents as bytes, skips signature verification during remerge evidence, and reports cleanup failures without repeating the operation in Python (#3429).
+- Native `land-check` can approve a corrected rebase after an upstream rename when a full review of the exact range qualifies without an implementation receipt (#3429).
+- Native `dispatch-check --selection --observed` replays a bound receipt with a partial observation, or with a worker that is not an ID, and refuses a worker that differs from the bound one as Python does (Part of #618).
+- Use default assets when the optional assets file is absent during native `dispatch-check`.
+- Bind reset approvals to observed quota windows during native `probe`, saving the grants and provider readings together (#618).
+- Report ready follow-ups and owner holds during native `probe`, using the active harness's offers or the host's configured inventory (#618).
+- Observe undated follow-ups in the assets refresh, preserving comments and merging concurrent entries without changing their existing dates (#618).
+- Answer an untracked `select` for a worker or orchestrator natively when no offer meets the tier and none waits on quota: a gated pool, an unknown or unrated model, or scores below the tier.
+- Warn that Codex on T3 kills commands still running in the background at turn end; await needed commands within the turn or use a harness-tracked watch (part of #618).
+- A native build's coverage run no longer blocks the event loop, so the 600 s limit of the IR emit can end a stuck emit while coverage is still running.
+- Restore the default or configured P0–P4 severity scale in native `failure --full --help` when Python is available (Part of #618).
+- Native `select` records an implementer or reviewer pick for a `--ref` and `--run-id` ranked from an alternate `--catalog`, and ordered ledger writes check their guard before they create the ledger folder (part of #3413 and #3447).
+- Preserve decision history when the native board prints JSON or publishes a board file, including after reconciliation.
+- Optionally wake the land queue after a backoff without holding a runner during the wait. Configure `land-queue-backoff` for `main` with a five-minute wait timer and no secrets, then set `LAND_QUEUE_BACKOFF_WAKE=true`.
+- Expire the shortened file deadline of the deadlock recovery test only after the attempt has reported ready, so a slow start on a loaded runner no longer fails it.
+- Give `enqueue` up to 900 s for its `land-check`, waiting for the review ledger lock up to 780 s unless `AO_REVIEWS_LOCK_TIMEOUT_MS` is set, and print the retry command when it still times out. `enqueue` reads the pull request again before publishing and refuses when its head, base or queue labels changed meanwhile.
+- Price fast log entries using the active catalog and provider configuration, preserve inherited quota multipliers, and handle friction flags before appending (Part of #618).
+- Check full reviews, findings and recorded fixes on the previous range natively in `review-round --rebase-from`, including verified text-only changes and unchanged trees (#618).
+- Carry clean full reviews across verified text-only changes when recording a native `review-round --rebase-from` (#618).
+- Show the configured review plan on local land-check holds in the native engine, including the next review command when evidence is missing or stale.
+- Honor trusted container mount rules in Linux `orch worktrees --path` previews by using the same eligibility check as retirement.
+- Use one verified SwarmReady binary for worktree ownership and report failed sources. Require exact checkout ownership evidence for retirement.
+- Defer cyclic garbage collection while the standalone CLI reads and projects review history for `scope` and `dispatch-check` (#2018).
+- Handle report plan binding, validation and daily refresh hints in the native ledger command (Part of #618).
+- Record binary and non-UTF-8 patch IDs and read the dirty state of uninitialized submodule checkouts in native `review-round`.
+- Local native builds are no longer limited by CPU count or load: only free host memory and the unreclaimable memory of the cgroup hold one back. `AO_NATIVE_BUILD_SLOTS` still caps the pool; `AO_NATIVE_BUILD_MAX_LOAD` no longer has an effect.
+- Size the heavy verification pool at two slots per five CPUs instead of one, up to eight, counted from the host or container and not from the caller's CPU affinity, so a command pinned with `taskset` competes for every slot.
+
 ## 0.152.5
 
 - Native `select` can choose a reserve implementer and report missing pacing data, use manual-reset pools when no reset is needed, and compare reviewer identities with a single model route.
