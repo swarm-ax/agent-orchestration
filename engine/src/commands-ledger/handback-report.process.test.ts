@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   closeSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -704,19 +703,24 @@ await test("F3: concurrent receipt writers append at most one ledger row", async
         console.error(JSON.stringify(res));
         process.exit(2);
       }
+      console.log(JSON.stringify(res));
     `;
     const run = () =>
-      new Promise<{ code: number | null; stderr: string }>((resolvePromise) => {
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((resolvePromise) => {
         const child = spawn(
           process.execPath,
           ["--input-type=module", "-e", script, JSON.stringify(box.env), box.work],
           { cwd: box.work, env: box.env, stdio: ["ignore", "pipe", "pipe"] },
         );
+        let stdout = "";
         let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
         child.stderr.on("data", (chunk: Buffer) => {
           stderr += chunk.toString("utf8");
         });
-        child.on("close", (code) => resolvePromise({ code, stderr }));
+        child.on("close", (code) => resolvePromise({ code, stdout, stderr }));
       });
     const results = await Promise.all([run(), run()]);
     // The writer that loses the race may hand the call to Python; that deferral must write nothing.
@@ -728,12 +732,14 @@ await test("F3: concurrent receipt writers append at most one ledger row", async
         assert.equal(r.code, 2, r.stderr);
         assert.ok(yielded.includes(r.stderr.trim()), r.stderr);
       }
-    const ledger = join(box.home, "ledger.jsonl");
-    const lines = existsSync(ledger)
-      ? readFileSync(ledger, "utf8").trim().split("\n").filter(Boolean)
-      : [];
-    const recorded = results.some((r) => r.code === 0) ? 1 : 0;
-    assert.equal(lines.length, recorded, lines.join("\n"));
+    // One writer must answer and be the one that wrote: a deferred writer leaves no row of its own.
+    const wrote = results.filter((r) => r.code === 0 && r.stdout.includes("logged complete"));
+    assert.equal(wrote.length, 1, results.map((r) => r.stdout + r.stderr).join("\n"));
+    const lines = readFileSync(join(box.home, "ledger.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    assert.equal(lines.length, 1, lines.join("\n"));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
