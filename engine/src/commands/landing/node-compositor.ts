@@ -181,8 +181,9 @@ export function nodeCompositorPorts(
           ? nf.seen(file, o.env)
           : { text: file.text, map: ld.harnessAliases(file.map, o.env, named) };
       const sameAssets = assetsUnchanged(ap, as.text);
-      const forgeTarget = ld.named(a, "target");
-      verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, forgeTarget, sameAssets);
+      const issuingPlan = ld.named(a, "plan_ref") && ld.named(a, "write_receipt");
+      const identityOnly = ld.named(a, "target") && !issuingPlan;
+      verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, identityOnly, sameAssets);
       const lr = files.realpath(lp);
       nf.checkGlobalPools(as.map, ld.optStr(a, "available"));
       const env: Env = Object.assign({}, envO, { out: emit, assets: as.map });

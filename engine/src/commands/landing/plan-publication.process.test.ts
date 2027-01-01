@@ -500,3 +500,27 @@ void test("a Python review-round writer invalidates production approval", (t) =>
   );
   assert.deepEqual(actual, fx.files());
 });
+
+for (const change of ["move", "delete"])
+  void test(`the selected tracking ref can ${change} without a remote HEAD`, (t) => {
+    const fx = fixture(t);
+    fx.seedGate();
+    fx.reset([]);
+    rmSync(fx.lock);
+    rmSync(join(fx.repo, ".git/refs/remotes/origin/HEAD"));
+    const gh = join(fx.bin, "gh");
+    const ref = "refs/remotes/origin/main";
+    const update = change === "move" ? `${ref} ${fx.rows.implementation.head}` : `-d ${ref}`;
+    const hook = `if [ -e '${fx.lock}' ] && [ ! -e '${fx.done}' ]; then
+case "$*" in *git/ref/*)
+git -C '${fx.repo}' update-ref ${update} && touch '${fx.done}'
+;;esac
+fi`;
+    writeFileSync(gh, readFileSync(gh, "utf8").replace("#!/bin/sh", "#!/bin/sh\n" + hook));
+    const result = fx.native();
+    assert.ok(existsSync(fx.done));
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 3);
+    assert.equal(fx.receiptText(), STALE);
+    assert.match(readFileSync(fx.ledger + ".gates.json", "utf8"), HOLD_REASON);
+  });

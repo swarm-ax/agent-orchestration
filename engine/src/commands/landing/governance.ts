@@ -279,7 +279,7 @@ export function watchInputs(
   root: string,
   inputs: string[],
   env: Env,
-  forgeTarget = false,
+  identityOnly = false,
   sameAssets?: () => boolean,
 ): () => void {
   const journal = guard.createReadJournal();
@@ -291,9 +291,9 @@ export function watchInputs(
   ])
     wrapDefer(() => journal.readFile(path));
   try {
-    // Local landings resolve mutable branch and remote refs during preflight.
+    // Local landings and plan publications depend on tracking refs even without remote HEAD.
     const semantic = { semanticConfig: true };
-    if (forgeTarget) guard.watchPlainGit(journal, root, env, { ...semantic, mode: "identity" });
+    if (identityOnly) guard.watchPlainGit(journal, root, env, { ...semantic, mode: "identity" });
     else guard.watchPlainGit(journal, root, env, semantic);
   } catch {
     // Earlier argument and policy errors still take precedence over the lock check.
