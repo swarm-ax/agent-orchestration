@@ -338,8 +338,7 @@ export function executeRpc(
   }
   const caller = resolveCaller(context);
   if (!caller) return execute(request, undefined);
-  const extra: RpcOptions & { permit?: Permit } =
-    typeof options === "function" ? { permit: options } : options;
+  const extra = typeof options === "function" ? { permit: options, remote: false } : options;
   const absolute =
     record(context) && typeof context.cwd === "string" && context.cwd.startsWith("/");
   const probeContextMissing = extra.remote === true && (!absolute || caller.env === process.env);

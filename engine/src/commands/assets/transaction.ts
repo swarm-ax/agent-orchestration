@@ -196,31 +196,23 @@ function safeLstat(path: string, lstat: AssetsFileOps["lstat"]): AssetsStat | un
 export function resolveAssetsTarget(
   inputPath: string,
   ops: AssetsFileOps = DEFAULT_FILE_OPS,
-  {
-    requireOpenable = false,
-    followLeaf = true,
-  }: { requireOpenable?: boolean; followLeaf?: boolean } = {},
+  options: { requireOpenable?: boolean; followLeaf?: boolean } = {},
 ): string {
+  const { requireOpenable, followLeaf } = options;
   const directorySpelling = (path: string) =>
-    path.endsWith("/") || (requireOpenable && (basename(path) === "." || basename(path) === ".."));
+    path.endsWith("/") || (requireOpenable === true && [".", ".."].includes(basename(path)));
   if (inputPath === "" || directorySpelling(inputPath)) throw nonRegular(inputPath);
   const queue = inputPath.split("/").reverse();
   let current = inputPath.startsWith("/") ? "/" : ops.realpathCwd();
   let hops = 0;
   const stepUp = () => {
-    const mode = requireOpenable ? safeLstat(current, ops.lstat)?.mode : undefined;
-    if (requireOpenable && (mode === undefined || (mode & 0o170000n) !== 0o040000n))
+    const mode = requireOpenable === true ? safeLstat(current, ops.lstat)?.mode : undefined;
+    if (requireOpenable === true && (mode === undefined || (mode & 0o170000n) !== 0o040000n))
       throw new AssetsTargetError(`Assets path has an unresolved parent: ${inputPath}`);
     return stepPath(current, "..");
   };
-  const linkAt = (path: string) => {
-    const info = safeLstat(path, ops.lstat);
-    if (info?.isSymbolicLink !== true || (!followLeaf && queue.length === 0)) return undefined;
-    if (++hops > 40) throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
-    const target = ops.readlink(path);
-    if (queue.length === 0 && directorySpelling(target)) throw nonRegular(inputPath);
-    return target;
-  };
+  const shouldFollow = (info: AssetsStat | undefined) =>
+    info?.isSymbolicLink === true && (followLeaf !== false || queue.length > 0);
   while (queue.length > 0) {
     const part = queue.pop();
     if (part === undefined || part === "" || part === ".") continue;
@@ -229,13 +221,16 @@ export function resolveAssetsTarget(
       continue;
     }
     const next = stepPath(current, part);
-    const target = linkAt(next);
-    if (target === undefined) {
+    const info = safeLstat(next, ops.lstat);
+    if (!shouldFollow(info)) {
       current = next;
       continue;
     }
+    if (++hops > 40) throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
+    const target = ops.readlink(next);
+    if (queue.length === 0 && directorySpelling(target)) throw nonRegular(inputPath);
     if (target.startsWith("/")) current = "/";
-    queue.push(...target.split("/").reverse());
+    for (const seg of target.split("/").reverse()) queue.push(seg);
   }
   if (current === "/" || current.includes("\ufffd")) throw nonRegular(inputPath);
   return current;

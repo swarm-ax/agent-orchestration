@@ -70,9 +70,8 @@ export function readFile(path: string): Uint8Array | undefined {
 
 export function knownAssetsPath(env: Env, probeCwd?: string): string | undefined {
   const home = env.HOME ?? "";
-  if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
-  const path = assetsPath(env, home);
-  return probeCwd === undefined ? path : probeRawPath(probeCwd, path);
+  const path = home === "" && (env[ASSETS_ENV] ?? "") === "" ? undefined : assetsPath(env, home);
+  return path === undefined || probeCwd === undefined ? path : probeRawPath(probeCwd, path);
 }
 
 export function wireAssets(

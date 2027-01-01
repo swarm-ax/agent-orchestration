@@ -27,11 +27,9 @@ function identity(kind: string, cfg: h.ProbeRecord, c: Context, account?: ProbeP
 }
 
 function sampleAccount(kind: string, cfg: h.ProbeRecord, caller: ProbeCaller) {
-  if (kind === "codex")
-    return caller.userPath(probeAccountSetting(kind, cfg.codex_home, caller.env));
-  if (kind === "claude")
-    return caller.userPath(probeAccountSetting(kind, cfg.config_dir, caller.env));
-  return undefined;
+  if (kind !== "codex" && kind !== "claude") return undefined;
+  const configured = kind === "codex" ? cfg.codex_home : cfg.config_dir;
+  return caller.userPath(probeAccountSetting(kind, configured, caller.env));
 }
 
 export function prepareTargets(

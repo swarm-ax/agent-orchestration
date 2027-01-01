@@ -96,6 +96,5 @@ export function checkCapabilityConfiguration(
     checkFastTierConfig(caller, lexicalAssets);
     checkUnscopedCapabilityProviders(assets, caller);
   }
-  const layout = preference(assets, "ledger.layout");
-  checkProbeLayout(ledger, layout, "refuse");
+  checkProbeLayout(ledger, preference(assets, "ledger.layout"), "refuse");
 }

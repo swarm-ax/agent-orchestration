@@ -9,9 +9,7 @@ import { resolveAssetsTarget } from "./transaction.ts";
 
 export type ProbePath = Readonly<{ shown: string; raw: string; lexical: string }>;
 
-export type ProbeAccountIdentity =
-  | { kind: "known"; name: string; home: string }
-  | { kind: "unknown" };
+type ProbeAccountIdentity = { kind: "known"; name: string; home: string } | { kind: "unknown" };
 export type ProbeIdentitySource = ProbeAccountIdentity | (() => ProbeAccountIdentity);
 
 export function localProbeAccount(): ProbeAccountIdentity {
