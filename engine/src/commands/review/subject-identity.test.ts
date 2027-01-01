@@ -392,3 +392,190 @@ void test("a route-free live PR in a different project cannot taint shorthand", 
   );
   assert.equal(rows[0]?.relation, "same");
 });
+
+// F13: a project-less row fails project first, so its route/kind contradiction cannot taint the cohort.
+for (const host of ["forge.example", "github.com"]) {
+  const { raw, identity, snapshot } = fixture(host);
+  const endpoint = host + "/org/demo";
+  const good = { ref: raw, ref_identity: identity };
+  const pullIdentity = { ...identity, kind: "pr", proof: { fetch: endpoint, route: "pull" } };
+  for (const ref of [
+    `https://${endpoint}/issues/7`,
+    `https:-${endpoint.replaceAll("/", "-")}-issues-7`,
+  ]) {
+    void test(`F13 project-less contradictory row does not taint cohort (${host}, ${ref})`, () => {
+      const rows = classify(snapshot, good, { repo: null, ref, ref_identity: pullIdentity });
+      assert.deepEqual(
+        rows.map((r) => [r.relation, r.component]),
+        [
+          ["same", undefined],
+          ["unresolved", "project"],
+        ],
+      );
+    });
+  }
+  void test(`F13 control: named contradictory row still taints cohort (${host})`, () => {
+    const rows = classify(snapshot, good, {
+      ref: `https://${endpoint}/issues/7`,
+      ref_identity: pullIdentity,
+    });
+    assert.equal(rows[0]?.component, "cohort");
+  });
+}
+
+void test("F13 control: project-less row still contributes its observed route to non-shared cohorts", () => {
+  const { raw, identity, snapshot } = fixture("forge.example");
+  const endpoint = "forge.example/org/demo";
+  const pullIdentity = { ...identity, kind: "pr", proof: { fetch: endpoint, route: "pull" } };
+  const rows = classify(
+    snapshot,
+    { ref: raw, ref_identity: identity },
+    { repo: null, ref: `https://${endpoint}/issues/7`, ref_identity: pullIdentity },
+    { ref: `https://${endpoint}/pull/7` },
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.relation, r.component]),
+    [
+      ["unresolved", "cohort"],
+      ["unresolved", "project"],
+      ["unresolved", "cohort"],
+    ],
+  );
+});
+
+// F14: local vs non-unproven forge item with different item id is distinct even when parent-bound.
+for (const host of ["forge.example", "github.com"]) {
+  const { snapshot } = fixture(host);
+  const endpoint = host + "/org/demo";
+  const localReq: SubjectSnapshot = {
+    ...snapshot,
+    raw: "topic",
+    identity: asPyRow({ version: 1, kind: "local", namespace: "candidate", local_id: "topic" }),
+  };
+  const parent = { ref: "topic" };
+  const parentDigest = digest(parent);
+  const unknownEight = {
+    version: 1,
+    authority: host,
+    repo_path: "org/demo",
+    item_id: "8",
+    kind: "unknown",
+    proof: { fetch: endpoint },
+  };
+  const fullEight = { ...unknownEight, kind: "pr", proof: { fetch: endpoint, route: "pull" } };
+
+  void test(`F14 local request vs parent-bound forge shorthand/observed route (${host})`, () => {
+    const shorthandRows = classify(localReq, parent, {
+      ref: `${endpoint}#8`,
+      parent_digest: parentDigest,
+      ref_identity: unknownEight,
+    });
+    assert.deepEqual(
+      shorthandRows.map((r) => [r.relation, r.component]),
+      [
+        ["same", undefined],
+        ["distinct", undefined],
+      ],
+    );
+    const observedRows = classify(localReq, parent, {
+      ref: `https://${endpoint}/pull/8`,
+      parent_digest: parentDigest,
+      ref_identity: unknownEight,
+    });
+    assert.deepEqual(
+      observedRows.map((r) => [r.relation, r.component]),
+      [
+        ["same", undefined],
+        ["distinct", undefined],
+      ],
+    );
+    // Controls: unlinked child and complete-proof child remain distinct.
+    assert.equal(
+      classify(localReq, parent, { ref: `${endpoint}#8`, ref_identity: unknownEight })[1]?.reason,
+      "no_candidate",
+    );
+    assert.equal(
+      classify(localReq, parent, {
+        ref: `${endpoint}#8`,
+        parent_digest: parentDigest,
+        ref_identity: fullEight,
+      })[1]?.relation,
+      "distinct",
+    );
+  });
+
+  void test(`F14 symmetric shorthand request vs parent-bound local child (${host})`, () => {
+    const shReq: SubjectSnapshot = {
+      ...snapshot,
+      raw: `${endpoint}#8`,
+      identity: asPyRow(unknownEight),
+    };
+    const shParent = { ref: `${endpoint}#8`, ref_identity: unknownEight };
+    const rows = classify(shReq, shParent, { ref: "topic", parent_digest: digest(shParent) });
+    assert.deepEqual(
+      rows.map((r) => [r.relation, r.component]),
+      [
+        ["same", undefined],
+        ["distinct", undefined],
+      ],
+    );
+  });
+}
+
+void test("F14 control: unverified forge child on non-GitHub stays unresolved", () => {
+  const { snapshot } = fixture("forge.example");
+  const localReq: SubjectSnapshot = {
+    ...snapshot,
+    raw: "topic",
+    identity: asPyRow({ version: 1, kind: "local", namespace: "candidate", local_id: "topic" }),
+  };
+  const parent = { ref: "topic" };
+  const rows = classify(localReq, parent, {
+    ref: "forge.example/org/demo#8",
+    parent_digest: digest(parent),
+  });
+  assert.deepEqual(
+    rows.map((r) => [r.relation, r.component]),
+    [
+      ["same", undefined],
+      ["unresolved", "route"],
+    ],
+  );
+});
+
+void test("github PR request matches unknown-kind fetch shorthand on same item", () => {
+  const { raw, identity, snapshot } = fixture("github.com");
+  const rows = classify(snapshot, { ref: raw, ref_identity: { ...identity, kind: "unknown" } });
+  assert.deepEqual(
+    rows.map((r) => [r.relation, r.component]),
+    [["same", undefined]],
+  );
+});
+
+void test("contradictory endpoint does not emit a move hold", () => {
+  const { snapshot } = fixture("forge.example");
+  const moved = {
+    version: 1,
+    authority: "forge.example",
+    repo_path: "other/demo",
+    item_id: "7",
+    kind: "pr",
+    proof: { fetch: "forge.example/other/demo", route: "pull" },
+  };
+  assert.deepEqual(
+    classify(snapshot, {
+      ref: "https://forge.example/org/demo/issues/7",
+      ref_identity: moved,
+    }).map((r) => [r.relation, r.reason]),
+    [["unresolved", "contradictory"]],
+  );
+  // Project-less row on another path triggers a move hold only with a present commit.
+  assert.equal(
+    classify(snapshot, { repo: null, ref: "PR-7", ref_identity: moved })[0]?.reason,
+    "missing_proof",
+  );
+  assert.equal(
+    classify(snapshot, { repo: null, ref: "PR-7", head: sha, ref_identity: moved })[0]?.reason,
+    "move",
+  );
+});

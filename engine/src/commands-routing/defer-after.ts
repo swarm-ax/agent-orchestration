@@ -3,7 +3,7 @@
 import { pyRepr } from "../core/entry.ts";
 import { strip, type YamlMap } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { parseInstant } from "../supervision/text.ts";
+import { parseTime } from "../reviewer-selection/quota.ts";
 import { deferNow } from "./types.ts";
 
 const CALENDAR = pythonRegex(
@@ -16,7 +16,7 @@ function readsTime(value: string, reason: string): boolean {
   const match = CALENDAR.exec(value) ?? deferNow(reason);
   if (match[3] === "24") deferNow(reason);
   if (match[1] === "0000" || value.endsWith("z")) return false;
-  return parseInstant(value) !== undefined;
+  return parseTime(value, { ms: 0, offsetMinutes: 0 }) !== undefined;
 }
 
 export function afterProblem(raw: string): string | undefined {

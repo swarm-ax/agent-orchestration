@@ -18,7 +18,14 @@ export { families, family, discovery } from "./family.ts";
 export type { DiscoveryOptions } from "./family.ts";
 export { avoidMatch, effortsEntry, modelGroup, modelKeys, modelPolicy } from "./policy.ts";
 export type { Avoid } from "./policy.ts";
-export { modelLock, parseTime, providerState, scopeState } from "./quota.ts";
+export {
+  approvalExpiry,
+  approvalInstant,
+  modelLock,
+  parseTime,
+  providerState,
+  scopeState,
+} from "./quota.ts";
 export type { Now, ScopeState } from "./quota.ts";
 export { implementerSpellings, resolveImplementer, resolveModel } from "./resolve.ts";
 export type { Resolved } from "./resolve.ts";

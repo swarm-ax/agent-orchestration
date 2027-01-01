@@ -1,13 +1,15 @@
 import { Buffer } from "node:buffer";
 
-import { parsePulls, pullDetailPath, requestState } from "./check.ts";
-import type { Reply, Transport } from "./github.ts";
+import { pullDetailPath, requestState } from "./check.ts";
+import { deliveryForge, forgeState } from "./deliver-forge.ts";
+import type { Transport } from "./github.ts";
 import { decideNotice } from "./notice-decision.ts";
 import {
   dropNotice,
   markDelivered,
   readRecord,
   readRecords,
+  restoreRequeuedWatch,
   setNoticeHold,
   type Notice,
 } from "./store.ts";
@@ -64,27 +66,17 @@ function messageOf(
   ].join("\n");
 }
 
-function forgeState(reply: Reply | undefined, notice: Notice): Input["forge"] {
-  if (reply?.status === 404 && notice.outcome === "unavailable") return "current";
-  if (reply?.status !== 200) return "unknown";
-  try {
-    const pull = parsePulls(reply.body, notice.pr)[0];
-    if (pull?.merged === true || typeof pull?.merged_at === "string") return "merged";
-    if (pull === undefined || (pull.merged !== false && pull.merged_at !== null)) return "unknown";
-    if (pull.state === "open" && notice.outcome === "closed") return "reopened";
-    if (notice.head !== null && pull.head.sha !== notice.head) return "head-changed";
-    return "current";
-  } catch {
-    return "unknown";
-  }
-}
-
 function observeSafety(readSafety: ReadSafety, thread: string): Safety {
   try {
     return readSafety(thread) ?? UNREADABLE;
   } catch {
     return UNREADABLE;
   }
+}
+
+function fresh(time: number, observedAt: number): boolean {
+  const age = time - observedAt;
+  return age >= 0 && age < FORGE_FRESH_MS;
 }
 
 function planBatch(current: Checked[], safety: Safety, time: number) {
@@ -96,12 +88,11 @@ function planBatch(current: Checked[], safety: Safety, time: number) {
     const decision = decideNotice({
       ...start,
       ...safety,
-      forge,
+      forge: deliveryForge(forge, notice),
       now: time,
       proof: safety.proof ?? null,
     });
-    const age = time - observedAt;
-    if (age < 0 || age >= FORGE_FRESH_MS) {
+    if (!fresh(time, observedAt)) {
       if (decision.action === "send") expired.push(notice.id);
       continue;
     }
@@ -114,6 +105,14 @@ function planBatch(current: Checked[], safety: Safety, time: number) {
   }
 
   return { text, sending, deferred, expired };
+}
+
+function restored(dir: string, notice: Notice, time: number): boolean {
+  try {
+    return restoreRequeuedWatch(dir, notice, time);
+  } catch {
+    return false;
+  }
 }
 
 /** Runs one delivery pass at a time for the service that owns this evaluator. */
@@ -271,7 +270,8 @@ export function createDelivery(
         const refreshing = refreshFirst.delete(prepared.notice.id);
         const forge = await readForge(prepared.notice);
         // Give a previously expired notice a chance to send before another slow forge read.
-        if (forge !== "unknown" && forge !== "merged")
+        const result = deliveryForge(forge, prepared.notice);
+        if (result !== "unknown" && result !== "merged")
           remaining = refreshing ? 0 : remaining - prepared.bytes;
         checked.push({ ...prepared, forge, observedAt: now() });
       } catch {
@@ -279,6 +279,15 @@ export function createDelivery(
       }
     }
     return { checked, skipped, error };
+  };
+
+  const restoreWatches = (current: Checked[], thread: string): Checked[] => {
+    if (!current.some(({ forge }) => forge === "requeued")) return current;
+    if (observeSafety(readSafety, thread).target === "gone") return current;
+    return current.filter(({ forge, notice, observedAt }) => {
+      const time = now();
+      return forge !== "requeued" || !fresh(time, observedAt) || !restored(dir, notice, time);
+    });
   };
 
   const finishThread = async (thread: string, checked: Checked[]): Promise<string> => {
@@ -294,10 +303,11 @@ export function createDelivery(
     }
     if (current.length === 0 || signal?.aborted === true) return error;
 
+    const ready = restoreWatches(current, thread);
     // Read question safety after every forge and pending-record read for this thread.
     const safety = observeSafety(readSafety, thread);
     const time = now();
-    const batch = planBatch(current, safety, time);
+    const batch = planBatch(ready, safety, time);
     for (const id of batch.expired) refreshFirst.add(id);
     if (batch.sending.length > 0) {
       const problem = await sendBatch(thread, batch.text, batch.sending, time);
@@ -359,7 +369,7 @@ export function createDelivery(
           else entries.push({ path, notice });
         }
       }
-      for (const [thread, entries] of threads) {
+      for (const [thread, entries] of Array.from(threads)) {
         if (signal?.aborted === true) break;
         const problem = await deliverThread(thread, entries).catch(() => STATE_ERROR);
         if (problem !== "") error = problem;

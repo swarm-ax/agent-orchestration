@@ -1,43 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { test } from "node:test";
 
 import { createCheck, requestState } from "./check.ts";
+import { fixture, pull, registration, reply, START } from "./deliver.fixture.ts";
 import { createDelivery } from "./deliver.ts";
-import type { Reply } from "./github.ts";
 import { applyQueueHook } from "./hook-record.ts";
-import { addWatch, endWatch, readRecord, recordPath, removeWatch } from "./store.ts";
-
-type Safety = NonNullable<ReturnType<Parameters<typeof createDelivery>[3]>>;
-
-const HEAD = "a".repeat(40);
-const START = Date.parse("2026-01-01T00:00:00Z");
-const registration = {
-  repo: "o/r",
-  pr: 1,
-  head: HEAD,
-  thread: "test-thread",
-  labels: ["land"],
-  inspect: "orch land-queue inspect 1",
-};
-const pull = {
-  number: 1,
-  state: "open",
-  merged: false,
-  head: { sha: HEAD },
-  labels: [],
-  html_url: "https://github.com/o/r/pull/1",
-  body: "untrusted PR description",
-};
-const reply = (data: unknown = pull, status = 200): Reply => ({
-  status,
-  etag: "",
-  error: "",
-  pauseMs: undefined,
-  body: JSON.stringify(data),
-});
+import { addWatch, endWatch, recordPath, removeWatch } from "./store.ts";
 
 /*
  * Route                         Answers          Defers unchanged         Never
@@ -55,59 +24,6 @@ const reply = (data: unknown = pull, status = 200): Reply => ({
  * One unreadable record         Report problem   Unreadable record       Stop other notices or overwrite corruption
  * Persistent absence           Send unavailable Null head and visit     Include untrusted forge text
  */
-function fixture(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "ao-queue-delivery-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  let clock = START + 60_000;
-  const events: string[] = [];
-  const messages: string[] = [];
-  const f = {
-    dir,
-    events,
-    messages,
-    safety: { target: "clear", listener: "none", proof: null } as Safety | null,
-    forge: (pr: number) => reply({ ...pull, number: pr }),
-    accept: () => true,
-    readSafety: (): Safety | null => f.safety,
-    time: (value: number) => {
-      clock = value;
-    },
-    register: (changes = {}) => addWatch(dir, { ...registration, ...changes }, START),
-    end: (outcome = "dequeued", changes = {}, at = START) => {
-      const watch = addWatch(dir, { ...registration, ...changes }, at);
-      assert.equal(endWatch(dir, watch, { outcome, url: "" }, at), true);
-      return watch;
-    },
-    record: (pr = 1) => readRecord(recordPath(dir, registration.repo, pr)),
-  };
-  const evaluator = () =>
-    createDelivery(
-      dir,
-      {
-        cancel: () => assert.fail("delivery does not own the transport"),
-        get: (path, etag) => {
-          assert.equal(etag, "");
-          events.push("forge");
-          const pr = Number(path.split("/").at(-1));
-          assert.equal(path, `/repos/o/r/pulls/${pr}`);
-          return Promise.resolve(f.forge(pr));
-        },
-      },
-      () => clock,
-      () => {
-        events.push("safety");
-        return f.readSafety();
-      },
-      (thread, message) => {
-        assert.equal(thread, registration.thread);
-        events.push("send");
-        messages.push(message);
-        return Promise.resolve(f.accept());
-      },
-    );
-  return { ...f, f, run: evaluator(), evaluator };
-}
-
 void test("a question opened during the fresh forge observation holds a dequeued or closed notice", async (t) => {
   for (const outcome of ["dequeued", "closed"]) {
     const { f, end, run, record, events } = fixture(t);
@@ -131,7 +47,7 @@ void test("a question opened during the fresh forge observation holds a dequeued
 
 void test("batch and listener margins, unknown forge and missing safety leave the notice pending", async (t) => {
   const { f, end, run, record, events, time } = fixture(t);
-  end();
+  end("closed");
   time(START + 9999);
   await run();
   assert.equal(events.length, 0);
@@ -197,6 +113,92 @@ void test("manual add and wait registrations do not imply a new queue visit", as
     assert.equal(record()?.delivered[0]?.notice.id, notice.id);
     assert.equal(record()?.watch?.id, watch.id);
   }
+});
+
+void test("only a fresh same-head queue label makes a dequeued notice obsolete", async (t) => {
+  const labels = [{ name: "Custom-Queue" }];
+  for (const [name, outcome, data, status, sends] of [
+    ["same visit head, label restored", "dequeued", { labels }, 200, 0],
+    ["other label", "dequeued", { labels: [{ name: "land" }] }, 200, 1],
+    ["other head", "dequeued", { labels, head: { sha: "b".repeat(40) } }, 200, 1],
+    ["closed", "dequeued", { labels, state: "closed" }, 200, 1],
+    ["missing head in notice", "dequeued", { labels }, 200, 1],
+    ["failed lookup", "dequeued", {}, 503, 1],
+    ["malformed labels", "dequeued", { labels: null }, 200, 1],
+    ["other outcome", "closed", { labels }, 200, 1],
+  ] as const) {
+    const { f, end, run, messages, record } = fixture(t);
+    const watch = end(outcome, {
+      head: name === "missing head in notice" ? null : HEAD,
+      labels: ["custom-queue"],
+    });
+    f.forge = () => reply({ ...pull, ...data }, status);
+    await run();
+    assert.equal(messages.length, sends, name);
+    assert.equal(record()?.pending.length ?? 0, 0, name);
+    assert.equal(record()?.delivered[0]?.notice.id, sends === 0 ? undefined : watch.id, name);
+  }
+});
+
+void test("a GitHub-only requeue restores the watch and its next dequeue is announced once", async (t) => {
+  const { f, dir, end, run, record, messages, time } = fixture(t);
+  const first = end();
+  const siblings = [end("closed", { pr: 2 }), end("closed", { pr: 3 })];
+  f.forge = (pr) => reply({ ...pull, number: pr, labels: pr === 1 ? [{ name: "land" }] : [] });
+  await run();
+  const second = record()?.watch;
+  assert.ok(second);
+  assert.notEqual(second.id, first.id);
+  assert.deepEqual({ ...second, id: first.id }, first);
+  assert.deepEqual(record()?.pending, []);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.includes(first.id), false);
+  for (const sibling of siblings) {
+    assert.equal(messages[0]?.includes(sibling.id), true);
+    assert.equal(record(sibling.pr)?.delivered[0]?.notice.id, sibling.id);
+  }
+
+  const check = createCheck(
+    dir,
+    {
+      cancel() {},
+      get: (path) => Promise.resolve(reply(path.includes("?") ? [pull] : pull)),
+    },
+    () => START + 65_000,
+  );
+  await check(new AbortController().signal);
+  assert.equal(record()?.pending[0]?.id, second.id);
+  time(START + 110_000);
+  f.forge = () => reply();
+  await run();
+  await run();
+  assert.equal(messages.length, 2);
+  assert.equal(record()?.delivered[0]?.notice.id, second.id);
+});
+
+void test("requeue with a replacement watch sends the old notice and preserves the replacement", async (t) => {
+  const { f, end, run, register, record, messages } = fixture(t);
+  const first = end();
+  const replacement = register({ thread: "other-thread" });
+  f.forge = () => reply({ ...pull, labels: [{ name: "land" }] });
+  await run();
+  assert.equal(messages.length, 1);
+  assert.deepEqual(record()?.watch, replacement);
+  assert.equal(record()?.delivered[0]?.notice.id, first.id);
+});
+
+void test("a legacy dequeued notice without queue labels stays deliverable", async (t) => {
+  const { f, dir, end, run, messages, record } = fixture(t);
+  const watch = end();
+  const saved = record();
+  const pending = saved?.pending[0];
+  assert.ok(pending);
+  delete pending.labels;
+  writeFileSync(recordPath(dir, watch.repo, watch.pr), JSON.stringify(saved) + "\n");
+  f.forge = () => reply({ ...pull, labels: [{ name: "land" }] });
+  await run();
+  assert.equal(messages.length, 1);
+  assert.equal(record()?.delivered[0]?.notice.id, watch.id);
 });
 
 void test("actual re-enqueue removes all pending notices and keeps distinct visits on the same head", async (t) => {
@@ -412,7 +414,7 @@ void test("local holds leave the shared forge budget available to watch PRs", as
 
 void test("unknown forge backs off without suppressing the local question check", async (t) => {
   const { f, end, run, events, record, time } = fixture(t);
-  end();
+  end("closed");
   f.forge = () => reply({}, 500);
   await run();
   assert.equal(record()?.pending[0]?.held?.reason, "forge");

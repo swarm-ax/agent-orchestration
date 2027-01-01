@@ -11,6 +11,7 @@ import sys
 import time
 
 from .cgroup_memory import _cgroup_levels, cgroup_headroom, cgroup_memory, read_text
+from .local_slot_queue import OLDER_WAITER_GRACE, enter_slot_queue
 from .slot_holders import slot_holder_suffix
 from .test_scratch import is_own, try_lock
 
@@ -163,7 +164,7 @@ def _try_native_slot(directory, count, room):
             candidate.close()
 
 
-def _report_wait(directory, kind, count, share, full, short, block):
+def _report_wait(directory, kind, count, share, full, short, block, waiting):
     wanted = ("a free verification slot" if kind == "verify" else
               "a free native-build slot" if count > 1 else f"the {kind} slot")
     reason = (f"memory (cgroup at {int(share * 100)}% of its limit, full avg10={full:g})" if short
@@ -171,8 +172,9 @@ def _report_wait(directory, kind, count, share, full, short, block):
               else f"{wanted} ({count} of {count} busy)")
     override = ("" if short or block is not None else "AO_VERIFY_SLOTS=N or " if kind == "verify" else
                 "AO_NATIVE_BUILD_SLOTS=N or " if count > 1 else "")
+    waiters = "" if waiting is None else f"; {waiting} waiting"
     holders = slot_holder_suffix(directory, kind, count)
-    print(f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override{holders}", file=sys.stderr, flush=True)
+    print(f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override{waiters}{holders}", file=sys.stderr, flush=True)
 
 
 def _wait_for_lock(kind, now, sleep, memory, headroom):
@@ -181,23 +183,39 @@ def _wait_for_lock(kind, now, sleep, memory, headroom):
     directory = _directory()
     names = ([f"slot-{index}" for index in range(count)] if kind == "verify" else
              [kind] if kind == "replay" else [])
+    queue = enter_slot_queue(directory, kind)
     started, noticed = now(), False
-    while True:
-        share, full = memory()
-        short = _memory_is_short(share, full)
-        for name in () if short else random.sample(names, len(names)):
-            db = try_lock(os.path.join(directory, f"{name}.lock.sqlite"))
+    try:
+        while True:
+            share, full = memory()
+            short = _memory_is_short(share, full)
+            db, block = (None, None) if short else _try_slot(kind, directory, names, count, headroom)
             if db is not None:
-                return db
-        block = None
-        if not short and kind == "native-build":
-            db, block = _try_native_slot(directory, count, headroom())
-            if db is not None:
-                return db
-        if not noticed and now() - started >= 5:
-            noticed = True
-            _report_wait(directory, kind, count, share, full, short, block)
-        sleep(random.uniform(0.15, 0.35))
+                if queue is None or not queue.yield_to_older():
+                    return db
+                db.close()
+                sleep(OLDER_WAITER_GRACE)
+                continue
+            if queue is not None:
+                queue.missed_slot()
+            if not noticed and now() - started >= 5:
+                noticed = True
+                _report_wait(directory, kind, count, share, full, short, block,
+                             queue.waiting() if queue else None)
+            sleep(random.uniform(0.15, 0.35))
+    finally:
+        if queue is not None:
+            queue.leave()
+
+
+def _try_slot(kind, directory, names, count, headroom):
+    if kind == "native-build":
+        return _try_native_slot(directory, count, headroom())
+    for name in random.sample(names, len(names)):
+        db = try_lock(os.path.join(directory, f"{name}.lock.sqlite"))
+        if db is not None:
+            return db, None
+    return None, None
 
 
 @contextmanager

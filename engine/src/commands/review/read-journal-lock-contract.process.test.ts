@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { appendFileSync, truncateSync, writeFileSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import {
+  appendFileSync,
+  closeSync,
+  openSync,
+  renameSync,
+  truncateSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import test from "node:test";
 
 import { watchReads } from "../../../tooling/parity/ledger-read-watch.ts";
@@ -39,6 +48,15 @@ const receipt = (id: string, run: string) => ({
 });
 const other = receipt("8", "run-2");
 
+function pwriteByte(path: string, position: number, byte: string): void {
+  const fd = openSync(path, "r+");
+  try {
+    writeSync(fd, Buffer.from(byte), 0, 1, position);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 for (const size of [1, 3, 33]) {
   void test(`ReadJournal checks active rewrites and truncation at ${size} MiB`, () =>
     fixture((b) => {
@@ -52,8 +70,14 @@ for (const size of [1, 3, 33]) {
       assert.equal(truncate.verify({ invalidates }), false);
       writeFileSync(b.ledger, original);
       const regrow = journal(b.ledger);
-      writeFileSync(b.ledger, original.replace("xxxx", "yyyy") + jsonLine(other));
+      pwriteByte(b.ledger, 4096 + 100, "Z");
+      appendFileSync(b.ledger, jsonLine(other));
       assert.equal(regrow.verify({ invalidates }), false);
+      writeFileSync(b.ledger, original);
+      const replaced = journal(b.ledger);
+      writeFileSync(b.ledger + ".next", original);
+      renameSync(b.ledger + ".next", b.ledger);
+      assert.equal(replaced.verify({ invalidates }), false);
     }));
 }
 
@@ -72,22 +96,28 @@ for (const size of [1, 3]) {
     }));
 }
 
-void test("a 33 MiB active ledger reads only its anchors and the appended tail", () =>
+void test("a 33 MiB active ledger hashes the whole active prefix and appended tail", () =>
   fixture((b) => {
-    writeFileSync(b.ledger, padded(33));
+    const initial = padded(33);
+    writeFileSync(b.ledger, initial);
     const snapshot = journal(b.ledger);
     const append = jsonLine(other);
     appendFileSync(b.ledger, append);
     let bytes = 0;
+    let maxRead = 0;
     assert.equal(
       watchReads(
         b.ledger,
-        (n) => (bytes += n),
+        (n) => {
+          bytes += n;
+          if (n > maxRead) maxRead = n;
+        },
         () => snapshot.verify({ invalidates }),
       ),
       true,
     );
-    assert.equal(bytes, 3 * 4096 + append.length);
+    assert.equal(bytes, initial.length + append.length);
+    assert.ok(maxRead <= 64 * 1024, `expected bounded chunk reads, got ${maxRead}`);
     for (const row of [receipt("7", "run-2"), receipt("8", "run-1"), { event: "capacity" }]) {
       const before = journal(b.ledger);
       appendFileSync(b.ledger, jsonLine(row));

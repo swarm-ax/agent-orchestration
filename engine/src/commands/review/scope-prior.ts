@@ -1,5 +1,6 @@
 // Which `scope --ref` labels the engine files itself, and what the ledger already holds for one.
 
+import { plainLocal } from "../../host/other-identity.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { pyShown } from "../assets/probe-text.ts";
@@ -111,6 +112,33 @@ function matchPlan(s: Scan, row: Receipt): string | null | undefined {
   return hits.length === 0 ? undefined : hits.length === 1 ? hits[0] : null;
 }
 
+// Earlier select and complete rows have neither identity nor links to another row.
+// A short, already-clean local name decodes as local in Python's build_scope_entry.
+const LEGACY_FIELDS = new Set(
+  "event repo ref ts role provider model effort complexity risk reviewer surface ui outcome findings provisional".split(
+    " ",
+  ),
+);
+function unrelatedLegacy(entry: PyObject, c: Ctx): boolean {
+  const event = entry.get("event");
+  if (event !== "select" && event !== "complete") return false;
+  if (!c.r.verified || !sr.POS_INT.test(c.r.itemId)) return false;
+  const repo = entry.get("repo");
+  if (!h.isStr(repo) || sr.strip(repo) === "") return false;
+  for (const key of entry.keys()) if (!LEGACY_FIELDS.has(key)) return false;
+  // The old writer stored a count, not a list of blocking findings.
+  const findings = entry.get("findings");
+  if (
+    findings !== null &&
+    findings !== undefined &&
+    !(typeof findings === "number" && Number.isSafeInteger(findings) && findings >= 0)
+  )
+    return false;
+  if (!entry.has("ref")) return true;
+  const label = entry.get("ref");
+  return h.isStr(label) && plainLocal(label) && cleanRef(label) === label && !UNPROVEN.test(label);
+}
+
 function mayCollide(entry: PyObject, c: Ctx): boolean {
   const id = entry.get("ref_identity");
   const local: unknown = id instanceof Map ? id.get("local_id") : undefined;
@@ -118,6 +146,7 @@ function mayCollide(entry: PyObject, c: Ctx): boolean {
   if ([entry.get("ref"), local].some((n) => names(n, c.raw, c.row.ref) || sameShort(n, c.r.itemId)))
     return true;
   if (!c.r.hasClaim) return isUnproven(c.raw, c.row.ref);
+  if (!entry.has("ref_identity") && unrelatedLegacy(entry, c)) return false;
   if (!h.isStr(rawItem) || c.r.itemId === "") return true;
   return sr.normItem(rawItem) === sr.normItem(c.r.itemId) || entry.has("ref_shadow");
 }

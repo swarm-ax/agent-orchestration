@@ -6,7 +6,7 @@ import test, { after } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { Defer, type Now } from "../reviewer-selection/entry.ts";
-import { dueFollowups, staleNote } from "./followups.ts";
+import { dueFollowups, expired, staleNote } from "./followups.ts";
 import { matches } from "./need-match.ts";
 import { asYaml, catalogOf, python } from "./synthetic.test.ts";
 
@@ -199,6 +199,14 @@ void test("weekly and Unicode follow-ups keep their readiness and expiry rules",
   const stale = asYaml({ followups: [{ ...entry, recorded_at: "2026-W49-2", seen_at: 7 }] });
   assert.match(staleNote(stale, now) ?? "", pythonRegex("1 stale"));
   assert.equal(staleNote(asYaml({ followups: "broken" }), now), undefined);
+});
+
+void test("an offset under one second still counts in the age of a follow-up", () => {
+  // Python 3.13 keeps the half second; 3.12 and 3.14 read the offset as UTC.
+  const entry = asYaml({ recorded_at: "2028-02-29T12:00:00-00:00:00.500000" });
+  const end = Date.UTC(2028, 2, 7, 12);
+  const at = (ms: number) => expired(entry, asYaml({}), { ms, offsetMinutes: 0 });
+  assert.deepEqual([at(end + 250), at(end + 500), at(end + 501)], [false, false, true]);
 });
 
 void test("follow-up selectors accept the same non-string catalog values as Python", () => {
