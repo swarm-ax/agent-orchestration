@@ -1,8 +1,8 @@
-import { type Entry, isCommitSha, reviewOptions } from "../review/entry.ts";
+import { type Entry, isCommitSha, presentCommits, reviewOptions } from "../review/entry.ts";
 import { declaredNames, recordedCommits } from "../review/foreign-rows.ts";
 import { isEligibleReview, isIssue, linkedIssueRows } from "../review/linked-issue.ts";
 import { cleanRef, Defer } from "../review/node-round-adapters.ts";
-import { classifySubject, possibleReviewSpend, provenRef } from "../review/possible-spend.ts";
+import { classifySubject, possibleReviewSpend, provenRef, tied } from "../review/possible-spend.ts";
 import {
   shellQuote,
   forgeIdentity,
@@ -22,10 +22,9 @@ import {
   type Prepared,
   type PolicyInput,
   type LandingInputs,
-  type PolicyFields,
 } from "./entry.ts";
 import { identity } from "./plan-identity.ts";
-import { planRefusal, type PlanContext } from "./plan-overlap.ts";
+import { planRefusal, type Local, type PlanContext } from "./plan-overlap.ts";
 
 type Subject = ReturnType<typeof classifySubject>;
 
@@ -52,31 +51,12 @@ function acquireSubject(
     historyNeeded ||= project !== null && project !== repo;
     for (const sha of recordedCommits(row)) ids.add(sha);
   }
-  if (ids.size) {
-    const out = git(
-      ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
-      Buffer.from([...ids].join("\n") + "\n"),
-    );
-    for (const line of out.stdout.split("\n"))
-      if (line.endsWith(" commit")) present.add(line.slice(0, -7));
-  }
+  if (ids.size) for (const sha of presentCommits(git, ids)) present.add(sha);
   const history = historyNeeded ? (declaredNames(repoDir, git, state.base) ?? []) : [];
   const base = { branch: state.base_ref, sha: state.base, current: true, name };
-  return classifySubject(
-    {
-      raw,
-      requested: repo,
-      identity: asPyRow(proof),
-      base,
-      aliases,
-      fetched,
-      present,
-      history,
-      linked,
-      live: fetched.has(item.repo),
-    },
-    entries,
-  );
+  const request = { raw, requested: repo, identity: asPyRow(proof), base, aliases };
+  const live = fetched.has(item.repo);
+  return classifySubject({ ...request, fetched, present, history, linked, live }, entries);
 }
 
 function conflictAction(
@@ -121,6 +101,18 @@ function ownWork({ raw, project, rows }: Subject) {
   });
 }
 
+/** Python holds the rows of every reviewed plan when it cannot tell which one the PR carries. */
+function holdPlans(subject: Subject, plans: readonly Local[], target: string): Subject {
+  const rows = subject.rows.map((r) => {
+    const [id, base] = [identity(r.row, target), r.row.get("base")];
+    if (id.kind !== "local") return r;
+    const every = r.row.get("event") === "review-cap" && !pyTruthy(base);
+    const own = plans.filter((p) => p.label === id.label && p.project === r.project);
+    return own.some((p) => every || p.base === base) ? { ...r, ...tied } : r;
+  });
+  return { ...subject, rows };
+}
+
 function overlap(a: LandArgs, entries: readonly Entry[], ctx: PlanContext, subject: Subject) {
   const target = optStr(a, "target") ?? "";
   const local = entries.filter(
@@ -146,16 +138,15 @@ function overlap(a: LandArgs, entries: readonly Entry[], ctx: PlanContext, subje
 }
 
 function needsCorrection(view: ReturnType<typeof possibleReviewSpend>, subject: Subject) {
-  const raw = subject.raw;
-  const atLimit = view.possibleSpend >= view.spendLimit;
-  const unresolved = view.unresolved;
+  const { raw, rows } = subject;
+  const { unresolved, possibleSpend, spendLimit } = view;
+  const atLimit = possibleSpend >= spendLimit;
   const projects = new Set(unresolved.map((r) => r.item.project ?? ""));
   const cleaned = cleanRef(raw);
   const inconsistent = unresolved.some((r) => r.blocking && r.item.row.get("ref") !== cleaned);
+  const proven = rows.some((r) => r.relation === "same");
   const external = unresolved.some(
-    ({ item }) =>
-      item.component === "authority" ||
-      (item.component === "project" && !subject.rows.some((r) => r.relation === "same")),
+    ({ item: { component: c } }) => c === "authority" || (c === "project" && !proven),
   );
   const eligible = unresolved.some(({ item }) => isEligibleReview(item.row));
   if (atLimit && projects.size === 1 && (eligible || inconsistent) && (external || inconsistent))
@@ -184,7 +175,7 @@ type Input = {
   a: LandArgs;
   replay: LandArgs;
   prepared: Prepared;
-  fields: PolicyFields;
+  fields: LandingInputs["loaded"]["identity"];
   targetPolicy: LandArgs;
   assets: PolicyInput["assets"];
 };
@@ -198,34 +189,29 @@ function forgeAdmission(
   emit: (s: string) => void,
 ): LandingStop | undefined {
   const { a, replay, prepared, fields, targetPolicy, assets } = input;
-  const declared = fields["Repo-name"];
-  const name = typeof declared === "string" ? declared : null;
-
-  const subject = acquireSubject(prepared, repo, name, ctx, entries, present);
+  const name = optStr(fields, "Repo-name") ?? null;
+  let subject = acquireSubject(prepared, repo, name, ctx, entries, present);
   const options = reviewOptions({ map: assets, text: "" }, targetPolicy);
+  const plans: Local[] = [];
+  const plan = overlap(a, entries, { ...ctx, plans }, subject);
+  if (plan !== null || plans.length > 1)
+    subject = holdPlans(subject, plans, optStr(a, "target") ?? "");
   const view = possibleReviewSpend(subject, {
     spendLimit: options.max_rounds,
     roundCounting: options.round_counting === "review" ? "review" : "patch",
   });
   const reasons = view.controllingReasons;
   const conflict = reasons.includes("label_conflict");
-  const end = (action: string): LandingStop => stop(action, a["plan"] === true && conflict ? 0 : 3);
+  // A hold of a plan alone is not a label conflict for `--plan`.
+  const tag = subject.rows.some((r) => r.reason === "label_conflict" && r.component === "project");
+  const end = (action: string): LandingStop => stop(action, a["plan"] === true && tag ? 0 : 3);
   if (reasons.includes("move_hold"))
     return end(
       "hold landing; ask the owner to confirm the repository move before retrying on the canonical ref",
     );
-  const plan = overlap(a, entries, ctx, subject);
   if (plan !== null) return end(plan);
-  if (conflict)
-    return end(
-      conflictAction(
-        replay,
-        ctx,
-        subject,
-        view.possibleSpend >= view.spendLimit || reasons.includes("cap_decision"),
-        emit,
-      ),
-    );
+  const spent = view.possibleSpend >= view.spendLimit || reasons.includes("cap_decision");
+  if (conflict) return end(conflictAction(replay, ctx, subject, spent, emit));
   if (needsCorrection(view, subject)) return end("hold landing; " + correctionEdge(replay));
   return undefined;
 }

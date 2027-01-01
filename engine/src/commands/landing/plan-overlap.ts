@@ -21,10 +21,12 @@ export type PlanContext = {
   fresh?: boolean;
   /** Implementations of the requested PR that `index` cannot read from local rows. */
   ownWork?: readonly Range[];
+  /** Collects the plan that matches, or every reviewed plan at any base when several do. */
+  plans?: Local[];
 };
 type Request = { project: string; base: string; head: string };
 type Range = Request & { position: number };
-type Local = Range & { label: string };
+export type Local = Range & { label: string };
 type Scope = Local & { tip: string };
 
 function sha(value: unknown) {
@@ -89,7 +91,18 @@ function ancestor(git: Git, older: string, newer: string) {
 const same = (a: Local, b: Local) =>
   a.label === b.label && a.project === b.project && a.base === b.base;
 
-function match(rows: ReturnType<typeof index>, request: Request, git: Git): Scope | undefined {
+/** Each plan that `match` accepts for its own last review. */
+function reviewed(rows: ReturnType<typeof index>, git: Git) {
+  return rows.implementations.filter((plan) => {
+    const head = rows.reviews.findLast((r) => r.position > plan.position && same(plan, r))?.head;
+    const alone = { ...rows, implementations: [plan], boundaries: [] };
+    return head !== undefined && match(alone, { ...plan, head }, { git }) !== undefined;
+  });
+}
+
+type Matcher = Pick<PlanContext, "git" | "plans">;
+function match(rows: ReturnType<typeof index>, request: Request, ctx: Matcher): Scope | undefined {
+  const { git } = ctx;
   let found: Scope | undefined;
   for (const plan of rows.implementations) {
     if (plan.base !== request.base) continue;
@@ -113,10 +126,13 @@ function match(rows: ReturnType<typeof index>, request: Request, git: Git): Scop
     if (
       found &&
       (!same(found, plan) || found.head === plan.head || !ancestor(git, found.head, plan.head))
-    )
+    ) {
+      ctx.plans?.push(...reviewed(rows, git));
       return undefined;
+    }
     found = { ...plan, tip: cursor };
   }
+  if (found) ctx.plans?.push(found);
   return found;
 }
 
@@ -131,7 +147,7 @@ function projection(
   return {
     ...evidence,
     replay: (next) => {
-      const found = match(index(next, target, ctx), { project, base, head }, ctx.git);
+      const found = match(index(next, target, ctx), { project, base, head }, ctx);
       if (!found || found.label !== label || found.project !== project || found.tip !== head)
         throw new Defer("plan transfer changed scope");
       const fresh = projection(next, found, target, ctx);
@@ -180,7 +196,7 @@ export function planRefusal(
   if (project === null || project === "" || base === head || !canonicalLinks(ctx.links))
     throw new Defer("plan transfer live proof");
   const rows = index(entries, target, ctx);
-  const plan = match(rows, { project, base, head }, ctx.git);
+  const plan = match(rows, { project, base, head }, ctx);
   if (
     rows.extended &&
     (!plan || plan.project !== project || plan.tip !== head || plan.label !== label)

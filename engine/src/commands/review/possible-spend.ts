@@ -6,7 +6,7 @@ import { runKey } from "../shared/run-id.ts";
 import { isBlocking } from "./linked-issue.ts";
 import { capRefKey } from "./review-rows.ts";
 import type { classifySubject } from "./subject-identity.ts";
-export { classifySubject, provenRef } from "./subject-identity.ts";
+export { classifySubject, tied, provenRef } from "./subject-identity.ts";
 
 type Subject = ReturnType<typeof classifySubject>;
 type Item = Subject["rows"][number];

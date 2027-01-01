@@ -122,25 +122,8 @@ export function ledgerNames(
       observe(emit, ref, "checkout", "same", "unresolved", repeatedShortClaim(row, ref, repo));
   }
   if (!candidates.size) return [];
-  return checkoutProjects(candidates, git, present);
-}
-function checkoutProjects(
-  candidates: Map<string, string[]>,
-  git: rev.Git,
-  present?: ReadonlySet<string>,
-) {
-  if (present) {
-    const found = new Set<string>();
-    for (const sha of present) for (const name of candidates.get(sha) ?? []) found.add(name);
-    return [...found];
-  }
-  const input = Buffer.from([...candidates.keys()].join("\n") + "\n");
-  const out = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);
-  const names = new Set<string>();
-  for (const line of out.stdout.split("\n"))
-    if (line.endsWith(" commit"))
-      for (const name of candidates.get(line.slice(0, -7)) ?? []) names.add(name);
-  return [...names];
+  const found = present ?? rev.presentCommits(git, candidates.keys());
+  return [...new Set([...found].flatMap((sha) => candidates.get(sha) ?? []))];
 }
 
 function checkUnassociated(

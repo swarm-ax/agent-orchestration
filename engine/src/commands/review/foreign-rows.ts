@@ -68,11 +68,8 @@ export function declaredNames(
 ): readonly string[] | undefined {
   const shallow = git(["rev-parse", "--is-shallow-repository"]);
   const revisions = base !== undefined ? ["HEAD", base] : ["HEAD"];
-  const args =
-    base !== undefined
-      ? ["--no-replace-objects", "log", "--format=%H%x20%P", "-GRepo-name"]
-      : LOG.split(" ");
-  const log = git([...args, ...revisions, "--", ...POLICIES]);
+  const args = base === undefined ? LOG : "--no-replace-objects log --format=%H%x20%P -GRepo-name";
+  const log = git([...args.split(" "), ...revisions, "--", ...POLICIES]);
   if (shallow.code !== 0 || shallow.text.trim() !== "false" || log.code !== 0) return undefined;
   const names: string[] = [];
   try {

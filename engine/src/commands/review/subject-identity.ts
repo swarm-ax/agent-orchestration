@@ -258,6 +258,8 @@ const unresolved = (component: string, reason = "missing_proof"): Decision => ({
   reason,
 });
 const same: Decision = { relation: "same", reason: "verified" };
+/** A local plan that the PR may carry, when several match. */
+export const tied = unresolved("plan_ref_switch", "label_conflict");
 const livePr: Decision = { relation: "same", reason: "live_pr" };
 function decide(q: SubjectSnapshot, req: SourceRow, r: Observation, parent: boolean): Decision {
   if (r.linkedOnly)

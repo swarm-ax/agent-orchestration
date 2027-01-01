@@ -229,7 +229,7 @@ type Row = Record<string, unknown>;
 type Kit = Record<"target" | "issue" | "flat" | "pull" | "base" | "head" | "mid", string> & {
   row: (fields?: Row) => Row;
   fact: (kind: string, item: string, route?: string) => Row;
-  plan: () => Row[];
+  plan: (id?: string, range?: Row) => Row[];
 };
 const impl = { event: "implementation", role: "implementer", model: "m", result: undefined };
 const old = { base: "1".repeat(40), head: "2".repeat(40) };
@@ -422,6 +422,65 @@ const recovery: [string, readonly Host[], (k: Kit) => Row[], string][] = [
     (k) => [k.row({ ...impl, ref: k.issue }), ...k.plan()],
     "plan",
   ],
+  [
+    "two plans at one range at the limit",
+    both,
+    (k) => [...k.plan(), ...k.plan("work2"), k.row({ repo: "example" })],
+    "cap",
+  ],
+  [
+    "two plans at one range below the limit",
+    both,
+    (k) => [...k.plan(), ...k.plan("work2")],
+    "retry",
+  ],
+  ["two plans at one range, --plan", both, (k) => [...k.plan(), ...k.plan("work2")], "retry"],
+  [
+    "two plans at one range and another label, --plan",
+    both,
+    (k) => [...k.plan(), ...k.plan("work2"), k.row({ repo: "example" })],
+    "cap",
+  ],
+  [
+    "one plan of the checkout project, --plan",
+    both,
+    (k) => k.plan("work", { repo: "example" }),
+    "plan",
+  ],
+  [
+    "two plans at different ranges",
+    both,
+    (k) => [...k.plan(), ...k.plan("work2", { base: k.mid }), k.row({ repo: "example" })],
+    "plan",
+  ],
+  [
+    "two plans at one range and a third at another",
+    both,
+    (k) => [...k.plan(), ...k.plan("work2"), ...k.plan("work3", { base: k.mid })],
+    "cap",
+  ],
+  [
+    "two plans at one range and a local review without a plan",
+    both,
+    (k) => [...k.plan(), ...k.plan("work2"), ...k.plan("work3").slice(1)],
+    "retry",
+  ],
+  [
+    "two plans at one range and a cap without a range",
+    both,
+    (k) => [
+      ...k.plan(),
+      ...k.plan("work2"),
+      { ...k.plan()[1], event: "review-cap", cap_decision: "redesign", base: null, head: null },
+    ],
+    "cap",
+  ],
+  [
+    "two plans at one range after work on the PR",
+    both,
+    (k) => [k.row(impl), ...k.plan(), ...k.plan("work2")],
+    "alias",
+  ],
 ];
 for (const [title, hosts, build, expected] of recovery)
   for (const host of hosts)
@@ -481,11 +540,12 @@ for (const [title, hosts, build, expected] of recovery)
           ...fields,
         };
       };
-      const local = {
-        ref: "work",
-        ref_identity: { version: 1, kind: "local", namespace: "candidate", local_id: "work" },
+      const plan = (id = "work", range: Row = {}) => {
+        const namespace = range["repo"] ?? "candidate";
+        const ref_identity = { version: 1, kind: "local", namespace, local_id: id };
+        const local = { ref: id, run_id: id, ref_identity, ...range };
+        return [row({ ...local, ...impl }), row({ ...local, result: "clean" })];
       };
-      const plan = () => [row({ ...local, ...impl }), row({ ...local, result: "clean" })];
       const flat = `https:-${project.replaceAll("/", "-")}-issues-42`;
       const pull = flat.replace("issues-42", "pull-7");
       const rows = build({ target: ref7, issue, flat, pull, base, head, mid, row, fact, plan });
@@ -493,6 +553,7 @@ for (const [title, hosts, build, expected] of recovery)
       const args = ["--repo", repo, "--ref", ref7, "--risk", "high", "--adapter", adapter];
       args.push("--target", ref7, "--write-receipt", join(dir, "receipt"));
       args.push("--repo-name", "candidate", "--ledger", ledger, "--assets", assets);
+      if (title.endsWith("--plan")) args.push("--plan");
       writeFileSync(ledger, data);
       const got = landCheckCmd(args, { cwd: repo, env });
       assert.equal(got.status, "handled");
@@ -515,6 +576,11 @@ for (const [title, hosts, build, expected] of recovery)
         return;
       }
       assert.equal(action(got.stdout), action(oracle.stdout));
-      const mark = { alias: "whether to map", retry: "REVIEW_BASE", plan: "overlaps" }[expected];
+      const mark = {
+        alias: "whether to map",
+        retry: "REVIEW_BASE",
+        cap: "review-round --cap",
+        plan: "overlaps",
+      }[expected];
       assert.ok(mark !== undefined && got.stdout.includes(mark), got.stdout);
     });
