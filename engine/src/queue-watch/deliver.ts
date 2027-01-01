@@ -302,7 +302,10 @@ export function createDelivery(
     if (final.sending.length > 0 && !stopped()) {
       const problem = await sendBatch(
         thread,
-        batchMessage(final.sending),
+        batchMessage(
+          final.sending.map(({ section }) => section),
+          final.sending.some(({ possibleRepeat }) => possibleRepeat === true),
+        ),
         final.sending.map(({ notice }) => notice),
         time,
       );

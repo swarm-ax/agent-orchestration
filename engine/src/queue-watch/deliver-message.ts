@@ -39,7 +39,6 @@ export function messageOf(
   ].join("\n");
 }
 
-export function batchMessage(entries: { section: string; possibleRepeat?: boolean }[]): string {
-  const warning = entries.some(({ possibleRepeat }) => possibleRepeat === true) ? REPEAT : "";
-  return HEADER + warning + entries.map(({ section }) => section).join("");
+export function batchMessage(sections: string[], possibleRepeat: boolean): string {
+  return HEADER + (possibleRepeat ? REPEAT : "") + sections.join("");
 }
