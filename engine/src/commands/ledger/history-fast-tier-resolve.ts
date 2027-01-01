@@ -112,7 +112,10 @@ function groupIsFast(
 }
 
 /** Opens the effective catalog ONCE and returns a fast-tier predicate over deduplicated shapes. */
-export function loadFastTierMatcher(host: HostInput, view: AssetsView | undefined) {
+export function loadFastTierMatcher(
+  host: HostInput,
+  view: AssetsView | undefined,
+): (shape: TierShape) => boolean {
   const catalog = openCatalog(host, skillFile("catalog.yaml", host.env));
   const quirks = catalog.get("quirks");
   if (quirks instanceof Map)
