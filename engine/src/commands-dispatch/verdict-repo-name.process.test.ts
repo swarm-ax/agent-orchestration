@@ -401,14 +401,17 @@ const matching: Case[] = [
     ),
     prepare: (repo) => void pull(repo),
   }),
-  shorthand("named beside another repository's unrelated historical local plan from another checkout", {
-    ...foreign,
-    ledger: lines(
-      short,
-      ...plan.map((row) => ({ ...row, repo: "q", base: "1".repeat(40), head: "2".repeat(40) })),
-    ),
-    prepare: (repo) => void pull(repo),
-  }),
+  shorthand(
+    "named beside another repository's unrelated historical local plan from another checkout",
+    {
+      ...foreign,
+      ledger: lines(
+        short,
+        ...plan.map((row) => ({ ...row, repo: "q", base: "1".repeat(40), head: "2".repeat(40) })),
+      ),
+      prepare: (repo) => void pull(repo),
+    },
+  ),
   beside("shorthand reviewer named beside an overlapping local plan", {
     args: named("r"),
     ledger: lines(short, ...plan),
