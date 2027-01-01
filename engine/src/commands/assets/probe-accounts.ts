@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { strip, type YamlMap } from "../../core/yaml.ts";
@@ -65,6 +65,9 @@ function readFastTierBytes(
   path: string,
 ): { kind: "missing" } | { kind: "error" } | { kind: "ok"; bytes: Buffer } {
   try {
+    // Match the live probe before opening a potential FIFO or oversized file.
+    const info = statSync(path);
+    if (!info.isFile() || info.size > 1 << 20) return { kind: "error" };
     return { kind: "ok", bytes: readFileSync(path) };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;

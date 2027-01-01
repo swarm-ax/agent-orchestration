@@ -126,7 +126,11 @@ function scalar(c: Cursor): void {
   let token = c.text.slice(start, c.pos);
   if (token === "true" || token === "false" || LOCAL.test(token) || validNumber(token)) return;
   if (!DATE.test(token.slice(0, 10))) throw new InvalidToml();
-  if (token.length === 10 && c.text[c.pos] === " " && c.text[c.pos + 3] === ":") {
+  if (
+    token.length === 10 &&
+    c.text[c.pos] === " " &&
+    LOCAL.test(c.text.slice(c.pos + 1, c.pos + 9))
+  ) {
     c.pos++;
     tokenEnd(c);
     token = c.text.slice(start, c.pos);

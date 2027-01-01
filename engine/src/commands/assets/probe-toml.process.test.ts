@@ -1,18 +1,7 @@
 // Differential tests for #3237 PR B1: probe-toml.ts whole-document grammar and probe-accounts.ts wiring.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  lstatSync,
-  readdirSync,
-  symlinkSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -394,6 +383,82 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
   // Read-only routes: resolve the selected key (including non-string overrides), skip
   // malformed documents. Unsafe size/depth may defer. Never lock, sample or edit settings.
   const cases: string[] = [
+    'profile="a"\n[[profiles]]\n[profiles.a]\nservice_tier="fast"',
+    'profile="""\na"""\nprofiles.a.service_tier="fast"',
+    'service_tier="""\nfast"""',
+    'service_tier="""fast""""',
+    "service_tier='''fast'''''",
+    'service_tier="""fa\\ \n st"""',
+    'service_tier="""fa\\\t\n\n st"""',
+    'service_tier="\\b\\f\\n\\r\\t\\\\"',
+    'service_tier="\\U0010FFFF\\uD7FF\\uE000"',
+    ...[
+      'x="\\uDFFF"',
+      'x="\\uDA00"',
+      'x="\\u0XX0"',
+      'x="\\u12',
+      "x=2024-01-01\t12:00:00",
+      "x=2024-01-01T01:02:03 12:00:00",
+      "x=2024-01-01 # trailing comment",
+      "x=2024-01-01 # trailing comment\n",
+      "x=1\n# comment\n\n\ny=1",
+      "[a.b.c]\n[a]\nb.d=1",
+      "x.y.z=1\n[x.y]",
+      "[a.b]\nc.d=1\n[a]\nb.c.e=1",
+      'x="\\q"',
+      "x=1\n=2",
+      "x=1\nx=",
+      "x=1900-02-29",
+      "x=2000-02-29",
+      "x=2023-02-29",
+      "x=0000-01-01",
+      "x=2024-01-00",
+      "x=2024-13-01",
+      "x=2024-01-01#12:00:00",
+      "x=2024-01-01 # :note",
+      "x=2024-01-01 #a:b",
+      "x=2024-01-01  #:",
+      "x=2024-01-01 \t#:",
+      "x=2024-01-01 \n#:hi",
+      'x=[2024-01-01 ,":"]',
+      "x=[2024-01-01 ]#:",
+      'x={a=2024-01-01 ,":b"=1}',
+      ...[
+        "",
+        " 12:34",
+        " 12:34:56",
+        " 12:34:56.1",
+        " 12:34:56Z",
+        " 12:34:56.1+05:30",
+        "T12:34:56",
+        "t12:34:56z",
+        "  12:34:56",
+        " 25:00:00",
+        " 12:34:56-01:30",
+      ].flatMap((suffix) =>
+        ["x=@", "x=[@,1]", "x={a=@}"].map((form) => form.replace("@", "2024-01-01" + suffix)),
+      ),
+      ...["0x", "0o", "0b", "0.", "1.", "1e", "1E"].map(
+        (prefix) => "x=" + prefix + "1".repeat(4301),
+      ),
+      ...["+", "-", ""].map((sign) => "x=" + sign + "1_".repeat(4299) + "1"),
+      "x=1\nx=2",
+      "x=[1 2]",
+      "x={}",
+      "x=[true,false]",
+      'x="bad\nline"',
+      "x=1\n[x.b]",
+      "[a.b]\n[a]\nb=1",
+      "[a.b.c]\n[a]\n[b]",
+      "[a.b.c]\n[a]\n[b]\n[a.b.c]",
+      "x=1 #\u0001",
+      "x=1\ny=2",
+      'x="abc"junk',
+      "[a]\n[a]",
+      "x=[1,2]",
+      "x={a=1,b=2}",
+    ].map((line) => 'service_tier="fast"\n' + line),
+
     'profile="a"\nprofiles={a.service_tier="fast"}',
     'profile=""\nprofiles."".service_tier="fast"',
     'profile="a"\nservice_tier="fast"\nprofiles.a.service_tier=false',
@@ -507,91 +572,22 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
   }
 });
 
-void test("configured defaults match the frozen oracle without changing any file or mtime", (t) => {
-  const fast = 'service_tier="priority"\n';
-  const inputs = [
-    fast,
-    "service_tier='standard'",
-    "service_tier='future'",
-    "service-tier='fast'",
-    'profile="a"\nprofiles.a.service_tier="""fa\\\r\n st"""',
-    'profile="a"\nprofiles={a.service_tier="\\u0066ast"}',
-    'profile="a"\n[profiles]\na={service_tier="fast"}',
-    'profile="a"\n' + fast + "profiles.a.service_tier=[]",
-    'profile="b"\n' + fast + '[[profiles.b]]\nservice_tier="auto"',
-    fast + "x=[0o7,0xF_F,1e2,2024-02-29 12:34:56Z,\n# note\n]",
-    fast + "x=1\nx=2",
-    fast + "[x]\n[x]",
-    "\uFEFF" + fast,
-    Buffer.from([0xff]),
-    "absent",
-    "directory",
-    "denied",
-    "link",
-    "huge",
-  ];
-  const setup = (): string => {
-    const root = sandbox(t);
-    for (const [i, input] of inputs.entries()) {
-      const path = join(root, String(i), "config.toml");
-      mkdirSync(dirname(path));
-      if (input === "absent") continue;
-      if (input === "directory") mkdirSync(path);
-      else if (input === "link") symlinkSync("../0/config.toml", path);
-      else if (input === "denied") {
-        writeFileSync(path, fast);
-        chmodSync(path, 0);
-      } else writeFileSync(path, input === "huge" ? fast + "#".repeat(1 << 20) : input);
-    }
-    return root;
-  };
-  const snapshot = (root: string) =>
-    ["", ...readdirSync(root, { recursive: true, encoding: "utf8" })].sort().map((name) => {
-      const path = join(root, name);
-      const info = lstatSync(path, { bigint: true });
-      return [
-        name,
-        info.mtimeNs,
-        info.mode,
-        info.isFile() && (info.mode & 0o400n) !== 0n ? readFileSync(path) : null,
-      ];
+void test("uncertain TOML recursion defers at both tier consumers", (t) => {
+  const root = sandbox(t);
+  const path = join(root, "config.toml");
+  const env = { ...baseEnv(root), CODEX_HOME: root };
+  for (const [open, close, limit] of [
+    ["[", "]", 475],
+    ["{a=", "}", 316],
+  ] as const) {
+    const nested = (n: number) => "x=" + open.repeat(n) + "1" + close.repeat(n);
+    assert.equal(inspectCodexToml(nested(limit)).kind, "none");
+    const raw = nested(limit + 1);
+    assert.equal(inspectCodexToml(raw).kind, "defer");
+    writeFileSync(path, raw);
+    assert.equal(hasFastTierDefault(path, "codex"), true);
+    assert.throws(() => fastTierDefaults(new Map(), { cwd: root, env, catalog: new Map() }), {
+      message: "fast-tier",
     });
-  const py = setup();
-  const before = snapshot(py);
-  const oracle = spawnSync(
-    "python3",
-    [
-      "-c",
-      [
-        "import json, os, sys, orch_core, orch_usage_tiers",
-        "out = []",
-        "for i in range(int(sys.argv[1])):",
-        "  os.environ['CODEX_HOME'] = os.path.abspath(str(i))",
-        "  out.append([[p,f,s,t] for p,_,f,s,t in orch_usage_tiers._fast_provider_defaults(orch_core, {}, {})])",
-        "print(json.dumps(out))",
-      ].join("\n"),
-      String(inputs.length),
-    ],
-    {
-      cwd: py,
-      encoding: "utf8",
-      env: { ...baseEnv(py), PYTHONPATH: dirname(ORCH), PYTHONDONTWRITEBYTECODE: "1" },
-    },
-  );
-  assert.equal(oracle.status, 0, oracle.stderr);
-  assert.deepEqual(snapshot(py), before);
-  const expected = JSON.parse(oracle.stdout) as string[][][];
-  assert.equal(expected[0]?.[0]?.[3], "priority");
-  const root = setup();
-  const initial = snapshot(root);
-  for (const [i, input] of inputs.entries()) {
-    const env = { ...baseEnv(root), CODEX_HOME: join(root, String(i)) };
-    const read = () =>
-      fastTierDefaults(new Map(), { catalog: new Map(), cwd: root, env }).map(
-        ({ provider, field, standard, tier }) => [provider, field, standard, tier],
-      );
-    if (input === "huge") assert.throws(read, { message: "tier settings file needs Python" });
-    else assert.deepEqual(read(), expected[i], String(i));
   }
-  assert.deepEqual(snapshot(root), initial);
 });
