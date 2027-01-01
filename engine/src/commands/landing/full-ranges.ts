@@ -165,6 +165,16 @@ function inherited(git: Git, rows: Rows, target: Range, start: number, open: Row
   }
   return result;
 }
+// An unscoped optional review needs no identity receipt. Unknown entries cannot prove that.
+function optionalReview(rc: RC, target: Range): boolean {
+  if (rc.pol.lp.required || rc.a.risk === "high" || rc.entries === undefined) return false;
+  return !rc.entries.some(
+    ([, r]) =>
+      r.get("event") === "implementation" &&
+      r.get("base") === target.base &&
+      r.get("head") === target.head,
+  );
+}
 type Match = ReturnType<import("./review-evidence.ts").LandingReviewEvidencePorts["landingReview"]>;
 export function fullRanges(
   rawRc: RC,
@@ -239,14 +249,7 @@ export function fullRanges(
     defer("clean contained finding");
   const pending = hasFindings ? outsideReviews : [];
   const exactClean = (r: Row) => r.base === base && r.head === head && r.result === "clean";
-  const receipt =
-    rc.entries === undefined ||
-    rc.entries.some(
-      ([, r]) =>
-        r.get("event") === "implementation" && r.get("base") === base && r.get("head") === head,
-    );
-  // An unscoped optional review needs no identity receipt. Author runs never set the cutoff.
-  const optional = !rc.pol.lp.required && rc.a.risk !== "high" && !receipt;
+  const optional = optionalReview(rc, target);
   const last = reviews.findLast(([, r]) => exactClean(r) && !deltas.byAuthor(r));
   const unqualified = (r: Row) =>
     exactClean(r) && (!optional || (r.role !== "reviewer" && deltas.byAuthor(r)));
