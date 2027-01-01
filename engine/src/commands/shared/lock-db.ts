@@ -74,8 +74,15 @@ function requireSafeLock(path: string): void {
   if (unsafeLock(path)) throw new Error("unsafe lock database");
 }
 
-/** A lock ahead of admission: the file is checked and not opened. */
-const assumed = { release: () => undefined } as LockDbHandle;
+/** A lock ahead of admission: the file is checked and not opened, so it has no connection. */
+const assumed: LockDbHandle = {
+  get db(): LockDbHandle["db"] {
+    throw new Error("an assumed lock has no connection");
+  },
+  journalMode: "delete",
+  sqliteVersion: 0,
+  release: () => undefined,
+};
 
 /** The exclusive lock Python's `_sqlite_lock` (orch_ledger.py) takes on the same permanent file. */
 export function holdLockDb(
