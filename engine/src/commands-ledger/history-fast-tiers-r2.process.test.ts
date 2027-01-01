@@ -388,3 +388,59 @@ void test("history R3: lock busy defers immediately without modifying lock", () 
     dropBox(box);
   }
 });
+
+// R1 review F2: unrelated quirk key (1pool) must not force deferral on a standard codex run.
+for (const args of [[], ["--usage"]] as string[][]) {
+  const label = args.length === 0 ? "history" : "history --usage";
+
+  void test(`R1-F2: ${label} ignores unrelated quirk key 1pool on standard codex run`, () => {
+    const records = {
+      "catalog.local.yaml": "quirks:\n  1pool: {fast_quota_multiplier: 2}\n",
+      "ledger.jsonl": usageRow({ provider: "codex", service_tier: "standard" }),
+    };
+    const pyBox = makeBox(records);
+    const naBox = makeBox(records);
+    try {
+      const py = invoke(pyBox, args, "py");
+      const na = invoke(naBox, args, "native");
+      assert.deepEqual([na.code, na.stdout, na.stderr], [py.code, py.stdout, py.stderr]);
+      assert.equal(na.code, 0);
+      assert.equal(na.stdout.includes("note:"), false);
+      assert.equal(readdirSync(naBox.cfg).includes(LOCK_NAME), false);
+    } finally {
+      dropBox(pyBox);
+      dropBox(naBox);
+    }
+  });
+
+  // R1 review F3: T3 row with model: 0.0 is falsy in Python and falls back to requested_model family.
+  void test(`R1-F3: ${label} treats model 0.0 as falsy and uses requested_model family`, () => {
+    const records = {
+      "catalog.local.yaml":
+        "quirks:\n  anthropic: {standard_service_tiers: [default, standard, auto, calm]}\n",
+      "ledger.jsonl":
+        usageRow({
+          source: "t3",
+          provider: "pool-x",
+          model: 0.0,
+          requested_model: "claude-opus-5-6",
+          service_tier: "calm",
+        }) + frictionRow(),
+    };
+    // JSON.stringify(0.0) writes "0", so emit literal "0.0" to exercise float decoding.
+    records["ledger.jsonl"] = records["ledger.jsonl"].replace('"model":0,', '"model":0.0,');
+    const pyBox = makeBox(records);
+    const naBox = makeBox(records);
+    try {
+      const py = invoke(pyBox, args, "py");
+      const na = invoke(naBox, args, "native");
+      assert.deepEqual([na.code, na.stdout, na.stderr], [py.code, py.stdout, py.stderr]);
+      assert.equal(na.code, 0);
+      assert.equal(na.stdout.includes("note:"), false);
+      assert.equal(readdirSync(naBox.cfg).includes(LOCK_NAME), false);
+    } finally {
+      dropBox(pyBox);
+      dropBox(naBox);
+    }
+  });
+}
