@@ -35,10 +35,10 @@ export const env = (cwd: string): NodeJS.ProcessEnv => ({
 export const raceHook = `--import=data:text/javascript,${encodeURIComponent(`
   import { registerHooks } from "node:module";
   registerHooks({ load(url, context, next) {
-    if (!url.endsWith("/commands/assets/entry-probe-live.ts")) return next(url, context);
+    if (!url.endsWith("/commands/assets/probe-sampler-codex.ts")) return next(url, context);
     return { format: "module", shortCircuit: true, source: ${JSON.stringify(`
       import { appendFileSync } from "node:fs";
-      import { probeCodex as local } from "./probe-sampler-codex.ts";
+      import { probeCodex as local } from "./probe-sampler-codex.ts?real";
       export function probeCodex(...args) {
         appendFileSync("sampler-calls", "sample\\n");
         if (process.env.PROBE_RACE !== "1") return local(...args);
