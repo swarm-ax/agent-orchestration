@@ -26,6 +26,10 @@ export type HistoryAssets = {
   snapshotRepo(name: string): string;
   /** For a ledger with `service_tier` rows: what Python then loads, which may warn or fail. */
   checkTiers(): void;
+  /** Effective `flag_unapproved_fast` after repo policy `Usage` overrides `assets.yaml`. */
+  flagUnapprovedFast?: boolean | undefined;
+  /** Whether `preferences.approved_fast` is absent/empty (`false`) or may hold grants (`true`). */
+  hasApprovedFast?: boolean | undefined;
 };
 
 function isPlainIntText(text: string): boolean {
@@ -87,6 +91,34 @@ function followupsOf(assets: YamlMap, source: string): HistoryAssets["followups"
   });
 }
 
+function hasApprovedFastGrants(assets: YamlMap): boolean {
+  const approved = preference(assets, "approved_fast");
+  if (approved === undefined || approved === null) return false;
+  return !Array.isArray(approved) || approved.length > 0;
+}
+
+/** `_flag_unapproved_fast`: repo policy `Usage.flag_unapproved_fast` overrides `assets.yaml`. */
+function resolveFlagUnapprovedFast(
+  fields: ReadonlyMap<string, string>,
+  assets: YamlMap,
+): boolean | undefined {
+  const raw = fields.get("Usage");
+  if (raw !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+      if (Object.hasOwn(parsed, "flag_unapproved_fast")) {
+        const value = (parsed as Record<string, unknown>).flag_unapproved_fast;
+        return typeof value === "boolean" ? value : undefined;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  const pref = preference(assets, "usage.flag_unapproved_fast");
+  return typeof pref === "boolean" ? pref : true;
+}
+
 /**
  * assets.yaml as the calling harness sees it, only in the shapes that change nothing but the pending
  * follow-ups. `guard` sees every file this opens before it is opened, and throws to leave it closed.
@@ -146,6 +178,8 @@ export function historyAssets(
     repoKey: view === undefined ? repoKey : (name) => view.repoKey(name),
     snapshotRepo,
     checkTiers,
+    flagUnapprovedFast: resolveFlagUnapprovedFast(fields, assets),
+    hasApprovedFast: hasApprovedFastGrants(assets),
     assets,
     rotateAt,
     text,

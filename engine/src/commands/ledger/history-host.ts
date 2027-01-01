@@ -8,7 +8,17 @@ import { deferNow } from "../shared/result.ts";
 
 export { assetView } from "../../host/assets.ts";
 
-const STANDARD_TIERS = ["default", "standard", "auto"];
+const BUNDLED_STANDARD_TIERS: Readonly<Record<string, readonly string[]>> = {
+  claude: ["default", "standard", "auto"],
+  anthropic: ["default", "standard", "auto"],
+  codex: ["default", "standard", "flex", "auto"],
+  openai: ["default", "standard", "flex", "auto"],
+};
+
+function sameTiers(actual: unknown, expected: readonly string[]): boolean {
+  if (!Array.isArray(actual) || actual.length !== expected.length) return false;
+  return expected.every((name, idx) => actual[idx] === name);
+}
 
 /**
  * The YAML reader folds `2.0` into 2, which Python keeps a float and warns about: a provider limit
@@ -45,15 +55,22 @@ export function requirePlainProviders(assets: YamlMap, text: string, admitted: b
 }
 
 /**
- * The catalog Python loads to weigh a tier. Every tier `history` admits must stay a standard one, so
- * a local quirk that says otherwise is Python's. Gives the catalog back for the tick's runs.
+ * The catalog Python loads to weigh a tier. Any quirk that deviates from the bundled defaults
+ * (added or removed tier, emptied map, or extra quirk key) defers to Python.
  */
 export function requireStandardTiers(input: HostInput): YamlMap {
   const catalog = openCatalog(input);
   const quirks = catalog.get("quirks");
-  for (const values of quirks instanceof Map ? quirks.values() : []) {
+  if (!(quirks instanceof Map)) deferNow("local quirks change the standard tiers");
+  for (const key of quirks.keys()) {
+    if (typeof key !== "string" || !Object.hasOwn(BUNDLED_STANDARD_TIERS, key))
+      deferNow("local quirks change the standard tiers");
+  }
+  for (const key of Object.keys(BUNDLED_STANDARD_TIERS)) {
+    const expected = BUNDLED_STANDARD_TIERS[key];
+    const values = quirks.get(key);
     const names = values instanceof Map ? values.get("standard_service_tiers") : undefined;
-    if (Array.isArray(names) && !STANDARD_TIERS.every((tier) => names.includes(tier)))
+    if (expected === undefined || !sameTiers(names, expected))
       deferNow("local quirks change the standard tiers");
   }
   return catalog;

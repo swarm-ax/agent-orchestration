@@ -7,6 +7,15 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { deferNow } from "../shared/result.ts";
 import type { HistoryAssets } from "./history-assets.ts";
+import {
+  applyTierEntry,
+  classifyTierUsage,
+  createFastTierState,
+  recordTierFriction,
+  resolveFastTierNotes,
+  type FastTierState,
+  type TierEntry,
+} from "./history-fast-tiers.ts";
 
 const EFFORTS = "none low medium high xhigh max ultra unknown".split(" ");
 /** `NON_ATTEMPT_EVENTS`: rows that are not attempts. */
@@ -16,8 +25,6 @@ const NON_ATTEMPTS = (
   "dispatch-exempt dispatch-hold instance-hold filing review-round review-cap merge-review-chain " +
   "self-review report implementation revert"
 ).split(" ");
-/** `orch_usage.RUN_ID`: only a usage row with such a `tier_thread` is weighed. */
-const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const SPACE = pythonRegex(String.raw`\s`);
 const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
@@ -120,12 +127,13 @@ type Runs = {
   runs: Map<string, [string, string, Run]>;
   unreferenced: number;
   used: boolean;
-  tiered: boolean;
+  tiers: FastTierState;
 };
 
-/** Whether a usage row by `only` (any role when "") names `want`. */
-const names = (row: Row, want: string, only: string): boolean =>
-  (only === "" || row.role === only) && typeof row.ref === "string" && cleanRef(row.ref) === want;
+/** Whether a usage row matches `want` (any ref when "") and `only` (any role when ""). */
+const matchesUsage = (row: Row, want: string, only: string): boolean =>
+  (only === "" || row.role === only) &&
+  (want === "" || (typeof row.ref === "string" && cleanRef(row.ref) === want));
 
 /** Keeps what one attempt row says about its run. */
 function applyRow(run: Run, row: Row, chars: number, keep: (chars: number) => void): void {
@@ -150,23 +158,44 @@ function applyRow(run: Run, row: Row, chars: number, keep: (chars: number) => vo
   }
 }
 
-/** A tier on a tracked run that is not standard: Python weighs its approval and may record it. */
-function fastTier({ service_tier: tier, tier_thread: thread }: Row): boolean {
-  if (typeof tier !== "string" || typeof thread !== "string" || !RUN_ID.test(thread)) return false;
-  const name = pyStrip(tier).toLowerCase();
-  return name !== "" && !["default", "standard", "auto"].includes(name);
+function pushTierWindow(
+  ring: TierEntry[],
+  entry: TierEntry,
+  last: number | null,
+  oldest: number,
+  state: FastTierState,
+): number {
+  if (last === null) {
+    applyTierEntry(entry, state);
+    return oldest;
+  }
+  if (ring.length < last) {
+    ring.push(entry);
+    return oldest;
+  }
+  ring[oldest] = entry;
+  return (oldest + 1) % last;
 }
 
-/** `read_ledger_refs`, and whether a usage row of the same read by `only` names `want`. */
-function readRefs(folder: string, want: string, only: string): Runs {
-  const found: Runs = { runs: new Map(), unreferenced: 0, used: false, tiered: false };
+/** `read_ledger_refs`, and the fast-tier state of the matching usage window (`--last`). */
+function readRefs(folder: string, want: string, only: string, last: number | null): Runs {
+  const found: Runs = {
+    runs: new Map(),
+    unreferenced: 0,
+    used: false,
+    tiers: createFastTierState(),
+  };
   const keep = retention();
+  const ring: TierEntry[] = [];
+  let oldest = 0;
   for (const [pos, row, chars] of entriesOf(folder)) {
     const { event } = row;
+    recordTierFriction(row, found.tiers);
     if (event === "usage") {
-      if (fastTier(row)) deferNow("a fast service tier needs Python");
-      found.tiered ||= row.service_tier !== undefined;
-      found.used ||= names(row, want, only);
+      const matched = matchesUsage(row, want, only);
+      if (want !== "" && matched) found.used = true;
+      if (matched && last !== 0)
+        oldest = pushTierWindow(ring, classifyTierUsage(row), last, oldest, found.tiers);
     }
     if (typeof event === "string" && NON_ATTEMPTS.includes(event)) continue;
     if (typeof row.ref !== "string" || pyStrip(row.ref) === "") {
@@ -187,6 +216,7 @@ function readRefs(folder: string, want: string, only: string): Runs {
     run.pos = pos;
     applyRow(run, row, chars, keep);
   }
+  for (const entry of ring) applyTierEntry(entry, found.tiers);
   return found;
 }
 
@@ -216,8 +246,8 @@ export function listHistory(
   query: HistoryQuery,
 ): { code: number; lines: string[] } {
   const { want, last, role, full } = query;
-  const { runs, unreferenced, used, tiered } = readRefs(assets.folder, want, role);
-  if (tiered) assets.checkTiers();
+  const { runs, unreferenced, used, tiers } = readRefs(assets.folder, want, role, last);
+  const tierNotes = resolveFastTierNotes(assets, tiers);
   const pending = new Map<string, string[]>();
   for (const { ref, kind } of assets.followups)
     pending.set(ref, [...(pending.get(ref) ?? []), kind]);
@@ -249,6 +279,7 @@ export function listHistory(
       : [...lines.slice(0, 10), `… ${lines.length - 10} more (rerun with --full)`];
   const waiting = [...shown].reduce((sum, ref) => sum + (pending.get(ref)?.length ?? 0), 0);
   out.push(closingLine(shown.size, waiting, want === "" ? unreferenced : 0));
-  if (!out.every((line) => line.isWellFormed())) deferNow("lone surrogate");
-  return { code: 0, lines: out };
+  const finalLines = [...tierNotes, ...out];
+  if (!finalLines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
+  return { code: 0, lines: finalLines };
 }

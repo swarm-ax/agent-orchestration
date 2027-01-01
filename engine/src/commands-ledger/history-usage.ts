@@ -1,8 +1,17 @@
 // The usage summary from orch_ledger_reports._usage_history and orch_usage_reports.report.
+import {
+  applyTierEntry,
+  classifyTierUsage,
+  createFastTierState,
+  recordTierFriction,
+  resolveFastTierNotes,
+  type FastTierState,
+  type TierCheckContext,
+} from "../commands/ledger/history-fast-tiers.ts";
 import { entriesOf, retention, type Row } from "../host/ledger.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { text, type Flags } from "./argv.ts";
-import { MODEL, formatGeneral, needsTierActionCheck } from "./history-shared.ts";
+import { MODEL, formatGeneral } from "./history-shared.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult } from "./types.ts";
 
 const MODEL_FIELDS = ["input_tokens", "output_tokens", "usd"];
@@ -21,13 +30,20 @@ const FIELDS = [
 const mapping = (value: unknown): Row =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Row) : {};
 
-function usageRows(folder: string, role: string, ref: string, last: number | undefined): Row[] {
+function usageRows(
+  folder: string,
+  role: string,
+  ref: string,
+  last: number | undefined,
+  tiers: FastTierState,
+): Row[] {
   const rows: Row[] = [];
   const lengths: number[] = [];
   const keep = retention();
   let oldest = 0;
   for (const [, row, chars] of entriesOf(folder, undefined, true)) {
     if (row.event === "runtime-evidence") deferNow("runtime evidence needs Python");
+    recordTierFriction(row, tiers);
     if (row.event !== "usage" || (role !== "" && row.role !== role)) continue;
     if (ref !== "" && (typeof row.ref !== "string" || cleanRef(row.ref) !== ref)) continue;
     if (last === undefined || rows.length < last) {
@@ -123,18 +139,17 @@ function byModel(rows: readonly Row[], hide: boolean): string[] {
 export function usageView(
   flags: Flags,
   folder: string,
-  checkTiers: () => void = () => {},
+  tierContext: TierCheckContext = { checkTiers: () => {} },
 ): LedgerCommandResult {
   const by = text(flags, "--by");
   const last = flags.has("--last") ? Number(text(flags, "--last")) : undefined;
   if ((by !== "" && by !== "model") || last === 0)
     refuse("use a positive --last and use --by model only with history --usage");
-  const rows = usageRows(folder, text(flags, "--role"), text(flags, "--ref"), last);
+  const tiers = createFastTierState();
+  const rows = usageRows(folder, text(flags, "--role"), text(flags, "--ref"), last, tiers);
   if (rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
-  if (rows.some((row) => Object.hasOwn(row, "service_tier"))) {
-    checkTiers();
-    if (rows.some(needsTierActionCheck)) deferNow("service tier needs Python");
-  }
+  for (const row of rows) applyTierEntry(classifyTierUsage(row), tiers);
+  const tierNotes = resolveFastTierNotes(tierContext, tiers);
   const hide = flags.has("--hide-amounts");
   const lines =
     by === "model"
@@ -147,5 +162,5 @@ export function usageView(
     flags.has("--full") || lines.length <= 10
       ? lines
       : [...lines.slice(0, 10), `… ${lines.length - 10} more (rerun with --full)`];
-  return handled(0, [...shown, `ok: ${rows.length} usage row(s)`]);
+  return handled(0, [...tierNotes, ...shown, `ok: ${rows.length} usage row(s)`]);
 }

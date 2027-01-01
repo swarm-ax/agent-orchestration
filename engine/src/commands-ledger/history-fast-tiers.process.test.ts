@@ -179,7 +179,8 @@ function runEnv(box: Box, mode: "py" | "native" | "hybrid"): Record<string, stri
 
 function invoke(box: Box, args: string[], mode: "py" | "native" | "hybrid") {
   const binary = mode === "py" ? "python3" : process.execPath;
-  const argv = mode === "py" ? [orch.pathname, "history", ...args] : [cli.pathname, "history", ...args];
+  const argv =
+    mode === "py" ? [orch.pathname, "history", ...args] : [cli.pathname, "history", ...args];
   const res = spawnSync(binary, argv, {
     cwd: box.cwd,
     env: runEnv(box, mode),
@@ -218,10 +219,10 @@ function assertNativeDefers(
 ): void {
   const box = makeBox(records, options);
   try {
-    const before = options.checkTreeUnchanged ? snapshotDir(box.cfg) : undefined;
+    const before = options.checkTreeUnchanged === true ? snapshotDir(box.cfg) : undefined;
     const ts = invoke(box, args, "native");
     assert.equal(ts.code, 1, `expected defer, got stdout=${ts.stdout} stderr=${ts.stderr}`);
-    assert.match(ts.stderr, /not ported to the engine/);
+    assert.ok(ts.stderr.includes("not ported to the engine"), ts.stderr);
     if (before !== undefined) {
       assert.deepEqual(snapshotDir(box.cfg), before);
     }
@@ -308,7 +309,11 @@ for (const args of [[], ["--usage"]] as string[][]) {
   });
 
   void test(`${label}: defers unrecorded fast run without creating lock`, () => {
-    assertNativeDefers(args, { "ledger.jsonl": usageRow({ provider: "codex" }) }, { checkTreeUnchanged: true });
+    assertNativeDefers(
+      args,
+      { "ledger.jsonl": usageRow({ provider: "codex" }) },
+      { checkTreeUnchanged: true },
+    );
   });
 
   void test(`${label}: defers non-empty approved_fast without creating lock`, () => {
@@ -341,10 +346,22 @@ for (const args of [[], ["--usage"]] as string[][]) {
 
   // R1 flex shapes
   const flexDeferCases: [string, Record<string, string>][] = [
-    ["codex + flex", { "ledger.jsonl": usageRow({ provider: "codex", service_tier: "flex" }) + frictionRow() }],
-    ["openai + flex", { "ledger.jsonl": usageRow({ provider: "openai", service_tier: "flex" }) + frictionRow() }],
-    ["claude + flex", { "ledger.jsonl": usageRow({ provider: "claude", service_tier: "flex" }) + frictionRow() }],
-    ["anthropic + flex", { "ledger.jsonl": usageRow({ provider: "anthropic", service_tier: "flex" }) + frictionRow() }],
+    [
+      "codex + flex",
+      { "ledger.jsonl": usageRow({ provider: "codex", service_tier: "flex" }) + frictionRow() },
+    ],
+    [
+      "openai + flex",
+      { "ledger.jsonl": usageRow({ provider: "openai", service_tier: "flex" }) + frictionRow() },
+    ],
+    [
+      "claude + flex",
+      { "ledger.jsonl": usageRow({ provider: "claude", service_tier: "flex" }) + frictionRow() },
+    ],
+    [
+      "anthropic + flex",
+      { "ledger.jsonl": usageRow({ provider: "anthropic", service_tier: "flex" }) + frictionRow() },
+    ],
     [
       "pool-1 (probe.kind: codex) + flex",
       {
@@ -357,8 +374,12 @@ for (const args of [[], ["--usage"]] as string[][]) {
       "source: t3 + provider: pool-x + provider_driver: codex + flex",
       {
         "ledger.jsonl":
-          usageRow({ source: "t3", provider: "pool-x", provider_driver: "codex", service_tier: "flex" }) +
-          frictionRow(),
+          usageRow({
+            source: "t3",
+            provider: "pool-x",
+            provider_driver: "codex",
+            service_tier: "flex",
+          }) + frictionRow(),
       },
     ],
     [
@@ -389,7 +410,8 @@ for (const args of [[], ["--usage"]] as string[][]) {
     [
       "standard_service_tiers removing flex",
       {
-        "catalog.local.yaml": "quirks:\n  codex: {standard_service_tiers: [default, standard, auto]}\n",
+        "catalog.local.yaml":
+          "quirks:\n  codex: {standard_service_tiers: [default, standard, auto]}\n",
         "ledger.jsonl": usageRow({ provider: "codex", service_tier: "ultrafast" }) + frictionRow(),
       },
     ],
@@ -419,7 +441,8 @@ for (const args of [[], ["--usage"]] as string[][]) {
 
 void test("history --usage R1: keeps native rc=0 for source: t3 + provider_driver: codex + flex (no provider)", () => {
   assertNativeMatchesPython(["--usage"], {
-    "ledger.jsonl": usageRow({ source: "t3", provider_driver: "codex", service_tier: "flex" }) + frictionRow(),
+    "ledger.jsonl":
+      usageRow({ source: "t3", provider_driver: "codex", service_tier: "flex" }) + frictionRow(),
   });
 });
 
@@ -430,7 +453,10 @@ const r3TwinCases: [string, (cfg: string, ledger: string) => void][] = [
   ["lock absent", () => {}],
   ["lock healthy", (_cfg, ledger) => createHealthyLock(ledger + ".write.lock.sqlite")],
   ["0555 parent dir (lock absent)", (cfg) => chmodSync(cfg, 0o555)],
-  ["directory at lock path", (_cfg, ledger) => mkdirSync(ledger + ".write.lock.sqlite", { mode: 0o700 })],
+  [
+    "directory at lock path",
+    (_cfg, ledger) => mkdirSync(ledger + ".write.lock.sqlite", { mode: 0o700 }),
+  ],
   [
     "dangling symlink",
     (_cfg, ledger) => symlinkSync("missing.sqlite", ledger + ".write.lock.sqlite"),
@@ -506,19 +532,19 @@ for (const [name, setupLock] of r3TwinCases) {
         // Re-apply 0555 for native defer check
         if (name.includes("0555")) chmodSync(naBox.cfg, 0o555);
         const beforePath = join(naBox.cfg, LOCK_NAME);
-        const beforeStat = lstatSync(beforePath, { throwIfNoEntry: false });
+        const beforeStat = lstatSync(beforePath, { bigint: true, throwIfNoEntry: false });
         const beforeBytes =
           beforeStat !== undefined && beforeStat.isFile() ? readFileSync(beforePath) : undefined;
         const na = invoke(naBox, [], "native");
         assert.equal(na.code, 1, `expected native defer on ${name}`);
-        assert.match(na.stderr, /not ported to the engine/);
-        const afterStat = lstatSync(beforePath, { throwIfNoEntry: false });
+        assert.ok(na.stderr.includes("not ported to the engine"), na.stderr);
+        const afterStat = lstatSync(beforePath, { bigint: true, throwIfNoEntry: false });
         if (beforeBytes !== undefined) {
           assert.ok(afterStat !== undefined && afterStat.isFile());
           assert.deepEqual(readFileSync(beforePath), beforeBytes);
           assert.equal(afterStat.mtimeNs, beforeStat?.mtimeNs);
           assert.equal(afterStat.ino, beforeStat?.ino);
-          assert.equal(afterStat.mode & 0o777, (beforeStat?.mode ?? 0) & 0o777);
+          assert.equal(afterStat.mode & 0o777n, (beforeStat?.mode ?? 0n) & 0o777n);
         }
       }
       assert.deepEqual(
@@ -538,16 +564,15 @@ void test("history R3: lock busy defers immediately without modifying lock", () 
     setupLock: (_cfg, ledger) => createHealthyLock(ledger + ".write.lock.sqlite"),
   });
   const lockPath = join(box.cfg, LOCK_NAME);
+  // Read before opening `holder`: closing any fd to the inode drops POSIX fcntl locks on it.
+  const before = readFileSync(lockPath);
   const holder = new DatabaseSync(lockPath);
   try {
     holder.exec("BEGIN IMMEDIATE");
-    const before = readFileSync(lockPath);
-    const start = Date.now();
+    // `invoke` enforces a 10s timeout, proving single-attempt `tryLockDb` does not wait 30s.
     const na = invoke(box, [], "native");
-    const elapsedMs = Date.now() - start;
     assert.equal(na.code, 1, `expected native defer on busy lock, got stdout=${na.stdout}`);
-    assert.match(na.stderr, /not ported to the engine/);
-    assert.ok(elapsedMs < 5_000, `expected fast defer, took ${elapsedMs}ms`);
+    assert.ok(na.stderr.includes("not ported to the engine"), na.stderr);
     assert.deepEqual(readFileSync(lockPath), before);
   } finally {
     try {
