@@ -521,3 +521,73 @@ void test("a different tip before staging cannot become the approved local tip",
     syncBuiltinESMExports();
   }
 });
+
+for (const external of [false, true])
+  void test(`a Python finding between staging and the publication lock withdraws the plan approval (external=${external})`, (t) => {
+    const fx = fixture(t, "plan-x", external);
+    fx.reset([]);
+    fx.onSecondRead(`touch '${fx.done}'`);
+    const { base, head } = fx.rows.implementation as Record<"base" | "head", string>;
+    const { openSync } = fs;
+    let strict = "";
+    const opened = t.mock.method(fs, "openSync", (...args: Parameters<typeof openSync>) => {
+      if (args[0] === fx.lock && strict === "" && existsSync(fx.done)) {
+        assert.ok(fs.readdirSync(fx.work).some((name) => name.startsWith(".orch-")));
+        assert.equal(fx.receiptText(), STALE);
+        const writer = spawnSync(
+          "python3",
+          [
+            join(SCRIPTS, "orch.py"),
+            "review-round",
+            "--ref",
+            "plan-x",
+            "--ledger",
+            fx.ledger,
+            "--assets",
+            fx.assets,
+            "--run-id",
+            "late-block",
+            "--result",
+            "findings",
+            "--finding-class",
+            "regression-vs-base",
+            "--evidence",
+            "late",
+            "--repo-name",
+            "demo",
+            "--repo-dir",
+            fx.repo,
+            "--base",
+            base,
+            "--head",
+            head,
+          ],
+          {
+            cwd: fx.repo,
+            env: { ...fx.env, AO_ENGINE: "python" },
+            encoding: "utf8",
+            timeout: 40_000,
+          },
+        );
+        assert.equal(writer.status, 0, writer.stdout + writer.stderr);
+        strict = readFileSync(fx.ledger, "utf8");
+      }
+      return openSync(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = fx.native();
+      assert.ok(strict.includes("late-block"));
+      assert.equal(fx.receiptText(), STALE);
+      assert.ok(!fs.readdirSync(fx.work).some((name) => name.startsWith(".orch-")));
+      assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+      assert.ok(result.stdout.includes("review findings: late-block"), result.stdout);
+      fx.reset([]);
+      writeFileSync(fx.ledger, strict);
+      assert.deepEqual(result, { status: "handled", ...fx.python() });
+      assert.equal(fx.receiptText(), STALE);
+    } finally {
+      opened.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
