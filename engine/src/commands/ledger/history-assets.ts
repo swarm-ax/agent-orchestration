@@ -17,6 +17,14 @@ type Env = Readonly<Record<string, string | undefined>>;
 export { repoKey };
 export { namedLedger } from "./log-assets.ts";
 
+export type TierSource = {
+  readonly host: { cwd: string; assetsPath: string; env: Env };
+  readonly policyErrors: boolean;
+  readonly flagUnapprovedFast: boolean | undefined;
+  readonly hasApprovedFast: boolean;
+  loadView: () => ReturnType<typeof assetView> | undefined;
+};
+
 export type HistoryAssets = {
   folder: string;
   followups: { ref: string; kind: string }[];
@@ -26,6 +34,9 @@ export type HistoryAssets = {
   snapshotRepo(name: string): string;
   /** For a ledger with `service_tier` rows: what Python then loads, which may warn or fail. */
   checkTiers(): void;
+  /** Caller environment and pre-catalog policy state for recorded fast-tier resolution. */
+  env?: Env | undefined;
+  tierSource?: TierSource | undefined;
 };
 
 function isPlainIntText(text: string): boolean {
@@ -87,6 +98,35 @@ function followupsOf(assets: YamlMap, source: string): HistoryAssets["followups"
   });
 }
 
+function hasApprovedFastGrants(assets: YamlMap): boolean {
+  const approved = preference(assets, "approved_fast");
+  if (approved === undefined || approved === null) return false;
+  return !Array.isArray(approved) || approved.length > 0;
+}
+
+/** `_flag_unapproved_fast`: repo policy `Usage.flag_unapproved_fast` overrides `assets.yaml`. */
+function resolveFlagUnapprovedFast(
+  fields: ReadonlyMap<string, string>,
+  assets: YamlMap,
+): boolean | undefined {
+  const raw = fields.get("Usage");
+  if (raw !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+      if (Object.hasOwn(parsed, "flag_unapproved_fast")) {
+        const value = (parsed as Record<string, unknown>).flag_unapproved_fast;
+        return typeof value === "boolean" ? value : undefined;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  const pref = preference(assets, "usage.flag_unapproved_fast");
+  if (pref !== undefined && typeof pref !== "boolean") return undefined;
+  return typeof pref === "boolean" ? pref : true;
+}
+
 /**
  * assets.yaml as the calling harness sees it, only in the shapes that change nothing but the pending
  * follow-ups. `guard` sees every file this opens before it is opened, and throws to leave it closed.
@@ -130,15 +170,24 @@ export function historyAssets(
   const { errors, fields } = readPolicy(root, () => [], true);
   if (errors.some((error) => error.startsWith("cannot read ")))
     deferNow("repository policy is unreadable");
+  const loadView = () => {
+    if (!present) return undefined;
+    parseAssets(text, path, plainNode, false, true);
+    return assetView(host, assets);
+  };
   const checkTiers = (): void => {
     if (errors.length > 0) deferNow("policy errors may warn");
     const flag = preference(assets, "usage.flag_unapproved_fast");
     if (flag !== undefined && typeof flag !== "boolean") deferNow("usage.flag_unapproved_fast");
-    if (present) {
-      parseAssets(text, path, plainNode, false, true);
-      assetView(host, assets);
-    }
+    loadView();
     requireStandardTiers(host);
+  };
+  const tierSource: TierSource = {
+    host,
+    policyErrors: errors.length > 0,
+    flagUnapprovedFast: resolveFlagUnapprovedFast(fields, assets),
+    hasApprovedFast: hasApprovedFastGrants(assets),
+    loadView,
   };
   return {
     folder: dirname(path),
@@ -146,6 +195,8 @@ export function historyAssets(
     repoKey: view === undefined ? repoKey : (name) => view.repoKey(name),
     snapshotRepo,
     checkTiers,
+    env,
+    tierSource,
     assets,
     rotateAt,
     text,
