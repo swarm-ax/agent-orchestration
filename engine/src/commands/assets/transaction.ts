@@ -196,7 +196,10 @@ function safeLstat(path: string, lstat: AssetsFileOps["lstat"]): AssetsStat | un
 export function resolveAssetsTarget(
   inputPath: string,
   ops: AssetsFileOps = DEFAULT_FILE_OPS,
-  requireOpenable = false,
+  {
+    requireOpenable = false,
+    followLeaf = true,
+  }: { requireOpenable?: boolean; followLeaf?: boolean } = {},
 ): string {
   const directorySpelling = (path: string) =>
     path.endsWith("/") || (requireOpenable && (basename(path) === "." || basename(path) === ".."));
@@ -216,7 +219,7 @@ export function resolveAssetsTarget(
     }
     const next = stepPath(current, part);
     const info = safeLstat(next, ops.lstat);
-    if (info === undefined || !info.isSymbolicLink) {
+    if (info === undefined || !info.isSymbolicLink || (!followLeaf && queue.length === 0)) {
       current = next;
       continue;
     }

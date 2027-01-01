@@ -1,7 +1,7 @@
 // What `_fast_default_actions` reads: the native tier pools (`_native_tier_pools`, `infer_probe`),
 // their homes (`probe_account_home`) and the tier each settings file sets. It prints or acts only on
 // a fast tier. A simple root Codex assignment or Claude fastMode can also yield a correction.
-import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
 import { preference } from "../../core/assets.ts";
@@ -11,6 +11,7 @@ import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote, shown } from "../../supervision/text.ts";
+import { readBounded } from "../ops/files.ts";
 import { deferNow } from "../selection/types.ts";
 
 type PoolView = Pick<AssetsView, "raw" | "canonicalProvider">;
@@ -88,42 +89,31 @@ export function settingsFiles(
 
 /** The file's bytes, or undefined where Python's `open` fails and it skips the file. */
 export function opened(path: string, strict = false): Buffer | undefined {
-  const read = <T>(step: () => T): T | undefined => {
+  const stat = () => {
     try {
-      return step();
+      return statSync(path, { bigint: true });
     } catch (error) {
-      if (
-        error instanceof Error &&
-        "code" in error &&
-        (!strict || error.code === "ENOENT" || error.code === "ENOTDIR")
-      )
-        return undefined;
-      throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === undefined || (strict && code !== "ENOENT" && code !== "ENOTDIR")) throw error;
+      return undefined;
     }
   };
-  const info = read(() => statSync(path, { bigint: true }));
+  const info = stat();
   // A folder fails to open; a FIFO would block Python's read.
   if (info === undefined || info.isDirectory()) return undefined;
   if (!info.isFile() || info.size > BigInt(MAX)) deferNow("tier settings file needs Python");
-  const fd = read(() => openSync(path, constants.O_RDONLY | constants.O_NONBLOCK));
-  if (fd === undefined) return strict ? deferNow("tier settings changed during probe") : undefined;
-  try {
-    const same = (stat: typeof info) =>
-      stat.isFile() &&
-      stat.dev === info.dev &&
-      stat.ino === info.ino &&
-      stat.size === info.size &&
-      stat.mtimeNs === info.mtimeNs;
-    if (!same(fstatSync(fd, { bigint: true }))) deferNow("tier settings changed during probe");
-    const bytes = Buffer.alloc(Number(info.size) + 1);
-    const count = read(() => readSync(fd, bytes, 0, bytes.length, null));
-    if (count === undefined) return undefined;
-    if (count !== Number(info.size) || !same(fstatSync(fd, { bigint: true })))
-      deferNow("tier settings changed during probe");
-    return bytes.subarray(0, count);
-  } finally {
-    closeSync(fd);
-  }
+  const bytes = readBounded(path, Number(info.size));
+  if (!strict && bytes === "error") return undefined;
+  const after = stat();
+  if (
+    typeof bytes === "string" ||
+    bytes.length !== Number(info.size) ||
+    after?.dev !== info.dev ||
+    after.ino !== info.ino ||
+    after.ctimeNs !== info.ctimeNs
+  )
+    deferNow("tier settings changed during probe");
+  return bytes;
 }
 
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);

@@ -134,14 +134,12 @@ export function routeContext(
   options: WireOptions,
   probeBridge?: RouteContext["probeBridge"],
 ): RouteContext {
-  const { defaultEngine, allowPython, lastPython, selectCapture } = options;
+  const { defaultEngine, allowPython, lastPython, selectCapture, probeIdentity } = options;
   return {
     assets,
     env,
     ...(probeBridge === undefined ? {} : { probeBridge }),
-    ...(probeBridge === undefined || options.probeIdentity === undefined
-      ? {}
-      : { probeIdentity: options.probeIdentity }),
+    ...(probeIdentity === undefined ? {} : { probeIdentity }),
     ...(defaultEngine === undefined ? {} : { defaultEngine }),
     ...(allowPython === undefined ? {} : { allowPython }),
     ...(lastPython === undefined ? {} : { lastPython }),

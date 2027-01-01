@@ -1,8 +1,8 @@
 import { existsSync, statSync } from "node:fs";
-import { resolve } from "node:path";
 
 import { loadCatalog } from "../../reviewer-selection/catalog.ts";
 import { skillFile } from "../../skill-dir.ts";
+import { pyJoin } from "../shared/paths.ts";
 import { resolveAgy } from "./probe-agy.ts";
 import type { Env, EnvProbes, ProbeSamplers } from "./probe-live-args.ts";
 import { probeCodex } from "./probe-sampler-codex.ts";
@@ -30,7 +30,14 @@ export function loadCatalogOrEmpty(
 }
 
 export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {
-  const stat = (path: string) => statSync(resolve(cwd, path), { throwIfNoEntry: false });
+  const stat = (path: string) => {
+    try {
+      return statSync(pyJoin(cwd, path), { throwIfNoEntry: false });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+      return undefined;
+    }
+  };
   return {
     dirExists: (path) => stat(path)?.isDirectory() === true,
     fileExists: (path) => stat(path)?.isFile() === true,
@@ -41,9 +48,4 @@ export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {
 export function defaultSamplers(env: Env): ProbeSamplers {
   return { codex: (cfg, now, context) => probeCodex(cfg, now, context, env) };
 }
-export {
-  type QuotaSampleSink,
-  ledgerPath,
-  planQuotaHistory,
-  flushSamples,
-} from "./probe-sample-sink.ts";
+export { type QuotaSampleSink, planQuotaHistory, flushSamples } from "./probe-sample-sink.ts";

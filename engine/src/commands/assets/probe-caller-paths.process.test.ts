@@ -320,6 +320,36 @@ void test("the agy child sees the admitted caller home once", (t) => {
   assert.deepEqual(tree(unknown), before);
 });
 
+void test("a live sample cannot turn the next account alias into a different request", (t) => {
+  const f = fixture(t, {
+    "work/assets.yaml":
+      "version: 1\nproviders:\n" +
+      "  - id: first\n    probe: {kind: claude, config_dir: ../home/first}\n" +
+      "  - id: second\n    probe: {kind: claude, config_dir: ../home/alias}\n",
+  });
+  for (const dir of ["first", "second", "swapped"]) fs.mkdirSync(join(f.root, "home", dir));
+  const alias = join(f.root, "home/alias");
+  fs.symlinkSync("second", alias);
+  const calls: unknown[] = [];
+  const out = runProbeCommand(["--assets", "assets.yaml", "--now", NOW], {
+    cwd: f.cwd,
+    env: f.env,
+    samplers: {
+      claude: (cfg) => {
+        calls.push(cfg.config_dir);
+        fs.unlinkSync(alias);
+        fs.symlinkSync("swapped", alias);
+        return { ok: false, error: "fake response" };
+      },
+    },
+  });
+  assert.deepEqual(calls, ["../home/first"]);
+  assert.equal(out.status, "handled");
+  assert.equal(out.exitCode, 1);
+  assert.ok(out.stdout.includes("probe stopped while sampling providers"));
+  assert.deepEqual(fs.readdirSync(f.cwd).sort(), ["assets.yaml", "jump"]);
+});
+
 void test("unknown home, a directory and a masked init defer before a lock or sample", (t) => {
   const f = fixture(t, { "work/assets.yaml": CODEX });
   const fakes = { codex: () => assert.fail("sampler ran before admission") };

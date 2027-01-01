@@ -1,8 +1,4 @@
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-
 import { pyRepr } from "../../core/policy-text.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { inUtcRange, probeMillis, probeTime } from "./probe-clock.ts";
 import type { Env, ProbeSampleOutcome, ProbeSamplerContext } from "./probe-live-args.ts";
 import type { ProbeNow, ProbeRecord } from "./probe-sample-helpers.ts";
@@ -28,8 +24,6 @@ export function resetSample(): ProbeRecord {
 }
 export const utcSeconds = (ms: number): string =>
   `${new Date(Math.floor(ms / 1000) * 1000).toISOString().slice(0, 19)}+00:00`;
-
-const TRAILING_SLASHES = pythonRegex(String.raw`/+\Z`);
 
 // NaN distinguishes a valid datetime that overflows in UTC from an unparseable value.
 export const utcEpoch = (ms: number): number =>
@@ -64,26 +58,6 @@ export function usageSample(active: UsageWindow[], at: number): ProbeRecord {
       summary = { used_percent, window: w.window, resets_at: w.resets_at };
   }
   return Object.assign({}, summary ?? {}, { observed_at, windows });
-}
-
-export function expandHome(path: string, env: Env): string {
-  if (!path.startsWith("~")) return path;
-  const parts = path.split("/");
-  const user = parts[0]?.slice(1) ?? "";
-  let home = env.HOME ?? homedir();
-  if (user) {
-    try {
-      home =
-        readFileSync("/etc/passwd", "utf8")
-          .split("\n")
-          .find((line) => line.startsWith(`${user}:`))
-          ?.split(":")[5] ?? "";
-    } catch {
-      return path;
-    }
-    if (!home) return path;
-  }
-  return [home.replace(TRAILING_SLASHES, ""), ...parts.slice(1)].join("/") || "/";
 }
 
 export function pyText(value: unknown, repr = false): string {

@@ -36,7 +36,7 @@ export type EnvProbes = {
 };
 export type ProbeSamplerContext = {
   readonly cwd?: string;
-  readonly accountPath?: ProbePath;
+  readonly accountPath?: ProbePath | undefined;
   readonly cacheDir: string;
   readonly fresh: boolean;
   readonly cacheTtl: number;

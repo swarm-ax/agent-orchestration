@@ -57,11 +57,12 @@ const follow = new Map([["review-round", round]]);
 function localProbeAccount(): ProbeAccountIdentity {
   try {
     const { uid, username, homedir } = userInfo();
-    if (uid === process.getuid?.()) return { kind: "known", name: username, home: homedir };
+    return uid === process.getuid?.()
+      ? { kind: "known", name: username, home: homedir }
+      : { kind: "unknown" };
   } catch {
-    // No account supplied by the OS for the process's real uid.
+    return { kind: "unknown" };
   }
-  return { kind: "unknown" };
 }
 
 /** `more` is for a caller that replays a call with its own environment, streams and Python. */

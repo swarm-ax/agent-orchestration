@@ -75,14 +75,10 @@ export function fastTierDefaults(
 ): FastTierDefault[] {
   const view = { raw: assets, canonicalProvider: (id: string) => resolvePoolId(assets, id) };
   const found: FastTierDefault[] = [];
+  const pathOf = (home: string, file: string) =>
+    pyJoin(caller.userPath(home, admitPaths).lexical, file);
   for (const backend of ["codex", "claude"] as const)
-    for (const [provider, path] of settingsFiles(
-      view,
-      backend,
-      caller.cwd,
-      caller.env,
-      (home, file) => pyJoin(caller.userPath(home, admitPaths).lexical, file),
-    )) {
+    for (const [provider, path] of settingsFiles(view, backend, caller.cwd, caller.env, pathOf)) {
       const set = configured(path, backend);
       if (set !== undefined && isFastTier(catalog, assets, provider, backend, set.tier))
         found.push({ provider, path, ...set });

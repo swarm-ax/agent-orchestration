@@ -1,10 +1,10 @@
-import { lstatSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { dirname } from "node:path";
 
 import { ASSETS_ENV, DEFAULT_ASSETS } from "../../core/assets.ts";
 import { expandUser, pyJoin, pyNormpath } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import type { Env, ParsedLiveProbe } from "./probe-live-args.ts";
+import { resolveAssetsTarget } from "./transaction.ts";
 
 export type ProbePath = {
   readonly shown: string;
@@ -102,23 +102,5 @@ export function probeFiles(
   };
 }
 
-// Resolve an existing parent using the kernel order, then retain only ordinary missing names.
-// If an absent component is traversed with `..`, normalizing first could name a different file.
-export function probeFileInRealParent(raw: string): string {
-  const leaf = basename(raw);
-  if (raw.endsWith("/") || leaf === "." || leaf === "..") deferNow("probe needs a file path");
-  const missing = [leaf];
-  for (let at = dirname(raw); ; at = dirname(at)) {
-    try {
-      const real = realpathSync.native(at);
-      if (!statSync(real).isDirectory()) deferNow("probe path parent is not a directory");
-      return pyJoin(real, missing.reverse().join("/"));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    const name = basename(at);
-    if (name === ".." || at === dirname(at) || lstatSync(at, { throwIfNoEntry: false }))
-      deferNow("probe path has an unresolved parent");
-    if (name !== ".") missing.push(name);
-  }
-}
+export const probeFileInRealParent = (raw: string): string =>
+  resolveAssetsTarget(raw, undefined, { requireOpenable: true, followLeaf: false });

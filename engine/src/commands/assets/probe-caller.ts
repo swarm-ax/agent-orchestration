@@ -5,13 +5,9 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { deferNow } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
 import { assetsLockPath } from "./lock.ts";
-import type { Env, ProbeSamplers } from "./probe-live-args.ts";
-import {
-  probeCaller,
-  type ProbeCaller,
-  type ProbeIdentitySource,
-  type ProbePath,
-} from "./probe-paths.ts";
+import type { ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
+import type { ProbeSamplers } from "./probe-live-args.ts";
+import { probeCaller, type ProbePath } from "./probe-paths.ts";
 import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
@@ -28,7 +24,7 @@ export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 
 // Python opens the raw path but places the ledger, cache and catalog beside its collapsed form.
 // Collapse `..` only when both spellings reach the same folder.
-export function collapseParents(path: string): string {
+function collapseParents(path: string): string {
   const parts = path.split("/");
   const cut = parts.lastIndexOf("..") + 1;
   if (cut === 0) return path;
@@ -47,15 +43,8 @@ export function callerPath(cwd: string, path: string): string {
   return isAbsolute(path) ? path : join(cwd, path);
 }
 
-export function capabilityPath(cwd: string, path: string): string {
-  if (!isAbsolute(cwd) || path.startsWith("//") || path.endsWith("/") || path.includes("\ufffd"))
-    deferNow("probe path needs Python");
-  if (path === "." || path.endsWith("/.")) deferNow("probe path needs Python path resolution");
-  return collapseParents(catalogPathFromCwd(cwd, path));
-}
-
 // Keep `..` uncollapsed so POSIX resolves symlinks before parent segments, matching Python.
-export function catalogPathFromCwd(cwd: string, path: string): string {
+function catalogPathFromCwd(cwd: string, path: string): string {
   if (!isAbsolute(cwd)) deferNow("live probe cwd");
   return isAbsolute(path) ? path : `${cwd === "/" ? "" : cwd}/${path}`;
 }
@@ -70,13 +59,9 @@ export function probeAssetsTarget(path: ProbePath, ops: AssetsFileOps, create: b
   }
   if (seen === undefined && !create) return undefined;
   if (seen !== undefined && !seen.isFile()) deferNow("assets target is not a regular file");
-  const real = resolveAssetsTarget(path.raw, ops, true);
+  const real = resolveAssetsTarget(path.raw, ops, { requireOpenable: true });
   const actual = ops.lstat(real);
-  if (seen === undefined) {
-    if (actual !== undefined) deferNow("assets target changed");
-  } else if (actual?.dev !== seen.dev || actual.ino !== seen.ino) {
-    deferNow("assets target changed");
-  }
+  if (actual?.dev !== seen?.dev || actual?.ino !== seen?.ino) deferNow("assets target changed");
   return { real, exists: seen !== undefined };
 }
 
@@ -118,8 +103,7 @@ export function checkProbeAccess(real: string): void {
   }
 }
 
-type Caller = { env: Env; home: string; cwd: string; identity: ProbeIdentitySource };
-export function liveCaller(o?: Partial<Caller>): ProbeCaller {
+export function liveCaller(o?: ProbeCapabilitiesOptions) {
   const source = o?.env ?? (o?.cwd === undefined ? process.env : {});
   const env = o?.home === undefined ? source : { ...source, HOME: o.home };
   return probeCaller(o?.cwd ?? process.cwd(), env, o?.identity ?? { kind: "unknown" });
