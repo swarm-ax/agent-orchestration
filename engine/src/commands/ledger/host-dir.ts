@@ -92,7 +92,7 @@ export function resolveLedgerDir(
   }
 }
 
-export function ensureDirs(dir: string, leafMode: number): void {
+export function ensureDirs(dir: string, leafMode: number, onCreate?: () => void): void {
   const missing: string[] = [];
   for (let cur = dir; isAbsent(cur) && dirname(cur) !== cur; cur = dirname(cur)) missing.push(cur);
   for (let i = missing.length - 1; i >= 0; i--) {
@@ -100,7 +100,9 @@ export function ensureDirs(dir: string, leafMode: number): void {
       mkdirSync(missing[i] as string, i === 0 ? leafMode : 0o777);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      continue;
     }
+    onCreate?.();
   }
   if (!statSync(dir).isDirectory()) throw new Error("directory path is not a directory");
 }

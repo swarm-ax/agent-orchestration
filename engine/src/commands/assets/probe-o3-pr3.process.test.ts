@@ -265,3 +265,23 @@ void test("retired split storage refuses without committing expired grants", (t)
   assert.ok(result.stdout.includes("set preferences.ledger.layout to single"));
   assert.deepEqual(snapshot(dir.cwd), before);
 });
+
+void test("capabilities defers before normalizing a non-directory assets path", (t) => {
+  for (const [offers, code] of [
+    [[], 0],
+    [["--available", "work:m"], 1],
+  ] as const) {
+    const py = fixture(t, EMPTY + GRANTS);
+    const ts = fixture(t, EMPTY + GRANTS);
+    const args = ["--capabilities", "--assets", "assets.yaml/.", "--now", NOW, ...offers];
+    const initial = snapshot(ts.cwd);
+    const expected = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...args], py);
+    assert.ifError(expected.error);
+    assert.equal(expected.status, code, expected.stdout + expected.stderr);
+    assert.deepEqual(fs.readFileSync(join(py.cwd, "assets.yaml"), "utf8"), EMPTY + GRANTS);
+    const actual = spawnSync(process.execPath, ["-e", DRIVER, "--", ...args], ts);
+    assert.ifError(actual.error);
+    assert.equal(actual.status, 75, actual.stdout + actual.stderr);
+    assert.deepEqual(snapshot(ts.cwd), initial);
+  }
+});

@@ -22,20 +22,23 @@ import {
   finalSlot,
   mismatchedImplementerRange,
   otherRef,
+  requireClaimLocks,
   ownPolicy,
   shadowOf,
 } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
+import { budgetOptions, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
+  checkedSettings,
+  type CheckedSettings,
+  type DispatchSettings,
   type FileObservation,
-  observedFlags,
   offSettings,
   observationAdvisory,
-  verified,
 } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
+  type BoundGuard,
   buildDispatchInvalidates,
   checkRetroEntries,
   contextMismatch,
@@ -43,7 +46,14 @@ import {
   requireAttempt,
   requireSettledOldRows,
 } from "./verdict-state.ts";
-import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
+import {
+  adviceOf,
+  checkHeldGateWrite,
+  prepareDispatchGate,
+  record,
+  type PreparedAttempt,
+  type ReadyAttempt,
+} from "./verdict-write.ts";
 
 export { directObserved } from "./direct-observed.ts";
 
@@ -162,13 +172,14 @@ function historyRefusal(
   return mismatch === undefined ? undefined : handled(1, [...advice, action(mismatch)]);
 }
 
+/** Python compares the worker as observed, even one it leaves out of the binding as no ID. */
 function boundWorkerMismatch(
   bound: ReturnType<typeof requireAttempt>["bound"],
   file: FileObservation | undefined,
   advice: string[],
 ): DispatchResult | undefined {
   const boundWorker = bound?.worker ?? "";
-  const fileWorker = file?.worker ?? "";
+  const fileWorker = file?.rawWorker ?? file?.worker ?? "";
   return boundWorker !== "" && fileWorker !== "" && fileWorker !== boundWorker
     ? handled(1, [...advice, action("use an observation for the recorded worker and run")])
     : undefined;
@@ -176,11 +187,16 @@ function boundWorkerMismatch(
 
 function advisoryFor(
   harness: string,
-  settings: ReturnType<typeof verified>,
+  settings: DispatchSettings,
   run: string,
   boundWorker: string | undefined,
   fileWorker: string | undefined,
+  shadow: ReadyAttempt["plan"]["shadow"],
 ): string | undefined {
+  if (settings.hold !== undefined) {
+    if (shadow !== undefined) deferNow("mismatch identity shadow needs Python");
+    return undefined;
+  }
   if (harness !== "t3" || settings.missing.length === 0) return undefined;
   const worker =
     fileWorker !== undefined && fileWorker !== "" ? fileWorker : (boundWorker ?? fileWorker);
@@ -190,18 +206,47 @@ function advisoryFor(
 /** What the verdict records: the compared settings, or the receipt's rung when nothing is. */
 function settingsOf(
   args: Args,
-  { row, assets, assetsPath }: Accepted,
+  { row, assets, assetsPath, journal }: Accepted,
   env: DispatchEnv,
   aliasHarness: string | undefined,
+  binding: { run: string; prior: BoundGuard | undefined },
   file?: FileObservation,
-): ReturnType<typeof verified> {
-  const observed = observedFlags(args);
+): CheckedSettings {
   if (!verificationOff(assets)) {
-    const catalog = catalogOf(file, args, env.cwd, assetsPath);
-    return verified(row, observed, assets, assetsPath, catalog, aliasHarness);
+    const catalog = catalogOf(file, args, env.cwd, assetsPath, journal);
+    return checkedSettings(
+      args,
+      row,
+      { assets, assetsPath, catalog, aliasHarness },
+      {
+        run: file?.run ?? binding.run,
+        worker: file?.rawWorker ?? binding.prior?.worker,
+        legacyReplay: binding.prior?.legacy === true,
+      },
+      file,
+    );
   }
   if (args.flags.has("--final-review")) deferNow("dispatch verification is off for a final review");
-  return offSettings(row.rung, observed.executed);
+  return {
+    settings: offSettings(row.rung, flagValue(args, "--executed-model")),
+    fingerprint: undefined,
+  };
+}
+
+/** These replays can still defer from under a lock, so they take none that does not exist. */
+function requirePartialReplayLocks(
+  file: FileObservation | undefined,
+  checked: ReturnType<typeof requireAttempt>,
+  real: string,
+  { hold, missing }: DispatchSettings,
+  indexed: boolean,
+): void {
+  if (file?.relaxed !== true || checked.bound === undefined) return;
+  requireClaimLocks(
+    real,
+    hold !== undefined || (indexed && missing.length === 0),
+    checked.role === "implementer" && hold === undefined,
+  );
 }
 
 function decide(
@@ -219,7 +264,14 @@ function decide(
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   const project = reviewProject(args, row.repo, assets, env);
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const settings = settingsOf(args, accepted, env, aliasHarness, file);
+  const comparison = settingsOf(
+    args,
+    accepted,
+    env,
+    aliasHarness,
+    { run: checked.run, prior: checked.bound },
+    file,
+  );
   const final = finalSlot(args, checked.run, accepted, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   watchGatesIndex(journal, view.real, {
@@ -227,8 +279,16 @@ function decide(
     repo: checked.subject.repo,
     ref: checked.subject.ref,
   });
-  precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
+  const { settings } = comparison;
+  const { exists, resolution } = prepareDispatchGate(
+    comparison,
+    view.real,
+    { repo: checked.subject.repo, ref: checked.subject.ref },
+    args.flags.has("--final-review"),
+    checked.bound,
+  );
   if (view.malformed !== 0) deferNow("ledger line needs Python");
+  requirePartialReplayLocks(file, checked, view.real, settings, exists);
   const history = checkDispatchHistory(args, accepted, checked, env, now, final, project);
   if ("status" in history) return history;
   const { shadowed, rounds, claim, stop, replayed } = history;
@@ -242,13 +302,22 @@ function decide(
   const { refusal, adopted } = observedIdentity(file, checked.run, checked.bound, accepted);
   if (refusal !== undefined) return handled(1, [...refusalAdvice, action(refusal)]);
   const worker = file?.worker;
-  const advisory = advisoryFor(harness, settings, checked.run, checked.bound?.worker, worker);
+  const advisory = advisoryFor(
+    harness,
+    settings,
+    checked.run,
+    checked.bound?.worker,
+    worker,
+    shadow,
+  );
+  if (stop === undefined) checkHeldGateWrite(settings, view.real);
   const plan: ReadyAttempt["plan"] = {
     role: checked.role,
     now,
     subject: checked.subject,
     receipt: checked.receipt,
     settings,
+    resolution,
     run: checked.run,
     adopted,
     worker,

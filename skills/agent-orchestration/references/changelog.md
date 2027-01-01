@@ -1,5 +1,66 @@
 # Orchestrator changelog
 
+## 0.152.5
+
+- Native `select` can choose a reserve implementer and report missing pacing data, use manual-reset pools when no reset is needed, and compare reviewer identities with a single model route.
+- Distinguish confirmed queue notice delivery from unrelated thread activity in a standalone decision. Sending remains disconnected.
+- Enable opt-in T3 queue-watch notices with question safety and send retries. When T3 delivery is active, the service finishes any in-progress send and exits successfully on skill updates so its supervisor can restart it.
+- Add an optional read-only T3 safety check for queue notices. Pending questions and uncertain snapshots defer delivery. Sending remains disconnected.
+- Answer changed patches, unreadable diffs and merges after the review cap when `land-check` runs without Python, and never fetch or read a diff for a patch that a rebase preserved.
+- Native `dispatch-check` resolves supported held gates and reports the recovery command for resumed settings mismatches and lower observed effort (Part of #618).
+- Native `dispatch-check` records settings and spend approval holds for supported flag-based observations, including model avoidance, metered pools and fast tiers (Part of #618).
+- Resolve explicit and bridge-injected availability in native probe, including text and capabilities files, and add capability evidence to the shared refresh pipeline (#618).
+- Let native `probe --capabilities` report from stable ledger evidence when the existing selection cache matches and Python would leave it untouched (#618).
+- Verify explicit worker turns on native `dispatch-check --expected --final-review`, including partial observations on an unclaimed final-review slot.
+- Add an optional T3 queue notice sender that follows the active CLI version and gives timed-out sends time to clean up. Queue notice delivery remains disconnected.
+- Add dry-run and apply commands to install or remove the queue watch user service on Linux and macOS while preserving pending watches and notices.
+- Show observed queue notice holds in `orch queue-watch status` and `orch board`, with the earliest hold, reasons and next actions.
+- Complete implementer handbacks from numbered ledger archives natively with `log --full`, a supported custom catalog, or a supported fast service tier (Part of #618).
+- Open the extra local native-build slots while the one-minute load is below three times the CPU count instead of below the CPU count, so a busy host no longer serializes every build; `AO_NATIVE_BUILD_MAX_LOAD` sets another ceiling. The memory headroom rule is unchanged.
+- Apply reviewer discovery during native `review-round --rebase-from` and `--merge-from` evidence checks, including the stricter policy for offered cross-family reviewers (#618).
+- Engine: an unverified `friction` row (or another observation-only row) no longer makes `land-check`, `select`, `review-round` or `dispatch-check` defer or hold on identity; unverified review rows still hold (#908).
+- Let native land-check use local selection and implementation records when the checkout identifies the project and the records match the requested label.
+- Handle dirty reviews and local review labels shared across projects in the native engine. A shared commit prompts for the canonical project before recording a review.
+- Honor the caller's global harness for native probe in the CLI, daemon, and MCP, including non-T3 discovery cache injection and retry commands (#618).
+- Keep live `probe` edits scoped to the active harness, preserve a leading BOM and untouched comments, and report invalid group fields before sampling.
+- Merge live `probe` samples with concurrent assets updates and request a retry when the sampled account or harness view changes.
+- Make native `retro-check --dispatch --release` create the same private SQLite lock as Python and recheck reservations after concurrent writers finish.
+- Evaluate pending queue-watch notices against fresh GitHub and thread safety observations before recording, dropping, or passing them to an injected sender.
+- Give the queue watch user service room for the processes it starts (512 MB, half a core) and leave them running when the service exits, so a notifier or an engine download is never killed with it.
+- Keep checking the other queue watches when one state record cannot be read, and report that record instead of stopping the whole check.
+- Prepare ordered ledger batches for single and split layouts. Ordered reviews now wait for admission and destination checks under the writer lock before creating a missing host ID.
+
+## 0.152.4
+
+- Native `dispatch-check --expected` leaves a forge ref to Python when the ledger has both `implementation` and `review-round` rows that can belong to a local plan, and a receipt check reloads when either appears during the call, so neither writes an `ok` over a local plan's hold (#3388).
+- The engine now accepts a leading `--harness` for supported forms of `classify`, `severity`, `surface` and `policy`. Launch suggestions, policy repairs and help hints keep the explicit harness.
+- Stamp native `report` rows in the caller's system time zone when the installed zone file provides the offset, and hand unsupported clocks to Python before recording.
+- Native `dispatch-check` now answers without Python under a `harnesses:` section (overlays whose whole effect it applies), for aliases scoped to another harness, and with the hold of a malformed `Skill-version` (Part of #618).
+- Native `dispatch-check` answers without Python in three more cases: `preferences.dispatch.verify: off` with no `models.avoid` entry, an orchestrator receipt without `#` shorthand, and a `~` left in `--assets`/`--catalog` or a `--repo-dir` that is a subdirectory or a symlink of the checkout (Part of #618).
+- Native `dispatch-check` compares a T3 observation's provider stripped, as Python does; a provider with surrounding whitespace is no longer answered as `unverified` (Part of #618).
+- Native `escalate` counts the escalations, early handbacks and blocking findings recorded under another spelling of the same number (`41`, `#41`, `pr-41`, the proven pull request) or label (`fix/x`, `fix-x`), as Python does. It used to miss some of them and allow one escalation too many (Part of #618).
+- Native `escalate` answers without Python for `github.com/owner/name#N`, a pull request or issue URL, a local plan ref and a label typed with slashes or spaces (`fix/x`), and when it runs in a subdirectory of the checkout (Part of #618).
+- Match ledger audit snapshots using their literal repository spelling on an alias miss, and normalize explicit repository paths in the native retro routes.
+- The TypeScript engine answers more read-only `policy` and `classify` calls, including custom and local policy catalogs, checkout arguments, JSON escapes, supported Python regex groups and harness-specific orchestrator tiers (#618).
+- Give native `probe` Python-compatible flag parsing, help, and usage diagnostics, and apply explicit quota thresholds to live samples (#618).
+- Warn about overlapping open pull requests before final review with `land-queue overlap` and repeat the warning at enqueue.
+- Native `review-round` checks a moved base after a final cap verdict, names changed paths, and verifies a fresh independent reviewer before recording a full rebase (#617, #618).
+- The land queue runs the full process tests in at least 4 shards, so a busy runner pool no longer makes a batch exceed the job timeout.
+- Register durable queue watches from land-queue enqueue and wait, and cancel the caller's watches on withdraw.
+- Record outcome-specific queue wait receipts on a terminal first poll and restore a watch when its same head returns to the queue after a recorded departure.
+- Record an automatic handback completion after its receipt in the TypeScript engine and archive reports with invalid run or effective flags without logging them.
+- Verify handback receipts against the worker checkout or bound pull request and record deliveries by run in the TypeScript engine.
+- Record implementer handback reports and bind verified dispatches in the TypeScript engine. Count recent handbacks for plain ledger items before choosing continuation or escalation.
+- Size the local native-build pool at one slot per ten available CPUs (minimum one), with an `AO_NATIVE_BUILD_SLOTS` override. Extra slots require Linux host memory and load headroom and account for other admitted builds. The first slot still coordinates with older checkouts.
+- Restore the native `retro-check --dispatch --release` refusal when no reservation matches and the retro lock is absent, without creating the lock.
+- Internal: the conditional `gh api` reader of the coming queue watch service. Nothing calls it yet.
+- Internal: the durable state of the coming queue watch service. The launcher does not offer `queue-watch` yet; keep using `wait`.
+- TypeScript `probe --capabilities` reads published rollups and later ledger segments in order, skips malformed records, and gives migration steps for split storage.
+- The TypeScript quota history writer checks ledger layout and host identity before publication, then compares the latest samples and rotates numbered archives under the writer lock.
+- Save sampled assets in the native `probe --now` path and print the history skip note when no explicit ledger or assets location is set. The skipped probe leaves the quota ledger untouched.
+- Add a foreground queue watch service that records notices and reports health. Run a single check with `orch queue-watch serve --once`.
+- Resolve ISO week dates and compact timestamps in native probe, preserve microseconds for quota and capability decisions, and defer unsupported caller zones before sampling.
+
 ## 0.152.3
 
 - Answer the plain `retro-check --repo R [--claim C]` report natively; input the port does not model still goes to Python.

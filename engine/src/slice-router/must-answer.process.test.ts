@@ -62,8 +62,6 @@ type Form = {
   freshHost?: true;
   /** Stores only the engine keeps: each must be written, and Python writes none. */
   engineFiles?: string[];
-  /** Files Python creates that the engine leaves absent. */
-  pythonFiles?: string[];
   env?: Record<string, string>;
 };
 const ALLOWED_ROW_ENV = new Set(["AO_PRIVATE_TERMS"]);
@@ -183,14 +181,9 @@ function python(
   });
 }
 
-function removeOnlyFiles(
-  names: string[],
-  own: Run["files"],
-  other: Run["files"],
-  label: string,
-): void {
+function removeEngineFiles(names: string[], own: Run["files"], other: Run["files"]): void {
   for (const name of names) {
-    assert.ok(name in own && !(name in other), `${label}-only ${name}`);
+    assert.ok(name in own && !(name in other), `engine-only ${name}`);
     delete own[name];
   }
 }
@@ -235,16 +228,7 @@ void test("the list covers every dispatcher command and every documented form", 
 });
 
 for (const form of forms) {
-  const {
-    args,
-    expect,
-    exitCode,
-    stage,
-    freshHost = false,
-    engineFiles = [],
-    pythonFiles = [],
-    env: rowEnv,
-  } = form;
+  const { args, expect, exitCode, stage, freshHost = false, engineFiles = [], env: rowEnv } = form;
   void test(args.join(" "), () => {
     const runEnv = resolveRowEnv(rowEnv);
     if (rowEnv !== undefined) setProcessEnv(runEnv);
@@ -268,8 +252,7 @@ for (const form of forms) {
         };
       });
       assert.ok(result);
-      if (stage === 1 || pythonFiles.length > 0)
-        assert.deepEqual(tree(box), initial, "the engine must write nothing");
+      if (stage === 1) assert.deepEqual(tree(box), initial, "the engine must write nothing");
       if (result.status === "defer") {
         const why = result.reason.replaceAll(box, "<box>");
         assert.ok(
@@ -316,8 +299,7 @@ for (const form of forms) {
         assert.deepEqual(got, want);
         return;
       }
-      removeOnlyFiles(engineFiles, actualRun.files, expectedRun.files, "engine");
-      removeOnlyFiles(pythonFiles, expectedRun.files, actualRun.files, "Python");
+      removeEngineFiles(engineFiles, actualRun.files, expectedRun.files);
       assert.deepEqual(actualRun, expectedRun);
     } finally {
       if (rowEnv !== undefined) setProcessEnv(env);
@@ -325,8 +307,9 @@ for (const form of forms) {
   });
 }
 
-void test("an unbound dispatch mismatch defers before any write", () => {
+void test("an unbound dispatch with a malformed gate index defers before any write", () => {
   build(false);
+  writeFileSync(join(home, ".config/agent-orchestration/ledger.jsonl.gates.json"), "{");
   const argv = [
     "--ref",
     "item-7",

@@ -17,7 +17,13 @@ import {
   numberedHold,
 } from "./select-numbered.ts";
 import * as subject from "./select-subject.ts";
-import { deferNow, type GivenPaths, type RoutingEnv, type SelectContext } from "./types.ts";
+import {
+  deferNow,
+  repeatedFlags,
+  type GivenPaths,
+  type RoutingEnv,
+  type SelectContext,
+} from "./types.ts";
 
 export type HeldCall = {
   context?: SelectContext;
@@ -173,13 +179,17 @@ function capHold(
     checkout,
     range,
     current_harness,
-    paths,
+    assets,
+    catalog,
+    ledger,
     correction,
     history,
     trackedImplementer,
   }: {
     current_harness: string;
-    paths: GivenPaths;
+    assets?: string | undefined;
+    catalog?: string | undefined;
+    ledger?: string | undefined;
     ref: string;
     repo: string;
     own: boolean;
@@ -194,7 +204,7 @@ function capHold(
   requireCapRows(caps, range, ref);
   const options = policyOptions(host, env, own);
   const decision = recordedCap(caps);
-  const actionArgs = { ref, current_harness, ...paths };
+  const actionArgs = { ref, current_harness, assets, catalog, ledger };
   if (decision !== undefined && decision.get("decision") !== "final-review")
     return savedCapAction(actionArgs, decision, repo, checkout);
   const budget = budgetRows(rounds, ref);
@@ -281,9 +291,6 @@ function itemLinkedIssues(
   return [...out];
 }
 
-const actionPaths = ({ givenPaths, context }: HeldCall): GivenPaths =>
-  givenPaths ?? { assets: context?.actionAssets };
-
 /** The ref an advisory names: the typed one, where the call reads the item under another. */
 const advisedRef = ({ advised, ref }: HeldCall): string => advised ?? ref;
 
@@ -309,11 +316,7 @@ function numberedHeld(
   const { ref } = call;
   const capMarks = Array.from(numbered.marks);
   const hold = numberedHold(numbered, host, env, {
-    args: {
-      ref,
-      current_harness: call.context?.actionHarness ?? "",
-      assets: call.context?.actionAssets,
-    },
+    args: { ref, ...repeatedFlags(call.context) },
     repo,
     repoDir: call.repoDir ?? "",
     ledger: call.escalationLedger ?? join(dirname(host.plansDir), "ledger.jsonl"),
@@ -349,6 +352,7 @@ function held(
   const hasRange = call.rangeFinal !== undefined;
   const { numbered, localCap } = provenRows(call, item);
   const { rounds, round, other } = scanItem(
+    "select",
     rows,
     false,
     call.trackedImplementer ? { ...item, trackedImplementer: true } : item,
@@ -377,8 +381,8 @@ function held(
     repo,
     own,
     range: hasRange ? { final: call.rangeFinal === true, head: call.rangeHead } : undefined,
-    current_harness: call.context?.actionHarness ?? "",
-    paths: actionPaths(call),
+    ...repeatedFlags(call.context),
+    ...call.givenPaths,
     checkout: inside ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,

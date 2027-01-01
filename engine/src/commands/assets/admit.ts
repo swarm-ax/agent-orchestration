@@ -63,15 +63,22 @@ function flowClosed(text: string): boolean {
 }
 
 /** Defer on any text shape that cannot be edited byte-for-byte with Python. */
-export function admitAssetsText(text: string): string {
+export function admitAssetsText(text: string, opts?: AdmitAssetsOptions): string {
   if (text.includes("\ufeff")) deferNow("assets contain BOM");
   if (text.includes("\r")) deferNow("assets contain CR");
   assetsText(Buffer.from(text, "utf8"));
   for (const raw of splitLines(text)) {
     const code = stripComment(raw);
-    if (providersFlow.test(code)) deferNow("flow-style providers");
+    if (
+      providersFlow.test(code) &&
+      !(opts?.probe === true && flowClosed(code) && strip(code.slice(10)).startsWith("["))
+    )
+      deferNow("flow-style providers");
     const followup = followupsFlow.exec(code)?.[1];
     if (followup !== undefined && !flowClosed(followup)) deferNow("multi-line flow followups");
+    // Probe uses the parser's plain-node and number-slot checks below. That
+    // lets it distinguish flow collection prefixes from literal alias values.
+    if (opts?.probe === true) continue;
     const { chars, masked } = unquotedChars(code);
     if (hasNodeMarker(code, chars)) deferNow("assets use YAML node syntax");
     if (intFloat.test(masked)) deferNow("integer float in assets");
@@ -110,6 +117,7 @@ function validateProviders(value: YamlValue | undefined): void {
 export type AdmitAssetsOptions = {
   /** Allow a top-level `harnesses:` mapping (caller must apply harness overlays itself). */
   readonly allowHarnesses?: boolean;
+  readonly probe?: boolean;
 };
 
 /** Admit text and parse assets mapping, rejecting unmodelled overlays and layout errors. */
@@ -118,9 +126,31 @@ export function admitAssetsMapping(
   project?: (assets: YamlMap) => YamlMap,
   opts?: AdmitAssetsOptions,
 ): YamlMap {
-  admitAssetsText(text);
-  const loaded = parseAssets(text, "<assets>", plainNode);
+  admitAssetsText(text, opts);
+  const decimals: { parent: object; key: string }[] = [];
+  const loaded = parseAssets(
+    text,
+    "<assets>",
+    plainNode,
+    false,
+    false,
+    opts?.probe === true
+      ? {
+          discarded: () => deferNow("ambiguous assets mapping"),
+          numberSlot: (parent, key, raw) => {
+            if (raw.includes(".") && Number.isInteger(Number(raw))) decimals.push({ parent, key });
+          },
+        }
+      : undefined,
+  );
   if (!loaded.ok) deferNow("assets are not a mapping");
+  // Thresholds are compared numerically and never rendered back into an edit.
+  for (const { parent, key } of decimals)
+    if (
+      parent !== loaded.assets.get("preferences") ||
+      !["low_threshold", "exhausted_threshold"].includes(key)
+    )
+      deferNow("integer float in assets");
   if (opts?.allowHarnesses !== true && loaded.assets.has("harnesses"))
     deferNow("harnesses overlay");
   const assets = project?.(loaded.assets) ?? loaded.assets;

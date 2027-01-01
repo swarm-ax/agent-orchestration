@@ -17,6 +17,7 @@ import {
   type Fixture,
 } from "../../../tooling/process-fixtures/probe-capabilities.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { beforeEffects } from "../../slice-router/wrote.ts";
 import { runProbeCapabilities, runProbeCommand } from "./entry.ts";
 const CORRUPT = Buffer.from([0xff]);
 
@@ -138,12 +139,7 @@ void test("refuses invalid flags before any writes while deferring supported opt
     assert.match(expected.stderr, pythonRegex(String.raw`unrecognized arguments`));
     assert.deepEqual(native(args, input), expected);
   }
-  for (const flags of [
-    ["--init"],
-    ["--fresh"],
-    ["--provider", "pool-a"],
-    ["--avail", "pool-a:model"],
-  ]) {
+  for (const flags of [["--init"], ["--fresh"], ["--provider", "pool-a"]]) {
     assert.equal(
       native(["--capabilities", "--assets", "assets.yaml", ...flags], input).status,
       "defer",
@@ -152,6 +148,20 @@ void test("refuses invalid flags before any writes while deferring supported opt
   const before = snapshot(input.cwd);
   const unknown = ["--capabilities", "--unknown"];
   assert.deepEqual(runProbeCommand(unknown, input), python(unknown, input));
+  assert.deepEqual(snapshot(input.cwd), before);
+});
+
+void test("a fresh capability probe defers before sampling or effects when Claude needs Python", (t) => {
+  const input = fixture(t, EMPTY_ASSETS + "  - id: claude\n");
+  input.env.AGENT_ORCHESTRATION_ASSETS = join(input.cwd, "assets.yaml");
+  writeFileSync(join(input.cwd, "ledger.jsonl"), "{}\n");
+  const before = snapshot(input.cwd);
+  const claude = t.mock.fn(() => assert.fail("capability preflight invoked a sampler"));
+  const result = beforeEffects(() =>
+    runProbeCommand(["--capabilities", "--fr"], { ...input, samplers: { claude } }),
+  );
+  assert.deepEqual(result, { status: "defer", reason: "provider sampling needs Python" });
+  assert.equal(claude.mock.callCount(), 0);
   assert.deepEqual(snapshot(input.cwd), before);
 });
 
@@ -187,13 +197,25 @@ void test("probe argument refusals agree with the isolated Python oracle", (t) =
     const before = snapshot(input.cwd);
     const result = runProbeCommand(flags, input);
     assert.deepEqual(snapshot(input.cwd), before, label);
-    const mixedOrKeyed = flags.some(
-      (flag) => flag.startsWith("--available") || flag.startsWith("--idempotency"),
-    );
-    if (mixedOrKeyed) assert.equal(result.status, "defer", label);
+    const keyed = flags.some((flag) => flag.startsWith("--idempotency"));
+    if (keyed) assert.equal(result.status, "defer", label);
     else assert.deepEqual(result, expected, label);
   }
   assert.deepEqual(runProbeCommand(["--cap"], input), python(["--cap"], input));
+});
+
+void test("an unscoped capability probe leaves harness overlays to Python", (t) => {
+  const box = fixture(
+    t,
+    EMPTY_ASSETS + "  - id: manual\nharnesses: {t3: {providers: {manual: {}}}}\n",
+  );
+  box.env.AGENT_ORCHESTRATION_HARNESS = "t3";
+  const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
+  assert.deepEqual(native(args, box), { status: "defer", reason: "harnesses overlay" });
+  const scoped = [...args, "--available", "manual:m"];
+  const expected = python(scoped, box);
+  assert.equal(expected.exitCode, 0, expected.stderr);
+  assert.deepEqual(native(scoped, box), expected);
 });
 
 void test("defers unsupported state and ledger layouts before any writes", (t) => {

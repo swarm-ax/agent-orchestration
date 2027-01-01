@@ -107,7 +107,7 @@ const specs: Spec[] = [
   }),
   ro("followups missing ref", [["followups", "--add"]]),
   dfr("exhaust unported flag", "flag --unknown", [["exhaust", "alpha", "limit", "--unknown"]]),
-  dfr("probe discovery", "probe --available needs discovery", [["probe", "--available", "alpha"]]),
+  ro("probe with an incomplete availability pair", [["probe", "--available", "alpha"]]),
   // Ledger: log --event select|complete appends a row; the rest decides refusals and empty views.
   mut("log --event select", [["log", ...SELECT]], { host: true }),
   mut(

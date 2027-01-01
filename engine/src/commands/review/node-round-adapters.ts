@@ -26,6 +26,7 @@ export { LedgerAccessError, MalformedRowError, reviewEntries } from "./ledger-re
 export { linkedResolutions, linkedRows, type Recorded } from "./linked-findings.ts";
 export { mergeRequest } from "./merge-chain.ts";
 export { preservesPatch } from "./merge-evidence.ts";
+export { rangeDiscovery } from "./range-discovery.ts";
 export { implementationReceipts } from "./merge-patch.ts";
 export { historical, roundEvidence, type Positioned } from "./moved.ts";
 export {
@@ -59,4 +60,5 @@ export { reviewCheckoutRef } from "./round-ref.ts";
 export { reviewRow } from "./row-types.ts";
 export { lookup, validBinding } from "./selection-receipt.ts";
 export { pyEquals } from "./values.ts";
-export { declaredNames, disjointFrom, isolatedProject } from "./foreign-rows.ts";
+export { declaredNames, disjointFrom, isolatedProject, sharedCommit } from "./foreign-rows.ts";
+export { readReviewLines, type PrepareReview } from "./record-snapshot.ts";

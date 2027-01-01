@@ -20,6 +20,7 @@ export type SelectContext = {
   harness: string;
   actionHarness: string;
   actionAssets?: string | undefined;
+  actionCatalog?: string | undefined;
   note: string;
 };
 
@@ -28,6 +29,22 @@ export type GivenPaths = {
   assets?: string | undefined;
   catalog?: string | undefined;
   ledger?: string | undefined;
+};
+
+/** What the commands an answer prints repeat of the call. */
+export const repeatedFlags = (
+  context: SelectContext | undefined,
+): { current_harness: string; assets: string | undefined; catalog: string | undefined } => ({
+  current_harness: context?.actionHarness ?? "",
+  assets: context?.actionAssets,
+  catalog: context?.actionCatalog,
+});
+
+/** A recording whose ranking inputs Python opens only once it holds the reviews lock. */
+export type LockedInputs = {
+  held: boolean;
+  /** Ends the call under the lock, without a defer, on the inputs as they are now. */
+  again: () => never;
 };
 
 type SelectHooks = {
@@ -57,6 +74,7 @@ export type RoutingEnv = {
   selectCapture?: SelectCapture | undefined;
   /** For the call's record: tries, and `lockBudget`'s wait once the command ends. */
   lockMeter?: LockMeter | undefined;
+  queryFiles?: import("./select-query-files.ts").QueryFiles | undefined;
   /** `--ledger`; else the ledger beside the assets. */
   ledgerPath?: string | undefined;
   /** `--now`; else the wall clock. */

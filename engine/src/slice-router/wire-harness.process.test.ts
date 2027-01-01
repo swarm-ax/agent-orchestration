@@ -27,6 +27,15 @@ const cases: Record<string, Example[]> = {
     ["--size 9", 2, "invalid choice"],
   ],
   severity: [["", 0, "P0:"]],
+  probe: [
+    [
+      "--available=manual:m --provider=manual",
+      0,
+      "action: no provider was probed",
+      "",
+      "version: 1\nproviders:\n  - id: manual",
+    ],
+  ],
   surface: [
     ["--phases 1", 0, "delegate as subagent"],
     ["--owner-steers", 3, "ask the owner"],

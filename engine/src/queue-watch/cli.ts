@@ -1,31 +1,36 @@
 import { parseArgs } from "node:util";
 
 import { pythonRegex } from "../parity/regex.ts";
-// `orch queue-watch`: register pull requests to watch, cancel a watch, or list them.
 import { healthStatus, RETRY_ACTION } from "./health.ts";
+// `orch queue-watch`: register pull requests to watch, cancel a watch, or list them.
+import { heldNoticeLine } from "./held-health.ts";
+import { runServiceInstall } from "./service-install.ts";
 import { addWatch, readRecords, removeWatch, REPO_SLUG, SHA, stateDir, type Env } from "./store.ts";
 
 export const USAGE =
-  "usage: queue-watch add <pr> --repo <owner/name> [--head <sha>] [--thread <id>] [--label <queue-label>]... [--inspect <command>] | remove <pr> --repo <owner/name> | status | serve [--once] [--interval <seconds>]";
+  "usage: queue-watch add <pr> --repo <owner/name> [--head <sha>] [--thread <id>] [--label <queue-label>]... [--inspect <command>] | remove <pr> --repo <owner/name> | status | serve [--once] [--interval <seconds>] | install [--apply] | uninstall [--apply]";
 const NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 
 const out = (line: string): void => console.log(line);
 
-function status(dir: string): number {
+function status(dir: string, env: Env): number {
   const listed = readRecords(dir);
   const records = listed.flatMap(({ record }) => (record === undefined ? [] : [record]));
   const watches = records.flatMap(({ watch }) => (watch === null ? [] : [watch]));
-  const health = healthStatus(dir, Date.now());
+  const now = Date.now();
+  const health = healthStatus(dir, now);
   out(`queue-watch: ${health}`);
   out(`watches: ${watches.length}`);
   for (const { repo, pr, head, thread } of watches)
     out(`#${pr} ${repo} head=${head ?? "-"} thread=${thread}`);
   const waiting = records.reduce((sum, { pending }) => sum + pending.length, 0);
   out(`notices waiting for delivery: ${waiting}`);
+  const held = heldNoticeLine(env, now, records);
+  if (held !== "") console.error(held);
   if (health !== "running") out(RETRY_ACTION);
   const problems = listed.filter(({ problem }) => problem !== "");
   for (const { problem } of problems) console.error(`error: ${problem}`);
-  return problems.length === 0 ? 0 : 2;
+  return problems.length === 0 && held === "" ? 0 : 2;
 }
 
 const OPTIONS = {
@@ -74,7 +79,7 @@ function dispatch(args: string[], env: Env): number {
   const dir = stateDir(env);
   if (dir === undefined) throw new Error("set HOME or XDG_STATE_HOME to an absolute path");
   if (command !== "add") refuseUnused(command, values);
-  if (command === "status" && positionals.length === 1) return status(dir);
+  if (command === "status" && positionals.length === 1) return status(dir, env);
   const number = NUMBER.test(pr) && extra.length === 0 ? Number(pr) : 0;
   const repo = (values.repo ?? "").toLowerCase();
   if (!Number.isSafeInteger(number) || number === 0 || !REPO_SLUG.test(repo))
@@ -88,8 +93,20 @@ function dispatch(args: string[], env: Env): number {
   return 0;
 }
 
-export function runQueueWatch(args: string[], env: Env): number {
+export function runQueueWatch(args: string[], env: Env, platform?: string): number {
   try {
+    const [route, ...rest] = args;
+    if (route === "install" || route === "uninstall") {
+      const { values } = parseArgs({
+        args: rest,
+        options: { apply: { type: "boolean" }, help: OPTIONS.help },
+      });
+      if (values.help === true) {
+        out(USAGE);
+        return 0;
+      }
+      return runServiceInstall(route, values.apply === true, env, platform);
+    }
     return dispatch(args, env);
   } catch (error) {
     console.error(`error: ${error instanceof Error ? error.message : String(error)}`);

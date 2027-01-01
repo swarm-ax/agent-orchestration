@@ -3,7 +3,7 @@ import { appendPreflight } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { readRegularFile } from "../regular-file.ts";
+import { dispatchAssetsBytes } from "./dispatch-ledger.ts";
 import { unboundScope } from "./expected-scope.ts";
 import {
   action,
@@ -15,7 +15,7 @@ import {
   type readArgs,
   verificationOff,
 } from "./result.ts";
-import { observationAdvisory, verified } from "./verdict-settings.ts";
+import { observationAdvisory, settingsDeferral, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 
 type Args = ReturnType<typeof readArgs>;
@@ -73,7 +73,7 @@ function prepare(args: Args, ref: string, rung: string, env: DispatchEnv) {
   };
   const write = reviewWriter(
     view.real,
-    { map: assets, text: readRegularFile(assetsPath, "utf8") },
+    { map: assets, text: dispatchAssetsBytes(scope.journal, assetsPath)?.toString("utf8") ?? "" },
     { env: vars, skillVersion: skillVersion() },
   );
   appendPreflight(view.real);
@@ -100,6 +100,7 @@ export function expectedObservation(
     if (ready === undefined) return undefined;
     if (!ready.journal.verify({ invalidates: () => true })) throw new Error("state changed");
   } catch (error) {
+    if (settingsDeferral(error)) return undefined;
     return deferKeepingReason(error, "state on disk");
   }
   const { row, write, status, advisory } = ready;

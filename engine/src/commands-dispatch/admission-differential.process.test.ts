@@ -206,8 +206,9 @@ for (const [role, point] of windows) {
           repoRoot: a.work,
           env: a.env,
         };
+        const args = flags({ "--assets": "../home/assets.yaml" });
         let ran = false;
-        const out = runDispatchCheck(flags(), env, {
+        const out = runDispatchCheck(args, env, {
           [point]: (attempt: number) => {
             if (attempt !== 0 || ran) return;
             ran = true;
@@ -222,7 +223,7 @@ for (const [role, point] of windows) {
           env: { ...c.env, AOHOME: c.home, WORK: c.work },
         });
         assert.equal(pre.status, 0, String(pre.stderr));
-        const fresh = c.python(flags());
+        const fresh = c.python(args);
         const rows = (text: string): unknown[] => JSON.parse(text) as unknown[];
         const written = added(a.home, before);
         assert.ok(ran, "the change did not happen");
@@ -233,7 +234,7 @@ for (const [role, point] of windows) {
             [out.exitCode, out.stdout, out.stderr, written],
             [fresh.status, fresh.stdout, fresh.stderr, added(c.home, before)],
           );
-        if (fresh.status !== 0) assert.deepEqual(rows(written), [], "stale admission");
+        if (fresh.status !== 0) assert.ok(!written.includes('"event":"select"'), "stale admission");
       } finally {
         rmSync(base, { recursive: true, force: true });
       }

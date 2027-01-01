@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 
 import { watchGatesIndex, type TailInvalidates } from "../../commands-dispatch/dispatch-ledger.ts";
-import { finalSlot } from "../../commands-dispatch/verdict-final.ts";
-import { precheckDispatchGate } from "../../commands-dispatch/verdict-holds.ts";
+import { finalSlot, underWriteLock } from "../../commands-dispatch/verdict-final.ts";
+import { precheckNoDispatchHold as precheckDispatchGate } from "../../commands-dispatch/verdict-gate.ts";
 import {
   buildDispatchInvalidates,
   checkRetroEntries,
@@ -20,6 +20,7 @@ export {
   finalSlot,
   isThreadId,
   precheckDispatchGate,
+  underWriteLock,
   pythonRegex,
   watchGatesIndex,
   withDispatchLocks,

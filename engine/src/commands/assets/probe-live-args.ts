@@ -12,11 +12,16 @@ import type { StatusCommandOptions } from "./status.ts";
 
 type Rec = Readonly<Record<string, unknown>>;
 export type Env = Readonly<Record<string, string | undefined>>;
+export type ProbeDiscovery =
+  | { kind: "omitted"; pairs?: undefined }
+  | { kind: "inline" | "text" | "capabilities"; pairs: string[] };
+
 export type ParsedLiveProbe = {
   readonly assets: string | undefined;
   readonly catalog: string | undefined;
   readonly now: string | undefined;
-  readonly available: string[] | undefined;
+  readonly discovery: ProbeDiscovery;
+  readonly capabilities: boolean;
   readonly provider: string | undefined;
   readonly ledger: string | undefined;
   readonly init: boolean;
@@ -44,6 +49,7 @@ export type ProbeSamplers = Readonly<Partial<Record<string, ProbeSamplerFn>>>;
 export type SampleAct =
   | { ok: false; text: string }
   | { ok: true; pid: string; cfg: Rec; res: sh.ProbeRecord };
+export type { ParsedAvailableFile as BridgeAvailability } from "../../host/discovery.ts";
 export type { StatusCommandOptions };
 export { parseLiveProbeArgv } from "./probe-argv.ts";
 export * from "./probe-caller.ts";
@@ -51,12 +57,12 @@ export type { ProbeEmit, ProbeRecord, QuotaSampleRow } from "./probe-sample-help
 export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };
 export { strOf };
 
-const BUILTIN = new Set(["antigravity", "claude", "codex"]);
+export const BUILTIN = new Set(["antigravity", "claude", "codex"]);
 
 export function parseLiveProbeNow(
   raw: string | undefined,
   env: Env,
-): { iso: string; now: sh.ProbeNow } {
+): ReturnType<typeof probeClock> {
   return probeClock(raw, env, new Date());
 }
 
@@ -67,9 +73,7 @@ export function expandUser(raw: string, home: string): string {
 export function yamlToPlain(v: YamlValue | undefined): unknown {
   if (v === undefined || v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) return v.map(yamlToPlain);
-  const out: Record<string, unknown> = {};
-  for (const [k, val] of Array.from(v)) out[k] = yamlToPlain(val);
-  return out;
+  return Object.fromEntries(Array.from(v, ([key, item]) => [key, yamlToPlain(item)]));
 }
 
 const pyTruthy = (v: YamlValue | undefined): boolean =>
@@ -123,31 +127,4 @@ export function formatProbeOutput(
       ? rows
       : [...rows.slice(0, cap), `… ${rows.length - cap} more (rerun with --full)`];
   return [...notices, ...rest];
-}
-
-export function sampleTargets(
-  targets: readonly YamlMap[],
-  opts: ProbeSamplerContext,
-  now: sh.ProbeNow,
-  samplers?: ProbeSamplers,
-): { acts: SampleAct[]; samples: sh.QuotaSampleRow[] } {
-  const [acts, samples]: [SampleAct[], sh.QuotaSampleRow[]] = [[], []];
-  for (const x of targets) {
-    const [pid, cfg] = [strOf(x, "id"), inferProbe(x)];
-    if (!has(pid) || cfg === undefined) continue;
-    const kind = typeof cfg["kind"] === "string" ? cfg["kind"] : "";
-    const fn = samplers !== undefined && Object.hasOwn(samplers, kind) ? samplers[kind] : undefined;
-    if (fn === undefined) {
-      if (BUILTIN.has(kind)) deferNow(`sampler '${kind}'`);
-      acts.push({ ok: false, text: `${pid}: unverified (unknown probe kind ${kind})` });
-    } else {
-      const out = fn(cfg, now, opts);
-      if (!out.ok) acts.push({ ok: false, text: `${pid}: ${out.error}` });
-      else {
-        samples.push(...sh.quotaSamples(pid, out.result));
-        acts.push({ ok: true, pid, cfg, res: out.result });
-      }
-    }
-  }
-  return { acts, samples };
 }

@@ -300,8 +300,8 @@ const adversarial: Spec[] = [
     defers: "board.close_after_days needs Python",
   },
   {
-    name: "reconcile",
-    assets: "preferences: {board: {reconcile: true}}\n",
+    name: "invalid reconcile preference",
+    assets: 'preferences: {board: {reconcile: "true"}}\n',
     plans: PLANS,
     defers: "board.reconcile needs Python",
   },

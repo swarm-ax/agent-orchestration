@@ -36,6 +36,7 @@ import {
   ITEM,
   SELECT,
   parseSelectOptions,
+  requireFullQuery,
   selectEnvironment,
   selectAvailable,
   selectOverrideRefusal,
@@ -113,7 +114,11 @@ function itemCall(
     excluded,
     plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
     available: pairs,
-    context: { ...context, actionAssets: text(flags, "--assets") || undefined },
+    context: {
+      ...context,
+      actionAssets: text(flags, "--assets") || undefined,
+      actionCatalog: text(flags, "--catalog") || undefined,
+    },
     discovery,
     inputs: inputs ?? deferNow("missing select inputs"),
     implementer: text(flags, "--implementer"),
@@ -474,7 +479,8 @@ function rankSelection(
   const role = text(flags, "--role");
   const implementer = text(flags, "--implementer");
   const phased = flags.has("--phase") || flags.has("--current");
-  if (flags.has("--full")) deferNow("flag needs argparse");
+  const full = flags.has("--full");
+  if (full) requireFullQuery(flags, env);
   const failOnLow = flags.has("--fail-on-low");
   // High-risk reviewer fallback depends on the requested below-tier policy.
   if (flags.has("--below-tier") && text(flags, "--risk") === "high" && role !== "orchestrator")
@@ -513,5 +519,6 @@ function rankSelection(
     env,
     context.harness,
     failOnLow,
+    full,
   );
 }

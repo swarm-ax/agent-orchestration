@@ -22,6 +22,7 @@ import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import {
   benignOwn,
+  localScopeClaim,
   localPlan,
   withoutPython,
   observeClaim,
@@ -31,6 +32,8 @@ import {
   foreignRows,
   contributingScope,
   type ScopeContext,
+  observationOnly,
+  deferredFields,
   type Catalog,
   type RC,
 } from "./node-review-context.ts";
@@ -43,6 +46,7 @@ export { governanceSnapshot, ledgerRefKey, watchInputs } from "./governance.ts";
 export { planFollowups, planRetro } from "./entry-p8b.ts";
 export { checkRanges } from "./entry-p6b.ts";
 export { transfersSet } from "../shared/standalone.ts";
+export { planRefusal } from "./plan-overlap.ts";
 export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;
 type Emit = (l: string) => void;
@@ -56,10 +60,6 @@ type G = rev.Git;
 type Apart = (row: Row) => boolean;
 export type RevEv = Extract<p6b.LandingReviewEvidenceResult, { kind: "evidence" }>["evidence"];
 export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
-const deferredFields =
-  "scope old_base old_head candidate_sha256 candidate_manifest_sha256 unexecuted adjudication_ids".split(
-    " ",
-  );
 const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
@@ -158,6 +158,7 @@ export function entryCheck(
   return (r, tail) => {
     // The correction flow is retired without Python, so its rows are passed over.
     if (withoutPython() && r.event === "identity-correction") return;
+    if (observationOnly(r)) return;
     // Another repository can flatten to the same ref, so only a verified identity proves the row.
     const own = ownVerifiedNonReviewRow(r, sp);
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";
@@ -166,6 +167,7 @@ export function entryCheck(
     if (possiblePlan(r, p, base)) defer(localPlan("local plan", r.ref));
     const check = checkIdentity(r, sp, () => {
       if (skipEntry(r, sp) || own) return;
+      if (!withoutPython() && localScopeClaim(a, sp, r, base, head)) return;
       const row = raw !== undefined && r.ref === raw ? { ...r, ref: lookup.ref } : r;
       checkEntry(row, lookup, num, apart, base, head);
       checkShort(row);
@@ -190,7 +192,8 @@ export const defaultClosing = (o: p9a.NodeLandingEnv, lp: string, cwd: string): 
   return { reviewRows: () => rev.ledgerEntries(lp, ev).map(([, r]) => rev.reviewRow(r)), recorder };
 };
 
-export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
+export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | number {
+  const rc = { ...context, git: p6b.rangeSnapshot(context.git) };
   const [{ lp: p, ledgerPath: lp }, pre, { a, planRef }] = [rc.pol, rc.pre, rc];
   if (chainAdv(pre.assets) || chainAdv(p.approvalAssets)) defer("chain_plan advisory");
   const opts = p.options as unknown as p6b.VerificationOptions;

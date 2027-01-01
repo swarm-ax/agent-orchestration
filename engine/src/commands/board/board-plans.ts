@@ -71,6 +71,11 @@ function dependsOnSelf(row: Row, ids: ReadonlyMap<string, Row[]>): boolean {
   return false;
 }
 
+/** Reconciliation changes the ranking group, not the recorded state or dependency readiness. */
+export function rankingDone(row: Row, lagging: ReadonlySet<string> | undefined): boolean {
+  return row.group === "done" || (row.group !== "needs-owner" && lagging?.has(row.id) === true);
+}
+
 /** A row's own blockers, before its dependencies are looked at. */
 function ownBlockers(
   row: Row,

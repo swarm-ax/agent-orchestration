@@ -1,9 +1,9 @@
 import { realpathSync } from "node:fs";
 
-import { probeCodex } from "../commands/assets/entry-probe-live.ts";
 import { runFollowups, runProbeCommand } from "../commands/assets/entry.ts";
 import { runStatusCommand, statusLockTimeoutMs } from "../commands/assets/status.ts";
 import { landCheckCmd } from "../commands/landing/entry-p9b.ts";
+import { orchCommandWords } from "../commands/shared/orch-command.ts";
 import { ASSETS_ENV } from "../core/entry.ts";
 import { defer, type Handler } from "./slice-c-base.ts";
 
@@ -56,13 +56,12 @@ export const followups: Handler = (argv, { cwd, home, env, assetsPath }) => {
 
 export const probe: Handler = (argv, { cwd, home, env, assetsPath }, ctx) => {
   const vars = ctx.assetsPath === undefined ? env : { ...env, [ASSETS_ENV]: assetsPath };
+  const bridge = ctx.route.probeBridge;
   return runProbeCommand(argv, {
+    ...(bridge?.snapshot === undefined ? {} : { bridgedAvailability: bridge.snapshot }),
+    ...(bridge === undefined ? {} : { rerunArgv: orchCommandWords(undefined, bridge.original) }),
     cwd,
     home,
     env: vars,
-    // Only local rollout logs. Missing built-in samplers defer before the transaction.
-    samplers: {
-      codex: (cfg, now, context) => probeCodex(cfg, now, context, { ...vars, HOME: home }),
-    },
   });
 };

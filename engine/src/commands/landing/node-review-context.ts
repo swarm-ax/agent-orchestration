@@ -1,4 +1,5 @@
 import { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
+export { observationOnly } from "../shared/observation-row.ts";
 import * as rev from "../review/entry.ts";
 import type * as p7a from "./entry-p7a.ts";
 import type * as p8b from "./entry-p8b.ts";
@@ -87,5 +88,6 @@ export type RC = {
 export { nameClaim, observeClaim, shortRefGuard } from "./ref-shadow.ts";
 export { foreignRows } from "./foreign-row.ts";
 export { localPlan, withoutPython } from "../shared/standalone.ts";
-export { benignOwn } from "./standalone-rows.ts";
+export { benignOwn, localScopeClaim } from "./standalone-rows.ts";
 export { contributingScope, type ScopeContext } from "./contributing-scope.ts";
+export { deferredFields } from "./review-fields.ts";

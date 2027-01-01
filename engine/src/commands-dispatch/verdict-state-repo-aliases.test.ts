@@ -19,7 +19,7 @@ void test("verdict-state legacyLocal and differs resolve repo_aliases", () => {
   };
   const legacyRow = { event: "review-round", repo: "old-demo", ref: "item-4" };
   const legacyScan = (row: Record<string, unknown>, target = subject) =>
-    scanItem([{ row }], false, target, undefined, true);
+    scanItem(new Map(), [{ row }], false, target, undefined, true);
   assert.equal(legacyScan(legacyRow).rounds.length, 1);
   assert.equal(legacyScan({ ...legacyRow, repo: "/tmp/old-demo" }).rounds.length, 1);
   assert.throws(
@@ -36,13 +36,13 @@ void test("verdict-state legacyLocal and differs resolve repo_aliases", () => {
   );
 
   const identityRow = { ...legacyRow, ref_identity: identity };
-  const scan = scanItem([{ row: identityRow }], false, subject);
+  const scan = scanItem(new Map(), [{ row: identityRow }], false, subject);
   assert.equal(scan.rounds.length, 1);
   assert.equal(scan.round, false);
   assert.equal(scan.other, false);
 
   assert.throws(
-    () => scanItem([{ row: identityRow }], false, { ...subject, aliases: new Map() }),
+    () => scanItem(new Map(), [{ row: identityRow }], false, { ...subject, aliases: new Map() }),
     (err: unknown) => err instanceof Error && err.message === "other rows name the pull request",
   );
 });

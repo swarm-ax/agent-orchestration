@@ -4,7 +4,7 @@ import { text, type Flags } from "./argv.ts";
 import { badPairs, parseRung, type SelectInputs } from "./inputs.ts";
 import { orchestratorPick, rankLadder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
-import { GATE_RECORD_WARNING, recordSelection } from "./record-selection.ts";
+import { recordSelection } from "./record-selection.ts";
 import { REASONS } from "./reviewer-rank.ts";
 import { loadSelfHost, saveArchiveCache, withArchiveMemo } from "./select-orchestrator-host.ts";
 import {
@@ -115,7 +115,7 @@ function attemptSelection(
   return handled(0, [
     ...ladder.lines,
     ...notes,
-    ...(recorded.gateWarning ? [GATE_RECORD_WARNING] : []),
+    ...(recorded.gateNotes ?? []),
     action(recorded.action),
   ]);
 }

@@ -123,7 +123,8 @@ void test("parseLiveProbeArgv accepts repeated flags and uses the last value", (
     catalog: undefined,
     now: NOW,
     provider: "two",
-    available: ["c:d"],
+    discovery: { kind: "inline", pairs: ["c:d"] },
+    capabilities: false,
     ledger: "b",
     lowThreshold: undefined,
     exhaustedThreshold: undefined,
@@ -185,7 +186,7 @@ void test("seedDefaultProviders detects codex dir, claude credentials, and agy",
   assert.equal(claudeProbe?.get("config_dir"), "~/alt-claude");
 });
 
-void test("invalid group fields defer cleanly before touching assets.yaml", (t) => {
+void test("invalid group fields report repairs before touching assets.yaml", (t) => {
   const home = sandbox(t);
   const file = join(home, "assets.yaml");
   const bad =
@@ -196,7 +197,7 @@ void test("invalid group fields defer cleanly before touching assets.yaml", (t) 
     home,
     hasAgy: () => false,
   });
-  assert.equal(r.status, "defer");
+  assert.equal(r.status, "handled");
   assert.equal(readFileSync(file, "utf8"), bad);
 });
 
@@ -331,7 +332,7 @@ void test("Check #65: under-lock state change that defers fails closed without w
   };
 
   const res = runLiveProbeCommand(["--assets", file, "--now", NOW], {
-    env: makeEnv(home),
+    env: makeEnv(home, { AGENT_ORCHESTRATION_HARNESS: "t3" }),
     home,
     ops: racingOps,
     samplers: {

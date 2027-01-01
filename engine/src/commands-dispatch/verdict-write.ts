@@ -5,8 +5,12 @@
 import { AppendFailed } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter, type ReviewWrite } from "../commands/review/review-append.ts";
-import { readRegularFile } from "../regular-file.ts";
-import { saveGovernanceCache, type TailInvalidates } from "./dispatch-ledger.ts";
+import type { StorageAssets } from "../commands/review/review-storage.ts";
+import {
+  dispatchAssetsBytes,
+  saveGovernanceCache,
+  type TailInvalidates,
+} from "./dispatch-ledger.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import {
   action,
@@ -26,8 +30,11 @@ import {
   metered,
   reviewsLockBudget,
   ReviewsLockTimeoutError,
+  underWriteLock,
 } from "./verdict-lock.ts";
 import { boundRow, checkRow, shadowMark, type Plan } from "./verdict-rows.ts";
+
+export { checkHeldGateWrite, prepareDispatchGate } from "./verdict-gate.ts";
 
 const MAX_ATTEMPTS = 3;
 const RETRY_HOLD = "__tail_changed__";
@@ -46,6 +53,7 @@ type Committed = {
   notes: string[];
 };
 type LoopOutcome = DispatchResult | Committed;
+type DispatchWriter = { write: ReviewWrite; storage: StorageAssets };
 
 function adviceLabel({ ref, identity }: Plan["subject"]): string {
   if (!ref.includes("://")) return ref;
@@ -70,18 +78,18 @@ const missingTurn = (p: Plan): DispatchResult =>
   ]);
 
 function makeWriter(
-  { assets, assetsPath }: ReadyAttempt["accepted"],
+  { assets, assetsPath, journal }: ReadyAttempt["accepted"],
   real: string,
   env: DispatchEnv,
   writes = true,
-): ReviewWrite {
-  const write = reviewWriter(
-    real,
-    { map: assets, text: readRegularFile(assetsPath, "utf8") },
-    { env: env.env ?? {}, skillVersion: skillVersion() },
-  );
+): DispatchWriter {
+  const storage = {
+    map: assets,
+    text: dispatchAssetsBytes(journal, assetsPath)?.toString("utf8") ?? "",
+  };
+  const write = reviewWriter(real, storage, { env: env.env ?? {}, skillVersion: skillVersion() });
   if (writes) write.check();
-  return write;
+  return { write, storage };
 }
 
 const verifyJournal = (cur: ReadyAttempt): boolean =>
@@ -89,7 +97,10 @@ const verifyJournal = (cur: ReadyAttempt): boolean =>
 
 const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
   cur.plan.bound !== undefined
-    ? verifyJournal(cur)
+    ? // A replayed correction claim is the one Python answers without reaching `bind`.
+      cur.plan.replayed === true
+      ? verifyJournal(cur)
+      : underWriteLock(cur.accepted.view.real, () => verifyJournal(cur))
     : w(
         cur.plan.receipt === null ? (cur.plan.claim ?? tailChanged()) : boundRow(cur.plan),
         () => (verifyJournal(cur) ? undefined : RETRY_HOLD),
@@ -99,7 +110,7 @@ const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
 
 function bind(
   cur: ReadyAttempt,
-  write: ReviewWrite,
+  { write, storage }: DispatchWriter,
   env: WriteEnv,
   hooks: DispatchHooks | undefined,
   beforeVerify?: () => void,
@@ -111,14 +122,19 @@ function bind(
   }
   const notes = commitDispatchGate(
     cur,
+    storage,
     env,
     () => {
       beforeVerify?.();
-      return appendBound(write, cur);
+      return cur.plan.settings.hold === undefined ? appendBound(write, cur) : verifyJournal(cur);
     },
     hooks?.beforeGateLock,
   );
   return notes === undefined ? undefined : { status: "done", current: cur, write, notes };
+}
+
+function needsRetroLock(plan: Plan): boolean {
+  return plan.role === "implementer" && plan.settings.hold === undefined;
 }
 
 // Attempt four rebuilds unlocked and verifies the cached plan only below 5 s of total wait.
@@ -134,10 +150,10 @@ function serialized(
   const next = rebuild();
   if ("status" in next) return next;
   if (!sameTarget(initial, next)) tailChanged();
-  if (next.plan.run === "") return missingTurn(next.plan);
+  if (next.plan.run === "" && next.plan.settings.hold === undefined) return missingTurn(next.plan);
   const write = makeWriter(next.accepted, real, env);
   const box: { out?: LoopOutcome | undefined } = {};
-  withDispatchLocks(real, next.plan.role === "implementer", env.lockBudget, () => {
+  withDispatchLocks(real, needsRetroLock(next.plan), env.lockBudget, () => {
     requireFastLock(env.lockBudget);
     box.out = bind(next, write, env, hooks, () => {
       requireFastLock(env.lockBudget);
@@ -150,13 +166,18 @@ function serialized(
 
 function directCheck(
   cur: ReadyAttempt,
-  write: ReviewWrite,
+  { write, storage }: DispatchWriter,
   env: WriteEnv,
   hooks?: DispatchHooks,
 ): Committed | undefined {
   let checkFailed = false;
   const append = () => {
-    if (cur.plan.settings.off === true) return verifyJournal(cur);
+    if (
+      cur.plan.settings.off === true ||
+      cur.plan.settings.hold !== undefined ||
+      cur.plan.resolution !== undefined
+    )
+      return verifyJournal(cur);
     try {
       return (
         write(checkRow(cur.plan), () => (verifyJournal(cur) ? undefined : RETRY_HOLD)) !==
@@ -168,7 +189,7 @@ function directCheck(
       return true;
     }
   };
-  const notes = commitDispatchGate(cur, env, append, hooks?.beforeGateLock);
+  const notes = commitDispatchGate(cur, storage, env, append, hooks?.beforeGateLock);
   return notes === undefined
     ? undefined
     : { status: "done", current: cur, write, notes, checkFailed };
@@ -186,7 +207,8 @@ function commitLocked(
     if (attempt > 0) hooks?.onReload?.(attempt, false);
     const cur = attempt === 0 ? initial : rebuild();
     if ("status" in cur) return cur;
-    if (cur.plan.run === "" && cur.plan.receipt !== null) return missingTurn(cur.plan);
+    if (cur.plan.run === "" && cur.plan.receipt !== null && cur.plan.settings.hold === undefined)
+      return missingTurn(cur.plan);
     const real = cur.accepted.view.real;
     // An `off` check without a receipt writes no ledger row, so an unwritable ledger passes.
     const writes = cur.plan.settings.off !== true || cur.plan.receipt !== null;
@@ -199,7 +221,7 @@ function commitLocked(
       if (committed !== undefined) return committed;
       continue;
     }
-    withDispatchLocks(real, cur.plan.role === "implementer", env.lockBudget, () => {
+    withDispatchLocks(real, needsRetroLock(cur.plan), env.lockBudget, () => {
       hooks?.insideLock?.(attempt);
       const tracked = trackConflict(initial, cur, () => conflicts++);
       box.out = bind(tracked, write, env, hooks);
@@ -208,6 +230,31 @@ function commitLocked(
   }
   if (conflicts !== MAX_ATTEMPTS) tailChanged();
   return serialized(initial, rebuild, env, hooks);
+}
+
+function finishHold(
+  { current, write, notes }: Committed,
+  hold: NonNullable<Plan["settings"]["hold"]>,
+): DispatchResult {
+  let decision = hold.decision;
+  try {
+    write(checkRow(current.plan), () => undefined);
+  } catch {
+    decision += "; restore ledger access and rerun the same check";
+  }
+  return handled(3, [
+    `dispatch-check: mismatch (${hold.mismatches.join(", ")})`,
+    ...notes,
+    action(decision),
+  ]);
+}
+
+function recordsCheckAfterGate(plan: Plan): boolean {
+  return (
+    plan.settings.off !== true &&
+    plan.replayed !== true &&
+    (plan.receipt !== null || plan.slot !== undefined || plan.resolution !== undefined)
+  );
 }
 
 export function record(
@@ -233,7 +280,8 @@ export function record(
   if (outcome.status !== "done") return outcome;
   const { plan, accepted } = outcome.current;
   const advice = adviceOf(plan);
-  const { missing } = plan.settings;
+  const { missing, hold } = plan.settings;
+  if (hold !== undefined) return finishHold(outcome, hold);
   const off = plan.settings.off === true;
   const verdict =
     missing.length === 0
@@ -242,8 +290,7 @@ export function record(
   const status = off ? "dispatch-check: off" : verdict;
   let checkFailed = outcome.checkFailed === true;
   try {
-    if (!off && plan.replayed !== true && (plan.receipt !== null || plan.slot !== undefined))
-      outcome.write(checkRow(plan), () => undefined);
+    if (recordsCheckAfterGate(plan)) outcome.write(checkRow(plan), () => undefined);
   } catch {
     checkFailed = true;
   }
