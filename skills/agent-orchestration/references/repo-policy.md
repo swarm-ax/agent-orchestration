@@ -319,6 +319,8 @@ Set `Worktrees: {"retire":"advise","min_idle_hours":24,"advise_over":20}` to ove
 
 When `swarmready` is missing, unverified or fails before retiring, every checkout is kept. A failure or timeout after retirement started is reported as indeterminate: checkouts may have been removed, so check `git worktree list` before rerunning. Follow the printed line. A host whose libc is detected wrong takes `AO_SWARMREADY_TARGET`, for example `linux-x64-musl`.
 
+Retirement requires a configured sessions exporter and positive ownership evidence for the exact checkout. Run `scripts/orch worktrees ownership --help` for the T3 Code exporter command (`--harness t3`) and the argv format for exporters from other harnesses. A saved `--sessions-file` supports preview only. To retire a single checkout after configuring the exporter, run `scripts/orch worktrees --retire --path <checkout>` and follow its checks.
+
 - **`advise` (default)**: follow the retirement command after merge.
 - **`auto`**: a confirmed merge attempts retirement when the head branch is unique and GitHub evidence is available, with an installed `swarmready` only (it downloads nothing) and 30 seconds for all its calls. On macOS it lists candidates; retire each with `scripts/orch worktrees --retire --path <checkout>`. Follow the printed command when a manual step remains.
 - **`off`**: retirement is disabled, including explicit `--retire` calls. A user preference of `off` takes precedence over repository policy.

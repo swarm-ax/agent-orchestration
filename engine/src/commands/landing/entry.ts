@@ -30,7 +30,9 @@ export {
   effectiveHarness,
   harnessAliases,
 } from "../../reviewer-selection/provider-view.ts";
+export { requireTextAssets } from "../../reviewer-selection/catalog.ts";
 export { discovery } from "../../reviewer-selection/family.ts";
 export { standingEmergencyAccess } from "../../reviewer-selection/emergency-grants.ts";
 export { planBinding, requirePlanProof } from "./plan-ref.ts";
 export { withArchiveMemo } from "../../host/ledger-cache.ts";
+export { expandAvailable, harnessView } from "../review/caller-view.ts";

@@ -2,17 +2,19 @@ import { hasDroppedGitStateEnv, preference, type Policy } from "../../core/entry
 import { strip } from "../../core/yaml.ts";
 import { utf8Io } from "../../host/text.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { shellQuote, type Instant } from "../../supervision/text.ts";
+import { shellQuote } from "../../supervision/text.ts";
 import { parseFlagsWith, type Flags } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { gateClock, gatePass, text, timestamp } from "./gate-pass.ts";
+import { gateClock, gatePass, text, timestamp, type ProductionTime } from "./gate-pass.ts";
 import {
   assetPath,
   checkoutPath,
+  checkoutRefusal,
   patterns,
   policyAt,
   printable,
   productionAssetsSnapshot,
+  rejectBlankPath,
   targetMatches,
   workingDirectory,
   type Scope,
@@ -45,14 +47,6 @@ const spec = {
 
 const answer = (code: number, action: string) => handled(code, [`action: ${action}`]);
 
-function checkPathOptions(flags: Flags): void {
-  for (const name of ["--target", "--assets", "--repo", "--repo-dir"]) {
-    const value = text(flags, name);
-    if (value !== undefined && strip(value) === "")
-      deferNow("prod-check empty path option needs argparse");
-  }
-}
-
 function production(
   flags: Flags,
   scope: Scope,
@@ -60,7 +54,7 @@ function production(
   repo: string,
   prod: string[],
   incident: string,
-  until: Instant | undefined,
+  until: ProductionTime | undefined,
 ): CommandResult {
   const numbers = createNumberSnapshot();
   const snapshot = productionAssetsSnapshot(scope.assetsPath, scope, numbers.hooks);
@@ -68,7 +62,7 @@ function production(
   const windowMode =
     policy.fields.get("Prod-window-override") ?? preference(assets, "prod_window_override");
   const mode = policy.fields.get("Prod-changes") ?? preference(assets, "prod_changes");
-  const clock = gateClock(flags);
+  const clock = gateClock(flags, scope.env);
   const proof: string[] = [];
   const finish = (code: number, action: string, held?: { reason: string; policy: Policy }) => {
     const inputs = { mode, windowMode, incident, until, assets: snapshot };
@@ -102,9 +96,9 @@ function production(
     until !== undefined &&
     windowMode !== "allow" &&
     !flags.has("--window-approved") &&
-    clock().micros < until.micros
+    clock().value.micros < until.micros
   ) {
-    const end = until.iso.slice(0, 19) + until.iso.slice(-6);
+    const end = until.seconds;
     return hold(
       "observation-window",
       `observe until ${end} or ask the owner to shorten the window`,
@@ -140,7 +134,10 @@ function splitLedgerFlag(argv: readonly string[]): { clean: string[]; unknown: s
   return { clean, unknown };
 }
 
-function parseProdCheckFlags(argv: readonly string[]): { flags: Flags; unknown: string[] } {
+function parseProdCheckFlags(
+  argv: readonly string[],
+  env: Scope["env"],
+): { flags: Flags; unknown: string[] } {
   const { clean, unknown } = splitLedgerFlag(argv);
   if (unknown.length > 0 && !clean.some((t) => t === "--target" || t.startsWith("--target=")))
     deferNow("prod-check --ledger needs argparse");
@@ -148,10 +145,14 @@ function parseProdCheckFlags(argv: readonly string[]): { flags: Flags; unknown: 
     token: (token: string) => {
       if (!printable.test(token)) deferNow("prod-check argument needs Python");
     },
-    value: (value: string) => printable.test(value),
+    value: (value: string, flag: string) => {
+      if (!printable.test(value)) return false;
+      if (["--target", "--assets", "--repo", "--repo-dir"].includes(flag) && strip(value) === "")
+        rejectBlankPath(flag, env);
+      return true;
+    },
   };
   const flags = parseFlagsWith(rules, spec, clean);
-  checkPathOptions(flags);
   return { flags, unknown };
 }
 
@@ -176,7 +177,7 @@ function resolveRepoPolicy(
 export function runProdCheck(argv: readonly string[], scope: Scope): CommandResult {
   return guarded(() => {
     utf8Io(scope.env);
-    const { flags, unknown } = parseProdCheckFlags(argv);
+    const { flags, unknown } = parseProdCheckFlags(argv, scope.env);
     if (unknown.length > 0) return ledgerRefusal(unknown, scope.env);
     if (hasDroppedGitStateEnv(scope.env, []))
       return deferNow("Git state variables need Python before selecting repository policy");
@@ -185,7 +186,8 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
     const selected = text(flags, "--repo-dir") ?? text(flags, "--repo");
     const cwd = workingDirectory(scope);
     const initialRepo =
-      selected === undefined ? rootOf(cwd, scope.env) : checkoutPath(cwd, selected);
+      selected === undefined ? rootOf(cwd, scope.env) : checkoutPath(cwd, selected, scope.env);
+    if (initialRepo === undefined) return checkoutRefusal(selected ?? "", argv, scope.env);
     const incident = strip(text(flags, "--active-incident") ?? "");
     if (flags.has("--active-incident") && incident === "")
       return answer(1, "provide the active incident ID with --active-incident or omit the flag");
@@ -199,7 +201,15 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
     const gateScope = { ...scope, assetsPath: assetPath(cwd, assets) };
     if (policy.errors.length > 0) {
       const held = { reason: "prod-policy", policy };
-      const notes = gatePass(flags, gateScope, repo, undefined, gateClock(flags), undefined, held);
+      const notes = gatePass(
+        flags,
+        gateScope,
+        repo,
+        undefined,
+        gateClock(flags, scope.env),
+        undefined,
+        held,
+      );
       const repair = `orch.py policy --check --repo-dir ${shellQuote(repo)}`;
       const action = `repair repo policy with ${repair} before classifying this target`;
       return handled(3, [...notes, `action: ${action}`]);
@@ -207,7 +217,7 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
     const target = text(flags, "--target") ?? "";
     const prod = patterns(policy.fields.get("Prod") ?? "");
     if (!prod.some((glob) => targetMatches(target, glob))) {
-      const notes = gatePass(flags, gateScope, repo, prod, gateClock(flags));
+      const notes = gatePass(flags, gateScope, repo, prod, gateClock(flags, scope.env));
       return handled(0, [...notes, "action: apply the repository workflow for this target"]);
     }
 

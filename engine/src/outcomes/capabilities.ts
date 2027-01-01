@@ -8,7 +8,7 @@ export * from "./betting-detector.ts";
 
 export const CAPABILITY_FIELDS = ["executed_model", "effort", "service_tier", "tool_use"] as const;
 export type CapabilityField = (typeof CAPABILITY_FIELDS)[number];
-export type AsOfInput = string | number | { readonly ms: number } | null | undefined;
+export type AsOfInput = string | bigint | number | { readonly ms: number } | null | undefined;
 export const THETA_CAP = 0.1;
 export const THRESHOLD = 100.0;
 export const CLEAN_TO_CLEAR = 5;
@@ -30,7 +30,7 @@ export type CapabilityState = ReadonlyMap<string, CapabilityQuarantine>;
 
 type RowRecord = Readonly<Record<string, unknown>>;
 type Indicator = 0 | 1;
-type StampedRow = { stamp: number; harness: string; provider: string; row: RowRecord };
+type StampedRow = { stamp: number | bigint; harness: string; provider: string; row: RowRecord };
 
 const asRecord = (v: unknown): RowRecord | undefined =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as RowRecord) : undefined;
@@ -40,9 +40,9 @@ const evidenceTime = (v: unknown): number =>
   typeof v === "string" && !v.startsWith("0000")
     ? (parseInstant(v)?.micros ?? EARLIEST_MICROS)
     : EARLIEST_MICROS;
-function resolveAsOf(asOf: AsOfInput): number | undefined {
+function resolveAsOf(asOf: AsOfInput): number | bigint | undefined {
   if (asOf === undefined || asOf === null) return undefined;
-  if (typeof asOf === "number") return asOf;
+  if (typeof asOf === "number" || typeof asOf === "bigint") return asOf;
   return typeof asOf === "string" ? evidenceTime(asOf) : asOf.ms * 1000;
 }
 const isCapEvent = (ev: unknown): ev is "dispatch-check" | "failure" | "friction" =>
@@ -188,7 +188,7 @@ function applyRow(
 
 export function capabilityState(
   rows: readonly unknown[],
-  options?: { asOf?: AsOfInput },
+  options?: { asOf?: AsOfInput; stamps?: ReadonlyMap<string, bigint> },
 ): CapabilityState {
   const cutoff = resolveAsOf(options?.asOf);
   const evidence: StampedRow[] = [];
@@ -197,7 +197,9 @@ export function capabilityState(
     if (rec === undefined || !isCapEvent(own(rec, "event"))) continue;
     const stratum = stratumOf(rec);
     if (stratum === null) continue;
-    const stamp = evidenceTime(own(rec, "ts"));
+    const raw = own(rec, "ts");
+    const stamp =
+      (typeof raw === "string" ? options?.stamps?.get(raw) : undefined) ?? evidenceTime(raw);
     if (cutoff === undefined || stamp <= cutoff)
       evidence.push({ stamp, harness: stratum[0], provider: stratum[1], row: rec });
   }
@@ -210,7 +212,11 @@ export function capabilityState(
 
 export function quarantines(
   rows: readonly unknown[],
-  options?: { asOf?: AsOfInput; strata?: readonly (readonly [string, string])[] | null },
+  options?: {
+    asOf?: AsOfInput;
+    stamps?: ReadonlyMap<string, bigint>;
+    strata?: readonly (readonly [string, string])[] | null;
+  },
 ): CapabilityState {
   const allowed = options?.strata
     ? new Set(options.strata.map(([h, p]) => `${h}\0${p}`))
@@ -228,7 +234,7 @@ export function quarantines(
     }
     (isDispatch ? checks : failures).push(rec);
   }
-  return capabilityState([...failures, ...checks], { asOf: options?.asOf });
+  return capabilityState([...failures, ...checks], options);
 }
 
 export const isQuarantined = (
@@ -282,9 +288,9 @@ export function selectCapabilityAdvisory(
 
 export function probeCapabilityLines(
   rows: readonly unknown[],
-  options?: { asOf?: AsOfInput; full?: boolean },
+  options?: { asOf?: AsOfInput; stamps?: ReadonlyMap<string, bigint>; full?: boolean },
 ): string[] {
-  const lines = [...quarantines(rows, { asOf: options?.asOf }).values()]
+  const lines = [...quarantines(rows, options).values()]
     .toSorted(compareQuarantines)
     .map(
       (e) =>

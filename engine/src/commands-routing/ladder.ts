@@ -23,21 +23,27 @@ export type Ladder = {
   ignored: readonly string[];
   pairs: readonly string[];
   current?: Current | undefined;
+  capsCounted?: boolean;
+  onEmpty?: (() => void) | undefined;
 };
 
-type Rung = { row: Row; effort: string; score: number };
+export type Rung = { row: Row; effort: string; score: number };
 
 const rungs = (row: Row): Rung[] => row.rated.map(([effort, score]) => ({ row, effort, score }));
 
 /** The start offer, then each rung of its provider that scores higher than the one before. */
-function sameProvider(cands: readonly Row[], start: Row): Rung[] {
+export function sameProvider(
+  cands: readonly Row[],
+  start: Row,
+  limit = MAX_ESCALATIONS + 1,
+): Rung[] {
   const all = rungs(start);
   const from = all.findIndex((rung) => rung.effort === start.effort);
   const ladder = all.slice(from, from + 1);
   const peers = cands.filter((row) => row.provider === start.provider && row.pair !== start.pair);
   for (const rung of [...all.slice(from + 1), ...peers.flatMap(rungs)])
     if (rung.score > (ladder.at(-1)?.score ?? 0)) ladder.push(rung);
-  return ladder.slice(0, MAX_ESCALATIONS + 1);
+  return ladder.slice(0, limit);
 }
 
 /**
@@ -48,7 +54,10 @@ const shown = (score: number): string =>
   decimalText.test(String(score)) && score >= 1e-4 ? String(score) : deferNow("score text");
 
 /** The other provider's rung: the first that escalates, else the best one with a note. */
-function providerSwitch(others: readonly Row[], top: number): { rung?: Rung; note?: string } {
+export function providerSwitch(
+  others: readonly Row[],
+  top: number,
+): { rung?: Rung; note?: string } {
   for (const row of others) {
     const higher = rungs(row).find((rung) => rung.score > top);
     if (higher) return { rung: higher };
@@ -62,7 +71,8 @@ function providerSwitch(others: readonly Row[], top: number): { rung?: Rung; not
 
 /** A plan can name a coordinator to ask before the switch; only an empty plans directory cannot. */
 function requireNoPlans(env: RoutingEnv): void {
-  const plans = join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
+  const plans =
+    env.queryFiles?.plansDir ?? join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
   try {
     if (readdirSync(plans).length === 0) return;
   } catch (error) {

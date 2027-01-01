@@ -9,8 +9,14 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
 import { writeStaged } from "../../installer/files.ts";
-import { skillFile } from "../../skill-dir.ts";
-import { printedPath, repository, sessionsCommandEnv, trustedOrigin } from "./ownership-source.ts";
+import { selfEntry } from "../../self-entry.ts";
+import {
+  exportTimeoutMs,
+  printedPath,
+  repository,
+  sessionsCommandEnv,
+  trustedOrigin,
+} from "./ownership-source.ts";
 import type { RetireRequest } from "./swarmready-call.ts";
 import type { WorktreePolicy } from "./worktree-policy.ts";
 
@@ -164,6 +170,13 @@ function defaultBranch(root: string, env: NodeJS.ProcessEnv): string | undefined
   return name.startsWith("origin/") ? name.slice("origin/".length) : name;
 }
 
+/** Room for a lookup and its one reread (four exports), inside the retirement call's limit. */
+function ownershipTimeoutMs(request: RetireRequest, env: NodeJS.ProcessEnv): number {
+  if (env[sessionsCommandEnv] === undefined) return 30_000;
+  const limit = request.mode === "auto" ? 90_000 : 300_000;
+  return Math.min(4 * exportTimeoutMs(env) + 30_000, limit);
+}
+
 /** Writes the two private config files into `dir` and returns their CLI flags. */
 export function configure(
   dir: string,
@@ -172,7 +185,7 @@ export function configure(
   request: RetireRequest,
   env: NodeJS.ProcessEnv,
   user: Record<string, unknown>,
-): { common: string[]; retireArgs: string[] } {
+): { common: string[]; retireArgs: string[]; scratch: string } {
   const write = (name: string, value: object) => {
     const path = join(dir, name);
     writeStaged(path, JSON.stringify(value) + "\n", 0o600);
@@ -200,7 +213,8 @@ export function configure(
     ],
     maxAgeMs: 15 * 60_000,
     command: [
-      skillFile("scripts/orch"),
+      process.execPath,
+      ...(process.argv[0] === process.execPath ? [selfEntry()] : []),
       "worktrees",
       "ownership",
       "--repo-dir",
@@ -208,7 +222,7 @@ export function configure(
       ...sessions,
       "--json",
     ],
-    timeoutMs: 30_000,
+    timeoutMs: ownershipTimeoutMs(request, env),
   });
   const common = ["--ownership", ownership, "--min-idle-hours", String(policy.minIdleHours)];
   const origin = trustedOrigin(root, env);
@@ -222,5 +236,5 @@ export function configure(
   // Swarmready only supports this opt-in for previews and explicit path retirement.
   if (request.platform === "linux" && request.mode === "manual" && linuxOptIn)
     retireArgs.push("--process-visibility", "same-uid-visible");
-  return { common, retireArgs };
+  return { common, retireArgs, scratch: dir };
 }

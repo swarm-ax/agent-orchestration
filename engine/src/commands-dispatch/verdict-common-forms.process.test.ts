@@ -292,28 +292,25 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "unverified with supplied effort mismatch defers",
-    args: t3({ "--model": null, "--effort": "low" }),
-    defers: true,
-    refused: true,
+    name: "unverified with supplied effort mismatch records a hold",
+    args: t3({ "--model": null, "--effort": "low", "--assets": "../home/assets.yaml" }),
+    oracleExitCode: 3,
   },
   {
-    name: "unverified with fast tier defers",
+    name: "unverified with fast tier",
     args: t3({ "--model": null, "--service-tier": "fast" }),
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
   {
-    name: "unverified with avoided model defers",
-    args: t3(noSettings),
+    name: "unverified with avoided model",
+    args: t3({ ...noSettings, "--assets": "../home/assets.yaml" }),
     files: {
       "assets.yaml": assets.replace("never", "never\n  models:\n    avoid: [claude-opus-5-5]"),
     },
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
   {
-    name: "unverified with emergency model without grant defers",
+    name: "unverified with emergency model without grant",
     args: t3(noSettings),
     ledger: lines(
       receipt({
@@ -325,15 +322,13 @@ const cases: Case[] = [
     files: {
       "assets.yaml": assets.replace("[claude-opus-5-5]", "[claude-opus-5-5, claude-fable-5-2]"),
     },
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
   {
-    name: "unverified with metered pool defers",
+    name: "unverified with metered pool",
     args: t3(noSettings),
     files: { "assets.yaml": assets + "    pay_per_use: true\n" },
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
   {
     name: "unbound unverified without worker-run defers",
@@ -351,10 +346,9 @@ const cases: Case[] = [
     args: [...t3(noSettings), "--resumed"],
   },
   {
-    name: "unverified with observed flag defers",
+    name: "unverified with an unreadable observed file",
     args: [...t3(noSettings), "--observed", "seen.json"],
     files: { "seen.json": "{}" },
-    defers: true,
     refused: true,
   },
   // F1: non-canonical rungs keep literal provider/model on `select` when unverified;

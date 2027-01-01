@@ -15,7 +15,7 @@ import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/e
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
 import { reportOriginPath, reportRepoKey } from "./report-origin.ts";
-import { deferNow, refuse, type LedgerEnv } from "./types.ts";
+import { refuse, type LedgerEnv } from "./types.ts";
 
 const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 const DECLARED_REPO = pythonRegex(String.raw`^[\w.-]+\Z`);
@@ -31,9 +31,16 @@ export type ReportContext = {
   rotateAt: number;
   language: string;
   acks: boolean;
+  assets: YamlMap;
+  boardPolicy: boolean;
 };
 
-type CheckoutPolicy = { repoName?: string; language?: string; acks?: boolean };
+type CheckoutPolicy = {
+  repoName?: string;
+  language?: string;
+  acks?: boolean;
+  boardPolicy?: boolean;
+};
 
 function readCheckoutPolicy(root: string): CheckoutPolicy {
   const read = (file: PolicyFile): Uint8Array | undefined => {
@@ -60,6 +67,7 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
   const rawLang = policy.fields.get("Owner-language");
   const rawAcks = policy.fields.get("Report-acks");
   return {
+    boardPolicy: policy.fields.has("Board"),
     ...(rawRepo !== undefined && DECLARED_REPO.test(rawRepo) && rawRepo !== "." && rawRepo !== ".."
       ? { repoName: rawRepo }
       : {}),
@@ -124,6 +132,8 @@ export function defaultReportContext(env: LedgerEnv): ReportContext {
     rotateAt: ROTATE_BYTES,
     language: policy.language ?? DEFAULT_LANGUAGE,
     acks: policy.acks ?? false,
+    assets: new Map(),
+    boardPolicy: policy.boardPolicy === true,
   };
 }
 
@@ -132,8 +142,8 @@ export function configuredReportContext(
   env: LedgerEnv & { env: NonNullable<LedgerEnv["env"]> },
 ): ReportContext {
   const caller = env.env;
-  const { assets, repoKey: alias, rotateAt } = logAssets(env.cwd, env.assetsPath, caller, true);
-  if (assets.has("harnesses")) deferNow("harness overlays");
+  const names = logAssets(env.cwd, env.assetsPath, caller, true, true);
+  const { assets, repoKey: alias, rotateAt } = names;
   const cwd = checkoutRoot(env) ?? env.cwd;
   const policy = readCheckoutPolicy(cwd);
   return {
@@ -141,5 +151,7 @@ export function configuredReportContext(
     rotateAt,
     language: ownerLanguage(assets, policy.language),
     acks: reportAcks(assets, policy.acks),
+    assets,
+    boardPolicy: policy.boardPolicy === true,
   };
 }

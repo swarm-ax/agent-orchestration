@@ -49,7 +49,7 @@ const head = git("rev-parse", "HEAD");
 git("remote", "add", "origin", "https://github.com/acme/widget.git");
 
 let boxes = 0;
-function run(ref: string, ledger: string, effort = "high") {
+function run(ref: string, ledger: string, effort = "high", callerEnv = env) {
   const argv = [
     "--base",
     base,
@@ -66,7 +66,7 @@ function run(ref: string, ledger: string, effort = "high") {
     "--author",
     `claude:claude-opus-5-5@${effort}`,
   ];
-  return { argv, result: runScopeCommand(argv, { cwd: repo, env }) };
+  return { argv, result: runScopeCommand(argv, { cwd: repo, env: callerEnv }) };
 }
 function seeded(rows: readonly object[], locked = true): string {
   const path = join(box, `ledger-${String(boxes++)}.jsonl`);
@@ -460,6 +460,23 @@ void test("plan_refsw blocks same-repo and aliased-repo overlaps matching Python
     assert.equal(readFileSync(path, "utf8"), before, ref);
     assert.deepEqual([result.exitCode, result.stdout], python(argv), ref);
   }
+});
+
+void test("scope overlap hands off the catalog selected by the caller's skill directory", () => {
+  const skill = join(box, "installed skill");
+  mkdirSync(join(skill, "scripts"), { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), "---\nversion: 1.0.0\n---\n");
+  copyFileSync(resolve(scripts, "../catalog.yaml"), join(skill, "catalog.yaml"));
+  const ledger = seeded(planned);
+  const before = readFileSync(ledger, "utf8");
+  const callerEnv = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0", AO_SKILL_DIR: skill };
+  const { argv, result } = run(ITEM, ledger, "high", callerEnv);
+  assert.equal(result.status, "handled", JSON.stringify(result));
+  assert.deepEqual(
+    [result.exitCode, result.stdout],
+    python([...argv, "--catalog", `${skill}/scripts/../catalog.yaml`]),
+  );
+  assert.equal(readFileSync(ledger, "utf8"), before);
 });
 
 void test("cross-repo review-cap #012 blocks #12 in Python and defers without writing in TS", () => {
@@ -1006,26 +1023,9 @@ void test("r1 findings F1-F6 parity and defers with non-GitHub remote", () => {
     string?,
   ])[] = [
     [
-      "F1 gitlab prior range",
-      "team/example#7",
-      [impl("team-example#7", gl, c0, c1)],
-      [],
-      0,
-      "current=same shadow=unresolved",
-    ],
-    [
       "F2 unverified full prior PR before plan",
       "acme/other#12",
       [impl("acme-other#12", oth, c0, c1), ...plan],
-      ["--full"],
-      0,
-      "current=same shadow=unresolved",
-    ],
-    ["F3a gitlab full empty", "team/example#7", [], ["--full"], 0, "unresolved input; candidates:"],
-    [
-      "F3c unverified full prior range",
-      "acme/other#12",
-      [impl("acme-other#12", oth, c0, c1)],
       ["--full"],
       0,
       "current=same shadow=unresolved",
@@ -1067,6 +1067,21 @@ void test("r1 findings F1-F6 parity and defers with non-GitHub remote", () => {
     readonly string[],
     string?,
   ])[] = [
+    [
+      "F1 gitlab prior range",
+      "team/example#7",
+      [impl("team-example#7", gl, c0, c1)],
+      [],
+      "current=same shadow=unresolved",
+    ],
+    ["F3a gitlab full empty", "team/example#7", [], ["--full"], "unresolved input; candidates:"],
+    [
+      "F3c unverified full prior range",
+      "acme/other#12",
+      [impl("acme-other#12", oth, c0, c1)],
+      ["--full"],
+      "current=same shadow=unresolved",
+    ],
     [
       "F3b #12 full empty candidate order",
       "#12",

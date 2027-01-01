@@ -1,6 +1,6 @@
 import { refuse } from "../../commands-ledger/types.ts";
 import { deferNow, guarded, type CommandResult } from "../shared/result.ts";
-import { stampOf, type LedgerMutationEnv } from "./common.ts";
+import { logStamp, type LedgerMutationEnv } from "./common.ts";
 import { logFriction, logRevert } from "./friction.ts";
 import { logAttempt } from "./log-attempt.ts";
 import { refForm, safeRef } from "./log-item.ts";
@@ -43,6 +43,7 @@ const LOG_VALUED: Readonly<Record<string, readonly string[] | null>> = {
   "--effective": null,
   "--requested": null,
   "--surface-rule": SURFACE_RULES,
+  "--assets": null,
   "--ledger": null,
   "--catalog": null,
   "--component": null,
@@ -64,29 +65,46 @@ const LOG: Spec = {
 };
 function checkEventFlags(flags: Flags, env: LedgerMutationEnv, event: string): void {
   let action: string | undefined;
-  if (event !== "revert" && (flags.has("--pr-head") || flags.has("--revert-sha")))
+  const revertFlag = flags.has("--pr-head") || flags.has("--revert-sha");
+  if (event === "friction") {
+    if (flags.has("--failure-stage")) action = "use --failure-stage with log --outcome failed";
+    else if (revertFlag) action = "use --pr-head and --revert-sha with log --event revert";
+  } else if (event !== "revert" && revertFlag) {
     deferNow("revert flag on an attempt");
+  }
   if (event !== "friction") {
     if (flags.has("--issue") || flags.has("--unlinked"))
       action = "use --issue or --unlinked with log --event friction";
     else if (flags.has("--component")) action = "use --component with log --event friction";
   }
   if (action !== undefined) {
-    stampOf(flags, env);
+    logStamp(flags, env);
     refuse(action);
   }
 }
 
+/** `env` with the assets file `--assets` names; Python opens it as given: no `~` expansion. */
+function withAssets(flags: Flags, env: LedgerMutationEnv): LedgerMutationEnv {
+  const assets = text(flags, "--assets");
+  if (assets.startsWith("~")) deferNow("assets path needs Python");
+  return assets === "" ? env : { ...env, assetsPath: assets };
+}
+
 /** Append an attempt or note to the ledger. A failed completion with a stage appends its signal in the same write. */
-export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv): CommandResult {
+export function runLogMutation(argv: readonly string[], input: LedgerMutationEnv): CommandResult {
   return guarded(() => {
     // argparse rejects a bad integer on every occurrence before Python looks at the checkout.
-    const flags = parseLog(LOG, argv, env.env, (name, value) => {
+    const flags = parseLog(LOG, argv, input.env, (name, value) => {
       if (name === "--findings" || name === "--unflagged") count(value);
     });
+    const env = withAssets(flags, input);
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
-    if (flags.has("--failure-stage") && (event !== "complete" || outcome !== "failed"))
+    if (
+      event !== "friction" &&
+      flags.has("--failure-stage") &&
+      (event !== "complete" || outcome !== "failed")
+    )
       deferNow("flag needs argparse");
     checkEventFlags(flags, env, event);
     const checked = logCheckout(text(flags, "--repo-dir"), env);
@@ -99,7 +117,7 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
       deferNow("full attempt details need Python");
     if (event === "friction") return logFriction(flags, env, checked, refForm(flags, event, ref));
     if (checked === undefined) {
-      stampOf(flags, env);
+      logStamp(flags, env);
       return refuse("pass an existing checkout with --repo-dir");
     }
     if (

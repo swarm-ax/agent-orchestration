@@ -1,21 +1,15 @@
 // `retro-check --dispatch` on a plain host: decides before the first write and again locked.
-import { dirname, join, resolve } from "node:path";
 
-import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
+import { flagText, literalRepo, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import { deferNow, guarded, handled } from "../../commands-retro/types.ts";
 import type { RetroCommandResult, RetroEnv } from "../../commands-retro/types.ts";
 import { ledgerAt, sealParts, stampOf } from "../ledger/common.ts";
 import { failureAssets } from "../ledger/log-assets.ts";
 import { appendLocked, hostLine, prepareLedgerDir } from "../ledger/store.ts";
 import { holdingLockDb } from "../shared/lock-db.ts";
-import {
-  hasSteeringEnv,
-  requirePlainAssets,
-  requirePlainPolicy,
-  validSignature,
-} from "./deferred-guards.ts";
-import { PLAIN_REPO, resolveAssets } from "./deferred.ts";
+import { validSignature } from "./deferred-guards.ts";
 import { decide, rowLine, type Ask, type Clock } from "./dispatch-decide.ts";
+import { locate } from "./locate.ts";
 
 const SPEC: Spec = {
   command: "retro-check",
@@ -26,6 +20,8 @@ const SPEC: Spec = {
     "--claim": null,
     "--signature": null,
     "--now": null,
+    "--assets": null,
+    "--ledger": null,
   },
   switches: [],
   required: ["--repo"],
@@ -43,29 +39,27 @@ function requireUnscopedRanking(assets: ReturnType<typeof failureAssets>["assets
 
 export function runDispatch(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
-    const flags = parseFlags(SPEC, argv);
-    const repo = flagText(flags, "--repo") ?? "";
-    if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
+    const flags = parseFlags(SPEC, argv, literalRepo);
+    const rawRepo = flagText(flags, "--repo") ?? "";
     const ref = flagText(flags, "--dispatch") ?? deferNow("not a dispatch");
+    const vars = env.env ?? {};
+    if (vars.TZ !== process.env.TZ) deferNow("TZ differs");
+    const at = locate(flags, env);
     const ask: Ask = {
-      repo,
+      repo: at.repo,
+      rawRepo,
       ref,
       claim: flagText(flags, "--claim"),
       signature: flagText(flags, "--signature"),
+      assets: flagText(flags, "--assets"),
+      ledger: flagText(flags, "--ledger"),
     };
-    const vars = env.env ?? {};
-    if (hasSteeringEnv(vars)) deferNow("steering variable");
-    if (vars.TZ !== process.env.TZ) deferNow("TZ differs");
-    // Python opens the name as given, so a `..` follows the link before it.
-    if (env.assetsPath.split("/").includes("..")) deferNow("assets path needs Python");
-    const assetsPath = resolveAssets(env);
-    requirePlainAssets(assetsPath, repo);
-    requirePlainPolicy(resolve(env.cwd), vars);
-    const assets = failureAssets(env.cwd, env.assetsPath, vars, undefined);
+    const { assetsPath } = at.env;
+    const assets = failureAssets(env.cwd, assetsPath, vars, undefined);
     requireUnscopedRanking(assets.assets);
     const skillVersion = env.skillVersion ?? deferNow("skill version unknown");
-    const writer = { ...env, env: vars, skillVersion };
-    const target = ledgerAt(assets, join(dirname(assetsPath), "ledger.jsonl"));
+    const writer = { ...at.env, env: vars, skillVersion };
+    const target = ledgerAt(assets, at.ledger);
     const seal = sealParts(writer);
     if (ask.signature !== undefined && !validSignature(ask.signature))
       return handled(1, [

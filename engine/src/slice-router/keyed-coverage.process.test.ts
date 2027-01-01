@@ -59,7 +59,7 @@ const DEFERS: Record<string, readonly string[]> = {
   pause: [ARGPARSE],
   plan: [ARGPARSE],
   policy: [ARGPARSE],
-  probe: ["flag", "probe option needs argparse or the Python probe"],
+  probe: ["probe --idempotency-key needs Python"],
   "prod-check": [ARGPARSE],
   report: [ARGPARSE],
   resume: [ARGPARSE],
@@ -69,7 +69,7 @@ const DEFERS: Record<string, readonly string[]> = {
   select: ["flag value needs argparse"],
   snapshot: [ARGPARSE],
   status: [ARGPARSE],
-  tick: [ARGPARSE],
+  tick: ["tick idempotency needs Python"],
   usage: [ARGPARSE],
 };
 /** `_READ_ONLY` in `orch_command_dispatcher.py`: a key changes nothing they could repeat. */

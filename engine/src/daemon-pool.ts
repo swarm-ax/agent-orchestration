@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
+import { bridgeArgs, hasBridge } from "./bridge-script.ts";
 import { record } from "./contracts.ts";
 import { scriptsRoot } from "./daemon-checkout.ts";
 import {
@@ -13,8 +13,8 @@ import {
   isInvalidRequestHeader,
 } from "./daemon-frames.ts";
 import { PYTHON_UNAVAILABLE } from "./daemon-path.ts";
-import { bridge } from "./dispatcher.ts";
 import { signalGroup } from "./lifecycle-supervisor.ts";
+import { selfEntry } from "./self-entry.ts";
 
 const maxWorkersLimit = 16;
 const minTimeoutMs = 1_000;
@@ -22,7 +22,7 @@ const maxTimeoutMs = 300_000;
 const defaultMaxQueue = 16;
 const killGraceMs = 250;
 const DEFERRED_REPLY = '{"status":"defer"}';
-const workerCli = fileURLToPath(new URL("./cli.ts", import.meta.url));
+const workerCli = selfEntry();
 
 function requestSig(key: string, req: unknown): string | undefined {
   if (!record(req) || typeof req.method !== "string" || !record(req.params)) return undefined;
@@ -71,7 +71,9 @@ function spawnLaneWorker(durable: boolean, kind: "python" | "ts", python = "pyth
   const ts = kind === "ts";
   const child = spawn(
     ts ? process.execPath : python,
-    ts ? [workerCli, "--rpc-worker"] : ["-I", bridge, "--serve", ...(durable ? ["--durable"] : [])],
+    ts
+      ? [workerCli, "--rpc-worker", durable ? "--durable" : "--no-durable"]
+      : [...bridgeArgs(), "--serve", ...(durable ? ["--durable"] : [])],
     {
       stdio: ["pipe", "pipe", "inherit"],
       detached: process.platform !== "win32",
@@ -284,7 +286,7 @@ export class LanePool {
   }
 
   private blockPython(line: string, req: unknown, check: boolean, guard?: PoolOpts["guard"]) {
-    const files = () => existsSync(bridge) && existsSync(scriptsRoot + "/orch.py");
+    const files = () => hasBridge() && existsSync(scriptsRoot + "/orch.py");
     if (this.opts.canUsePython?.() === false || (check && !files()))
       return rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE);
     return guard?.();
@@ -365,7 +367,7 @@ export class LanePool {
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Server shutting down"));
     if (signal?.aborted === true)
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Request cancelled"));
-    const tsBackend = this.opts.backend === "ts" && !this.durable;
+    const tsBackend = this.opts.backend === "ts";
     const key = opt?.key ?? "default";
     const python = opt?.python === true || !tsBackend || this.shouldReusePython(key, request);
     const blocked = python ? this.blockPython(line, request, tsBackend, opt?.guard) : undefined;

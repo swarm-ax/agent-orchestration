@@ -1,15 +1,44 @@
 // `_check_dispatch` for settings that are the receipt's and need no approval; else Python answers.
+import type { ReadJournal } from "../commands/review/read-journal.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
-import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { type Catalog, loadCatalog } from "../reviewer-selection/catalog.ts";
 import { avoidMatch, modelPolicy } from "../reviewer-selection/policy.ts";
-import { resolver } from "../reviewer-selection/resolve.ts";
-import { modelSnapshotBase } from "../reviewer-selection/text.ts";
 import { skillFile } from "../skill-dir.ts";
-import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
-import { deferNow, flagValue, type readArgs } from "./result.ts";
+import { isPrintable, serviceTiers } from "./pycompat.ts";
+import {
+  deferNow,
+  flagValue,
+  isDeferral,
+  type readArgs,
+  requirePlainAvoid,
+  verificationOff,
+} from "./result.ts";
+import {
+  hold,
+  passDigest,
+  type Binding,
+  type CheckedSettings,
+  type DispatchSettings,
+} from "./settings-hold.ts";
+import {
+  canonicalPool,
+  executedModel,
+  fields as DISPATCH_FIELDS,
+  isStandardTier,
+  observedFlags,
+  optionalValue,
+  snapshotResolver,
+  standardTiers,
+  type DispatchField,
+  type Observed,
+  type VerifiedSettings,
+} from "./settings-normalize.ts";
 
+export { isStandardTier } from "./settings-normalize.ts";
+export type { CheckedSettings, DispatchSettings } from "./settings-hold.ts";
+
+const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const RUNG = pythonRegex(
   String.raw`^([A-Za-z0-9._-]+):([^@\s]+)@(none|low|medium|high|xhigh|max|ultra)\Z`,
 );
@@ -19,134 +48,45 @@ const WHEN_CHOICES: Record<string, readonly string[]> = {
   role: ["implementer", "reviewer", "orchestrator"],
 };
 
-const DISPATCH_FIELDS = ["provider", "model", "effort", "service_tier"] as const;
-type DispatchField = (typeof DISPATCH_FIELDS)[number];
 const SECRET_REMINDER = pythonRegex(
   String.raw`\b(?:(?:token|secret|password)\s*[=:]|(?:gh[pousr]_|github_pat_|sk-|AKIA)\w{8,})`,
   "i",
 );
 const PATH_REMINDER = pythonRegex(String.raw`(?:^|[\s='"(])(?:/|~/|[A-Za-z]:\\)`);
 
-export type Observed = Record<
-  "provider" | "model" | "effort" | "tier" | "executed",
-  string | undefined
->;
-
-export function observedFlags(args: ReturnType<typeof readArgs>): Observed {
-  return {
-    provider: flagValue(args, "--provider"),
-    model: flagValue(args, "--model"),
-    effort: flagValue(args, "--effort"),
-    tier: flagValue(args, "--service-tier"),
-    executed: flagValue(args, "--executed-model"),
-  };
-}
-
 export type FileObservation = {
   run: string | undefined;
   supplied: string | undefined;
+  /** Partial, or with a worker that is no ID. */
   relaxed: boolean;
   worker: string | undefined;
+  /** Original worker spelling for gate evidence and same-thread recovery. */
+  rawWorker?: string | undefined;
+  implicitDefaultTier?: boolean;
   catalog: Catalog;
+  /** Why Python refuses the observation, once nothing it checks first has answered. */
+  problem?: string;
 };
-
-export type VerifiedSettings = {
-  provider: string;
-  model: string;
-  effort: string;
-  executed: string | null;
-  requested: { provider: string; model: string; effort: string };
-  reported: Record<DispatchField, string | null>;
-  missing: DispatchField[];
-};
-
-function optionalValue(raw: string | undefined): string | null {
-  if (raw === undefined) return null;
-  const text = pyStrip(raw);
-  if (["", "unknown", "unverified"].includes(text.toLowerCase())) return null;
-  return isAscii(text) && isPrintable(raw) ? text : deferNow("observed value");
-}
-
-function pool(assets: YamlMap, id: string): YamlMap | undefined {
-  const providers = assets.get("providers");
-  const lower = id.toLowerCase();
-  return (Array.isArray(providers) ? providers : []).find((entry): entry is YamlMap => {
-    if (!(entry instanceof Map)) return false;
-    const raw = entry.get("id");
-    return typeof raw === "string" && raw.toLowerCase() === lower;
-  });
-}
-
-const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
-const HARNESS = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
-
-/** Resolve only configurations whose aliases have one owner across all scopes. */
-function providerAliases(assets: YamlMap, harness?: string): Map<string, string> {
-  const aliases = new Map<string, string>();
-  const owners = new Map<string, string>();
-  const providers = assets.get("providers");
-  const ids = new Set<string>();
-  for (const entry of Array.isArray(providers) ? providers : []) {
-    const id = entry instanceof Map ? entry.get("id") : undefined;
-    if (typeof id !== "string" || !ALIAS.test(id) || ids.has(id.toLowerCase()))
-      return deferNow("provider aliases");
-    ids.add(id.toLowerCase());
-  }
-  for (const entry of Array.isArray(providers) ? providers : []) {
-    if (entry instanceof Map && entry.has("aliases"))
-      addProviderAliases(entry, harness, ids, owners, aliases);
-  }
-  return aliases;
-}
-
-function addProviderAliases(
-  entry: YamlMap,
-  harness: string | undefined,
-  ids: Set<string>,
-  owners: Map<string, string>,
-  aliases: Map<string, string>,
-): void {
-  const id = entry.get("id") as string;
-  const raw: unknown = entry.get("aliases");
-  const scopes: [string | undefined, unknown][] =
-    raw instanceof Map ? Array.from((raw as YamlMap).entries()) : [[undefined, raw]];
-  for (const [scope, value] of scopes) {
-    if (scope !== undefined && (typeof scope !== "string" || !HARNESS.test(scope)))
-      deferNow("provider aliases");
-    const list = scope !== undefined && typeof value === "string" ? [value] : value;
-    if (!Array.isArray(list)) deferNow("provider aliases");
-    for (const alias of list) {
-      if (typeof alias !== "string" || !ALIAS.test(alias)) deferNow("provider aliases");
-      const key = alias.toLowerCase();
-      if (owners.has(key) || ids.has(key)) deferNow("provider aliases");
-      owners.set(key, id);
-      aliases.set(key, scope === undefined || scope === harness || harness === undefined ? id : "");
-    }
-  }
-}
-
-/** Canonical provider ID for the selected harness, without harness overlays. */
-export function canonicalPool(
-  assets: YamlMap,
-  id: string,
-  harness?: string,
-): [string, YamlMap | undefined] {
-  const named = providerAliases(assets, harness).get(id.toLowerCase()) ?? id;
-  if (named === "") return deferNow("provider aliases");
-  const found = pool(assets, named);
-  return [found === undefined ? named : (found.get("id") as string), found];
-}
 
 /** The assets ask Python to check, and name their avoided models as it reads them. */
-function requirePlainChecks(assets: YamlMap): void {
-  if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
-    deferNow("dispatch verification is not check");
-  const models = assets.get("preferences");
-  const namespace = models instanceof Map ? models.get("models") : undefined;
-  if (namespace !== undefined && !(namespace instanceof Map)) deferNow("model preferences");
-  const listed: unknown = preference(assets, "models.avoid") ?? [];
-  if (!Array.isArray(listed) || listed.some((name) => typeof name !== "string" || name === ""))
-    deferNow("models.avoid needs Python");
+export function requirePlainChecks(assets: YamlMap): void {
+  if (verificationOff(assets)) deferNow("dispatch verification is not check");
+  requirePlainAvoid(assets);
+}
+
+/** What `bind` writes for an `off` verdict: the rung as the receipt spells it. */
+export function offSettings(rung: unknown, executed: string | undefined): DispatchSettings {
+  const [, provider = "", model = "", effort = ""] = RUNG.exec(String(rung)) ?? deferNow("rung");
+  return {
+    off: true,
+    provider,
+    model,
+    effort,
+    executed: executed === undefined ? null : optionalValue(executed),
+    requested: { provider, model, effort },
+    reported: { provider: null, model: null, effort: null, service_tier: null },
+    missing: [],
+  };
 }
 
 function validWhen(when: YamlMap, context: Readonly<Record<string, unknown>>): boolean {
@@ -199,13 +139,7 @@ function approvedModel(
   context: Readonly<Record<string, unknown>>,
   harness?: string,
 ): { canonical: string; reportedModel: string | null } {
-  const resolve = resolver(catalog);
-  const resolveSnapshot: typeof resolve = (name, allowPrefixes, allowFuzzy) => {
-    const [model, ambiguous] = resolve(name, allowPrefixes, allowFuzzy);
-    if (model !== undefined || ambiguous) return [model, ambiguous];
-    const base = modelSnapshotBase(name);
-    return base === name ? [undefined, false] : resolve(base, allowPrefixes, allowFuzzy);
-  };
+  const resolveSnapshot = snapshotResolver(catalog);
   const prefixes = observed.model === null || observed.executed !== null;
   const want = resolveSnapshot(mid, prefixes, true)[0];
   const got =
@@ -265,37 +199,34 @@ export function observationAdvisory(
 }
 
 /** The settings Python records when supplied observations match the receipt's rung and tier. */
-export const readDispatchCatalog = (assetsPath: string): Catalog =>
-  loadCatalog(skillFile("catalog.yaml"), assetsPath);
-
-/** A tier whose equality under Python's casefold is proven. */
-export function isStandardTier(tier: string, configured: unknown): boolean {
-  const standard = Array.isArray(configured) ? configured : ["default", "standard", "auto"];
-  return standard.some(
-    (name: unknown) => typeof name === "string" && isAscii(name) && name.toLowerCase() === tier,
-  );
+/** The catalog of the call: the one `--catalog` names, or the skill's. */
+export function readDispatchCatalog(
+  args: ReturnType<typeof readArgs>,
+  cwd: string,
+  assetsPath: string,
+): Catalog {
+  const named = flagValue(args, "--catalog") ?? skillFile("catalog.yaml");
+  return loadCatalog(named.startsWith("/") ? named : `${cwd}/${named}`, assetsPath);
 }
 
-function requireReceiptDefaultTier(
-  catalog: Catalog,
-  config: YamlMap | undefined,
-  provider: string,
-): void {
-  const tiers = providerQuirk(catalog, config, provider, provider, "standard_service_tiers");
-  if (tiers === UNPROVEN || !isStandardTier("default", tiers))
-    deferNow("observed settings need Python: pool policy");
+export function catalogOf(
+  file: FileObservation | undefined,
+  args: ReturnType<typeof readArgs>,
+  cwd: string,
+  assetsPath: string,
+  journal: ReadJournal,
+): Catalog {
+  if (file !== undefined) return file.catalog;
+  const named = flagValue(args, "--catalog");
+  if (named !== undefined) journal.readFile(named.startsWith("/") ? named : `${cwd}/${named}`);
+  return readDispatchCatalog(args, cwd, assetsPath);
 }
 
-/**
- * A harness may name the executed model `<id>-<effort>`. Only the receipt's effort passes here; any
- * other suffix stays unresolved, so Python reports it.
- */
-function executedModel(executed: string | null, effort: string, catalog: Catalog): string | null {
-  if (executed === null || !executed.endsWith(`-${effort}`)) return executed;
-  const resolve = resolver(catalog);
-  const id = executed.slice(0, -effort.length - 1);
-  const exact = resolve(executed, true, true)[0] === undefined;
-  return exact && resolve(id, true, true)[0]?.get("id") === id ? id : executed;
+function observedTier(raw: string | null, standard: () => unknown): string | null {
+  if (raw === null) return null;
+  return isStandardTier(raw.toLowerCase(), standard())
+    ? "default"
+    : deferNow("a service tier other than default");
 }
 
 export function verified(
@@ -311,18 +242,18 @@ export function verified(
   const [, rawProvider = "", mid = "", effort = ""] = rung;
   const [provider, chosen] = canonicalPool(assets, rawProvider, harness);
   const executed = observed.executed === undefined ? null : optionalValue(observed.executed);
-  const rawTier = optionalValue(observed.tier);
-  const obsTier = rawTier === null ? null : rawTier.toLowerCase();
-  if (receipt.service_tier !== "default" || (obsTier !== null && obsTier !== "default"))
-    deferNow("a service tier other than default");
-  // Flag values carry no observation file, and the pool tier policy still applies to them.
-  const effective = catalog ?? readDispatchCatalog(assetsPath);
-  requireReceiptDefaultTier(effective, chosen, provider);
+  if (receipt.service_tier !== "default") deferNow("a service tier other than default");
+  const effective = catalog ?? loadCatalog(skillFile("catalog.yaml"), assetsPath);
+  if (!isStandardTier("default", standardTiers(effective, chosen, provider, provider)))
+    deferNow("observed settings need Python: pool policy");
+  const rawObsProvider = optionalValue(observed.provider);
+  const obsTier = observedTier(optionalValue(observed.tier), () =>
+    standardTiers(effective, chosen, rawObsProvider ?? rawProvider, provider),
+  );
   const ran = executedModel(executed, effort, effective);
   const rawEffort = optionalValue(observed.effort);
   const obsEffort =
     rawEffort === null ? (ran === executed ? null : effort) : rawEffort.toLowerCase();
-  const rawObsProvider = optionalValue(observed.provider);
   const obsProvider =
     rawObsProvider === null ? null : canonicalPool(assets, rawObsProvider, harness)[0];
   if (
@@ -349,4 +280,79 @@ export function verified(
   const missing = DISPATCH_FIELDS.filter((field) => reported[field] === null);
   const requested = { provider: rawProvider, model: mid, effort };
   return { provider, model: canonical, effort, executed, requested, reported, missing };
+}
+
+const settingsDefers = new Set([
+  "model differs or is not in the catalog",
+  "avoided model",
+  "emergency",
+  "metered pool",
+  "a service tier other than default",
+  "provider or effort differs or needs approval",
+  "observed settings need Python: pool policy",
+]);
+
+export const settingsDeferral = (error: unknown): boolean =>
+  isDeferral(error) && settingsDefers.has(error.message);
+
+export function checkedSettings(
+  args: ReturnType<typeof readArgs>,
+  receipt: Readonly<Record<string, unknown>>,
+  scope: {
+    assets: YamlMap;
+    catalog: Catalog;
+    aliasHarness: string | undefined;
+    assetsPath: string;
+  },
+  binding?: Binding,
+  file?: FileObservation,
+): CheckedSettings {
+  const { assets, assetsPath, catalog, aliasHarness } = scope;
+  if (file?.implicitDefaultTier === true && receipt.service_tier !== "default")
+    args.flags.delete("--service-tier");
+  try {
+    const settings = verified(
+      receipt,
+      observedFlags(args),
+      assets,
+      assetsPath,
+      catalog,
+      aliasHarness,
+    );
+    if (settings.missing.length > 0) return { settings: { ...settings }, fingerprint: undefined };
+    const { provider, model, effort } = settings.requested;
+    return {
+      settings: { ...settings },
+      fingerprint: () =>
+        passDigest(
+          args,
+          settings.reported,
+          scope,
+          { provider, model, effort, service_tier: "default" },
+          binding,
+        ),
+    };
+  } catch (error) {
+    if (
+      !settingsDeferral(error) ||
+      args.flags.has("--final-review") ||
+      (args.flags.has("--observed") && !args.flags.has("--resumed"))
+    )
+      throw error;
+    const [, provider = "", model = "", effort = ""] = RUNG.exec(String(receipt.rung)) ?? [];
+    const tier = receipt.service_tier;
+    if (typeof tier !== "string" || !serviceTiers.includes(tier)) throw error;
+    return {
+      settings: hold(
+        args,
+        { provider, model, effort, service_tier: tier },
+        scope,
+        binding,
+        assetsPath,
+        receipt.candidates,
+        file?.rawWorker,
+      ),
+      fingerprint: undefined,
+    };
+  }
 }

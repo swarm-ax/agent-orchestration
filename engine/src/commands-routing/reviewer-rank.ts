@@ -1,5 +1,5 @@
 import { attach, bands, compareOffers, paceAdvice, penalize, spareAdvisory } from "./pace-order.ts";
-export { spareAdvisory, paceAdvice, bands };
+export { spareAdvisory, paceAdvice, bands, compareOffers, penalize };
 // Cut 3 of the reviewer `select`: the pick over the real pools `loadSelectHost` reads, when a
 // reviewer meets the tier. Everything Python would answer otherwise defers by name. Reads only.
 
@@ -8,10 +8,10 @@ import * as models from "../reviewer-selection/entry.ts";
 import { cooled } from "./history.ts";
 import {
   noteLines,
-  bestEffort,
   catalogSkip,
   COSTS,
   dispatchRef,
+  offerEffort,
   POLICIES,
   precedence,
   quota,
@@ -20,9 +20,10 @@ import {
   type Row,
   type Scan,
 } from "./rank.ts";
-import { sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
-export { sameFamily };
-import { pacing, partitions } from "./reviewer-pacing.ts";
+import { requireOneRoute, sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
+export { requireOneRoute, sameFamily, supersede };
+export { reserveNotes } from "./pace-order.ts";
+import { paceMissing, pacing, partitions, requireNoResetPreview } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
@@ -37,6 +38,8 @@ export type RankCall = {
   risk: string;
   coordination?: string;
   taskFloor?: number;
+  /** Rank the strongest effort of every offer, whatever its score, against the same tier. */
+  belowTier?: boolean;
   untracked?: boolean;
   serviceTier?: RankServiceTier;
   unreadableOffer?: Context["unreadableOffer"];
@@ -44,6 +47,10 @@ export type RankCall = {
   overrideBaseline?: boolean;
   /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
   onEmpty?: (offers: ReturnType<typeof scanItemOffers>) => void;
+  /** The caller counts the full instances (`instance-caps.ts`); any other defers on a limit. */
+  capsCounted?: boolean;
+  /** `launch`'s configured orchestrator tier and effort cap, and a floor override. */
+  ladder?: { tier: string; cap: string; floor?: number | undefined };
 };
 
 /**
@@ -115,7 +122,6 @@ type Excluded = {
 /** `note_exclusion`: a pool, or one of its separate quota groups. */
 function exclude(scan: Scanned, category: string, offer: Excluded): void {
   const { pool, provider, mid, found, reason } = offer;
-  if (pool.get("manual_reset") === true) deferNow("a manual reset may be offered");
   let group: unknown = null;
   if (reason !== "provider exhausted" && partitions(pool)) {
     const own = models.modelGroup(pool, mid, found);
@@ -158,13 +164,10 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   const account = routed.slice(0, routed.indexOf(":"));
   const [found, ambiguous] = context.resolve(mid, true, true);
   const suffixOnly = found !== undefined && context.resolve(mid, false, true)[0] === undefined;
-  const pool = models.providerState(context.assets, account, context.now).pool;
+  const { pool, status } = models.providerState(context.assets, account, context.now);
   if (ambiguous || (suffixOnly && pool.size === 0)) deferNow("model route needs Python");
-  if (author !== undefined && found !== undefined && stageOf(author, found) === undefined) {
-    // Python's reset preview counts a pool's offers whoever wrote the work.
-    if (pool.get("manual_reset") === true) deferNow("a manual reset may be offered");
-    return;
-  }
+  requireNoResetPreview(pool, status, mid, found, context.now, context.avoid);
+  if (author !== undefined && found !== undefined && stageOf(author, found) === undefined) return;
   const note = (reason: string): undefined => {
     scan.notes.push([pair, reason]);
     const category = exclusion(reason);
@@ -191,7 +194,7 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
   const blocked = models.instanceBlocked(pool, offer.emergency, mid, found, context.resolve);
-  const best = bestEffort(found, blocked, context.floor, context.ladderCap);
+  const best = offerEffort({ ...context, emergency: offer.emergency }, found, blocked);
   if (typeof best === "string") {
     scan.notes.push([pair, best]);
     return;
@@ -199,20 +202,22 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const serviceTier = ranking.serviceTier?.(pool, found, provider, ranking.poolId, scan.granted);
   const spare = serviceTier === undefined ? legacySpare : serviceTier.name === "default";
   const policy = models.modelPolicy(pool, mid, found, group, context.avoid);
-  const nearFloor = best.top < context.floor + 3;
+  const asked = context.top === true ? (context.taskFloor ?? context.floor) : context.floor;
+  const nearFloor = best.top < asked + 3;
   const spends = spare && found.get("cost") !== "emergency" && !context.emergency.has(best.effort);
   const read = pacing(pool, group, context.now, { highRisk, policy, spends }, context.assets);
   const key = precedence(context, found, pool, { group, policy, state, nearFloor, cost, best });
   const id = found.get("id") as string;
   const { effort, rated } = best;
   const calibration = {
+    paceMissing: policy === "preserve" && paceMissing(pool, group, context.now),
     pool: ranking.poolId(provider),
     surplus: 0,
     emergency: found.get("cost") === "emergency" || context.emergency.has(effort),
   };
   attach(
     scan,
-    { pair, provider, model: found, id, ...calibration, effort, rated, key, serviceTier },
+    { pair, provider, model: found, id, ...calibration, effort, rated, blocked, key, serviceTier },
     read,
     state,
     policy,
@@ -225,31 +230,28 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
 export const rungOf = (row: Row): string =>
   `${row.provider}:${strip(row.pair.slice(row.pair.indexOf(":") + 1))}@${row.effort}`;
 
-function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean) {
+function rankContext(
+  call: RankCall,
+  host: SelectHost,
+  assets: Context["assets"],
+  author: Context["author"],
+  implementing: boolean,
+) {
   const { catalog, resolve, now } = host;
-  const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
-  models.checkView(given);
-  const worker = implementing && call.coordination === undefined;
-  const task = { complexity: call.complexity, risk: call.risk, now };
-  const nativeFastTiers = call.serviceTier !== undefined;
-  const grants = requireDefaults(given, catalog, task, call.untracked, worker, nativeFastTiers);
-  const assets = cooled(given, rows, resolve, now);
-  const hasCooldown = assets !== given;
-  const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
-  if (!implementing && author === undefined) return deferNow("unknown implementer");
   const bump = call.risk === "high" ? 1 : 0;
   const base = Math.min(4, COMPLEXITY.indexOf(call.complexity) + 1 + bump);
   const rt =
     call.coordination !== undefined
-      ? `T${Number(call.coordination) + 1}`
+      ? (call.ladder?.tier ?? `T${Number(call.coordination) + 1}`)
       : `T${Math.min(4, base + (implementing ? 0 : bump))}`;
   const floors = models.tierFloors(assets);
-  const floor = Number(floors.get(rt));
+  const floor = call.ladder?.floor ?? Number(floors.get(rt));
   const context: Context = {
-    ...(call.coordination !== undefined ? { ladderCap: "high" } : {}),
+    ...(call.coordination !== undefined ? { ladderCap: call.ladder?.cap ?? "high" } : {}),
     assets,
     unreadableOffer: call.unreadableOffer,
-    floor,
+    floor: call.belowTier === true ? 0 : floor,
+    top: call.belowTier === true,
     taskFloor: call.taskFloor ?? floor,
     paced: floor >= Number(floors.get("T3")),
     resolve,
@@ -258,6 +260,30 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     avoid: models.avoidMatch(assets, resolve),
     author,
   };
+  return { context, rt, floor };
+}
+
+function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean) {
+  const { catalog, resolve, now } = host;
+  const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
+  models.checkView(given);
+  const worker = implementing && call.coordination === undefined;
+  const task = { complexity: call.complexity, risk: call.risk, now };
+  const nativeFastTiers = call.serviceTier !== undefined;
+  const grants = requireDefaults(
+    given,
+    catalog,
+    task,
+    call.untracked,
+    worker,
+    nativeFastTiers,
+    call.capsCounted,
+  );
+  const assets = cooled(given, rows, resolve, now);
+  const hasCooldown = assets !== given;
+  const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
+  if (!implementing && author === undefined) return deferNow("unknown implementer");
+  const { context, rt, floor } = rankContext(call, host, assets, author, implementing);
   const granted =
     call.overrideBaseline === true
       ? new Set<string>()
@@ -281,8 +307,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   if (scan.granted.size > 10) deferNow("a capped note list");
   penalize(scan.rows);
   const meet = [...scan.rows];
-  if (new Set(meet.map((row) => `${row.provider}\n${row.id}`)).size !== meet.length)
-    deferNow("two routes to one model");
+  requireOneRoute(meet);
   return {
     author,
     shared,

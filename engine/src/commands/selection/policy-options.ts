@@ -1,9 +1,9 @@
 // Pure validators for policy fields and `_PROCESS_MAPS` options from orch_policy_schema.py.
-import { pyPrintable } from "../../host/text.ts";
+import { isOpaqueText, pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { shellWords } from "../shared/shell-words.ts";
-import { deferNow } from "./types.ts";
+import { deferNow, modelledText } from "./types.ts";
 
 const edges = pythonRegex(String.raw`^\s+|(?<!\s)\s+$`);
 const strip = (text: string) => text.split(edges).join("");
@@ -37,7 +37,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const forgeRepoPattern = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "i");
 const harnessScopeName = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
-const isAlnumStart = pythonRegex(String.raw`^[A-Za-z0-9\xc0-\xd6\xd8-\xf6\xf8-\xff]`);
+const isAlnumStart = pythonRegex(String.raw`^[0-9\p{L}]`);
 
 const BOARD_PREFIXES: Readonly<Record<string, readonly string[]>> = {
   "needs-owner": ["needs owner", "needs-owner", "owner decision"],
@@ -102,11 +102,8 @@ export function validStatePrefixes(value: unknown): boolean {
         !pyPrintable(prefix)
       )
         return false;
-      if (!isAlnumStart.test(prefix)) {
-        if ((prefix.codePointAt(0) ?? 0) > 0x7f)
-          deferNow("Board state_prefixes leading Unicode character");
-        return false;
-      }
+      // `pyPrintable` leaves only letters, punctuation and symbols outside ASCII.
+      if (!isAlnumStart.test(prefix)) return false;
     }
   }
   const merged = { ...BOARD_PREFIXES, ...(value as Record<string, readonly string[]>) };
@@ -139,4 +136,22 @@ export function hasUnknownNestedOption(key: string, record: Record<string, unkno
         isRecord(options) && Object.keys(options).some((name) => name !== "cross_family_high_risk"),
     );
   return false;
+}
+
+const retroBom = pythonRegex(String.raw`^\ufeff(?=(?:[-*] )?Retro:)`, "gm");
+// Emoji blocks full since Unicode 9: symbols to every Python.
+const emoji = pythonRegex(String.raw`^[\u{1f300}-\u{1f64f}\u{1f680}-\u{1f6c5}]\Z`);
+
+const unicodeEscape = pythonRegex(String.raw`\\u([0-9a-fA-F]{4})?`, "g");
+
+/** Defers text that a supported Python may read another way, including after JSON unescaping. */
+export function settledText(texts: readonly string[]): void {
+  const source = texts.join("\n");
+  for (const [, digits] of source.matchAll(unicodeEscape)) {
+    if (digits === undefined || parseInt(digits, 16) < 0x20) deferNow("text needs Python");
+    modelledText(String.fromCharCode(parseInt(digits, 16)));
+  }
+  const chars = new Set(source.replaceAll(retroBom, "").replaceAll("\r\n", "\n"));
+  const settled = (char: string) => char === "\t" || (char > "\x7f" && isOpaqueText(char));
+  modelledText(...Array.from(chars).filter((char) => !settled(char) && !emoji.test(char)));
 }

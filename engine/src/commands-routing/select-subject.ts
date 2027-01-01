@@ -3,6 +3,7 @@
 import {
   parseGithubRemote,
   numbered,
+  plainSelectIgnore,
   PULL,
   subjectOf,
   type Subject,
@@ -15,7 +16,7 @@ import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { selectRef } from "./select-claim.ts";
-import { deferNow, localPlan, type RoutingEnv, transfersSet } from "./types.ts";
+import { deferNow, type RoutingEnv, transfersSet } from "./types.ts";
 
 // The refs Python reads a number from: `7`, `#7`, `pr-7` and `name#7`.
 const CLAIM = pythonRegex(String.raw`^(?:pr[-_ #]*|#|[\w./-]+#)?0*([0-9]+)\Z`, "i");
@@ -73,6 +74,7 @@ export function itemOf(
   const aliases = repoAliases(assets);
   if (claimItem !== undefined) {
     const label = claimItem.toLowerCase();
+    const provenUrl = identity["kind"] === "pr" && ref.startsWith("https://");
     return {
       ref,
       repo,
@@ -81,7 +83,13 @@ export function itemOf(
       aliases,
       identity,
       names: (held) => held.toLowerCase().includes(label),
-      elsewhere: () => deferNow("other rows name the pull request"),
+      elsewhere: (row, selecting = false) => {
+        // The scan reads the rows of a pull request its URL proves; its cap decisions stay out.
+        if (selecting && provenUrl && row["event"] !== "review-cap") return undefined;
+        return selecting && plainSelectIgnore(row, { ref, repo, aliases, identity })
+          ? false
+          : deferNow("other rows name the pull request");
+      },
     };
   }
   if (ODD.test(ref)) deferNow("a ref Python reads another way");
@@ -149,13 +157,7 @@ export function deferPlanChain(
   if (implemented.length === 0) return;
   const reviewed = headsFrom(rows, "review-round", tip).filter((head) => within(head, "HEAD"));
   for (const head of reviewed) {
-    const moved = implemented.find((first) => within(first, head));
-    if (moved === undefined) continue;
-    const mover = rows.find(
-      (row) =>
-        row["event"] === "implementation" && sha(row["base"]) === tip && sha(row["head"]) === moved,
-    );
-    deferNow(localPlan(PLAN_MOVES, mover?.["ref"]));
+    if (implemented.some((first) => within(first, head))) deferNow(PLAN_MOVES);
   }
 }
 
@@ -163,6 +165,6 @@ export function requireNoPlanTransfer(rows: readonly Row[], where: Where): strin
   const tip = transferTip(where);
   const moves = (row: Row): boolean => row["event"] === "implementation" && row["base"] === tip;
   const mover = tip === undefined ? undefined : rows.find(moves);
-  if (mover !== undefined) deferNow(localPlan(PLAN_MOVES, mover["ref"]));
+  if (mover !== undefined) deferNow(PLAN_MOVES);
   return tip;
 }

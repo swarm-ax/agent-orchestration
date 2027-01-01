@@ -27,7 +27,7 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
  * Whether either catalog writes this whole number as a decimal (`57.0`). The YAML read here forgets
  * it, and Python keeps it on a receipt.
  */
-function writtenAsDecimal(value: number, plansDir: string): boolean {
+export function writtenAsDecimal(value: number, plansDir: string): boolean {
   const literal = pythonRegex(String.raw`(?<![0-9.])${value}\.0+(?![0-9])`);
   const files = [skillFile("catalog.yaml"), join(dirname(plansDir), "catalog.local.yaml")];
   return files.some((file) => existsSync(file) && literal.test(readRegularFile(file, "utf8")));
@@ -50,6 +50,12 @@ function requireRankingPreferences(assets: YamlMap, handbacks: boolean): void {
   }
 }
 
+function requireUncapped(assets: YamlMap): void {
+  const pools = assets.get("providers");
+  for (const pool of Array.isArray(pools) ? pools : [])
+    if (pool instanceof Map && pool.has("max_concurrent")) deferNow("instance caps");
+}
+
 /** The configuration Python reads here: supported ranking preferences and the emergency approvals of this call. */
 export function requireDefaults(
   assets: YamlMap,
@@ -58,6 +64,7 @@ export function requireDefaults(
   untracked = false,
   handbacks = false,
   selectFastTiers = false,
+  capsCounted = false,
 ): ReturnType<typeof emergencyGrants> {
   requireRankingPreferences(assets, handbacks);
   if (!untracked) {
@@ -72,9 +79,7 @@ export function requireDefaults(
     preference(assets, "selection.total_max_points") !== undefined
   )
     deferNow("a selection preference");
-  const pools = assets.get("providers");
-  for (const pool of Array.isArray(pools) ? pools : [])
-    if (pool instanceof Map && pool.has("max_concurrent")) deferNow("instance caps");
+  if (!capsCounted) requireUncapped(assets);
   if (!selectFastTiers) {
     const fast = preference(assets, "approved_fast") ?? [];
     if (!Array.isArray(fast)) deferNow("unreadable approvals");

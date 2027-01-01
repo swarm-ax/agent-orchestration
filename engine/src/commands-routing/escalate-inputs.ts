@@ -1,7 +1,8 @@
-import { safeRef } from "../commands/ledger/attempt.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import { fix, matchOffer, unpaired } from "./escalate-approved.ts";
+import { readRef } from "./escalate-ref.ts";
 import { shown, type Current, type Escalation } from "./escalate-step.ts";
 import {
   badPairs,
@@ -128,12 +129,15 @@ export function inputs(flags: Flags, current: Rung): Escalation {
   const findings = rawFindings === "" ? undefined : Number(rawFindings);
   if (findings !== undefined && !Number.isSafeInteger(findings))
     deferNow("escalation role inputs need Python");
-  const ref = text(flags, "--ref");
-  if (!safeRef(ref)) deferNow("escalation ref or checkout");
+  const rawRef = text(flags, "--ref");
+  const ref = cleanRef(rawRef);
+  if (ref === null) deferNow("escalation ref or checkout");
   const toRaw = text(flags, "--to");
   return {
     role,
     ref,
+    read: readRef(rawRef, ref),
+    printed: rawRef.includes("://") ? rawRef : ref,
     cause: text(flags, "--cause"),
     complexity: text(flags, "--complexity"),
     risk: text(flags, "--risk"),

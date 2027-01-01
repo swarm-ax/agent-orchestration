@@ -1,6 +1,6 @@
 import { isIPv6 } from "node:net";
 
-import { printable, pyPrintable } from "../../host/text.ts";
+import { printable, pyPlanPrintable, pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   forgeRefNumber,
@@ -34,7 +34,7 @@ export function boardPauseView(
   locale: Readonly<Record<string, string | undefined>>,
 ): PauseView {
   if (use === "backlog") {
-    if (!pyPrintable(text.replace(PLAN_LAYOUT, ""))) deferNow("plan text needs Python");
+    if (!pyPlanPrintable(text.replace(PLAN_LAYOUT, ""))) deferNow("plan text needs Python");
     printable(text, locale);
   }
   let view: PauseView;
@@ -44,7 +44,8 @@ export function boardPauseView(
     return deferNow("pause state needs Python");
   }
   // A JSON escape can introduce a character absent from the literal plan text.
-  if (view.keys.some((key) => !pyPrintable(key))) deferNow("plan text needs Python");
+  const keyPrintable = use === "backlog" ? pyPlanPrintable : pyPrintable;
+  if (view.keys.some((key) => !keyPrintable(key))) deferNow("plan text needs Python");
   if (use === "backlog") for (const key of view.keys) printable(key, locale);
   return view;
 }
@@ -181,10 +182,25 @@ function pauseReasons(
 export function holdsOf(plan: Plan, text: string, view: PauseView, use: Use): void {
   if (view.keys.length === 0) return;
   const whole = view.keys.includes("plan");
-  const reasons = pauseReasons(plan, view, text, whole);
   const blank = view.keys.some((key) => key.startsWith("ref ") && trimNoBom(key.slice(4)) === "");
   plan.paused = whole || (use !== "tick" && blank);
   plan.holds = (whole ? ["plan"] : view.keys).map((key) => hold(plan.slug, key));
+  if (use === "board-json") {
+    if (!whole) checkPauseUrls(plan.rows ?? [], view.keys);
+    const scoped = whole
+      ? new Map((plan.rows ?? []).map(({ id }) => [id, "plan"]))
+      : matchingHolds(
+          plan.rows ?? [],
+          plan.repo ?? pauseRepoOf(view.plain, undefined),
+          new Set(view.keys),
+        );
+    const holds = new Map<string, string>();
+    scoped.forEach((key, id) => holds.set(id, hold(plan.slug, key)));
+    plan.itemHolds = holds;
+    plan.held = new Set(holds.keys());
+    return;
+  }
+  const reasons = pauseReasons(plan, view, text, whole);
   if (use === "backlog") plan.pauseReasons = reasons;
   else plan.held = new Set(reasons.keys());
 }

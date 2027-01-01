@@ -60,6 +60,7 @@ const spare = assets(
 );
 
 const ranked: Case[] = [
+  { name: "local ref query", args: ladder("1", offers, "--ref", "x"), assets: plain },
   {
     name: "default phase effort keeps the current route alongside the spare quota advisory",
     args: ladder(
@@ -347,12 +348,6 @@ const deferred: Case[] = [
     assets: plain + "preferences:\n  tier_floors: {T1: 2147483648}\n",
   },
   {
-    name: "no offer meets the tier",
-    args: ladder("2", "x:nope"),
-    assets: plain,
-    python: "no tier match",
-  },
-  {
     name: "every pool exhausted",
     args: ladder("1", "claude:claude-opus-5-5"),
     assets: assets("  - id: claude\n    status: exhausted"),
@@ -394,11 +389,18 @@ const deferred: Case[] = [
     env: { GIT_DIR: "../repo/.git", GIT_WORK_TREE: "../repo" },
     python: "repair the policy",
   },
-  ...["--ref", "--run-id", "--rubric", "--phase"].map((flag) => ({
+  ...["--run-id", "--phase"].map((flag) => ({
     name: `recording flag ${flag}`,
     args: ladder("1", offers, flag, flag === "--phase" ? "plan" : "x"),
     assets: plain,
   })),
 ];
+
+// Python refuses a bad rubric before it ranks, and so does the port.
+ranked.push({
+  name: "a refused rubric",
+  args: ladder("1", offers, "--rubric", "x"),
+  assets: plain,
+});
 
 await compare(ranked, deferred);

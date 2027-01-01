@@ -124,17 +124,20 @@ const cases: Case[] = [
   sel("a policy file does not change the refusal", ["--available", known], {
     files: { ".agents/orchestration.md": "# Orchestration policy\n\n- Review: nonsense\n" },
   }),
-  sel("worker selection needs the ranking", ["--available", known, ...worker], { defers: true }),
+  sel("a first run ranks a worker", ["--available", known, ...worker]),
   sel(
     "reviewer selection needs the ranking",
     ["--available", known, ...worker, "--implementer", "opus"],
     { defers: true },
   ),
-  sel(
-    "orchestrator selection needs the ladder",
-    ["--available", known, "--role", "orchestrator", "--coordination", "1"],
-    { defers: true },
-  ),
+  sel("a first run ranks an orchestrator", [
+    "--available",
+    known,
+    "--role",
+    "orchestrator",
+    "--coordination",
+    "1",
+  ]),
   sel("model display name needs the catalog", ["--available", "claude:Opus 5.5", ...worker], {
     defers: true,
   }),
@@ -144,7 +147,7 @@ const cases: Case[] = [
   sel("abbreviated flag", ["--avail", known]),
   sel("help", ["--help"], {}),
   sel("positional", [known]),
-  sel("recording flags", ["--available", known, ...worker, "--ref", "PR-1"], { defers: true }),
+  sel("item query without assets", ["--available", known, ...worker, "--ref", "PR-1"]),
   sel("full output", ["--available", known, "--full"], { defers: true }),
   sel("value that starts with a dash", ["--available", "-x"]),
   sel("repository implementer empty checkout", [

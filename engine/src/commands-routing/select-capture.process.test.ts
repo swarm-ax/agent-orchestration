@@ -105,6 +105,23 @@ for (const initial of ["missing", "stale"]) {
   });
 }
 
+void test("a refused rubric publishes the snapshot and answers as Python", (t) => {
+  const box = sandbox(t, adapter);
+  const refused = [...args, "--rubric", "size=1"];
+  const actual = runNative(refused, box.options);
+  assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex:gpt-6-2-sol"]);
+  const expected = spawnSync(
+    "python3",
+    ["-I", oracle.pathname, ...refused, "--available", `@${box.cache}`],
+    { ...box.options, env: { ...box.options.env, _AO_HANDED_OFF: "1" } },
+  );
+  assert.equal(expected.status, 1);
+  assert.deepEqual(
+    [actual.status, actual.stdout, actual.stderr],
+    [expected.status, expected.stdout, expected.stderr],
+  );
+});
+
 void test("failed capture preserves the missing-cache hold and the stale snapshot", (t) => {
   const box = sandbox(t, "printf '%s' 'diagnostic' >&2; exit 1");
   seedStale(box);
@@ -143,7 +160,7 @@ for (const [label, slug] of [
 for (const flags of [
   ["--ui"],
   ["--ref", "item", "--implementer", "gpt-6-2-sol"],
-  ["--rubric", "fixture"],
+  ["--rubric", "fixture", "--base", "main"],
   ["--phase", "review"],
   [],
 ]) {
@@ -276,4 +293,32 @@ void test("native select refreshes a fresh T3 ACP capture when its export change
     assert.equal(actual.status, 0, actual.stdout + actual.stderr);
     assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, [`codex:${model}`]);
   }
+});
+
+void test("a refused cooldown group publishes no captured snapshot", (t) => {
+  const box = sandbox(t, adapter);
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  const row = {
+    event: "capacity",
+    ts: new Date(Date.now() - 60_000).toISOString(),
+    provider: "codex",
+    model: "gpt-6-2-sol",
+    until: later,
+  };
+  writeFileSync(join(box.options.cwd, "ledger.jsonl"), JSON.stringify(row) + "\n");
+  const yaml = "version: 1\nproviders: [{id: codex, status: ok, groups: broken}]\n";
+  writeFileSync(box.assetsFile, yaml);
+  const actual = runNative(args, box.options);
+  assert.deepEqual(
+    [actual.status, actual.stdout, actual.stderr],
+    [1, "error: groups must be a list\naction: make groups a list in assets.yaml and rerun\n", ""],
+  );
+  assert.equal(existsSync(box.cache), false);
+  const expected = spawnSync(
+    "python3",
+    ["-I", oracle.pathname, ...args, "--available", "codex:gpt-6-2-sol"],
+    { ...box.options, env: { ...box.options.env, _AO_HANDED_OFF: "1" } },
+  );
+  assert.equal(expected.status, 1, expected.stdout + expected.stderr);
+  assert.equal(expected.stdout, "");
 });

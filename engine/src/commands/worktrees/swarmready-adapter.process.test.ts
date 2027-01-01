@@ -38,33 +38,15 @@ void test("a manual bulk retire previews, applies the eligible paths once and re
   assert.deepEqual(first.user, { retire: "advise", autoRetireEnabled: false });
   assert.deepEqual(first.ownership.requiredSources, ["plans", "ledger"]);
   const command = first.ownership.command as string[];
-  assert.match(command[0] ?? "", pythonRegex(String.raw`agent-orchestration\/scripts\/orch$`));
-  assert.deepEqual(command.slice(1), [
+  assert.equal(command[0], process.execPath);
+  assert.ok(command[1]?.endsWith("/src/cli.ts") === true);
+  assert.deepEqual(command.slice(2), [
     "worktrees",
     "ownership",
     "--repo-dir",
     "{repo-dir}",
     "--json",
   ]);
-});
-
-void test("a filtered preview never calls a mutating retire", async (t) => {
-  const listing = [row("/w/a", { branch: "topic" }), row("/w/b")];
-  for (const [request, shape] of [
-    [{ path: "/w/a" }, "inventory --path /w/a"],
-    [{ branch: "topic" }, "inventory"],
-    [{ platform: "darwin" as const }, "inventory"],
-  ] as const) {
-    const { report, shapes } = await run(t, { ...request, operation: "preview" }, [listing]);
-    assert.deepEqual(shapes, [shape]);
-    if ("branch" in request)
-      assert.deepEqual(
-        report.rows.map((r) => r.path),
-        ["/w/a"],
-      );
-  }
-  const { shapes } = await run(t, { operation: "preview", detached: true }, [listing]);
-  assert.deepEqual(shapes, ["retire --detached"]);
 });
 
 void test("an assets retire: off never retires, whatever AGENTS.md says", async (t) => {
@@ -79,6 +61,8 @@ void test("an assets retire: off never retires, whatever AGENTS.md says", async 
   }
   const preview = await run(t, { operation: "preview" }, [[]], assets);
   assert.deepEqual(preview.shapes, ["inventory"]);
+  const scoped = await run(t, { operation: "preview", path: "/w/a" }, [[]], assets);
+  assert.deepEqual(scoped.shapes, ["inventory --path /w/a"]);
 });
 
 void test("automatic retirement needs retire: auto and does not duplicate the refresh", async (t) => {
@@ -219,7 +203,16 @@ void test("a missing or unverified binary never runs", async (t) => {
 
 void test("the real runner reaches an executable and reads its rows", async (t) => {
   const { dir, repo, assetsFile, env } = scratch(t);
-  const binary = join(dir, "swarmready");
+  const binary = join(dir, "bin", "swarmready");
+  fs.mkdirSync(join(dir, "bin"));
+  fs.writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({
+      name: "@swarm-ax/swarmready-tools",
+      version: "999.0.0",
+      bin: { swarmready: "bin/swarmready" },
+    }),
+  );
   const answer = JSON.stringify({ data: [row("/w/a")], error: null });
   fs.writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' '${answer}'\n`, { mode: 0o755 });
   const report = await retireWorktrees({

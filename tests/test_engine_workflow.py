@@ -188,6 +188,12 @@ class EngineUnitInputs(unittest.TestCase):
             + ", ".join(unclassified),
         )
 
+    def test_native_build_tracks_local_slot_holder_module(self):
+        workflow = (ROOT / ".github/workflows/native-engine.yml").read_text()
+        native_build = workflow.split("native_build=(", 1)[1].split("\n            )", 1)[0]
+        self.assertIn("'engine/tooling/slot-holders.ts'", native_build)
+        self.assertNotIn(".ts", (ROOT / "tools/slot_holders.py").read_text())
+
     def test_python_engine_paths_are_classified(self):
         # These references are directory existence checks or inputs to diff selection.
         probes = {
@@ -196,6 +202,8 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_skill_launcher.py", "bridge.py"),
             ("tests/test_skill_launcher.py", "src"),
             ("tests/test_skill_launcher.py", "src/cli.ts"),
+            ("tests/test_skill_launcher_transports.py", "src"),
+            ("tests/test_skill_launcher_transports.py", "src/cli.ts"),
             ("tests/test_engine_pins_release.py", "a"),
             ("tests/test_npm_engine_assets.py", "a"),
             ("tests/test_replay_handbacks.py", "node_modules/.bin/node"),
@@ -223,6 +231,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_repo_local_check.py", "src/p3-selection-probe.ts"),
             ("tests/test_repo_local_check.py", "npm/packages.json"),
             ("tests/test_repo_release_cut.py", "src/example.ts"),
+            ("tests/test_engine_workflow.py", "tooling/slot-holders.ts"),
             ("tests/test_engine_workflow.py", "src/daemon-http.ts"),
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
             ("tests/test_engine_workflow.py", "other/settings.json"),

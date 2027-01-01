@@ -230,7 +230,7 @@ const cases: Case[] = [
   {
     name: "HEAD garbage",
     change: put(head, "garbage\n"),
-    expect: { reason: "repository name needs the derivation rules", exit: 0 },
+    expect: { reason: "no remote proves the ref", exit: 0 },
   },
   { name: "HEAD unborn branch", change: put(head, "ref: refs/heads/older\n"), expect: "answer" },
   {
@@ -341,7 +341,7 @@ const cases: Case[] = [
   {
     name: "complete without identity",
     change: done({ ref_identity: undefined }),
-    expect: { reason: "other rows name the pull request", exit: 0 },
+    expect: "answer",
   },
   // The review cap, by each input that can reach it.
   { name: "cap by rounds", before: rounds(1), change: rounds(3), expect: "hold" },

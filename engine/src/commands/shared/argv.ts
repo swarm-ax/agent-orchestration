@@ -1,8 +1,8 @@
 import { pyRepr } from "../../core/entry.ts";
 import { closestMatch as closestShortChoice } from "../../parity/difflib.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { skillFile } from "../../skill-dir.ts";
-import { shellQuote } from "../../supervision/text.ts";
+import { orchCommand } from "./orch-command.ts";
+import { parsePyFloat } from "./py-argparse.ts";
 import { deferNow, finish, handled } from "./result.ts";
 
 export type Spec = {
@@ -31,6 +31,8 @@ export type ArgsSpec = Spec & {
 export type ArgparseSpec = Spec & {
   usage?: string;
   ints?: readonly string[];
+  floats?: readonly string[];
+  shortHelpClusters?: boolean;
   variadic?: readonly string[];
   aliases?: Readonly<Record<string, string>>;
   complete?: boolean;
@@ -40,6 +42,7 @@ export type ArgparseSpec = Spec & {
   positionals?: readonly string[];
   onChoiceError?: (name: string, value: string, choices: readonly string[]) => string | undefined;
   deferCloseChoice?: boolean;
+  explicitHarness?: string | undefined;
 };
 
 export type Flags = ReadonlyMap<string, string | true>;
@@ -189,6 +192,8 @@ function optionMatches(spec: ArgparseSpec, token: string, all: readonly string[]
   const name = flagName(token);
   if (all.includes(name)) return [name];
   if (token.startsWith("-h")) return ["-h"];
+  // Python 3.14 treats the prefix of -=... as "-", matching every probe option.
+  if (spec.shortHelpClusters === true && name === "-" && token !== "-") return [...all];
   if (spec.complete !== true || !token.startsWith("--") || token === "--") return [];
   const matches = all.filter((flag) => flag.startsWith(name));
   return matches.length > 1 && spec.aliases?.["--repo-dir"] === "--repo"
@@ -212,7 +217,7 @@ const actionLabel = (spec: ArgparseSpec, flag: string): string =>
       : flag;
 
 function helpExample(spec: ArgparseSpec): string {
-  return `python3 ${shellQuote(skillFile("scripts/orch.py"))} ${spec.command} --help`;
+  return orchCommand(spec.explicitHarness, [spec.command, "--help"], process.env);
 }
 
 function unknownProblem(spec: ArgparseSpec, extras: readonly string[]): string {
@@ -292,11 +297,25 @@ function consumeOption(
   const label = actionLabel(spec, resolved);
   const cut = text.indexOf("=");
   const inline =
-    cut < 0 || (resolved === "-h" && !text.startsWith("-h=")) ? undefined : text.slice(cut + 1);
+    resolved === "-h" && spec.shortHelpClusters === true
+      ? shortHelpArgument(text)
+      : cut < 0 || (resolved === "-h" && !text.startsWith("-h="))
+        ? undefined
+        : text.slice(cut + 1);
   const { value, end } = optionValue(spec, resolved, tokens, at, inline);
   markExclusive(spec, state.flags, dest, label);
   state.flags.set(dest, value);
   return end;
+}
+
+function shortHelpArgument(text: string): string | undefined {
+  let at = 1;
+  while (text[at] === "h") at++;
+  const tail = text.slice(at);
+  // With help as the only short option, argparse reaches the help action on
+  // an unknown cluster suffix, unless it starts with '=' or a prefix character.
+  if (tail.startsWith("=")) return tail.slice(1);
+  return tail.startsWith("-") ? tail : undefined;
 }
 
 function optionValue(
@@ -329,6 +348,8 @@ function optionValue(
   checkPath(spec, flag, raw);
   if (spec.ints?.includes(flag) === true && !PY_INT_RE.test(raw))
     err(spec, `argument ${label}: invalid int value: ${pyRepr(raw)}`);
+  if (spec.floats?.includes(flag) === true && parsePyFloat(raw) === undefined)
+    err(spec, `argument ${label}: invalid float value: ${pyRepr(raw)}`);
   checkChoice(spec, flag, raw);
   return { value: raw, end: inline === undefined ? at + 1 : at };
 }

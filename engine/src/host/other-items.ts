@@ -1,4 +1,5 @@
 import { deferNow } from "../commands-dispatch/result.ts";
+import { unverified as unverifiedIdentity } from "../commands/ledger/attempt.ts";
 // Which rows under the pull request's number are another repository's own items. Anything that could
 // make Python count one for this pull request (a name the checkout declared before, commits it
 // holds, an advisory other than the round's) leaves the row to Python.
@@ -10,6 +11,8 @@ import {
   ambiguousPath,
   classifyOtherItem,
   isRecord,
+  safeShortLabel,
+  selectPullLabel,
   parseGithubForge,
   sameIdentity,
   UNVERIFIED_KEYS,
@@ -252,4 +255,132 @@ export function otherItems({
     });
     return workNotice(row, selecting, match);
   };
+}
+
+// _dispatch_result adds request only for item dispatch, whose item ID cannot be #N.
+// The store adds host_id when available and _ledger_order in an ordered ledger.
+const CHECK_REQUIRED = [
+  "event",
+  "idempotency_key",
+  "mismatches",
+  "missing",
+  "ref",
+  "ref_identity",
+  "repo",
+  "result",
+  "skill_version",
+  "ts",
+];
+const CHECK_ATTRIBUTION = ["harness", "host_id", "provider", "provider_instance"];
+const CHECK_FIELDS = new Set([
+  ...CHECK_REQUIRED,
+  ...CHECK_ATTRIBUTION,
+  "_ledger_order",
+  "ref_shadow",
+]);
+const VERIFIED_FIELDS = new Set([
+  ...CHECK_FIELDS,
+  "effective",
+  "exact_run",
+  "run_id",
+  "executed_model",
+]);
+
+function checkMetadata(row: Record<string, unknown>): boolean {
+  const order = row._ledger_order;
+  if (
+    order !== undefined &&
+    (typeof order !== "number" || !Number.isSafeInteger(order) || order < 1)
+  )
+    return false;
+  return (
+    CHECK_REQUIRED.every((field) => Object.hasOwn(row, field)) &&
+    CHECK_ATTRIBUTION.every((field) => row[field] === undefined || typeof row[field] === "string")
+  );
+}
+
+// A direct check can have no turn. Python writes effective and run_id together,
+// omits exact_run on legacy replay and records executed_model only for a binding.
+function verifiedTurn(row: Record<string, unknown>): boolean {
+  if (row.run_id === undefined)
+    return (
+      row.effective === undefined && row.exact_run === undefined && row.executed_model === undefined
+    );
+  return (
+    typeof row.effective === "string" &&
+    (row.exact_run === undefined || row.exact_run === true) &&
+    (row.executed_model === undefined || typeof row.executed_model === "string")
+  );
+}
+
+function unresolvedMark(mark: unknown, reader: string, current: string): boolean {
+  return (
+    isRecord(mark) &&
+    Object.keys(mark).length === 3 &&
+    mark.reader === reader &&
+    mark.current === current &&
+    mark.shadow === "unresolved"
+  );
+}
+
+// _dispatch_result only stores a turn and effective settings on a successful check.
+export function unverifiedCheck(row: Record<string, unknown>, item: string): boolean {
+  if (row.event !== "dispatch-check" || row.ref !== `#${item}`) return false;
+  const marks = row.ref_shadow;
+  if (
+    marks !== undefined &&
+    (!Array.isArray(marks) || marks.length !== 1 || !unresolvedMark(marks[0], "dispatch", "same"))
+  )
+    return false;
+  if (!sameIdentity(row.ref_identity, unverifiedIdentity(item)) || !checkMetadata(row))
+    return false;
+  const verified = row.result === "ok";
+  if (verified ? !verifiedTurn(row) : row.result !== "unverified" && row.result !== "mismatch")
+    return false;
+  const fields = verified ? VERIFIED_FIELDS : CHECK_FIELDS;
+  return Object.keys(row).every((field) => fields.has(field));
+}
+
+// Change.decorate records the first occurrence of each difference. The cap reader runs
+// before the shorthand receipt binds. Later dispatches do not replay these diagnostics.
+function shorthandShadow(raw: unknown): boolean {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 3) return false;
+  if (!unresolvedMark(raw[raw.length - 1], "dispatch", "same")) return false;
+  if (raw.length === 1) return true;
+  if (unresolvedMark(raw[0], "cap", "same"))
+    return raw.length === 2 || unresolvedMark(raw[1], "cap", "distinct");
+  return (
+    unresolvedMark(raw[0], "cap", "distinct") &&
+    (raw.length === 2 || unresolvedMark(raw[1], "cap", "same"))
+  );
+}
+
+export function unverifiedSelect(
+  row: Record<string, unknown>,
+  { repo, path, item }: { repo: string; path: string; item: string },
+): boolean {
+  const { ref, ref_identity: fact } = row;
+  if (row.event !== "select" || !safeShortLabel(ref) || !isRecord(fact)) return false;
+  if (Object.hasOwn(row, "ref_shadow"))
+    return (
+      ref === `#${item}` &&
+      row.exact_shorthand === true &&
+      row.exact_run === true &&
+      sameIdentity(fact, unverifiedIdentity(item)) &&
+      shorthandShadow(row.ref_shadow)
+    );
+  const remote = `github.com/${path}`;
+  const claim = fact.claim;
+  if (claim !== "" && claim !== repo && claim !== path && claim !== remote) return false;
+  const pull = selectPullLabel(ref, path, item);
+  const short = [item, `#${item}`, `pr-${item}`].includes(ref);
+  if (
+    !pull &&
+    !short &&
+    ref !== `${path}#${item}` &&
+    ![repo, path, remote].some((name) => ref === cleanRef(`${name}#${item}`))
+  )
+    return false;
+  const item_kind = pull && fact.item_kind === "pr" ? "pr" : "unknown";
+  return sameIdentity(fact, { ...unverifiedIdentity(item), claim, item_kind });
 }

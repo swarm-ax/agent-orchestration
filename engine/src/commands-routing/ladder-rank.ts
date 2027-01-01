@@ -1,5 +1,6 @@
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { preference } from "../core/entry.ts";
+import { withinCaps, type Capped, type InstanceCaps } from "./instance-caps.ts";
 import { buildLadder, type Ladder } from "./ladder.ts";
 import type { RecordedPick } from "./record-rows.ts";
 import {
@@ -22,7 +23,7 @@ export function rankLadder(
   env: RoutingEnv,
   harness: string,
   host: SelectHost,
-  select?: Pick<RankCall, "serviceTier" | "unreadableOffer">,
+  select?: Pick<RankCall, "serviceTier" | "unreadableOffer" | "onEmpty">,
 ): ReturnType<typeof buildLadder> & { excluded: ReadonlyMap<string, Set<string>> } {
   if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
   // Python suppresses the ignored-flags note for any conditional approval, even
@@ -33,7 +34,7 @@ export function rankLadder(
     emergency.some((entry) => entry instanceof Map && entry.has("when"))
   )
     deferNow("a pending grant");
-  const { scan, floor, assets } = implementerOffers(
+  const offers = implementerOffers(
     {
       available: given.pairs,
       implementer: "",
@@ -42,9 +43,16 @@ export function rankLadder(
       risk: given.risk,
       untracked: true,
       coordination: given.coordination,
+      ...(given.capsCounted === true ? { capsCounted: true as const } : {}),
     },
     host,
   );
+  const { scan, floor, assets } = offers;
+  if (scan.rows.length === 0) {
+    // Among the free offers alone, none to take means a queue and not a stop.
+    if (given.onEmpty !== undefined) given.onEmpty();
+    else if (given.current === undefined) select?.onEmpty?.(offers);
+  }
   if (scan.granted.size && select === undefined) deferNow("a pending grant");
   const order = (rows: typeof scan.rows) => {
     orderOffers(host.catalog, rows);
@@ -53,10 +61,10 @@ export function rankLadder(
   };
   const original = [...scan.rows];
   const pick = order(scan.rows);
-  const advice = spareAdvisory(
-    scan,
-    given.current === undefined ? paceAdvice(original, pick, order) : [],
-  );
+  const preferred = paceAdvice(original, pick, order);
+  if (given.current !== undefined && preferred.length > 0)
+    deferNow("a pace note at a phase boundary");
+  const advice = spareAdvisory(scan, preferred);
   const ladder = buildLadder(
     given.coordination,
     floor,
@@ -71,6 +79,29 @@ export function rankLadder(
   if (tierNote !== undefined) ladder.lines.push(tierNote);
   return { ...ladder, excluded: scan.excluded };
 }
+
+/** `rankLadder` within the instance limits. */
+export function rankCappedLadder(
+  given: Ladder,
+  env: RoutingEnv,
+  harness: string,
+  host: SelectHost,
+  caps: InstanceCaps,
+  select?: Parameters<typeof rankLadder>[4],
+): Capped<ReturnType<typeof rankLadder>> {
+  const { current } = given;
+  const rank = (pairs: readonly string[], onEmpty?: () => void) => {
+    // Python refuses a current rung that is not among the free offers.
+    if (onEmpty && current !== undefined && caps.full.has(caps.poolId(current.provider))) onEmpty();
+    const call: Ladder = { ...given, pairs, capsCounted: true, onEmpty: onEmpty ?? given.onEmpty };
+    return rankLadder(call, env, harness, host, select);
+  };
+  return withinCaps(caps, given.pairs, rank, ({ rungs }) => ({
+    rungs: rungs.map(({ row }) => rungOf(row)),
+  }));
+}
+
+export { instanceCaps, mayQueue } from "./instance-caps.ts";
 
 export function orchestratorPick(
   { act, rungs }: ReturnType<typeof rankLadder>,

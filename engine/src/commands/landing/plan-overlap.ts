@@ -1,0 +1,234 @@
+// Read-only plan projection at identity admission, before queue detection and reviews.
+import { shellQuote, pyStrip } from "../../commands-dispatch/pycompat.ts";
+import type { Entry } from "../review/ledger-read.ts";
+import { isCommitSha, type Git } from "../review/refs.ts";
+import { Defer } from "../review/report-text.ts";
+import { landCheckCommand, optStr, type LandArgs } from "./command.ts";
+import { aliasRepo, validRepoName, type Aliases } from "./identity.ts";
+import { boundHistory, evidenceEvent, type PlanEvidence } from "./plan-evidence.ts";
+import { identity, outsidePlan, unboundCap, unboundRound } from "./plan-identity.ts";
+import { requireExactPlan } from "./plan-ref.ts";
+import { normalizeCanonicalTarget } from "./preflight-args.ts";
+
+export type PlanContext = {
+  git: Git;
+  aliases: Aliases;
+  repoDir: string;
+  ledger: string;
+  catalog: string;
+  links: unknown;
+  /** Keep the evidence of every plan, and the rounds without a range, for `projectPlan`. */
+  fresh?: boolean;
+};
+type Request = { project: string; base: string; head: string };
+type Range = Request & { position: number };
+type Local = Range & { label: string };
+type Scope = Local & { tip: string };
+
+function sha(value: unknown) {
+  const text = typeof value === "string" ? pyStrip(value).toLowerCase() : "";
+  if (!isCommitSha(text)) throw new Defer("plan transfer ledger range");
+  return text;
+}
+
+function index(entries: readonly Entry[], target: string, ctx: PlanContext) {
+  let extended = false;
+  const implementations: Local[] = [];
+  const reviews: Local[] = [];
+  const boundaries: Range[] = [];
+  for (const [position, row] of entries) {
+    const event = row.get("event");
+    if (event === "identity-correction") throw new Defer("plan transfer correction");
+    if (outsidePlan(row, target)) continue;
+    const id = identity(row, target);
+    if (unboundCap(row) && id.kind === "local") continue;
+    const extra = evidenceEvent(event) || (ctx.fresh === true && unboundRound(row));
+    if (extra && id.kind !== "unknown") {
+      extended = true;
+      continue;
+    }
+    if (event !== "implementation" && event !== "review-round")
+      throw new Defer("plan transfer ledger history");
+    const raw = row.get("repo");
+    if (typeof raw !== "string" || !validRepoName(raw)) throw new Defer("plan project");
+    const project = aliasRepo(raw, ctx.aliases);
+    if (project === null || !validRepoName(project)) throw new Defer("plan project");
+    const range = { project, position, base: sha(row.get("base")), head: sha(row.get("head")) };
+    switch (id.kind) {
+      case "unknown":
+        throw new Defer("plan transfer ledger identity");
+      case "forge":
+        if (event === "implementation") boundaries.push(range);
+        break;
+      case "local":
+        if (range.base !== range.head)
+          (event === "implementation" ? implementations : reviews).push({
+            ...range,
+            label: id.label,
+          });
+        break;
+    }
+  }
+  return { implementations, reviews, boundaries, extended };
+}
+
+function ancestor(git: Git, older: string, newer: string) {
+  if (older === newer) return true;
+  const result = git(["merge-base", "--is-ancestor", older, newer]);
+  if (result.code !== 0 && result.code !== 1) throw new Defer("plan transfer lineage");
+  return result.code === 0;
+}
+
+const same = (a: Local, b: Local) =>
+  a.label === b.label && a.project === b.project && a.base === b.base;
+
+function match(rows: ReturnType<typeof index>, request: Request, git: Git): Scope | undefined {
+  let found: Scope | undefined;
+  for (const plan of rows.implementations) {
+    if (plan.base !== request.base) continue;
+    const chain = rows.reviews.filter((r) => r.position > plan.position && same(plan, r));
+    if (!chain.length) continue;
+    let cursor = plan.head;
+    const valid = chain.every((r) => {
+      const follows = ancestor(git, cursor, r.head);
+      cursor = r.head;
+      return follows;
+    });
+    if (!valid || !ancestor(git, cursor, request.head)) continue;
+    if (
+      rows.boundaries.some(
+        (b) =>
+          b.project === request.project &&
+          (b.position < plan.position || b.base !== plan.base || !ancestor(git, plan.head, b.head)),
+      )
+    )
+      continue;
+    if (
+      found &&
+      (!same(found, plan) || found.head === plan.head || !ancestor(git, found.head, plan.head))
+    )
+      return undefined;
+    found = { ...plan, tip: cursor };
+  }
+  return found;
+}
+
+function projection(
+  entries: readonly Entry[],
+  plan: Scope,
+  target: string,
+  ctx: PlanContext,
+): PlanEvidence {
+  const evidence = boundHistory(entries, plan, target, ctx.aliases);
+  const { project, base, tip: head, label } = plan;
+  return {
+    ...evidence,
+    replay: (next) => {
+      const found = match(index(next, target, ctx), { project, base, head }, ctx.git);
+      if (!found || found.label !== label || found.project !== project || found.tip !== head)
+        throw new Defer("plan transfer changed scope");
+      const fresh = projection(next, found, target, ctx);
+      if (fresh.binding.digest !== evidence.binding.digest)
+        throw new Defer("plan transfer replaced scope");
+      return fresh;
+    },
+  };
+}
+
+function existingTransfer(
+  entries: readonly Entry[],
+  plan: Scope,
+  target: string,
+  ctx: PlanContext,
+  extended: boolean,
+): boolean {
+  if (ctx.fresh === true) return false;
+  const url = ctx.git(["remote", "get-url", "--", "origin"]).text.trim();
+  if (extended || url !== `https://${target.split("#")[0]}.git`) return false;
+  try {
+    requireExactPlan(
+      entries,
+      { repo: plan.project, ref: target, aliases: ctx.aliases },
+      plan.base,
+      plan.tip,
+      plan.label,
+    );
+    return true;
+  } catch (err) {
+    if (!(err instanceof Defer)) throw err;
+    return false;
+  }
+}
+
+export function planRefusal(
+  a: LandArgs,
+  repo: string | null,
+  entries: readonly Entry[],
+  ctx: PlanContext,
+): string | null | PlanEvidence {
+  const target = optStr(a, "target") ?? "";
+  const label = optStr(a, "plan_ref") ?? "";
+  const project = aliasRepo(repo, ctx.aliases);
+  const [base, head] = [sha(a["base"]), sha(a["head"])];
+  if (
+    project === null ||
+    project === "" ||
+    base === head ||
+    !Array.isArray(ctx.links) ||
+    ctx.links.some((link) => normalizeCanonicalTarget(link) === null)
+  )
+    throw new Defer("plan transfer live proof");
+  const rows = index(entries, target, ctx);
+  const plan = match(rows, { project, base, head }, ctx.git);
+  if (
+    rows.extended &&
+    (!plan || plan.project !== project || plan.tip !== head || plan.label !== label)
+  )
+    throw new Defer("plan transfer ledger history");
+  if (!plan)
+    return (
+      "hold landing; --plan-ref " +
+      shellQuote(label) +
+      " is not the one plan reviewed for this range; find it with " +
+      landCheckCommand(
+        a,
+        ["--plan"],
+        "operation receipt write_receipt adapter forge_state target merge_method".split(" "),
+      )
+    );
+  const prefix = `hold landing; local plan ${shellQuote(plan.label)} overlaps ${shellQuote(target)}; run `;
+  const retry = landCheckCommand(a, ["--plan-ref", plan.label], ["plan_ref"]);
+  if (plan.project === project && plan.tip === head) {
+    if (plan.label === label) {
+      if (!existingTransfer(entries, plan, target, ctx, rows.extended || ctx.links.length !== 0))
+        return projection(entries, plan, target, ctx);
+      return null;
+    }
+    return prefix + retry;
+  }
+  const cap = formatRefswHoldAction(a, plan.label, target, base, head, ctx);
+  return plan.project === project ? cap + "; then run " + retry : cap;
+}
+
+function formatRefswHoldAction(
+  a: LandArgs,
+  planRef: string,
+  newRef: string,
+  base: string,
+  head: string,
+  ctx: PlanContext,
+): string {
+  const repoDir = optStr(a, "_identity_checkout") ?? ctx.repoDir;
+  const ledger = optStr(a, "ledger") ?? ctx.ledger;
+  const catalog = ctx.catalog;
+  const cmd =
+    "orch.py review-round --cap" +
+    ` --repo-dir ${shellQuote(repoDir)}` +
+    ' --repo-name "$CANONICAL_PROJECT"' +
+    ` --ref ${shellQuote(planRef)}` +
+    ` --base ${base}` +
+    ` --head ${head}` +
+    ` --ledger ${shellQuote(ledger)}` +
+    ` --catalog ${shellQuote(catalog)}`;
+  return `hold landing; local plan ${shellQuote(planRef)} overlaps ${shellQuote(newRef)}; run ${cmd}`;
+}

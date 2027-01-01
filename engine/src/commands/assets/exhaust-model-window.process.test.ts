@@ -247,7 +247,7 @@ providers:
 
 await test("Check #65: under-lock unsupported mutation returns handled(1) after waiting on lock K", async () => {
   const sb = makeSb(UNGROUPED);
-  const mutated = `${UNGROUPED}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 1\n`;
+  const mutated = `${UNGROUPED}preferences:\n  ledger:\n    repo_aliases:\n      demo: canonical-demo\n`;
   const holder = spawn(
     process.execPath,
     [

@@ -187,17 +187,10 @@ await test("differential: clears expired group lockout and individual model lock
   });
 });
 
-await test("unseen followup defers before Python stamps seen_at", (t) => {
-  const home = sandbox(t);
-  const file = join(home, "assets.yaml");
-  writeFileSync(file, UNSEEN_FOLLOWUP_ASSETS, { mode: 0o600 });
-  const args = ["--assets", file, "--now", NOW];
-  const env = makeEnv(home);
-  assert.equal(runProbeCommand(args, { env, home }).status, "defer");
-  assert.equal(readFileSync(file, "utf8"), UNSEEN_FOLLOWUP_ASSETS);
-  const result = runPythonProbe(args, env);
-  assert.equal(result.exitCode, 0, result.stderr);
-  assert.ok(readFileSync(file, "utf8").includes("seen_at:"));
+await test("differential: a host refresh observes an undated follow-up", (t) => {
+  assertMatchesPython(t, UNSEEN_FOLLOWUP_ASSETS, (f) => ["--assets", f, "--now", NOW], {
+    label: "unseen-followup",
+  });
 });
 
 await test("differential: --provider and --full flags match Python", (t) => {
@@ -365,7 +358,7 @@ await test("probe answers an unsupported shape found under lock K with a rerun a
   const home = sandbox(t);
   const file = join(home, "assets.yaml");
   writeFileSync(file, EXPIRED_PROVIDER_ASSETS, { mode: 0o600 });
-  const unsupported = `\ufeff${EXPIRED_PROVIDER_ASSETS}`;
+  const unsupported = EXPIRED_PROVIDER_ASSETS.replace("providers:", '"providers":');
   const marker = join(home, "preflight-read");
   await rewriteUnderLock(t, resolveAssetsTarget(file), unsupported, marker);
   const argv = ["--assets", file, "--now", NOW];
@@ -380,3 +373,21 @@ await test("probe answers an unsupported shape found under lock K with a rerun a
   );
   assert.equal(readFileSync(file, "utf8"), unsupported);
 });
+
+await test("a fractional offset cancels exactly at provider, group and model expiry", (t) => {
+  const due = "2026-12-25T12:00:30.000006+00:00:30.000005";
+  const assets = EXPIRED_GROUP_ASSETS.replaceAll("2026-12-25T11:00:00+00:00", due)
+    .replace("2026-12-25T10:30:00+00:00", due)
+    .replace("2026-12-26T10:30:00+00:00", "2026-W52-5T12:00:00.000002Z");
+  assertMatchesPython(t, assets, (f) => ["--assets", f, "--now", "20261225T120000.000001Z"]);
+});
+
+for (const suffix of ["ZZ", "Z+00:00"]) {
+  await test("probe preserves a lockout with a stray Z before " + suffix.slice(1), (t) => {
+    const initial = EXPIRED_PROVIDER_ASSETS.replaceAll(
+      "2026-12-25T10:00:00+00:00",
+      "2025-01-01T00:00:00" + suffix,
+    );
+    assertMatchesPython(t, initial, (f) => ["--assets", f, "--now", "2026-01-01T10:00:00+00:00"]);
+  });
+}

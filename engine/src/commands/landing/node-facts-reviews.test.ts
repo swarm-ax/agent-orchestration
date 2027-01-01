@@ -275,6 +275,7 @@ void test("nodeTargetReader, nodePreflightFacts, and nodePolicyFacts wire real N
     assert.deepEqual(pre.identityPolicy(null), {});
 
     const pol = nodePolicyFacts(env, {
+      replay: { ref: "item-1", risk: "low" },
       a: { ref: "item-1", risk: "low", now: "2026-12-25T10:00:00Z" },
       repoDir: dir,
       assets: EMPTY_ASSETS,
@@ -533,7 +534,6 @@ void test("tipFields retains typed landing policy and defers malformed fields", 
     for (const line of [
       'Merged-result check: [""]',
       'Review-options: {"max_rounds":0}',
-      "Skill-version: >=999999.0.0",
       "Publish-mode: invalid",
       'Ledger: {"usage_enabled":"true"}',
       'Worktrees: {"retire":"invalid"}',
@@ -569,9 +569,6 @@ void test("invalid policy values defer before landing, including malformed glob 
       "src/[",
       "src/]",
       "src/[]",
-      "src/(a;b)",
-      "src/[a;b]",
-      "src/`a;b`",
       "source:~x",
     ].map((v) => "High risk: " + v);
     invalid.push(

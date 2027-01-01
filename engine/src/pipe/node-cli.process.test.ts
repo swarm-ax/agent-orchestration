@@ -73,11 +73,12 @@ for (const batch of [false, true]) {
     assert.equal(workers(), "");
     assert.deepEqual(run(batch, "severity", isolated), python);
     assert.equal(workers(), "unset");
-    assert.deepEqual(run(batch, "severity", { ...isolated, AO_ENGINE: "ts" }), python);
-    assert.equal(workers(), "ts");
+    for (const AO_ENGINE of ["ts", "hybrid"]) {
+      assert.deepEqual(run(batch, "severity", { ...isolated, AO_ENGINE }), python);
+      assert.equal(workers(), AO_ENGINE);
+    }
     for (const pin of [
       { AO_ENGINE: "python" },
-      { AO_ENGINE: "hybrid" },
       { AO_ENGINE: undefined, AO_DAEMON_BACKEND: "python" },
       { AO_ENGINE: "ts", AO_DAEMON_BACKEND: "python" },
     ]) {
@@ -87,7 +88,7 @@ for (const batch of [false, true]) {
   });
 }
 
-void test("pipe keeps Python diagnostics and bypasses the worker for unknown and keyed steps", (t) => {
+void test("pipe keeps Python diagnostics for unknown steps and runs keyed help in the TS worker", (t) => {
   const { run, workers } = fixture(t);
   const ts = { AO_ENGINE: "ts" };
   const unknown = run(false, "unknown-pipe-command");
@@ -99,12 +100,13 @@ void test("pipe keeps Python diagnostics and bypasses the worker for unknown and
   const keyed = run(true, "item --help", {}, key);
   assert.equal(keyed.status, 0);
   assert.deepEqual(run(true, "item --help", ts, key), keyed);
-  assert.equal(workers(), "");
+  assert.equal(workers(), "ts");
 });
 
 void test("pipe batch falls back on defer and stops on a lost worker reply", (t) => {
   const { run, workers } = fixture(t);
   const python = run(true, "severity --unknown");
+  assert.ok((python.stdout + python.stderr).includes("unrecognized arguments: --unknown"));
   assert.equal(python.status, 2);
   assert.deepEqual(run(true, "severity --unknown", { AO_ENGINE: "ts" }), python);
   assert.equal(workers(), "ts");

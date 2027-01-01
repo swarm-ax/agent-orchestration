@@ -173,14 +173,18 @@ export function nodeRecordPorts(
     a: h.Row;
     repoDir: string;
     repo: string;
+    /** The round's catalog, already read for the reviewer identity. */
+    catalog?: (() => ad.Catalog) | undefined;
     assets: h.RoundAssets;
     env: h.Env;
     cwd: string;
     print: h.Print;
+    heldPrint?: h.Print | undefined;
     retry: (r: h.Row, runs: readonly string[]) => string;
   },
 ): Reconciling {
   const { a, repoDir: dir, repo, assets, env, cwd, print, retry } = o;
+  const { path, aliases } = inp;
   const [git, batchGit, files] = [
     io.checkoutGit({ cwd: dir, env }),
     inputGit(dir, env),
@@ -193,19 +197,38 @@ export function nodeRecordPorts(
   const catalog = (): ad.Catalog => {
     if (loadedCatalog !== undefined) return loadedCatalog;
     try {
-      loadedCatalog = ad.loadCatalog(ad.catalogFile(a.catalog), assetsFile);
+      loadedCatalog = o.catalog?.() ?? ad.loadTextCatalog(ad.catalogFile(a.catalog), assetsFile);
       return loadedCatalog;
     } catch (err) {
       if (err instanceof h.Defer || h.deferralReason(err) !== undefined) throw err;
       throw new io.forge.PyValueError("pass a readable --catalog for range-diff evidence");
     }
   };
+  const emit = (l: string) => {
+    if (!dryRecord) historyLines.push(l);
+  };
+  const match = (row: h.Row, ok: boolean, reader: string) =>
+    o.admission
+      ? o.admission.shadowMatch(row, ok, reader, emit, seen) && o.admission.eligible(reader)
+      : ok;
   const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) => {
     const orchestratorRuns = () =>
       h.reviewAuthorRuns(inp.path, eff.ref, seen, inp.aliases, {
         strict: true,
         roles: ["orchestrator"],
+        shadowMatch: match,
       });
+    const allowSameFamily = ad.rangeDiscovery({
+      args: a,
+      policy: inp.options.cross_family_high_risk,
+      assets: assets.map,
+      now: () => h.stampToNow(h.nowIso(a.now)),
+      path,
+      effective: eff,
+      names: seen,
+      aliases,
+      match: (row, hit) => match(row, hit, "scope"),
+    });
     const input = {
       effective: eff,
       n: t.n,
@@ -227,17 +250,13 @@ export function nodeRecordPorts(
           preserves: (source, target) => ad.preservesPatch(git, source, target),
           requested: t.requested,
           a,
-          ap: assetsFile,
+          catalog,
           env,
           chainAutomaticMerges: h.isSet(inp.options.chain_automatic_merges),
           crossFamilyHighRisk: h.isSet(inp.options.cross_family_high_risk),
+          allowSameFamily,
         },
       });
-    const rawAvail = h.named(a.review_discovery) ?? h.named(a.available);
-    const allowSameFamily = (): boolean => {
-      if (rawAvail === undefined || !ad.truthy(inp.options.cross_family_high_risk)) return true;
-      return h.defer("range-diff cross-family discovery requires Python");
-    };
     return h.validateReviewEvidence({
       ...input,
       context: {
@@ -245,18 +264,15 @@ export function nodeRecordPorts(
         repoDir: dir,
         commandArgs: a,
         catalog,
-        authorFor: ad.implementationReceipts(
-          inp.path,
-          String(eff.repo),
-          String(eff.ref),
-          inp.aliases,
-        ),
-        rangeAuthorRuns: new Set([...t.implementers, ...orchestratorRuns()]),
+        authorFor: ad.implementationReceipts(path, String(eff.repo), String(eff.ref), aliases),
+        implementerRuns: t.implementers,
+        rangeAuthorRuns: ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(eff, k))
+          ? new Set([...t.implementers, ...orchestratorRuns()])
+          : t.implementers,
         allowSameFamily,
         chainAutomaticMerges: inp.options.chain_automatic_merges === true,
         crossFamilyHighRisk: inp.options.cross_family_high_risk,
-        hasTextOnlyPaths:
-          Array.isArray(inp.options.text_only_paths) && inp.options.text_only_paths.length > 0,
+        textOnlyPaths: inp.options.text_only_paths,
       },
     });
   };
@@ -275,24 +291,25 @@ export function nodeRecordPorts(
   const turn: RecordPorts["turn"] = {
     retry,
     checkoutHead: () => ad.reviewCommit(git, "HEAD"),
-    shadowMatch: (_r, ok) => ok,
+    shadowMatch: (r, ok) => match(r, ok, "moved"),
     historyContext: () =>
       reviewHistoryContext(
         {
           path: inp.path,
           aliases: inp.aliases,
           row: inp.record,
-          now: Math.floor(io.parseStamp(inp.now).micros / 1_000_000),
-          canonical: (m) => m,
+          now: io.parseStamp(inp.now).micros,
+          catalog,
           assets: assets.map,
           commandArgs: a,
         },
-        (line) => {
-          if (!dryRecord) historyLines.push(line);
-        },
+        emit,
       ),
     implementerRuns: () =>
-      h.reviewAuthorRuns(inp.path, inp.record.ref, seen, inp.aliases, { strict: true }),
+      h.reviewAuthorRuns(inp.path, inp.record.ref, seen, inp.aliases, {
+        strict: true,
+        shadowMatch: match,
+      }),
     fullCoverage: (earlier, base, delta) => {
       const checkCoverage = ad.hasFullCoverage;
       return checkCoverage(
@@ -319,6 +336,10 @@ export function nodeRecordPorts(
     ...(ledgerPath === undefined ? {} : { ledgerPath }),
     ...(assetsPath === undefined ? {} : { assetsPath }),
   };
+  const written = () => {
+    historyLines.splice(0).forEach(print);
+    o.onReviewWrite?.(repo);
+  };
   return {
     reconcile: (dry) =>
       reconcileMergedLineage({
@@ -338,9 +359,10 @@ export function nodeRecordPorts(
     makedirs: (d) => mkdirSync(d, { recursive: true }),
     preflight: (lines, current) => {
       historyLines.length = 0;
+      o.admission?.resetShadow();
       o.admission?.prepare(repo, lines, current);
     },
-    accepted: () => historyLines.splice(0).forEach(print),
+    accepted: () => historyLines.splice(0).forEach(o.heldPrint ?? print),
     refresh: o.admission?.verify ?? (() => undefined),
     checkoutIdentity: (rev) => {
       const ids = checkoutIdentity(
@@ -353,23 +375,24 @@ export function nodeRecordPorts(
     },
     refRows: (names) => {
       const copy = new Set(names);
-      refRows(inp.path, inp.record.ref, copy, dir, { strict: true, git });
+      refRows(inp.path, inp.record.ref, copy, dir, { strict: true, git, shadowMatch: match });
       seen = new Set([...seen, ...copy]);
       return [...copy].filter((n) => !names.has(n));
     },
     entries,
     adjudicationHistory: () => ad.readAdjudicationRows(inp.path),
-    shadowMatch: (_r, ok, reader) => ok && (o.admission?.eligible(reader) ?? true),
+    shadowMatch: match,
     turn,
-    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd),
+    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd, match),
     tail,
-    redesignRounds: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases).rounds,
-    decorate: (row) => io.decorateLocal(row, a.ref, o.admission?.identity),
+    redesignRounds: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases, match).rounds,
+    decorate: (row) =>
+      io.decorateLocal(row, a.ref, o.admission?.identity, o.admission?.differences()),
     admit: o.admission?.verify ?? (() => undefined),
     write: io.reviewWriter(
       inp.path,
       { map: assets.map, text: assets.text },
-      { env, skillVersion: h.installedVersion(), written: () => o.onReviewWrite?.(repo) },
+      { env, skillVersion: h.installedVersion(), written },
     ),
   };
 }

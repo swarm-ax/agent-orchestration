@@ -80,7 +80,10 @@ function refuseOverflow(assets: YamlMap): void {
   ];
   for (const key of keys)
     if (preference(assets, key) === Infinity)
-      refuse(`set ${key} to a finite positive number in assets.yaml and rerun`);
+      refuse(
+        `set ${key} to a finite positive number in assets.yaml and rerun`,
+        `error: ${key} exceeds the supported numeric range`,
+      );
 }
 
 export function calibrationInputs(
@@ -112,19 +115,15 @@ export function calibrationInputs(
   const margin = preference(assets, "select.tie_margin");
   const pacingMargin =
     typeof margin === "number" && Number.isFinite(margin) && margin >= 0 ? margin : 0.5;
-  const providers = assets.get("providers");
-  const pool = (provider: string): string => {
-    const id = source.pool(provider);
-    if (
-      assets.has("harnesses") &&
-      Array.isArray(providers) &&
-      providers.length > 0 &&
-      !providers.some((row) => row instanceof Map && row.get("id") === id)
-    )
-      deferNow("unmapped replay provider needs Python");
-    return id;
+  return {
+    ledger,
+    settings,
+    catalog,
+    canonical,
+    aliases: repoAliases(assets),
+    pool: source.pool,
+    pacingMargin,
   };
-  return { ledger, settings, catalog, canonical, aliases: repoAliases(assets), pool, pacingMargin };
 }
 
 export function calibrationRows(

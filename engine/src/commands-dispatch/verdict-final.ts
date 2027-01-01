@@ -3,23 +3,27 @@
 // replay. A range that moved is Python's. A corrected-candidate cycle (`post_cap_fix_review: once`)
 // is `verdict-final-cycle.ts`.
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
-import { sameRun } from "../commands/review/resolutions.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { targetCorrection } from "./verdict-correction.ts";
-import { claimedSlot, requireExactTurns } from "./verdict-final-bound.ts";
+import {
+  claimedSlot,
+  finalRounds,
+  requireExactTurns,
+  unclaimedSlot,
+} from "./verdict-final-bound.ts";
 import { CAP_FIELDS, correctedCycle, type Source as Assets } from "./verdict-final-cycle.ts";
-import { budgetHistory, type BudgetOptions, capped } from "./verdict-holds.ts";
+import type { BudgetOptions } from "./verdict-holds.ts";
 import { finalRange, type Slot } from "./verdict-range.ts";
 import { inheritLegacyCapIdentity, markShadow, type Plan } from "./verdict-rows.ts";
 import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verdict-state.ts";
 
-export { unprovenForeignPull } from "./verdict-foreign.ts";
 export { otherRef } from "./verdict-other-ref.ts";
 export { ownPolicy } from "./verdict-subject.ts";
 export { mismatchedImplementerRange, rangeRetry } from "./verdict-implementer-range.ts";
-export { finalCheckout, finalFlags, requireKeptBase } from "./verdict-range.ts";
+export { requireClaimLocks, underWriteLock } from "./verdict-lock.ts";
+export { finalCheckout, finalFlags, finalRange, requireKeptBase } from "./verdict-range.ts";
 
-type Subject = Parameters<typeof scanItem>[2];
+type Subject = Parameters<typeof scanItem>[3];
 type Target = NonNullable<ReturnType<typeof targetCorrection>["once"]>;
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -76,25 +80,28 @@ function claimSlot(
 ): FinalHistory {
   const { slot, once } = call;
   const caps: PyObject[] = [];
-  const { rounds, round, other } = scanItem(entries, run, subject, caps, true, prior);
+  const { rounds, round, other } = scanItem(
+    call.args.flags,
+    entries,
+    run,
+    subject,
+    caps,
+    true,
+    prior,
+  );
   const { repo, ref } = subject;
   if (once !== undefined) {
     if (round || other || slot.run === "" || caps.some((row) => !row.has("ref_identity")))
       deferNow("the correction cycle needs Python");
-    requireExactTurns(rounds, slot.run);
+    requireExactTurns(rounds, caps, slot.run);
     const answer = correctedCycle(
       { ...call, once, bound: prior !== undefined, now },
       { caps, rounds, repo, ref },
     );
     return { shadowed: false, rounds, ...answer };
   }
-  // Python validates the rounds whatever their count; the decision, not the count, admits.
-  capped(rounds, { repo, ref }, budget);
-  requireExactTurns(rounds, slot.run);
-  const used = (row: PyObject): boolean => {
-    const turn = text(row.get("run_id"));
-    return row.has("cap_decision") || (slot.run !== "" && sameRun(turn, slot.run));
-  };
+  requireExactTurns(rounds, caps, slot.run);
+  const history = finalRounds(rounds, { repo, ref }, budget);
   const last = latestCap(caps) ?? deferNow("no review-cap decision");
   if (caps.some((row) => row.has("cap_v1"))) deferNow("a correction cycle");
   if (last.get("decision") !== "final-review") deferNow("the cap decided otherwise");
@@ -105,11 +112,11 @@ function claimSlot(
   if (prior !== undefined || last.has("worker_run") || last.has("selection")) {
     // A shadowed history marks the rows, and a missing turn is reported before the slot.
     if (round || slot.run === "") deferNow("the final review is bound");
-    const history = budgetHistory(rounds, { repo, ref });
     const stop = claimedSlot(last, history, call, repo, prior !== undefined);
     return { shadowed: false, rounds, stop };
   }
-  if (rounds.some(used)) deferNow("a round used the final review or the turn");
+  const stop = unclaimedSlot(history, slot.run, round);
+  if (stop !== undefined) return { shadowed: false, rounds, stop };
   return { claim: claimRow(last, slot, cycle, now, round), shadowed: round, rounds };
 }
 
@@ -144,6 +151,13 @@ export function shadowOf(
   if (slot !== undefined)
     return claimSlot(entries, run, subject, budget, { ...call, slot }, now, bound);
   // Without a budget: the caller turns a used-up cap into its hold.
-  const { rounds, round } = requireFreshPull(entries, run, subject, undefined, bound);
+  const { rounds, round } = requireFreshPull(
+    call.args.flags,
+    entries,
+    run,
+    subject,
+    undefined,
+    bound,
+  );
   return { shadowed: round, rounds };
 }

@@ -3,7 +3,8 @@ import fs from "node:fs";
 import { resetWrite } from "./slice-router/wrote.ts";
 import { setRpcNoStdin, resetStdinHandover } from "./stdin-handover.ts";
 
-export { resetWrite, writeGuard } from "./slice-router/wrote.ts";
+export { setReadOnlyQuery } from "./regular-file.ts";
+export { resetWrite, withSyncMode, writeGuard } from "./slice-router/wrote.ts";
 
 export function directory(cwd: unknown): string | undefined {
   if (cwd === undefined || cwd === null) return workerDirectory();

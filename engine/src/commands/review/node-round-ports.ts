@@ -1,18 +1,19 @@
 // #617 B7a P4c: real RoundPorts<Gate> factory wired to Node adapters, gate-state.ts, and retired identity.
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { assetsPath } from "../../core/entry.ts";
 import { repoKey } from "../landing/identity.ts";
+import { harnessView } from "./caller-view.ts";
 import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
+import { checkoutDiagnostics } from "./policy-diagnostics.ts";
 import { attachIdentityEnv } from "./review-identity.ts";
 
 export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
-export { nowIso, reportStorePossible } from "./node-round-helpers.ts";
+export { nowIso } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
   readonly onReviewWrite?: (repo: string) => void;
   readonly lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
@@ -24,18 +25,31 @@ export interface NodeRoundOptions {
   readonly precheckLand?: ad.RoundPorts<io.Gate>["precheckLand"];
   readonly landCheck?: ad.RoundPorts<io.Gate>["landCheck"];
 }
-export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
+export function nodeRoundPorts(
+  a: h.Row,
+  opts: NodeRoundOptions,
+  checkFlags = h.deferUnsupportedFlags,
+): ad.RoundPorts<io.Gate> {
   const { env, cwd, print, admission } = opts;
   attachIdentityEnv(a, env);
   const alias = (s: h.RoundAssets) => (n: string) => io.aliasRepo(n, io.repoAliases(s.map)) ?? n;
   const selected = h.named(a.selection) !== undefined;
+  // `_checkout_policy_warnings`: the target does not repeat what the checkout printed.
+  const warned = new Set<string>();
+  const unwarned = (out: h.Print) => (line: string) => {
+    if (!warned.has(line)) out(line);
+  };
   // A selected round logs the identity established by the binding check.
   let boundRepo: string | undefined;
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
   const explicitAssets = h.named(a.assets);
-  const ap = () => explicitAssets ?? assetsPath(env, env.HOME ?? "");
+  const ap = () => explicitAssets ?? ad.assetsPath(env, env.HOME ?? "");
+  let models: ad.Catalog | undefined;
+  const catalog = () => (models ??= ad.loadTextCatalog(ad.catalogFile(a.catalog), ap()));
   const ledgerPath = h.named(a.ledger);
   const ledger = () => ledgerPath ?? ledgerFor(ap());
+  const gatePorts = (path: string) =>
+    io.nodeGatePorts(path, last, env, cwd, print, admission?.differences);
   let last: h.RoundAssets = { map: new Map(), text: "" };
   let lastGateReason: string | undefined;
   const recordGateSafe = (
@@ -53,20 +67,33 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
   // Admission's assets have their own layout: copy them on both runtimes.
   const read = (path: string, trackDecimals: boolean): h.RoundAssets => {
     const held = admission?.assets;
-    return held === undefined
-      ? h.readAssetsFile(path, trackDecimals)
-      : { map: held.map, text: held.text };
+    const raw =
+      held === undefined
+        ? h.readAssetsFile(path, trackDecimals)
+        : { map: held.map, text: held.text };
+    ad.requireTextAssets(raw.map);
+    return harnessView(raw, env, a);
   };
   return {
     print,
     home: env.HOME,
+    catalog,
     defaultAssets: ap,
     defaultLedger: ledgerFor,
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
     defaultRepoDir: () => admission?.root ?? h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
-    compatibility: (root) => (h.deferUnsupportedFlags(a), ad.compatibility(root)),
+    compatibility: (root, out) => {
+      checkFlags(a);
+      const { warnings, hold } = checkoutDiagnostics(root, env);
+      for (const line of warnings.map((text) => `warning: ${text}`)) {
+        unwarned(out)(line);
+        warned.add(line);
+      }
+      return hold ?? undefined;
+    },
     assets: (p) => (last = read(p, false)),
-    target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print, admission?.git),
+    target: (root, s, out) =>
+      io.nodeTarget(a, root, s, env, unwarned(out ?? print), admission?.git),
     range: ad.checkoutRange(env),
     logRepo: (root, s) =>
       selected
@@ -82,8 +109,8 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       selected
         ? boundRepo
         : h.wrapDefer(() => ad.reviewCheckoutRepo({ cwd: root, env }, io.repoAliases(s.map), root)),
-    admissionHold: (repo, path) => {
-      if (admission) return admission.admissionHold(repo);
+    admissionHold: (repo, path, held) => {
+      if (admission) return admission.admissionHold(repo, print, held);
       const raw = h.isStr(a.ref) ? a.ref : "";
       if (raw.trim() === "") return undefined;
       const clean = ad.cleanRef(raw.trim());
@@ -133,13 +160,13 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       label: typeof a.ref === "string" ? a.ref : null,
       repo: () => repo,
       now: () => io.parseStamp(now),
-      inputs: () => new Map(),
+      inputs: () => null,
       retryAfter: null,
       grants: new Map(),
     }),
     hold: (gate, reason) => {
       lastGateReason = reason;
-      recordGateSafe(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason });
+      recordGateSafe(gatePorts(ledger()), gate, { reason });
     },
     projectOptions: ad.projectOptions,
     reviewOptions: ad.reviewOptions,
@@ -153,10 +180,12 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         a,
         repoDir: ctx.repoDir,
         repo,
+        catalog,
         assets: ctx.assets,
         env,
         cwd,
         print,
+        heldPrint: ctx.print,
         retry: ctx.retry,
       });
       return runNodeRecord(
@@ -166,9 +195,9 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
           : { ...rp, cap: { ...rp.cap, lineageStart: ctx.lineageStart } },
       );
     },
-    reportStore: (s) => h.reportStorePossible(s, env),
+    reportStore: ad.evidenceStore({ path: env.PATH }),
     finish: (input, gate, retries, out) => {
-      const gates = io.nodeGatePorts(input.path, last, env, cwd, print);
+      const gates = gatePorts(input.path);
       const g = (inputs: unknown, manual?: string) => ({
         ...gate,
         inputs: () => io.forge.toPy(inputs as never),
@@ -193,7 +222,11 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       );
     },
     gateLastReason: () => lastGateReason,
-    ...(opts.precheckLand === undefined ? {} : { precheckLand: opts.precheckLand }),
+    precheckLand: (ctx) => {
+      // A round without an identity first reads the catalog in land-check, after its row.
+      if (existsSync(ad.catalogFile(a.catalog))) catalog();
+      opts.precheckLand?.(ctx);
+    },
     ...(opts.landCheck === undefined ? {} : { landCheck: opts.landCheck }),
     lineage: ad.roundLineage(env, () => Date.now(), opts.warn ?? (() => undefined), {
       ...(ledgerPath === undefined ? {} : { ledgerPath }),

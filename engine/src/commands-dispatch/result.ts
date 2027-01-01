@@ -1,5 +1,7 @@
 import type { LockMeter, ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { Deferral as CommandDeferral, deferralReason } from "../commands/shared/result.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
+import { isPrintable, pyStrip } from "./pycompat.ts";
 
 /** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
 export type DispatchHooks = {
@@ -24,6 +26,18 @@ export type DispatchEnv = {
   env?: Readonly<Record<string, string | undefined>> | undefined;
   lockMeter?: LockMeter | undefined;
 };
+
+// The stored identity kinds Python never reads as local, even after an identity correction.
+const NOT_LOCAL = new Set<unknown>(["pr", "issue", "unknown", "unverified"]);
+
+/** The row's event, when Python could read the row as part of a local plan. */
+export function localPlanEvent(row: unknown): "implementation" | "review-round" | undefined {
+  const { event, repo, ref_identity } = (row ?? {}) as Record<string, unknown>;
+  if (event !== "implementation" && event !== "review-round") return undefined;
+  const kind = (ref_identity as { kind?: unknown } | null | undefined)?.kind;
+  // Python can read a row without a project as local from its label.
+  return typeof repo === "string" && NOT_LOCAL.has(kind) ? undefined : event;
+}
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type DispatchResult =
@@ -108,3 +122,28 @@ export const flagValue = (parsed: Parsed, name: string): string | undefined => {
   return typeof value === "string" ? value : undefined;
 };
 export { transfersSet, withoutPython } from "../commands/shared/standalone.ts";
+export { effectiveAssets } from "../host/harness-view.ts";
+
+/** The names under `models.avoid`, in a shape Python takes as read. */
+export function requirePlainAvoid(assets: YamlMap): unknown[] {
+  const models = assets.get("preferences");
+  const namespace = models instanceof Map ? models.get("models") : undefined;
+  if (namespace !== undefined && !(namespace instanceof Map)) deferNow("model preferences");
+  const value: unknown = preference(assets, "models.avoid");
+  const listed = value === undefined ? [] : value;
+  const plain = (name: unknown): boolean =>
+    typeof name === "string" && pyStrip(name) !== "" && isPrintable(name);
+  if (!Array.isArray(listed) || !listed.every(plain)) deferNow("models.avoid needs Python");
+  return listed as unknown[];
+}
+
+/** `preferences.dispatch.verify: off`. An avoided model makes Python check anyway. A value
+ * that is neither `check` nor `off`, null included, is Python's to refuse. */
+export function verificationOff(assets: YamlMap): boolean {
+  const mode = preference(assets, "dispatch.verify");
+  if (mode === undefined || mode === "check") return false;
+  if (mode !== "off") deferNow("dispatch verification is not check");
+  if (requirePlainAvoid(assets).length > 0)
+    deferNow("dispatch verification is off with avoided models");
+  return true;
+}

@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { parseYaml } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { dispatchSliceC } from "./entry.ts";
-import { guardDefer, tree } from "./host-shape/tree.ts";
+import { comparableFile, guardDefer, tree } from "./host-shape/tree.ts";
 
 const oracle = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 const now = "2026-12-25T12:00:00+00:00";
@@ -40,6 +40,7 @@ const cases: [string, string[], number][] = [
   ["probe", ["--init"], 0],
   ["probe", ["--capabilities"], 0],
   ["probe", ["--provider", "alpha"], 0],
+  ["probe", ["--available", "alpha"], 0],
   ["exhaust", ["alpha", "limit", "--run-id", "fixed"], 0],
   ["failure", ["boom", "--ref", "x", "--role", "implementer", "--dry-run"], 0],
   ["failure", ["boom", "--ref", "x", "--role", "implementer"], 0],
@@ -76,6 +77,14 @@ for (const [command, args, code] of cases) {
             })
         : undefined,
     });
+    const availabilityTree = () =>
+      Object.fromEntries(
+        Object.entries(tree(home)).map(([name, contents]) => [
+          name,
+          comparableFile(name, contents, { start: 0, end: 0, input: "" }),
+        ]),
+      );
+    const checkTree = command === "probe" && args.includes("--available");
     seed();
     const expected = spawnSync("python3", ["-B", oracle, command, ...argv], {
       env: { ...env, AO_ENGINE: "python" },
@@ -83,6 +92,7 @@ for (const [command, args, code] of cases) {
     });
     assert.equal(expected.status, code, expected.stderr + expected.stdout);
     const before = files();
+    const expectedTree = checkTree ? availabilityTree() : undefined;
     for (const file of fs.readdirSync(home)) fs.rmSync(join(home, file), { recursive: true });
     seed();
     assert.deepEqual(dispatchSliceC(command, argv, ctx), {
@@ -92,6 +102,7 @@ for (const [command, args, code] of cases) {
       stderr: expected.stderr,
     });
     assert.deepEqual(files(), before);
+    if (expectedTree !== undefined) assert.deepEqual(availabilityTree(), expectedTree);
   });
 }
 
@@ -103,8 +114,12 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
   const deferrals: [string, string[], string][] = [
     ["exhaust", ["alpha", "limit", "--unknown"], "flag --unknown"],
     ["followups", ["--unknown"], "unsupported flag --unknown"],
-    ["probe", ["--available", "alpha"], "probe --available needs discovery"],
-    ["probe", ["--capabilities", "--fresh"], "probe option needs argparse or the Python probe"],
+    [
+      "probe",
+      ["--capabilities", "--provider", "claude"],
+      "probe option needs argparse or the Python probe",
+    ],
+    ["probe", ["--capabilities", "--fr"], "provider sampling needs Python"],
     ["probe", ["--fresh"], "sampler 'claude'"],
   ];
   for (const [command, argv, reason] of deferrals) {
@@ -125,6 +140,44 @@ void test("failure handles help before any lock or write", (t) => {
   assert.ok(result.stdout.startsWith("usage: scripts/orch failure "), result.stdout);
   assert.equal(result.stderr, "");
   assert.deepEqual(tree(home), initial);
+});
+
+void test("routed failure help includes the configured severity scale with --full", (t) => {
+  const { home, assets, env, ctx } = fixture(t);
+  fs.writeFileSync(assets, empty);
+  const custom = join(home, "custom.yaml");
+  fs.writeFileSync(
+    custom,
+    "preferences:\n  severity_scale:\n" +
+      [0, 1, 2, 3, 4].map((level) => `    P${level}: Level ${level}\n`).join(""),
+  );
+  const initial = tree(home);
+  const help = dispatchSliceC("failure", ["--help"], ctx);
+  assert.equal(help.status, "handled");
+  assert.equal(help.exitCode, 0);
+  assert.equal(help.stdout.includes("\nP0:"), false);
+  for (const argv of [
+    ["--full", "--help"],
+    ["--full", "--help", "--assets", custom],
+    ["--help", "--full", "--assets", custom],
+  ]) {
+    const python = spawnSync("python3", ["-B", oracle, "failure", ...argv], {
+      env: { ...env, AO_ENGINE: "python" },
+      encoding: "utf8",
+    });
+    assert.equal(python.status, 0, python.stderr);
+    assert.equal(python.stderr, "");
+    const scaleStart = python.stdout.indexOf("\nP0:");
+    const scale = scaleStart === -1 ? "" : python.stdout.slice(scaleStart);
+    assert.equal(scale !== "", argv.includes("--full"));
+    assert.deepEqual(dispatchSliceC("failure", argv, ctx), {
+      status: "handled",
+      exitCode: 0,
+      stdout: help.stdout + scale,
+      stderr: "",
+    });
+    assert.deepEqual(tree(home), initial);
+  }
 });
 
 const url = "https://user:synthetic-token@example.com/o/r/pull/7?token=synthetic#issuecomment-1";

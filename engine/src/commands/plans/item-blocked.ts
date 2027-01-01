@@ -5,7 +5,7 @@ import { shellQuote } from "../../supervision/text.ts";
 import { ledgerBeside } from "../ledger/common.ts";
 import { frictionLogged, refKey } from "../ledger/friction-logged.ts";
 import { logAssets } from "../ledger/log-assets.ts";
-import { itemRepo, repoOf } from "../ledger/log-repo.ts";
+import { itemRepo, explicitRepo } from "../ledger/log-repo.ts";
 import { decisionKeys, forgeRepo, planRepo } from "./plan-fields.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 import { unblockedAt, type Layout, type Row } from "./table.ts";
@@ -21,8 +21,7 @@ type Settings = {
 
 /** The `(repo, ref)` keys of the row: its ID, each forge issue or text part of its Ref, the Ref. */
 function refsOf(
-  env: PlansEnv,
-  alias: (name: string) => string,
+  alias: ReadonlyMap<string, string>,
   [id, ref, repo]: readonly [string, string, string],
   named: string | undefined,
   batch: number | undefined,
@@ -40,7 +39,7 @@ function refsOf(
     }
     const cut = key.lastIndexOf("#");
     const [name, n] = [key.slice(0, cut), key.slice(cut + 1)];
-    const linked = repoOf(name, env, alias);
+    const linked = explicitRepo(name, alias);
     for (const form of [`#${n}`, `PR-${n}`, `${name}#${n}`, `github.com/${name}#${n}`])
       add(linked, form);
     for (const kind of ["issues", "pull"]) add(linked, `https://github.com/${name}/${kind}/${n}`);
@@ -56,9 +55,9 @@ function advisory(env: PlansEnv, settings: Settings, at: Located, now: number): 
   // Without a Repo field Python names the folder, or `unknown` when it cannot.
   const repo =
     (named ?? "") === ""
-      ? (itemRepo(env, assets.repoKey) ?? "unknown")
-      : repoOf(named ?? "", env, assets.repoKey);
-  const refs = refsOf(env, assets.repoKey, [row.id, ref, repo], named, settings.forgeBatch);
+      ? (itemRepo(env, assets.aliases) ?? "unknown")
+      : explicitRepo(named ?? "", assets.aliases);
+  const refs = refsOf(assets.aliases, [row.id, ref, repo], named, settings.forgeBatch);
   const since = unblockedAt(plan, layout, row.id);
   if (frictionLogged(ledgerBeside(assets, false).real, assets, refs, since, now)) return undefined;
   const command = ["orch.py", "log", "--event", "friction", "--ref", row.id, "--repo", repo];

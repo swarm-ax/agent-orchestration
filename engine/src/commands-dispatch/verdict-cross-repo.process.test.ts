@@ -77,9 +77,9 @@ const cases: Case[] = [
   { name: "cross-repo implementer", ledger: lines(receipt({ role: "implementer" })), ...elsewhere },
   {
     name: "cross-repo settings mismatch",
-    args: flags({ "--effort": "low" }),
+    args: flags({ "--effort": "low", "--assets": "../home/assets.yaml" }),
     ...elsewhere,
-    defers: true,
+    oracleExitCode: 3,
   },
   {
     name: "aliased checkout repository",

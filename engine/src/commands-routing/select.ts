@@ -19,6 +19,7 @@ import {
   offeredPairs,
   parseRung,
   offerReader,
+  ownerOutput,
   eligiblePairs,
   requireEmptySandbox,
   selectJournal,
@@ -26,6 +27,8 @@ import {
   stageSelectDiscovery,
   type CrossFamilyC6Context,
   type SelectInputs,
+  parseRubric,
+  RUBRIC_REFUSAL,
 } from "./inputs.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
@@ -34,10 +37,12 @@ import {
   ITEM,
   SELECT,
   parseSelectOptions,
+  requireFullQuery,
   selectEnvironment,
   selectAvailable,
   selectOverrideRefusal,
   trackedOverride,
+  uiIgnored,
 } from "./select-options.ts";
 import {
   action,
@@ -50,7 +55,13 @@ import {
   type RoutingEnv,
   type RoutingResult,
 } from "./types.ts";
-import { selectLadder, selectOrchestratorRef, selectRanked, SELF_REF } from "./untracked.ts";
+import {
+  selectQuery,
+  selectLadder,
+  selectOrchestratorRef,
+  selectRanked,
+  SELF_REF,
+} from "./untracked.ts";
 
 export const NO_OFFERS = action("discover a model in a pool exposed by this harness and rerun");
 
@@ -104,7 +115,11 @@ function itemCall(
     excluded,
     plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
     available: pairs,
-    context: { ...context, actionAssets: text(flags, "--assets") || undefined },
+    context: {
+      ...context,
+      actionAssets: text(flags, "--assets") || undefined,
+      actionCatalog: text(flags, "--catalog") || undefined,
+    },
     discovery,
     inputs: inputs ?? deferNow("missing select inputs"),
     implementer: text(flags, "--implementer"),
@@ -143,6 +158,7 @@ function selectItem(
   request: SelectRequest,
   resolved: Offers,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult {
   if (!resolved.pairs.length && resolved.discovery.length)
     deferNow("all excluded item may write a gate");
@@ -165,7 +181,7 @@ function selectItem(
   };
   // guarded handles CommandDeferral (including reviewer Defer) around the whole selection.
   const initial = resolved.c6 !== undefined ? { ...call, c6: resolved.c6 } : call;
-  return selectReviewer(initial, env, refresh);
+  return selectReviewer(initial, env, owner, refresh);
 }
 
 type SelectRequest = {
@@ -262,23 +278,38 @@ function selectWithOffers(
   request: SelectRequest,
   resolved: Offers,
   env: RoutingEnv,
+  onInputRefusal?: () => void,
 ): RoutingResult {
-  const res = guarded(() => evaluateSelection(flags, request, resolved, env), request.argv);
+  const owner = ownerOutput(flags, () => resolved.context.actionHarness);
+  const res = guarded(
+    () => evaluateSelection(flags, request, resolved, env, owner),
+    request.argv,
+    onInputRefusal,
+  );
   // A retry may have replaced the context. Never print a note on defer.
   const { note } = resolved.context;
-  return note !== "" && res.kind === "handled"
-    ? { kind: "handled", exitCode: res.exitCode, stdout: res.stdout, stderr: note + res.stderr }
-    : res;
+  if ((note === "" && !owner.note) || res.kind !== "handled") return res;
+  return {
+    kind: "handled",
+    exitCode: res.exitCode,
+    stdout: owner.note + res.stdout,
+    stderr: note + res.stderr,
+  };
 }
 
-function implementerForm(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {
+function implementerForm(
+  flags: Flags,
+  resolved: Offers,
+  env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
+): RoutingResult {
   const { pairs } = resolved;
   const excluded = ["--phase", "--current", "--rubric", "--repo", "--repo-dir", "--run-id"];
   if (excluded.some((key) => flags.has(key)) || flags.has("--ref") !== flags.has("--plan"))
     deferNow("tracked or phased selection");
   if (badPairs(pairs).length) deferNow("malformed implementer offers");
   requirePlainPolicy(env.repoRoot || env.cwd);
-  return selectImplementer(flags, pairs, env, resolved.context.harness);
+  return selectImplementer(flags, pairs, env, resolved.context.harness, owner);
 }
 
 /**
@@ -323,8 +354,11 @@ function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
     if (ITEM.some((name) => flags.has(name))) deferNow("item selection needs discovery refresh");
     const refreshed = resolveSelectOffers(flags, request, env, staged);
     if ("held" in refreshed) return deferNow("captured discovery cannot be admitted");
-    const result = selectWithOffers(flags, request, refreshed, env);
-    if (result.kind === "defer") return result;
+    const outcome = { inputRefused: false };
+    const result = selectWithOffers(flags, request, refreshed, env, () => {
+      outcome.inputRefused = true;
+    });
+    if (result.kind === "defer" || outcome.inputRefused) return result;
     if (!("held" in resolveSelectOffers(flags, request, env)))
       return deferNow("discovery was refreshed concurrently");
     commitSelectDiscovery(staged);
@@ -346,6 +380,7 @@ function evaluateSelection(
   request: SelectRequest,
   resolved: Offers,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult {
   if (text(flags, "--role") === "orchestrator" && SELF_REF.test(text(flags, "--ref"))) {
     const selfOffers = (offers: Offers) => ({
@@ -353,25 +388,52 @@ function evaluateSelection(
       inputs: offers.inputs ?? deferNow("missing select inputs"),
       harness: offers.context.harness,
     });
-    return selectOrchestratorRef(flags, selfOffers(resolved), env, () => {
+    return selectOrchestratorRef(flags, selfOffers(resolved), env, owner, () => {
       const next = resolveSelectOffers(flags, request, env);
       if ("held" in next) finish(next.held);
       resolved.context = next.context;
       return selfOffers(next);
     });
   }
+  const query = selectQuery(
+    flags,
+    {
+      pairs: resolved.pairs,
+      context: resolved.context,
+      inputs: resolved.inputs,
+      paths: resolved.paths,
+    },
+    env,
+    owner,
+  );
+  if (query !== undefined) return query;
   if (!flags.has("--override") && specialImplementer(flags))
-    return implementerForm(flags, resolved, env);
-  if (flags.has("--ui")) deferNow("--ui needs Python");
+    return implementerForm(flags, resolved, env, owner);
+  // Only the implementer ranking reads `--ui`.
+  if (flags.has("--ui") && !uiIgnored(flags)) deferNow("--ui needs Python");
   const item = itemFlag(flags, env);
-  if (item !== undefined) return selectItem(item, flags, request, resolved, env);
+  if (item !== undefined) return selectItem(item, flags, request, resolved, env, owner);
   return evaluateUntracked(flags, resolved, env);
+}
+
+function deferUnreadablePolicy(env: RoutingEnv): void {
+  try {
+    requireReadablePolicy(env.repoRoot || env.cwd);
+  } catch {
+    deferNow("repository policy cannot be read");
+  }
 }
 
 function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {
   const { pairs } = resolved;
-  // Python reads the rubric before any of these, and refuses a bad one first.
-  if (flags.has("--rubric")) deferNow("a rubric needs Python");
+  // Python loads a plan and reads a review target before it reads the rubric.
+  if (
+    flags.has("--rubric") &&
+    ["--plan", "--base", "--head", "--final-review"].some((name) => flags.has(name))
+  )
+    deferNow("a rubric needs Python");
+  // How far Python gets decides what it says about an unreadable policy.
+  if (flags.has("--rubric") || flags.has("--ui")) deferUnreadablePolicy(env);
   // With an assets.yaml Python validates it and the host around it before any of these.
   const present = assetsPresent(env);
   const full = flags.has("--full");
@@ -385,7 +447,11 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
     return handled(rc, lines);
   };
   const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
+  // Python refuses an empty offer list before it reads the rubric.
   if (!resolved.discovery.length) return decided(2, NO_OFFERS);
+  // It reads the rubric before it ranks; with no item a good one changes nothing.
+  if (flags.has("--rubric") && parseRubric(text(flags, "--rubric")) === undefined)
+    return decided(1, action(RUBRIC_REFUSAL));
   // Python includes a defaults detail line with --full when assets are absent.
   if (full && !present) deferNow("flag needs argparse");
   if (!pairs.length) {
@@ -415,41 +481,42 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
 
 function rankSelection(
   flags: Flags,
-  { pairs, discovery, context }: Offers,
+  { pairs, discovery, context: given }: Offers,
   env: RoutingEnv,
   present: boolean,
   effective: string,
 ): RoutingResult {
   const role = text(flags, "--role");
   const implementer = text(flags, "--implementer");
+  const context = { ...given, actionAssets: text(flags, "--assets") || undefined };
   const phased = flags.has("--phase") || flags.has("--current");
-  if (flags.has("--full")) deferNow("flag needs argparse");
+  const full = flags.has("--full");
+  if (full) requireFullQuery(flags, env);
   const failOnLow = flags.has("--fail-on-low");
   // High-risk reviewer fallback depends on the requested below-tier policy.
   if (flags.has("--below-tier") && text(flags, "--risk") === "high" && role !== "orchestrator")
     deferNow("flag needs argparse");
   if (role === "orchestrator") {
     const current = phased ? parseRung(text(flags, "--current")) : undefined;
-    if (!present || (phased && (!flags.has("--phase") || current === undefined)))
+    if (phased && (!present || !flags.has("--phase") || current === undefined))
       return deferNow("ranking needs assets alone");
     return selectLadder(
       {
         coordination: text(flags, "--coordination"),
         fastTierComplexity: text(flags, "--complexity"),
         risk: text(flags, "--risk"),
-        ignored: ["--complexity", "--risk", "--fallback", "--below-tier"].filter(
-          (name) => text(flags, name) !== "",
+        ignored: ["--complexity", "--risk", "--ui", "--fallback", "--below-tier"].filter((name) =>
+          name === "--ui" ? flags.has(name) : text(flags, name) !== "",
         ),
         pairs,
         current,
       },
       env,
-      context.harness,
+      context,
       failOnLow,
     );
   }
-  if (!present || phased || flags.has("--coordination"))
-    return deferNow("ranking needs assets alone");
+  if (phased || flags.has("--coordination")) return deferNow("ranking needs assets alone");
   return selectRanked(
     {
       role: effective,
@@ -461,7 +528,8 @@ function rankSelection(
       discovery,
     },
     env,
-    context.harness,
+    context,
     failOnLow,
+    full,
   );
 }

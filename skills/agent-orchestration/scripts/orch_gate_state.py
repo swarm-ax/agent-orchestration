@@ -93,7 +93,7 @@ def _gate_state(core, path, *, create=False):
             core._atomic_text(index, json.dumps(state, separators=(",", ":")) + "\n", mode=0o600, transient=True)
 
 
-def _append_gate(core, path, gate, ref, reason, now, *, hold=False, detail=None):
+def _append_gate(core, path, gate, ref, reason, now, *, hold=False, detail=None, checkout_ref=None):
     stamp = now.isoformat(timespec="seconds")
     row = {"event": "gate", "gate": gate, "ref": ref, "reason": reason,
            "ts": stamp, "component": core._ledger.SKILL_COMPONENT}
@@ -103,6 +103,8 @@ def _append_gate(core, path, gate, ref, reason, now, *, hold=False, detail=None)
     if friction and (kind := friction.gate_kind(gate, reason)):
         repo, _, item = ref.partition("/")
         companion = friction.signal(core, gate, (kind, gate, reason), stamp, repo=repo, ref=item)
+        if item == checkout_ref:
+            companion["ref"] = item
         if detail:
             companion["note"], _ = core._ledger._clean_note(f"{companion['signature']}: {detail}")
     if companion:
@@ -121,6 +123,7 @@ class _Gate:
         self.ap, self.a, self.gate = ap, a, gate
         self.label = self.core._opt_str(a, "ref") if ref is None else ref
         self.assets, self.repo, self.root, self.now = assets, repo, root, now
+        self.checkout_ref = None
         self.inputs = None
         self.retry_after = None
         self.grants = {}
@@ -158,7 +161,8 @@ class _Gate:
                         "followups": sorted(_gate_followup(entry) for entry in followups),
                     }
                     if previous is None or (previous["reason"], previous["inputs"]) != (reason, fingerprint):
-                        _append_gate(self.core, self.path, gate, ref, reason, now, hold=True, detail=detail)
+                        _append_gate(self.core, self.path, gate, ref, reason, now, hold=True, detail=detail,
+                                     checkout_ref=self.checkout_ref)
                     return
                 _append_gate(self.core, self.path, gate, ref, self._resolution(previous, fingerprint, now, manual), now)
                 del state[key]

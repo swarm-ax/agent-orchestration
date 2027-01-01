@@ -3,15 +3,16 @@ import { mkdirSync } from "node:fs";
 
 import * as rec from "../landing/cap-recovery.ts";
 import * as rep from "../landing/cap-replacement.ts";
-import * as land from "../landing/entry.ts";
 import { identifiedReviewRun } from "./final-review.ts";
+import { capCmd, included, queryHold } from "./node-cap-query.ts";
+import { movedHold, plainPath } from "./node-cap-update.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 import { withReviewSnapshot } from "./record-snapshot.ts";
-import type { Admission } from "./round-admission.ts";
 
-type LA = land.LandArgs;
+export { capCmd };
+export { checkQueryAuthors } from "./node-cap-query.ts";
 type RepCtx = rep.ReplacementContext;
 type Claim = Parameters<typeof rep.planReplacementDispatch>[1];
 type RH = Readonly<{ caps: readonly rev.Row[]; rounds: readonly rev.Row[] }>;
@@ -19,7 +20,7 @@ type RR = Readonly<{ base: string; head: string }>;
 type RepOut = Readonly<{ projection: rep.SlotProjection; dispatch: rep.DispatchDecision }>;
 type Pin = readonly [string, string] | string;
 export type HoldCtx = {
-  a: LA;
+  a: rev.Row;
   root: string;
   repo: string;
   env: h.Env;
@@ -32,32 +33,23 @@ export type CapIo = {
   rp: (p: string) => string;
   append: (r: rev.Row, f: () => void) => void;
 };
-const FILES: readonly string[] = ["assets", "catalog", "ledger"];
 const CAP_EV: readonly string[] = ["review-round", "review-cap"];
 const BAD_ADJ = "remove injected dispositions from the raw review ledger and rerun land-check";
 const lowSha = (v: unknown) =>
   h.isStr(v) && rev.isCommitSha(v.toLowerCase()) ? v.toLowerCase() : null;
 
-export function capCmd(a: LA, r: unknown, p: unknown, d?: unknown, ...x: string[]): string {
-  const f = ["--cap", "--ref", String(r)];
-  if (h.isStr(p)) f.push("--repo-name", p);
-  if (h.isStr(d)) f.push("--repo-dir", d);
-  return land.orchCommand(a, "review-round", [...f, ...x], FILES);
-}
-
-const plainPath = (s: string): boolean => {
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
-    if (ch < 32 || ch > 126 || ch === 34 || ch === 92) return false;
-  }
-  return true;
-};
-
-export function nodeCapHistory(p: string, rp: string, rf: unknown, al: io.Aliases): rev.CapHistory {
+export function nodeCapHistory(
+  p: string,
+  rp: string,
+  rf: unknown,
+  al: io.Aliases,
+  shadowMatch?: (row: rev.Row, admitted: boolean, reader: string) => boolean,
+): rev.CapHistory {
   const [rk, sc]: [unknown, rev.Positioned<number>[]] = [rev.capRefKey(rf), []];
   for (const [pos, raw] of rev.reviewEntries(p, { events: CAP_EV, strict: true })) {
     const r = rev.reviewRow(raw);
-    if (io.aliasRepo(r.repo, al) === rp && rev.capRefKey(r.ref) === rk) sc.push([pos, r]);
+    const hit = io.aliasRepo(r.repo, al) === rp && rev.capRefKey(r.ref) === rk;
+    if (shadowMatch ? shadowMatch(r, hit, "cap") : hit) sc.push([pos, r]);
   }
   return projectCapHistory(sc, undefined, () => rev.readAdjudicationRows(p));
 }
@@ -116,6 +108,15 @@ export function evaluateNodeCapReplacement(
   return { projection, dispatch: rep.planReplacementDispatch(projection, c, gated) };
 }
 
+function includesReviewedHead(git: rev.Git, head: unknown, base: string) {
+  return (
+    h.isStr(head) &&
+    rev.isCommitSha(head) &&
+    rev.reviewCommit(git, base) === base &&
+    rev.uniqueMergeBase(git, head, base) === head
+  );
+}
+
 function changedPaths(
   res: rec.CapRecoveryResult,
   sameBase: boolean,
@@ -141,14 +142,18 @@ export function patchHold(
   const close = capCmd(c.a, ref, c.repo, c.root, "--close-and-redesign");
   if (!h.isStr(b) || !h.isStr(hd)) return `run ${close}`;
   const git = c.git ?? io.checkoutGit({ cwd: c.root, env: c.env });
+  if (
+    allowMovedChange &&
+    b !== fin.base &&
+    c.conf !== true &&
+    !includesReviewedHead(git, fin.head, b)
+  )
+    return movedHold(c, ref, fin, b, hd, close);
   const res = rec.evaluateCapRecovery(git, { ...c, ref, final: fin, base: b, head: hd });
   if (res.kind === "hold") {
     if (res.reason !== "post-cap-base-includes-reviewed-head")
       return h.defer("post-cap range unavailable");
-    const r = land.optStr(c.a, "risk") ?? "high";
-    const f = ["--repo", c.root, "--repo-name", c.repo, "--ref", ref, "--risk", r, "--head", hd];
-    const lc = land.orchCommand(c.a, "land-check", f, [...FILES, "available"]);
-    return `the supplied base includes the reviewed head, so recover the full range with ${lc}`;
+    return included(c, ref, hd);
   }
   if (res.kind === "a") return undefined;
   if (res.kind === "b" && c.conf === true) return res.action;
@@ -189,17 +194,16 @@ export function checkCapRebase(
   row: rev.Row,
   fin: rev.Row,
   rounds: readonly rev.Row[],
+  updated: rev.CapHooks["updatedRangeAction"],
 ): rev.Row | string {
   const hold = patchHold(hc, String(row.ref), fin, row.base, row.head, true);
   if (hold !== undefined) return hold;
   const base = h.isStr(row.base) ? row.base : "";
   const head = h.isStr(row.head) ? row.head : "";
   const git = hc.git ?? io.checkoutGit({ cwd: hc.root, env: hc.env });
+  const moved = base !== "" && head !== "" && base !== fin.base && head !== fin.head;
   const validRange =
-    base !== "" &&
-    head !== "" &&
-    base !== fin.base &&
-    head !== fin.head &&
+    moved &&
     base !== head &&
     !RANGE_KEYS.some((key) => Object.hasOwn(row, key)) &&
     !rev.truthy(row.delta_from) &&
@@ -214,7 +218,23 @@ export function checkCapRebase(
       cap_decision: rebaseFindingsBlocked(row) ? "close-and-redesign" : "land",
     };
   }
+  if (moved) return updated(fin, base, head);
   return `run ${close}`;
+}
+
+// Keep the original recovery path for unchanged bases and legacy coordinates.
+// A moved range needs the same transition proof for a verdict and for a repin.
+export function capQueryHold(
+  c: HoldCtx,
+  ref: string,
+  final: rev.Row,
+  base: unknown,
+  head: unknown,
+): string | undefined {
+  const sha = (v: unknown): v is string => h.isStr(v) && rev.isCommitSha(v);
+  if (base === final.base || !sha(base) || !sha(head) || !sha(final.base) || !sha(final.head))
+    return patchHold(c, ref, final, base, head);
+  return queryHold(c, ref, { ...final, base: final.base, head: final.head }, base, head);
 }
 
 export function pinRange(
@@ -222,7 +242,7 @@ export function pinRange(
   ref: string,
   dec: rev.Row,
   env: h.Env,
-  admission?: Admission,
+  admission?: h.Admission,
 ): Pin {
   const retry = `run ${capCmd(t.a, ref, t.repo, t.root)} --base "$REVIEW_BASE" --head "$REVIEW_HEAD" with the current PR range`;
   const [start, head] = [lowSha(t.a.base), lowSha(t.a.head)];
@@ -236,7 +256,7 @@ export function pinRange(
     return retry;
   if (rev.truthy(dec) && base !== dec.base) {
     const repo = h.isStr(dec.repo) ? dec.repo : t.repo;
-    const hold = patchHold({ a: t.a, root: t.root, repo, env }, ref, dec, base, head);
+    const hold = capQueryHold({ a: t.a, root: t.root, repo, env }, ref, dec, base, head);
     if (hold !== undefined) return hold;
   }
   return [base, head];
@@ -275,16 +295,7 @@ export function runCapLock<T>(
   );
 }
 
-export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admission): CapIo {
-  // Raw rows bound spend from above before deduplication. Only the early cap query is read-only.
-  const shadow = admission?.capShadow;
-  const limit = t.options.max_rounds;
-  if (
-    shadow &&
-    (shadow.decision ||
-      (shadow.rounds > 0 && (typeof limit !== "number" || shadow.rounds >= limit)))
-  )
-    h.defer("unported review history");
+export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: h.Admission): CapIo {
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];
   const w = io.reviewWriter(
     t.path,
@@ -293,7 +304,7 @@ export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admis
   );
   const append = (row: rev.Row, ready: () => void): void => {
     const held = w(
-      io.decorateLocal(row, t.a.ref, admission?.identity),
+      io.decorateLocal(row, t.a.ref, admission?.identity, admission?.differences()),
       admission?.verify ?? (() => undefined),
       ready,
     );

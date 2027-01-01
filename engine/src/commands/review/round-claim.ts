@@ -17,8 +17,9 @@ export function stripUrlCredentials(value: string): string {
     throw error;
   }
 }
+export { numberedHistory, sameShadow } from "./identity-witnesses.ts";
 export { unresolvedRetry } from "./round-retry.ts";
-export const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
+const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const route = ad.pythonRegex(
   String.raw`^(https?://[^/?#]+/)([^?#]+)/(pulls?|pull-requests|issues|merge_requests)/([1-9][0-9]*)(?:/[^?#]*)?(?:[?#].*)?\Z`,
   "i",
@@ -47,6 +48,16 @@ function claim(ref: string): ForgeRef | undefined {
   if (ref.includes("#") || ad.pythonRegex("^https?:-", "i").test(ref))
     return { ref, name: "", item: "" };
   return undefined;
+}
+
+export function rawClaim(ref: string): readonly [string, string | null, string] | undefined {
+  const short = number.exec(ref);
+  if (short !== null)
+    return ["", ref.slice(0, 2).toLowerCase() === "pr" ? "pr" : null, short[1] ?? ""];
+  const f = claim(ref);
+  return (
+    f && [f.name, f.route === undefined ? null : f.route === "issues" ? "issue" : "pr", f.item]
+  );
 }
 
 function classifyRef(a: h.Row) {

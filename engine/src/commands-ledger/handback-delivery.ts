@@ -3,7 +3,8 @@ import { legacyPrUrlKey } from "../commands/landing/forge/ref-key.ts";
 import { landingRemoteRepo } from "../commands/landing/forge/remotes.ts";
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { checkoutRoot, gitAnswer } from "./checkout.ts";
+import { gitAnswer } from "./checkout.ts";
+import { handbackCheckout } from "./handback-checkout.ts";
 import type { ReportRequest } from "./handback-report.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
@@ -35,7 +36,7 @@ function scan(text: string): Delivery {
 }
 
 /** Repository named by the CLI, the item, or the checkout, in that order. */
-function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
+export function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
   const explicit = request.repo ?? "";
   if (explicit.includes("/")) {
     const name = explicit.startsWith("https://")
@@ -52,7 +53,7 @@ function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
   if (item !== undefined) return item.repo;
   const pr = legacyPrUrlKey(request.ref);
   if (pr !== null) return pr.slice(0, pr.lastIndexOf("#"));
-  const root = checkoutRoot(env) ?? env.cwd;
+  const { cwd: root } = handbackCheckout(env, request.repoDir);
   for (const remote of ["upstream", "origin"]) {
     const url = gitAnswer(env, root, ["remote", "get-url", "--", remote]);
     const identity = url === undefined ? null : landingRemoteRepo(url);
@@ -94,11 +95,4 @@ export function delivered(
   const final = found.finals.findLast(([repo]) => matches(repo, expected))?.[1];
   if (![...urls, final ?? ""].every((value) => ascii.test(value))) deferNow("non-ASCII delivery");
   return { urls, shas, final };
-}
-
-export function intakeExpectedRepo(env: LedgerEnv, request: ReportRequest, text: string): string {
-  const found = scan(text);
-  return found.finals.length > 0 || found.matches.some((match) => match.url !== undefined)
-    ? expectedRepo(env, request)
-    : "";
 }

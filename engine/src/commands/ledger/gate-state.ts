@@ -129,8 +129,10 @@ const LOCK_WAIT_SECONDS = 30;
 export function parsedLine(
   row: Iterable<[string, PyJson]>,
   seal: { host: string; key: string; version: string },
+  ordered = false,
 ): string {
   const event = new Map(row);
+  if (ordered) event.delete("_ledger_order");
   event.set("host_id", seal.host).set("idempotency_key", seal.key);
   return `${compact(event.set("skill_version", seal.version))}\n`;
 }
@@ -193,6 +195,7 @@ function quietly(ports: GatePorts, work: () => void): void {
 export type Gate = {
   gate: string;
   label: string | null;
+  checkoutRef?: string | undefined;
   repo: () => string;
   now: () => { stamp: string; micros: number };
   inputs: () => PyJson;
@@ -259,7 +262,7 @@ export function recordGate(
       const detail = hold.detail ?? holdDetail(gate.gate, hold.reason, hold.action);
       const decision = { gate: gate.gate, ref, reason: hold.reason, ts: now.stamp };
       if (previous?.get("reason") !== hold.reason || before !== digest)
-        appendGate(ports.append, decision, detail);
+        appendGate(ports.append, decision, detail, gate.checkoutRef);
       return;
     }
     const reason = resolution(gate, previous as PyObject, digest, now.micros);

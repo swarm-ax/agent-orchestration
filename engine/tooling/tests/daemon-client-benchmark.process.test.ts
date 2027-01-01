@@ -18,7 +18,7 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../../src/lifecycle-supervisor.ts";
-import { tryLock } from "../scratch-dir.ts";
+import { seedEngineInputs, tryLock } from "../engine-inputs.fixture.ts";
 
 const engineRoot = resolve(import.meta.dirname, "../..");
 const userFolder = `ao-scratch-${String(process.getuid?.())}`;
@@ -50,6 +50,7 @@ function createBenchFixture(t: TestContext, options: { realNativeBuild?: boolean
     "scratch-root.ts",
     "cgroup.ts",
     "local-priority.ts",
+    "slot-holders.ts",
   ]) {
     copyFileSync(join(engineRoot, "tooling", file), join(engine, "tooling", file));
   }
@@ -198,6 +199,7 @@ else if (cmd === "bench") process.stdout.write(JSON.stringify({ samples: Array(1
       "native-build.ts",
       "native-build-cache.ts",
       "native-build-lowering.ts",
+      "native-build-targets.ts",
       "build-identity.ts",
       "engine-source-hash.ts",
       "build-node-bundle.ts",
@@ -208,6 +210,7 @@ else if (cmd === "bench") process.stdout.write(JSON.stringify({ samples: Array(1
       writeFileSync(join(engine, name), "{}");
     }
     writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
+    seedEngineInputs(engine);
     writeFileSync(
       join(engine, "tooling", "parity", "scriptc-map-iter-guard.ts"),
       "export const INTL_ACTION = 'Replace Intl';\nexport async function guardNativeIr() {}\n",
@@ -250,6 +253,7 @@ function baseEnv(
     AO_TEST_TMPDIR: rootDir,
     AO_VERIFY_SLOT_DIR: slotDir,
     AO_VERIFY_SLOTS: "1",
+    AO_NATIVE_BUILD_SLOTS: "1",
   };
   return { ...env, ...extra };
 }

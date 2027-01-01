@@ -25,17 +25,33 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             cls.jobs["ts-process"].split("- name: Run process shard\n", 1)[1].split("        run: |\n", 1)[1]
         )
 
-    def run_aggregate(self, event, shards, full, results, *, run_suite="true", run_references="false"):
+    def run_aggregate(self, event, shards, full, results, *, run_suite="true", run_references="false", queue_shards=None):
         env = {
             **os.environ,
             "EVENT_NAME": event,
             "RUN_SUITE": run_suite,
             "RUN_REFERENCES": run_references,
             "PROCESS_SHARDS": shards,
+            "QUEUE_SHARDS": shards if queue_shards is None else queue_shards,
             "PROCESS_FULL": full,
             "RESULTS": json.dumps(results),
         }
         return subprocess.run(["bash", "-e", "-c", self.check_script], env=env, capture_output=True, timeout=5)
+
+    def test_green_land_weights_are_best_effort_and_shared_by_queue_shards(self):
+        unit = self.jobs["ts-unit-and-gates"]
+        refresh = unit.split("- name: Refresh weights from green land runs", 1)[1].split("- name:", 1)[0]
+        self.assertIn("github.workflow == 'ao-land-queue'", refresh)
+        self.assertIn("continue-on-error: true", refresh)
+        self.assertIn("timeout-minutes: 1", refresh)
+        self.assertIn("--status success", refresh)
+        self.assertIn("--limit 3", refresh)
+        step_output = "AO_PROCESS_WEIGHT_OVERRIDES: ${{ steps.process-weights.outputs.weights }}"
+        self.assertIn(step_output, unit.split("- name: Select process test shards", 1)[1])
+        self.assertIn("land_process_weights: ${{ steps.process-weights.outputs.weights }}", unit)
+        job_output = "AO_PROCESS_WEIGHT_OVERRIDES: ${{ needs.ts-unit-and-gates.outputs.land_process_weights }}"
+        self.assertIn(job_output, self.jobs["ts-process-queue"])
+        self.assertNotIn("AO_PROCESS_WEIGHT_OVERRIDES:", self.jobs["ts-process"])
 
     def test_typescript_shards_and_marker_contract(self):
         jobs = self.jobs
@@ -46,6 +62,9 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "diff_base: ${{ steps.diff-base.outputs.sha }}",
             "process_shards: ${{ steps.process-selection.outputs.shards }}",
             "process_full: ${{ steps.process-selection.outputs.full }}",
+            "queue_shards: ${{ github.event_name != 'pull_request' && steps.process-selection.outputs.shards || '' }}",
+            "RUNNER_POOL_CONFIG: .github/runner-pool.json",
+            "GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}",
         ):
             self.assertIn(output, unit_job)
         self.assertIn(
@@ -63,7 +82,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertNotIn("github.event_name != 'pull_request'", process)
         self.assertIn("timeout-minutes: 15\n", process)
         self.assertIn(
-            "    strategy:\n      fail-fast: true\n      matrix:\n"
+            "    strategy:\n      fail-fast: false\n      matrix:\n"
             "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '[\"1/8\",\"2/8\",\"3/8\",\"4/8\",\"5/8\",\"6/8\",\"7/8\",\"8/8\"]') }}\n",
             process,
         )
@@ -82,9 +101,11 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             " && needs.ts-unit-and-gates.result == 'success' }}",
             queue_process,
         )
-        self.assertIn("timeout-minutes: 15\n", queue_process)
+        self.assertIn("timeout-minutes: 35\n", queue_process)
         self.assertIn(
-            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]\n',
+            "    strategy:\n      fail-fast: true\n      matrix:\n"
+            "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.queue_shards || '"
+            + json.dumps([f"{i}/12" for i in range(1, 13)], separators=(",", ":")) + "') }}\n",
             queue_process,
         )
         self.assertIn("defaults: *engine-defaults\n", queue_process)
@@ -115,6 +136,8 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
             jobs["ts-references"],
         )
+        self.assertIn("timeout-minutes: 15\n", jobs["ts-references"])
+        self.assertIn("      - *build-test-cli\n", jobs["ts-references"])
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group references\n", jobs["ts-references"])
         for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
                      "Run fast gates", "Check production dependencies", "Check added comments"):
@@ -123,6 +146,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         marker_checkout, marker_compute = aggregate.split("- name: Compute validation marker", 1)
         self.assertIn("needs.ts-unit-and-gates.outputs.process_full == 'true'", marker_checkout.rsplit("uses: actions/checkout@", 1)[1])
         self.assertIn("needs.ts-unit-and-gates.outputs.process_full == 'true'", marker_compute.split("- name: Upload validation marker", 1)[0])
+        self.assertIn("QUEUE_SHARDS: ${{ needs.ts-unit-and-gates.outputs.queue_shards }}", aggregate)
         self.assertIn("steps.tests.outcome == 'success'", aggregate.split("- name: Upload validation marker")[1])
 
     @unittest.skipUnless(shutil.which("bash"), "requires bash from the workflow runner")
@@ -256,6 +280,39 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             with self.subTest(accepted=(event, shards, full)):
                 checked = self.run_aggregate(event, shards, full, results)
                 self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
+    def test_queue_aggregator_validates_queue_shards(self):
+        def shards(count):
+            return json.dumps([f"{i}/{count}" for i in range(1, count + 1)])
+
+        green = {
+            "ts-selection": {"result": "success"},
+            "ts-references": {"result": "skipped"},
+            "ts-unit-and-gates": {"result": "success"},
+            "ts-bridge": {"result": "success"},
+            "ts-process": {"result": "skipped"},
+            "ts-process-queue": {"result": "success"},
+        }
+        for queue_shards, expected in (
+            *((shards(count), True) for count in range(2, 13)),
+            ("", True),
+            (shards(1), False), (shards(13), False), ("[]", False), (" ", False), ('["1/3","2/3"]', False),
+            ("not-json", False), ("null", False), ('[] ["1/2","2/2"]', False),
+        ):
+            with self.subTest(queue_shards=queue_shards):
+                checked = self.run_aggregate("merge_group", shards(8), "true", green, queue_shards=queue_shards)
+                self.assertEqual(checked.returncode == 0, expected, checked.stderr)
+        fallback = re.search(r"outputs\.queue_shards \|\| '([^']+)'", self.jobs["ts-process-queue"])[1]
+        self.assertEqual(json.loads(fallback), json.loads(shards(12)))
+        self.assertIn(f"shards='{fallback}'\n", self.check_script)
+        for result in ("skipped", "failure"):
+            broken = {**green, "ts-process-queue": {"result": result}}
+            checked = self.run_aggregate("merge_group", "", "true", broken, queue_shards="")
+            self.assertNotEqual(checked.returncode, 0)
+        pull_request = {**green, "ts-process": {"result": "success"}, "ts-process-queue": {"result": "skipped"}}
+        checked = self.run_aggregate("pull_request", shards(1), "false", pull_request, queue_shards="")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_queue_aggregator_fails_when_process_queue_or_unit_is_skipped_cancelled_or_failed(self):

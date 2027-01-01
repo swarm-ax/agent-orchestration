@@ -34,8 +34,10 @@ type LiveFixture = Record<"repo" | "bare", string> & {
   deps: LiveDeps;
   pulls: PullSnapshot[];
   comments: { pr: number; key: string; body: string }[];
+  /** Push publications of main, newest first; a failed one failed in its build. */
+  publications: Awaited<ReturnType<ReturnType<LiveDeps["github"]["within"]>["latestPushRunsRest"]>>;
   dispatches: Dispatch[];
-  runs: Map<number, { status: string; run_attempt: number }>;
+  runs: Map<number, { status: string; run_attempt: number; conclusion?: string }>;
   failures: Map<string, Error>;
   before: Map<string, () => void>;
   git: (...args: string[]) => string;
@@ -144,6 +146,7 @@ export function liveFixture(t: TestContext): LiveFixture {
       resolve();
     });
   const comments: LiveFixture["comments"] = [];
+  const publications: LiveFixture["publications"] = [];
   const dispatches: Dispatch[] = [];
   const runs: LiveFixture["runs"] = new Map();
   let clock = T0;
@@ -168,6 +171,31 @@ export function liveFixture(t: TestContext): LiveFixture {
     actionsStatus: { postStatus: statusBy("actions") },
     github: {
       statusesRest: () => Promise.resolve([]),
+      within: () => ({
+        latestPushRunsRest: (_file, page) => Promise.resolve(page === 1 ? publications : []),
+        runJobsRest: () =>
+          Promise.resolve([
+            {
+              id: 1,
+              name: "build / build (linux-x64)",
+              status: "completed",
+              conclusion: "failure",
+              startedAt: null,
+              completedAt: null,
+            },
+          ]),
+      }),
+      checkRunsRest: () =>
+        Promise.resolve(
+          ["validate", "typescript", "Native engine (ubuntu-22.04)"].map((name, index) => ({
+            id: index + 1,
+            name,
+            status: "completed",
+            conclusion: "success",
+            completedAt: null,
+            htmlUrl: null,
+          })),
+        ),
       openPulls: () => {
         act("openPulls");
         settle();
@@ -178,6 +206,7 @@ export function liveFixture(t: TestContext): LiveFixture {
         return Promise.resolve(structuredClone(find(number)));
       },
       findDispatchedRun: () => Promise.resolve([...runs.keys()][0]),
+      cancelRun: (id) => attempt(() => act("cancel", `cancel ${id}`)),
       rerunFailedJobs: (id) => attempt(() => act("rerun", `rerun ${id}`)),
       retarget: (number, base) =>
         attempt(() => {
@@ -229,6 +258,7 @@ export function liveFixture(t: TestContext): LiveFixture {
     deps,
     pulls,
     comments,
+    publications,
     dispatches,
     runs,
     failures,

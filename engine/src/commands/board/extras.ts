@@ -9,10 +9,10 @@ import type { Parsed } from "./args.ts";
 import { BATCH, seconds } from "./board-plans.ts";
 import { quietLedger } from "./extras-ledger.ts";
 import { checkPriorityPolicy, validReminderHours, worktreeSummary } from "./extras-worktree.ts";
-import { absent, type BoardEnv } from "./sandbox.ts";
+import type { BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
-export { boardBacklog } from "./board-backlog.ts";
+export { boardBacklog, savingBacklog } from "./board-backlog.ts";
 export { publishBoard, publishError } from "./board-publish.ts";
 export { withProposal } from "./board-proposal.ts";
 export { formatAlertLines, readAlerts } from "./board-alerts.ts";
@@ -34,7 +34,7 @@ const BOARD_SETTINGS: readonly (readonly [string, readonly unknown[]])[] = [
   ["stale_hours", [24]],
   ["close_after_days", [2]],
   ["default_repo", []],
-  ["reconcile", [false]],
+  ["reconcile", [false, true]],
   ["forge_batch_size", [BATCH]],
 ];
 
@@ -49,8 +49,11 @@ export function requirePortedSections(
   evidence: boolean;
   nudgeTimezone: string;
   usageLedgerEnabled: boolean;
+  reconcilePreference: boolean;
+  reconcileRanking: boolean;
 } {
-  const reconcile = args.flags.has("--reconcile");
+  const reconcilePreference = preference(assets.raw, "board.reconcile") === true;
+  const reconcile = reconcilePreference || args.flags.has("--reconcile");
   for (const [key, allowed] of BOARD_SETTINGS) {
     if (reconcile && key === "forge_batch_size") continue;
     const value = preference(assets.raw, `board.${key}`);
@@ -62,16 +65,14 @@ export function requirePortedSections(
   const usageLedgerEnabled = preference(assets.raw, "ledger.usage_enabled") === true;
   const assetsFile = resolve(env.cwd, env.assetsPath);
   const dir = dirname(assetsFile);
-  // Issue flow, filed priorities and open signals come from the forge cache.
-  if (!reconcile && !absent(join(dir, ".forge-states.json"))) deferNow("forge cache needs Python");
-  if (args.flags.has("--mine") || reconcile) checkPriorityPolicy(env);
+  if (args.flags.has("--mine") || (reconcile && !reconcilePreference)) checkPriorityPolicy(env);
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
   const ledger = quietLedger(assets.raw, join(dir, "ledger.jsonl"), now, reconcile);
-  // A reconciliation never ranks: `quietLedger` has deferred on what would show there.
-  const evidence = !reconcile && ledger;
   return {
-    evidence,
+    evidence: !reconcile && ledger.evidence,
+    reconcileRanking: reconcile && ledger.ranking,
+    reconcilePreference,
     advisory,
     reminderHours: validReminderHours(
       assetsFile,

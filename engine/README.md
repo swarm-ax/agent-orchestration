@@ -69,6 +69,18 @@ isolates compiler state and uses a disposable Zig cache by default. Set
 `ZIG_GLOBAL_CACHE_DIR` to share Zig's global cache across builds. Windows is
 unsupported. CI builds, smoke-tests and discards the executables.
 
+Local native builds have no fixed concurrency limit: memory decides. The first
+slot (shared with older checkouts) needs only the cgroup memory pressure check
+that every slot applies. Each build that starts while another one runs also needs readable Linux host
+metrics, at least 24 GiB of host `MemAvailable` plus 12 GiB for each other extra
+slot held, and, under a cgroup memory limit, 12 GiB of unused limit for itself
+and for each build already running, the first one included. Droppable file cache counts as free. Set
+`AO_NATIVE_BUILD_SLOTS` to a positive integer below 10000 to cap the pool.
+
+Heavy verification commands share a pool of two slots per five CPUs of the host
+or container (cpusets and CPU quotas count; the caller's own `taskset` affinity
+does not), rounded down, at least one and at most eight. `AO_VERIFY_SLOTS` overrides it.
+
 The Linux native CI job sets `AO_REQUIRE_ENGINE_SANDBOX=1` to fail the isolation
 proof if Bubblewrap cannot run. With the variable unset, the sandbox-specific
 Python tests skip on hosts where the sandbox is unavailable.

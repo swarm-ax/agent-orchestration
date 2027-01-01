@@ -97,9 +97,15 @@ for (const value of [
         repo: field === "namespace" ? "widget" : value,
         ref_identity: field === "forge" ? proof : local(value),
       };
-      const defer = value !== "widget" && value !== "canon";
+      // Exact local identity in the foreign namespace proves a distinct case-sensitive alias.
+      const defer =
+        !(field === "local" && value === "WIDGET") &&
+        value !== "widget" &&
+        value !== "canon" &&
+        (field !== "namespace" || typeof value !== "string" || value === "");
+      const allowGit = defer && typeof value === "string" && value !== "";
       for (const mode of [self, ["--cap"]]) {
-        const py = compare([row], ref, mode, defer);
+        const py = compare([row], ref, mode, defer, allowGit);
         if (value === " widget " && field === "forge") {
           assert.equal(py.rc, 3);
           assert.ok(py.stdout.includes("verified projects:"), py.stdout);
@@ -112,6 +118,12 @@ for (const value of [
     });
   }
 }
+
+void test("a case variant cannot claim the checkout namespace", (t) => {
+  const { compare } = setup(t);
+  const row = { ...prior, ref: "feat-x", repo: "WIDGET", ref_identity: local("widget") };
+  for (const mode of [self, ["--cap"]]) compare([row], "feat-x", mode, true, true);
+});
 
 for (const length of [63, 64, 65, 128]) {
   void test("legacy plan length " + length, (t) => {
@@ -126,7 +138,7 @@ for (const length of [63, 64, 65, 128]) {
     ];
     for (const ref of [forge, "PR-1"])
       for (const mode of [self, ["--cap"]]) {
-        const py = compare(rows, ref, mode, length !== 64, ref === forge);
+        const py = compare(rows, ref, mode, false);
         if (length !== 64) {
           assert.equal(py.rc, 3);
           assert.ok(py.stdout.includes("local plan "), py.stdout);
@@ -152,7 +164,8 @@ for (const label of [
         ref_identity: { ...local("widget"), external: "unverified", local_id: label },
       },
     ]) {
-      const py = compare([row], forge, self, true);
+      const defer = label.length === 64 && "ref_identity" in row;
+      const py = compare([row], forge, self, defer);
       assert.ok(py.stdout.includes("shadow=") || py.rc === 3, py.stdout);
     }
   });
@@ -168,7 +181,7 @@ for (const label of ["a#b#042 ", "a#b#0042", " PR-042 ", "a/pull/7#042", "feat?x
       ref: label,
       result: "clean",
     };
-    const py = compare([row], label.startsWith("feat") ? "feat-x" : forge, ["--cap"], true);
+    const py = compare([row], label.startsWith("feat") ? "feat-x" : forge, ["--cap"], false);
     assert.ok(py.stdout.includes("shadow=") || py.stdout.includes("(0/3)"), py.stdout);
   });
 }
@@ -210,7 +223,7 @@ for (const repo of ["widget", "canon", " widget ", "dir/widget", "widget/"]) {
       { ...plan, repo: "canon", event: "review-round", run_id: "r0", result: "clean" },
     ];
     const joins = repo === "widget" || repo === "canon";
-    const py = compare(rows, forge, ["--cap"], joins, true);
+    const py = compare(rows, forge, ["--cap"], false);
     assert.equal(py.stdout.includes("local plan "), joins, py.stdout);
   });
 }
@@ -218,7 +231,7 @@ for (const repo of ["widget", "canon", " widget ", "dir/widget", "widget/"]) {
 void test("shadow keeps the raw short number", (t) => {
   const { compare } = setup(t);
   const row = { event: "self-review", repo: "widget", run_id: "p1", ref: "a#b#0042" };
-  const py = compare([row], "0042", self, true);
+  const py = compare([row], "0042", self, false);
   assert.ok(py.stdout.includes("shadow=") || py.rc === 3, py.stdout);
 });
 

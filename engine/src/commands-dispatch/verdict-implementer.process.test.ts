@@ -239,18 +239,15 @@ const cases: Case[] = [
     env: handedOff,
   },
   {
-    name: "orchestrator receipt defers",
+    name: "orchestrator receipt without shorthand",
     ledger: lines(receipt({ role: "orchestrator", complexity: null, risk: null })),
-    defers: true,
     env: handedOff,
   },
   {
-    name: "implementer with paused plan on local ref defers",
+    name: "implementer with paused plan on local ref holds",
     ledger: lines(imp({ ref: "item-7", ref_identity: localIdentity("item-7") })),
     args: flags({ "--ref": "item-7" }),
     files: paused("plan", "item-7"),
-    defers: true,
-    refused: true,
     env: handedOff,
   },
   {

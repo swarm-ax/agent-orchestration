@@ -2,7 +2,7 @@ import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
-import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
+import { assetsPresent, requirePlainPolicy, requireReadablePolicy } from "./assets-shape.ts";
 import {
   offeredPairs,
   parseRung,
@@ -10,9 +10,9 @@ import {
   specialImplementer,
   trackedForm,
 } from "./inputs.ts";
-import { requirePlainPath } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { splitSelectArgs, type SelectArgs } from "./select-argv.ts";
+import { queryFiles, requirePlainPath } from "./select-query-files.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 const ROLES = ["implementer", "reviewer", "orchestrator"];
@@ -22,6 +22,8 @@ export const SELECT: Spec = {
   usage: "usage: orch.py select [options] [--repo-dir DIR]",
   valued: {
     "--assets": null,
+    "--catalog": null,
+    "--plans-dir": null,
     "--base": null,
     "--head": null,
     "--available": null,
@@ -75,6 +77,13 @@ const EXTENDED_SELECT: Spec = {
 /** Flags that require item history, checkout validation or receipts. */
 export const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 
+/** A reviewer or orchestrator ranking with no item, where Python never reads `--ui`. */
+export function uiIgnored(flags: Flags): boolean {
+  if (ITEM.some((name) => flags.has(name))) return false;
+  const role = text(flags, "--role");
+  return role === "orchestrator" || text(flags, "--implementer") !== "";
+}
+
 export function parseSelectOptions(
   original: readonly string[],
   trailingHelp = false,
@@ -92,7 +101,7 @@ export function parseSelectOptions(
     extended ? EXTENDED_SELECT : SELECT,
     argv,
     new Map([["--exclude-provider", excluded]]),
-    { original, trailingHelp },
+    { original, trailingHelp, missing },
   );
   if (missing !== undefined) usageError(SELECT, missing);
   if (trailingHelp) return { flags, excluded, paths, clock, ledger };
@@ -115,6 +124,29 @@ export function parseSelectOptions(
   )
     deferNow("--ledger needs Python");
   return { flags, excluded, paths, clock, ledger };
+}
+
+const FULL_OPTIONS = [
+  "--full",
+  "--available",
+  "--role",
+  "--risk",
+  "--complexity",
+  "--implementer",
+  "--assets",
+  "--now",
+];
+
+export function requireFullQuery(flags: Flags, env: RoutingEnv): void {
+  if (
+    !["implementer", "reviewer"].includes(text(flags, "--role")) ||
+    text(flags, "--risk") === "high" ||
+    [...flags.keys()].some((key) => !FULL_OPTIONS.includes(key)) ||
+    env.queryFiles !== undefined ||
+    env.ledgerPath !== undefined
+  )
+    deferNow("flag needs argparse");
+  requirePlainPolicy(env.repoRoot || env.cwd);
 }
 
 function requireExtendedForm(flags: Flags, paths: readonly string[]): void {
@@ -256,6 +288,7 @@ export function selectEnvironment(
     selectHooks: host.selectHooks,
     selectCapture: host.selectCapture,
     lockMeter: host.lockMeter,
+    queryFiles: queryFiles(flags, host.cwd, assetsPath || host.assetsPath),
     ledgerPath: ledger,
     clock,
     lockBudget: host.lockBudget,
@@ -269,4 +302,26 @@ export function selectAvailable(flags: Flags): string | undefined {
   if (flags.has("--available")) return text(flags, "--available");
   const override = trackedOverride(flags);
   return override === undefined ? undefined : override.provider + ":" + override.model;
+}
+
+const localQuery = pythonRegex(String.raw`^[a-zA-Z][a-zA-Z0-9_.-]{0,62}\Z`);
+const shared = ["--ref", "--assets", "--available", "--role", "--complexity", "--risk"];
+const coordinator = [...shared, "--coordination", "--current", "--phase", "--surface-rule"];
+const worker = [...shared, "--plan"];
+
+export function queryForm(
+  flags: Flags,
+  env: RoutingEnv,
+): "plan" | "ladder" | "defaults" | undefined {
+  const role = text(flags, "--role");
+  const ref = text(flags, "--ref");
+  if (!localQuery.test(ref) || ref.endsWith("-") || !env.repoRoot) return;
+  const orch = role === "orchestrator";
+  if (![...flags.keys()].every((key) => (orch ? coordinator : worker).includes(key))) return;
+  if (!flags.has("--available") || text(flags, "--available").startsWith("@")) return;
+  if (orch) return flags.has("--coordination") ? "ladder" : undefined;
+  if (role !== "" && role !== "implementer") return;
+  if (!flags.has("--complexity") || !flags.has("--risk")) return;
+  if (flags.has("--plan")) return !flags.has("--role") ? "plan" : undefined;
+  return assetsPresent(env) ? undefined : "defaults";
 }

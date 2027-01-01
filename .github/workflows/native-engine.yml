@@ -380,7 +380,10 @@ jobs:
               '.github/workflows/engine-release.yml'
               '.github/workflows/native-engine.yml'
               '.nvmrc'
+              'engine/bridge.py'
+              'engine/contracts/cli-v1.json'
               'engine/contracts/swarmready-tools.json'
+              'engine/contracts/wire-v1.json'
               'engine/package.json'
               ':(glob)engine/**/pnpm-lock.yaml'
               'engine/pnpm-workspace.yaml'
@@ -392,6 +395,7 @@ jobs:
               'engine/tooling/build-node-bundle.ts'
               'engine/tooling/cross/'
               'engine/tooling/local-priority.ts'
+              'engine/tooling/slot-holders.ts'
               'engine/tooling/native-build*'
               'engine/tooling/parity/scriptc-map-iter-guard.ts'
               'engine/tooling/scratch-dir.ts'
@@ -554,7 +558,7 @@ jobs:
             ${{ env.ZIG_GLOBAL_CACHE_DIR }}
           # The prefix holds everything that makes a cache incompatible; the last hash holds the compiled sources.
           # Every input in engine-source-hash.ts must match one of them (engine-source-hash-selection.process.test.ts).
-          key: native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/pnpm-workspace.yaml', 'engine/tsconfig.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-${{ hashFiles('engine/src/**', 'engine/tooling/**', 'engine/contracts/swarmready-tools.json', '.github/workflows/native-engine.yml', '.github/workflows/engine-build.yml', '.github/workflows/engine-publish.yml', '.github/workflows/engine-release.yml') }}
+          key: native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/pnpm-workspace.yaml', 'engine/tsconfig.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-${{ hashFiles('engine/src/**', 'engine/tooling/**', 'engine/bridge.py', 'engine/contracts/cli-v1.json', 'engine/contracts/swarmready-tools.json', 'engine/contracts/wire-v1.json', '.github/workflows/native-engine.yml', '.github/workflows/engine-build.yml', '.github/workflows/engine-publish.yml', '.github/workflows/engine-release.yml') }}
           restore-keys: |
             native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/pnpm-workspace.yaml', 'engine/tsconfig.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-
       - &prepare-caches
@@ -759,7 +763,8 @@ jobs:
             src/slice-router/assets-activation.process.test.ts \
             src/slice-router/wire-native.process.test.ts \
             src/commands/ledger/log-host.process.test.ts src/commands/plans/item-host.process.test.ts \
-            src/commands/plans/item-routes.process.test.ts src/commands/retro/start.process.test.ts
+            src/commands/plans/item-routes.process.test.ts src/commands/retro/start.process.test.ts \
+            src/supervision/stop-hook-native.process.test.ts
       - name: Verify an installed dispatch receipt without the build checkout
         working-directory: engine
         env:

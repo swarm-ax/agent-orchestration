@@ -130,7 +130,6 @@ void test("a review-round the CLI follows with Python is deferred by the twin, w
     const run = runner(top, { AO_DAEMON_STATE_STORE: join(top, "store") }, ASSETS, "wt-twin");
     const round = [
       "review-round",
-      "--self",
       "--dirty",
       "--ref",
       "item-7",

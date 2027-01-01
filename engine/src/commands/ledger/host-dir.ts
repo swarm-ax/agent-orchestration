@@ -8,7 +8,7 @@ import { isAbsent } from "../shared/sandbox.ts";
 
 const FLOCK_PATHS = ["/usr/bin/flock", "/bin/flock"];
 const SHELL_PATH = "/bin/sh";
-const MOVE_IF_ABSENT = '[ -e "$1" ] || [ -L "$1" ] || mv -f -- "$2" "$1" || exit 42';
+const MOVE_IF_ABSENT = '[ -e "$1" ] || [ -L "$1" ] || /bin/mv -f -- "$2" "$1" || exit 42';
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 const RWX = constants.R_OK | constants.W_OK | constants.X_OK;
 const WX = constants.W_OK | constants.X_OK;
@@ -67,7 +67,10 @@ export function hostIdPath(env: Env): string {
   return join(state, "agent-orchestration", "host-id");
 }
 
-export function resolveLedgerDir(dir: string): { realDir: string; missing: boolean } {
+export function resolveLedgerDir(
+  dir: string,
+  checkMissingNames = false,
+): { realDir: string; missing: boolean } {
   const tail: string[] = [];
   for (let cur = dir; ; cur = dirname(cur)) {
     if (!isAbsent(cur)) {
@@ -82,11 +85,14 @@ export function resolveLedgerDir(dir: string): { realDir: string; missing: boole
       return { realDir: join(base, ...tail.reverse()), missing: tail.length > 0 };
     }
     if (dirname(cur) === cur) return deferNow("ledger folder is missing");
-    tail.push(basename(cur));
+    const name = basename(cur);
+    if (checkMissingNames && Buffer.byteLength(name) > 255)
+      return deferNow("ledger folder name is too long");
+    tail.push(name);
   }
 }
 
-export function ensureDirs(dir: string, leafMode: number): void {
+export function ensureDirs(dir: string, leafMode: number, onCreate?: () => void): void {
   const missing: string[] = [];
   for (let cur = dir; isAbsent(cur) && dirname(cur) !== cur; cur = dirname(cur)) missing.push(cur);
   for (let i = missing.length - 1; i >= 0; i--) {
@@ -94,9 +100,18 @@ export function ensureDirs(dir: string, leafMode: number): void {
       mkdirSync(missing[i] as string, i === 0 ? leafMode : 0o777);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      continue;
     }
+    onCreate?.();
   }
   if (!statSync(dir).isDirectory()) throw new Error("directory path is not a directory");
+}
+
+/** Read-only check of the directory where a new file or its ancestors would be created. */
+export function checkLedgerDirCreatable(dir: string): string {
+  const { realDir, missing } = resolveLedgerDir(dir, true);
+  if (!missing) allow(realDir, WX);
+  return realDir;
 }
 
 export function prepareLedgerDir(real: string): void {

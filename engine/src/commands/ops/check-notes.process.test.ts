@@ -33,7 +33,7 @@ for argv, cwd in json.load(sys.stdin):
 print(json.dumps(out))
 `;
 
-type Case = { name: string; assets?: string; local?: string; args?: string[] };
+type Case = { name: string; assets?: string; local?: string; args?: string[]; exitCode?: number };
 
 /** Runs every case in both and returns which ones the port answered, as Python did. */
 function answered(cases: Case[]): boolean[] {
@@ -64,6 +64,7 @@ function answered(cases: Case[]): boolean[] {
       const [exitCode, stdout] = answers[next++] ?? [-1, ""];
       const spec = cases[at];
       const shown = `${spec?.name}\n${spec?.assets ?? ""}${spec?.local ?? ""}`;
+      if (spec?.exitCode !== undefined) assert.equal(exitCode, spec.exitCode, shown);
       assert.deepEqual(port, { status: "handled", exitCode, stdout, stderr: "" }, shown);
       return true;
     });
@@ -137,6 +138,35 @@ const HANDLED: Case[] = [
       "  approved_fast: [{target: zed, tier: ultrafast}, {target: acme, until: reset:weekly}]\n",
     ),
   },
+  { name: "emergency null", assets: prefs("  approved_emergency: null\n") },
+  { name: "emergency text", assets: prefs("  approved_emergency: claude\n") },
+  ...[
+    "3",
+    "{target: nope}",
+    "{until: reset}",
+    '{target: "claude:*", until: 2030-01-01}',
+    '{target: "claude:*", until: null}',
+    '{target: "claude:*", until: RESET}',
+    '{target: "claude:*", until: Reset:5h}',
+    '{target: "claude:*", extra: 1}',
+    '{target: "claude:*", backstop: 2030-01-01T00:00:00Z}',
+    '{target: "claude:*", until: next-reset, backstop: x}',
+    '{target: "claude:*", when: null}',
+    '{target: "claude:*", when: {role: []}}',
+    '{target: "claude:*", when: {role: [boss]}}',
+    '{target: "claude:*", when: {min_headroom: 101}}',
+    '{target: "claude:*", when: {nope: [a]}}',
+  ].map((entry) => ({ name: `emergency ${entry}`, assets: emergency(entry) })),
+  {
+    name: "unknown emergency reset window warns",
+    assets: emergency('{target: "claude:*", until: reset:my-window}'),
+    exitCode: 0,
+  },
+  {
+    name: "empty emergency binding reports a repair",
+    assets: emergency('{target: "claude:*", until: next-reset, bound: []}'),
+    exitCode: 1,
+  },
   { name: "bad emergency string", assets: emergency("nope", "nope@max") },
   { name: "bad fast string", assets: prefs('  approved_fast: ["bad target"]\n') },
   {
@@ -197,27 +227,6 @@ const REFUSED: Case[] = [
   { name: "upstream null", assets: prefs("  retro:\n    upstream_auto: null\n") },
   { name: "upstream non-ASCII", assets: prefs("  retro:\n    upstream_auto: [a/bé]\n") },
   { name: "models unknown key", assets: prefs("  models:\n    nope: []\n") },
-  { name: "emergency null", assets: prefs("  approved_emergency: null\n") },
-  { name: "emergency text", assets: prefs("  approved_emergency: claude\n") },
-  ...[
-    "3",
-    "{target: nope}",
-    "{until: reset}",
-    '{target: "claude:*", until: null}',
-    '{target: "claude:*", until: 2030-01-01}',
-    '{target: "claude:*", until: reset:my-window}',
-    '{target: "claude:*", until: RESET}',
-    '{target: "claude:*", until: Reset:5h}',
-    '{target: "claude:*", extra: 1}',
-    '{target: "claude:*", backstop: 2030-01-01T00:00:00Z}',
-    '{target: "claude:*", until: next-reset, backstop: x}',
-    '{target: "claude:*", until: next-reset, bound: []}',
-    '{target: "claude:*", when: null}',
-    '{target: "claude:*", when: {role: []}}',
-    '{target: "claude:*", when: {role: [boss]}}',
-    '{target: "claude:*", when: {min_headroom: 101}}',
-    '{target: "claude:*", when: {nope: [a]}}',
-  ].map((entry) => ({ name: `emergency ${entry}`, assets: emergency(entry) })),
   {
     name: "an assets integer written as a decimal",
     assets: prefs("  tick:\n    timer_minutes: 3.0\n"),

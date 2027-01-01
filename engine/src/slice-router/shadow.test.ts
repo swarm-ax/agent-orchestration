@@ -227,7 +227,7 @@ await test("a kept output is bounded", async () => {
   }
 });
 
-await test("when Python cannot be run the call behaves as without a comparison", async () => {
+await test("a failed first Python call leaves the answer to routing and a failed repeat records failed", async () => {
   const at = box();
   try {
     const approved = await at.call(["classify"], { python: [undefined] });
@@ -243,7 +243,7 @@ await test("when Python cannot be run the call behaves as without a comparison",
     );
     const again = await at.call(["classify"], { python: [bytes("p\n"), undefined] });
     assert.deepEqual([again.code, again.out], [0, "o:p\n"]);
-    assert.equal(at.rows()[2]?.shadow, undefined);
+    assert.equal(at.rows()[2]?.shadow, "failed");
   } finally {
     at.done();
   }

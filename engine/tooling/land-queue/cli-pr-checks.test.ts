@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
+import { restStubs } from "./wait-fixture.ts";
 
 const HEAD = "a".repeat(40);
 const WAIT = `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`;
@@ -71,8 +72,10 @@ function forge({ checks = green, answer, pull = {}, required }: Setup = {}) {
     },
   });
   const deps: CliDeps = {
+    env: {},
     runCheck: () => "b".repeat(40),
-    github,
+    github: { ...github, overlapPulls: restStubs.overlapPulls },
+    readState: () => null,
     repo: "o/r",
     requiredPrChecks: required,
     out: (line) => void lines.push(line),
@@ -94,9 +97,16 @@ const WOKEN = [
 void test("enqueue accepts green PR checks without a note", async () => {
   const f = forge();
   assert.equal(await f.run(), 0);
-  assert.deepEqual(f.lines, [ENQUEUED, "dispatched: land-queue.yml ref=main", WAIT]);
+  assert.deepEqual(f.lines, [
+    ENQUEUED,
+    "dispatched: land-queue.yml ref=main",
+    WAIT,
+    "overlap: no overlaps for #5",
+  ]);
   assert.deepEqual(f.writes, WOKEN);
-  assert.deepEqual(f.checkReads(), [`commits/${HEAD}/check-runs?per_page=100&page=1`]);
+  // Read once before land-check and once again before publishing.
+  const read = `commits/${HEAD}/check-runs?per_page=100&page=1`;
+  assert.deepEqual(f.checkReads(), [read, read]);
 });
 
 void test("enqueue accepts unfinished or missing checks with a note", async () => {
@@ -113,6 +123,7 @@ void test("enqueue accepts unfinished or missing checks with a note", async () =
     "note: #5 required PR checks pending (validate=in_progress, typescript=queued, Native engine (ubuntu-22.04)=missing); queue will wait for green checks",
     "dispatched: land-queue.yml ref=main",
     WAIT,
+    "overlap: no overlaps for #5",
   ]);
   assert.deepEqual(f.writes, WOKEN);
 });
@@ -172,7 +183,7 @@ void test("check runs are read across pages and listed once", async () => {
   const many = [...others(100), ...green];
   const f = forge({ checks: many });
   assert.equal(await f.run(), 0);
-  assert.equal(f.checkReads().length, 2);
+  assert.equal(f.checkReads().length, 4);
   assert.ok(!f.lines.some((line) => line.startsWith("note:")));
   const moved = forge({
     answer: (page) => ({
@@ -209,6 +220,7 @@ void test("check run links are web links or nothing", async () => {
     name: "a",
     status: "completed",
     conclusion: "success",
+    startedAt: null,
     completedAt: "2026-01-01T00:00:00Z",
     htmlUrl: fallback,
   });

@@ -194,7 +194,8 @@ const REASONS: ReadonlySet<string> = new Set([
 let staticReasons: ReadonlySet<string> | undefined;
 const WRAPPERS = ["capacity cooldowns: ", "follow-ups: ", "reviewer selection: "];
 
-function bucket(reason: string): string {
+/** @public */
+export function recordedDeferReason(reason: string): string {
   if (reason.startsWith("handler failed:")) return "handler failed";
   if (reason.endsWith("; Node 26 runtime unavailable")) return "Node 26 unavailable";
   if (reason.startsWith("reviewer selection: cannot read ")) return "catalog-unreadable";
@@ -283,7 +284,7 @@ export function appendDay(dir: string, at: string, suffix: string, line: string)
  * `ms` and the verdict), or why the call was left to Python.
  */
 export type Outcome =
-  | { exit: number; ms?: number; shadow?: Verdict | undefined }
+  | { exit: number; ms?: number; shadow?: Verdict | "failed" | undefined }
   | { defer: string; errClass?: string | undefined; errCode?: string | undefined };
 
 interface Row {
@@ -300,7 +301,7 @@ interface Row {
   /** Safe errno-style `error.code` on `handler failed`, when present. */
   err_code?: string | undefined;
   ms: number;
-  shadow: Verdict | undefined;
+  shadow: Verdict | "failed" | undefined;
   /** Time waiting for the reviews lock, part of `ms`; absent when 0. */
   lock_wait_ms?: number | undefined;
   /** Tries of the write, when more than one. */
@@ -331,7 +332,7 @@ export function recordCall(
     const [command = "", ...args] = argv;
     const waited = Math.round(meter?.waitMs ?? 0);
     const attempts = meter?.attempts ?? 0;
-    const defer = "defer" in outcome ? bucket(outcome.defer) : undefined;
+    const defer = "defer" in outcome ? recordedDeferReason(outcome.defer) : undefined;
     const row: Row = {
       v: 1,
       at: new Date().toISOString(),

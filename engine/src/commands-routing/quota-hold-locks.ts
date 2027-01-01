@@ -78,6 +78,14 @@ export function recordQuotaGate(
   return gateNotes;
 }
 
+/** Every refusal that needs no lock. */
+export function precheckQuotaHold(target: QuotaHoldTarget, env: RoutingEnv, stamp: string): string {
+  const real = writableLedger(target.ledger);
+  checkSelectLocks(real, target.runId, real + ".gates.json");
+  precheckGate({ ...target, ledger: real, env }, stamp, false);
+  return real;
+}
+
 /** Acquire in the receipt writer's order before recording a follow-up. */
 export function withQuotaHoldLocks<T>(
   target: QuotaHoldTarget,
@@ -85,19 +93,15 @@ export function withQuotaHoldLocks<T>(
   stamp: string,
   work: (real: string, now: ReturnType<typeof precheckGate>) => T,
 ): T {
-  const { ledger, runId, assets, ref, repo } = target;
   const state = { writingFollowup: false };
   try {
-    const real = writableLedger(ledger);
-    const index = real + ".gates.json";
-    checkSelectLocks(real, runId, index);
-    const gate = { ledger: real, assets, env, ref, repo };
-    precheckGate(gate, stamp, false);
+    const real = precheckQuotaHold(target, env, stamp);
+    const gate = { ...target, ledger: real, env };
     target.verify();
 
     const locks = lockBudget(env);
     const write = () =>
-      locks.lock(gatesLockPath(index), () => {
+      locks.lock(gatesLockPath(real + ".gates.json"), () => {
         const now = precheckGate(gate, stamp, false);
         return withLedgerLock(
           real,
@@ -109,7 +113,7 @@ export function withQuotaHoldLocks<T>(
           locks,
         );
       });
-    return runId === undefined ? write() : underReviewsLock(real, locks, write);
+    return target.runId === undefined ? write() : underReviewsLock(real, locks, write);
   } catch (error) {
     if (!state.writingFollowup && ledgerAccessFailed(error)) finishLedgerFailure();
     throw error;

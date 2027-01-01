@@ -180,6 +180,9 @@ jobs:
             echo "::error::Expected six files with checksums" >&2; exit 1; }
           sha256sum --check --strict "$sums"
           chmod 0755 agent-orchestration-*
+      - name: Check the glibc requirements of the GNU binaries
+        shell: bash
+        run: node engine/tooling/release/glibc-floor.ts "$ASSETS"
       - name: Check the stamp of the x64 binaries and Node 26 bundle
         shell: bash
         run: |

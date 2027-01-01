@@ -9,6 +9,7 @@ export type { RankServiceTier } from "./select-fast-tier.ts";
 import { deferNow } from "./types.ts";
 
 type Model = models.CatalogModel;
+type Blocked = ReadonlySet<string | null>;
 
 const ROUTED = pythonRegex(String.raw`[^ -~]|[:/@+,;&|]|\s(?:and|with)\s`, "i");
 export const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -75,8 +76,10 @@ export type Row = {
   serviceTier?: ServiceTier | undefined;
   /** Rated efforts the pool offers up to the cap, lowest effort first. */
   rated: [string, number][];
+  blocked?: ReadonlySet<string | null>;
   key: number[];
   pace?: PaceOffer;
+  paceMissing?: boolean;
 };
 
 export type Scan = { advice?: string[]; rows: Row[]; notes: [string, string][] };
@@ -100,11 +103,7 @@ function independent(author: Model, model: Model): boolean {
 
 type Effort = { effort: string; score: number; top: number; rated: [string, number][] };
 
-export function ratedEfforts(
-  model: Model,
-  blocked: ReadonlySet<string | null>,
-  cap?: string,
-): [string, number][] {
+export function ratedEfforts(model: Model, blocked: Blocked, cap?: string): [string, number][] {
   const last = cap === undefined ? EFFORTS.length - 1 : EFFORTS.indexOf(cap);
   models.hasEffort(model, 0, blocked);
   const scores = model.get("scores");
@@ -205,7 +204,7 @@ export function catalogSkip(
   return undefined;
 }
 
-function offerEffort(context: Context, model: Model, blocked: ReadonlySet<string | null>) {
+export function offerEffort(context: Context, model: Model, blocked: Blocked): Effort | string {
   const { top, floor, taskFloor, ladderCap, emergency } = context;
   if (
     top === true &&
@@ -387,6 +386,9 @@ export function dispatchRef(row: Row): string {
   const multiplier = factor === undefined ? "" : `, quota_multiplier=${factor}`;
   return `${candRef(row)} (service_tier=${row.serviceTier?.name ?? "default"}${multiplier}${catalogId})`;
 }
+
+export const NO_USABLE_MODEL =
+  "no usable model: report to the user (pay-per-use under `never` and `policy: avoid` stay excluded)";
 
 /** `rank_candidates`' first offer; a reserve pick can add pace advice, which stays Python's. */
 export function pickable(scan: Scan): Row {

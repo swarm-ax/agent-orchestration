@@ -12,8 +12,6 @@ const LIMIT = 1 << 20;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const HUGE_INT = pythonRegex(String.raw`[0-9]{4000}`);
 const NOT_JSON = pythonRegex(String.raw`NaN|Infinity`);
-const NESTED = pythonRegex(String.raw`(?:[\[{][^\[{]*){200}`);
-const ISSUE_NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 
 export const get = (row: Row, key: string): unknown =>
   Object.hasOwn(row, key) ? row[key] : undefined;
@@ -62,6 +60,15 @@ function decode(line: string): unknown {
   }
 }
 
+/** 200 opening brackets or more: counted, since a backtracking pattern is slow on long ledgers. */
+function nested(line: string): boolean {
+  let count = 0;
+  for (const bracket of ["[", "{"])
+    for (let at = line.indexOf(bracket); at >= 0; at = line.indexOf(bracket, at + 1))
+      if (++count >= 200) return true;
+  return false;
+}
+
 /** The JSON objects of the ledger in order; Python skips every other line the same way. */
 export function parseRows(text: string): Row[] {
   if (text.includes("\r")) deferNow("ledger has carriage returns");
@@ -69,7 +76,8 @@ export function parseRows(text: string): Row[] {
   if (lines.at(-1) === "") lines.pop();
   const rows: Row[] = [];
   for (const line of lines) {
-    if (HUGE_INT.test(line) || NESTED.test(line)) deferNow("row needs Python json");
+    if ((line.length >= 4000 && HUGE_INT.test(line)) || (line.length >= 200 && nested(line)))
+      deferNow("row needs Python json");
     const value = decode(line);
     if (typeof value === "object" && value !== null && !Array.isArray(value))
       rows.push(value as Row);
@@ -77,16 +85,11 @@ export function parseRows(text: string): Row[] {
   return rows;
 }
 
-// A retro may span rotations. Replay numbered archives in ledger order, including
-// releases that supersede an archived confirmation. Only retain report events.
-export function reportRows(ledger: string, events: readonly string[]): Row[] {
-  const rows: Row[] = [];
-  for (const { text } of ledgerLines(ledger, { stable: true, events })) {
-    for (const row of parseRows(text)) {
-      if (typeof row.event === "string" && events.includes(row.event)) rows.push(row);
-    }
+/** Every row of every segment with its position among all ledger lines, as Python counts them. */
+export function* positionedRows(ledger: string): Generator<readonly [number, Row]> {
+  for (const { pos, text } of ledgerLines(ledger, { stable: true })) {
+    for (const row of parseRows(text)) yield [pos, row];
   }
-  return rows;
 }
 
 // Python joins dispatches and releases on _clean_ref, including path basenames.
@@ -121,7 +124,7 @@ export function dispatchIdentity(repo: string, ref: string): Row {
   };
 }
 
-function sameClaim(open: Row | undefined, row: Row): boolean {
+export function sameClaim(open: Row | undefined, row: Row): boolean {
   const [one, two] = [open === undefined ? undefined : get(open, "claim"), get(row, "claim")];
   if (typeof one === "string" || typeof two === "string") return one === two;
   if ((one ?? null) === null || (two ?? null) === null) return (one ?? null) === (two ?? null);
@@ -129,62 +132,10 @@ function sameClaim(open: Row | undefined, row: Row): boolean {
 }
 
 /** `set(row["deferred"] or [])` raises for numbers and nested values: that is a Python crash. */
-function checkDeferred(row: Row): void {
+export function checkDeferred(row: Row): void {
   const value = get(row, "deferred");
   const scalar = (item: unknown): boolean => item === null || typeof item !== "object";
   if (value === undefined || value === null || typeof value === "string") return;
   if (Array.isArray(value) ? value.every(scalar) : typeof value === "object") return;
   deferNow("deferred rows need Python");
-}
-
-/** The `start` row of the retro that is still open for `repo` (`_retro_state`'s marker). */
-export function openRetro(rows: readonly Row[], repo: string): Row | undefined {
-  return retroWindow(rows, repo).open;
-}
-
-export function retroWindow(
-  rows: readonly Row[],
-  repo: string,
-): { open: Row | undefined; since: unknown } {
-  let since: unknown;
-  let open: Row | undefined;
-  for (const row of rows) {
-    if (get(row, "event") !== "retro" || get(row, "repo") !== repo) continue;
-    if (get(row, "phase") === "start") open = row;
-    else if (sameClaim(open, row)) {
-      checkDeferred(row);
-      since = truthy(open?.ts) ? open?.ts : row.ts;
-      open = undefined;
-    }
-  }
-  return { open, since };
-}
-
-/** `filing` rows of `repo` by reference; a later row replaces an earlier one. */
-export function filings(rows: readonly Row[], repo: string): Map<string, Row> {
-  const found = new Map<string, Row>();
-  for (const row of rows) {
-    const ref = get(row, "ref");
-    if (get(row, "event") === "filing" && get(row, "repo") === repo && typeof ref === "string")
-      found.set(ref, row);
-  }
-  return found;
-}
-
-/** The first upstream issue already recorded for this tracking issue (`_recorded_issue`). */
-export function recordedIssue(
-  rows: readonly Row[],
-  ref: string,
-  target: string,
-): string | undefined {
-  const prefix = `https://github.com/${target}/issues/`;
-  for (const row of rows) {
-    const issue = get(row, "issue");
-    if (get(row, "event") !== "retro-upstream" || get(row, "ref") !== ref) continue;
-    if (typeof issue !== "string" || !issue.startsWith(prefix)) continue;
-    return ISSUE_NUMBER.test(issue.slice(prefix.length))
-      ? issue
-      : deferNow("recorded issue is not a plain issue URL");
-  }
-  return undefined;
 }

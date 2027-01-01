@@ -4,7 +4,11 @@ export { assetsPath } from "../../core/entry.ts";
 export { reconcileAdjudicatedVerdict } from "../../review-budget/verdict-reconcile.ts";
 export { attach, readAdjudicationRows } from "./review-adjudicate.ts";
 export { cleanRef } from "../../projection/clean-ref.ts";
-export { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
+export {
+  loadTextCatalog,
+  requireTextAssets,
+  type Catalog,
+} from "../../reviewer-selection/entry.ts";
 export { CAP_FIELDS } from "../landing/cap-reservations.ts";
 export { PyValueError } from "../landing/forge/errors.ts";
 export { instant } from "../ledger/gate-rows.ts";
@@ -19,12 +23,14 @@ export {
   type Cycle,
 } from "./cap-flow.ts";
 export { hasFullCoverage } from "./coverage.ts";
+export { evidenceStore } from "./evidence-store.ts";
 export { isHygieneDelta } from "./hygiene-delta.ts";
 export { entryRole, parsePme } from "./ledger-fields.ts";
 export { LedgerAccessError, MalformedRowError, reviewEntries } from "./ledger-read.ts";
 export { linkedResolutions, linkedRows, type Recorded } from "./linked-findings.ts";
 export { mergeRequest } from "./merge-chain.ts";
 export { preservesPatch } from "./merge-evidence.ts";
+export { rangeDiscovery } from "./range-discovery.ts";
 export { implementationReceipts } from "./merge-patch.ts";
 export { historical, roundEvidence, type Positioned } from "./moved.ts";
 export {
@@ -53,15 +59,10 @@ export type { RoundAssets, RoundTarget } from "./round-inputs.ts";
 export { roundLineage } from "./round-lineage.ts";
 export { explicitCrossFamily, sameFamilyAllowed } from "./cap-update.ts";
 export { reviewOptions } from "./round-options.ts";
-export { compatibility, projectOptions, selectedPolicy } from "./round-policy.ts";
+export { projectOptions, selectedPolicy } from "./round-policy.ts";
 export { reviewCheckoutRef } from "./round-ref.ts";
 export { reviewRow } from "./row-types.ts";
 export { lookup, validBinding } from "./selection-receipt.ts";
 export { pyEquals } from "./values.ts";
-export {
-  declaredNames,
-  disjointFrom,
-  type History,
-  isolatedProject,
-  sameRefProjects,
-} from "./foreign-rows.ts";
+export { declaredNames, disjointFrom, isolatedProject, sharedCommit } from "./foreign-rows.ts";
+export { readReviewLines, type PrepareReview } from "./record-snapshot.ts";

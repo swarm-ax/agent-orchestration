@@ -1,16 +1,14 @@
 import { dirname, join, resolve } from "node:path";
 
-import { logAssets } from "../commands/ledger/log-assets.ts";
-import { logCheckoutRepo, toplevel, type Where } from "../commands/ledger/log-repo.ts";
+import { logAssets, namedLedger } from "../commands/ledger/log-assets.ts";
+import { explicitRepo, logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { preference } from "../core/assets.ts";
 import { queryReceipt, type Query } from "../receipt.ts";
+import { handbackCheckout, handbackRef } from "./handback-checkout.ts";
 import { handbackReceiptLines } from "./handback-projection.ts";
-import { plainRef } from "./history.ts";
 import { climbs, requireEmptySandbox } from "./sandbox.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
-
-export { plainRef };
 
 const MISSING = "submit a receipt with handback --ref ITEM --report FILE before querying it";
 const RESTORE =
@@ -94,11 +92,18 @@ function summary(
   return refuse(RESTORE);
 }
 
+type QueryScope = {
+  run: string | undefined;
+  repo: string;
+  repoDir: string;
+  ledger: string;
+};
+
 export function handbackQuery(
   env: LedgerEnv,
-  ref: string,
+  raw: string,
   mode: Query["mode"],
-  run: string | undefined,
+  given: QueryScope,
 ): LedgerCommandResult {
   const vars = env.env;
   if (vars === undefined) {
@@ -106,28 +111,27 @@ export function handbackQuery(
     return refuse(MISSING);
   }
   if (climbs(env.assetsPath) || env.assetsPath.endsWith("/")) deferNow("assets path needs Python");
-  const assets = logAssets(env.cwd, env.assetsPath, vars, true);
-  // logAssets already guards overlays of ledger settings, including aliases and index options.
-  const harnesses = assets.assets.get("harnesses");
-  if (harnesses instanceof Map)
-    for (const scope of harnesses.values()) {
-      const preferences = scope instanceof Map ? scope.get("preferences") : undefined;
-      if (preferences instanceof Map && preferences.has("handback"))
-        deferNow("handback harness preferences need Python");
-    }
+  const assets = logAssets(env.cwd, env.assetsPath, vars, true, true);
   const useIndex =
     vars.AO_LEDGER_INDEX !== "0" && preference(assets.assets, "ledger.index") !== false;
-  if (useIndex && !assets.present) {
+  const named = namedLedger(given.ledger, env.cwd);
+  // The empty-sandbox answer below looks beside the assets only.
+  if (useIndex && !assets.present && named === undefined) {
     requireEmptySandbox(env);
     return refuse(MISSING);
   }
-  const ledger = join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
-  const where: Where = { cwd: env.cwd, env: vars };
+  const ledger = named ?? join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
+  let root: ReturnType<typeof handbackCheckout> | undefined;
+  const checkout = () => (root ??= handbackCheckout(env, given.repoDir));
+  const ref = handbackRef(raw, checkout);
   const row = latestReceipt(
     ledger,
     ref,
-    run,
-    () => logCheckoutRepo({ ...where, cwd: toplevel(where) ?? where.cwd }, assets.repoKey),
+    given.run,
+    () =>
+      given.repo === ""
+        ? logCheckoutRepo(checkout(), assets.aliases)
+        : explicitRepo(given.repo, assets.aliases),
     useIndex,
     vars,
   );

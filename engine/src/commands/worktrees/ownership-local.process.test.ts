@@ -158,13 +158,18 @@ void test("ownership claims a located run or receipt worker and stays complete",
   ]);
 });
 
-void test("ownership leaves unlocated runs to a valid export, never to a stale or partial one", (t) => {
+void test("recent open unlocated runs protect unclaimed checkouts", (t) => {
   const fx = fixture(t);
   writeLedger(fx.ledger, [{ ...dispatch, role: "reviewer", ts: ago(0) }]);
   fx.exportSessions([]);
   const run = spawnOrch(fx, "--sessions-file", fx.sessions);
-  assert.equal((JSON.parse(run.stdout) as Snapshot).complete, true);
+  const snapshot = JSON.parse(run.stdout) as Snapshot;
+  assert.equal(snapshot.complete, true);
+  assert.ok(snapshot.sources.every(({ status }) => status === "ok"));
   assert.ok(run.stderr.includes("unlocated_omitted=1 "), run.stderr);
+  assert.equal(snapshot.unclaimed, "unknown");
+  writeLedger(fx.ledger, [{ ...dispatch, ts: ago(25) }]);
+  assert.equal(completeness(fx, "--sessions-file", fx.sessions), true);
   for (const invalid of [{ observed_at: ago(1) }, { complete: false }]) {
     writeLedger(fx.ledger, []);
     fx.exportSessions([], invalid);
@@ -186,14 +191,14 @@ void test("ownership keeps a quota-paused reviewer's worktree claimed, with or w
   assert.deepEqual(output.claims[0], claim);
 });
 
-void test("ownership without an export blocks only on unlocated runs under 24 h", (t) => {
+void test("ownership without an export keeps unattributed worktrees on unlocated runs under 24 h", (t) => {
   const fx = fixture(t);
   writeLedger(fx.ledger, [{ ...dispatch, ts: ago(23) }]);
   const run = spawnOrch(fx);
-  assert.equal((JSON.parse(run.stdout) as Snapshot).complete, false);
-  assert.ok(run.stderr.includes(`ledger: ${fx.ledger}:1: open attempt w has no`), run.stderr);
+  assert.equal((JSON.parse(run.stdout) as Snapshot).complete, true);
+  assert.equal((JSON.parse(run.stdout) as Snapshot).unclaimed, "unknown");
   writeLedger(fx.ledger, [{ ...dispatch, ts: ago(24.1) }]);
-  assert.equal(completeness(fx), true);
+  assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "unknown");
 });
 
 void test("ownership lifts an implementer's block on a later completion of its ref", (t) => {
@@ -201,7 +206,7 @@ void test("ownership lifts an implementer's block on a later completion of its r
   const done = { event: "complete", repo: "repo", ref: "#1", role: "implementer", outcome: "ok" };
   const opened = { ...dispatch, run_id: undefined, ref: "#1", ts: ago(0) };
   writeLedger(fx.ledger, [opened, done]);
-  assert.equal(completeness(fx), true);
+  assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "unknown");
   for (const rows of [
     [done, opened],
     [{ ...opened, role: "reviewer" }, done],
@@ -209,7 +214,7 @@ void test("ownership lifts an implementer's block on a later completion of its r
     [opened, { ...done, outcome: "quota" }],
   ]) {
     writeLedger(fx.ledger, rows);
-    assert.equal(completeness(fx), false);
+    assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "unknown");
   }
 });
 
@@ -283,7 +288,7 @@ for (const [label, row, receipt] of [
   ["in an unknown state", "| a | someday | |\n", false],
   ["pending but dispatched", "| a | pending | |\n", true],
 ] as const) {
-  void test(`ownership needs a locator for an item ${label}`, (t) => {
+  void test(`ownership protects unclaimed checkouts for an unlocated item ${label}`, (t) => {
     const fx = fixture(t);
     const plan = join(fx.plans, "p.md");
     writeFileSync(plan, table(row));
@@ -295,10 +300,12 @@ for (const [label, row, receipt] of [
         }),
       );
     const run = spawnOrch(fx);
-    assert.equal((JSON.parse(run.stdout) as Snapshot).complete, false);
-    assert.ok(run.stderr.includes(`plans: ${plan}:4: active item a has no`), run.stderr);
+    const output = JSON.parse(run.stdout) as Snapshot;
+    assert.deepEqual([output.complete, output.unclaimed], [true, "unknown"]);
+    assert.ok(run.stderr.includes(`note: plans: ${plan}:4: active item a has no`), run.stderr);
     fx.exportSessions([]);
-    assert.equal((JSON.parse(fx.orch("--sessions-file", fx.sessions)) as Snapshot).complete, false);
+    const exported = JSON.parse(fx.orch("--sessions-file", fx.sessions)) as Snapshot;
+    assert.deepEqual([exported.complete, exported.unclaimed], [true, "unknown"]);
   });
 }
 
@@ -376,7 +383,7 @@ void test("ownership follows this user's plan symlinks and rejects unsafe ones",
 void test("ownership is unaffected by another repository's plans", (t) => {
   const fx = fixture(t);
   fx.git("remote", "add", "origin", "https://example.test/owner/repo.git");
-  const broken = table("| a | in progress | |\n");
+  const broken = table("| a | in progress | bad..name |\n");
   writeFileSync(join(fx.plans, "bare.md"), broken.replace("| ID", "Repo: shop\n| ID"));
   writeFileSync(join(fx.plans, "late.md"), `${broken}\n- Repo: other/shop\n`);
   writeFileSync(

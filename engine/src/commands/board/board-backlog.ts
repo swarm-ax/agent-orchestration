@@ -1,16 +1,15 @@
-// `board_ranking` for `board_cmd`: the recurring and quiet lines and the filing proposal. A forge
-// cache and `--reconcile` defer before this, and so does a `--mine` view that would rank.
+// `board_ranking` for `board_cmd`: recurring and quiet lines and the filing proposal.
 import { dirname, join, resolve } from "node:path";
 
-import { assetsText, backlogRows } from "../../backlog/host-files.ts";
+import { assetsText, optional, type Saves } from "../../backlog/host-files.ts";
 import { openPlans } from "../../host/plans.ts";
-import type { AssetsView } from "../../host/types.ts";
 import { parseInstant } from "../../supervision/text.ts";
-import { deferNow } from "../selection/types.ts";
+import { deferNow, type SelectionResult } from "../selection/types.ts";
+import { rankingDone } from "./board-plans.ts";
 import { boardRanking } from "./board-ranking.ts";
 import type { Rank } from "./board-view.ts";
-import { checkPriorityPolicy, quietRows } from "./extras-ledger.ts";
-import { absent, planStamps, stampOf, type BoardEnv } from "./sandbox.ts";
+import { checkPriorityPolicy, quietRows, rankingRows } from "./extras-ledger.ts";
+import { forgeCachePath, planStamps, stampOf, type BoardEnv, type BoardRun } from "./sandbox.ts";
 
 type Ask = {
   pdir: string;
@@ -20,23 +19,48 @@ type Ask = {
   assetsSeen: string;
   full: boolean;
   mine?: boolean;
+  repo?: string | undefined;
+  reconciling?: boolean;
+  retry?: NonNullable<Parameters<typeof boardRanking>[0]["flags"]>["retry"];
+  /** Takes the ledger read's cache writes, for the board to run once it has answered. */
+  saves: Saves;
 };
 
+/** Runs a board and saves the ledger caches it read only when it answered: a defer writes nothing. */
+export function savingBacklog(
+  env: BoardEnv,
+  run: (env: BoardRun) => SelectionResult,
+): SelectionResult {
+  const saves: Saves = [];
+  const result = run({ ...env, saves });
+  if (result.kind === "handled") for (const save of saves) save();
+  return result;
+}
+
 /** Call before the board reads its plans: the ranking reads them again. */
-export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask: Ask): Rank {
+export function boardBacklog(
+  env: BoardEnv,
+  assets: Parameters<typeof openPlans>[1],
+  ask: Ask,
+): Rank {
   const mine = ask.mine === true;
-  const seen = ask.evidence || mine ? planStamps(ask.pdir) : "";
-  return (plans, now) => {
-    // Without ledger evidence or a forge cache, a non-`--mine` view that does not defer prints no line.
-    if (!ask.evidence && !(mine && plans.length > 0)) return { lines: [], proposal: null };
+  const reconciling = ask.reconciling === true;
+  const cachePath = forgeCachePath(env.cwd, env.assetsPath);
+  const cacheSeen = stampOf(cachePath);
+  const seen = reconciling || ask.evidence || mine || cacheSeen !== "" ? planStamps(ask.pdir) : "";
+  return (plans, now, preview, lagIdsByPlan) => {
+    if (stampOf(cachePath) !== cacheSeen) deferNow("forge cache changed while the board was read");
+    if (!reconciling && cacheSeen === "" && !ask.evidence && !(mine && plans.length > 0))
+      return { lines: [], proposal: null };
     const assetsPath = resolve(env.cwd, env.assetsPath);
     const vars = env.env ?? process.env;
     const at = parseInstant(now)?.micros ?? deferNow("time needs Python");
-    const rows = backlogRows(join(dirname(assetsPath), "ledger.jsonl"));
+    const rows = rankingRows(join(dirname(assetsPath), "ledger.jsonl"), vars, ask.saves);
     // A model event appended since the first ledger read is among these rows.
     quietRows(
       rows.map(({ row }) => row),
       at / 1e6,
+      reconciling,
     );
     const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: vars };
     const wanted = new Set(plans.map((plan) => plan.slug));
@@ -46,6 +70,7 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
         : (openPlans(input, assets, ask.pdir, "backlog").plans ?? []).filter((plan) =>
             wanted.has(plan.slug),
           );
+    applyReconciledGroups(records, lagIdsByPlan);
     const { lines, proposal } = boardRanking({
       entries: rows.map(({ line, row }) => [line - 1, row] as const),
       ledgerSources: new Map(rows.map(({ line, source }) => [line - 1, source])),
@@ -55,17 +80,34 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
           .map((plan) => [plan.slug, [plan, {}] as const]),
       ),
       assetsText: assetsText(assetsPath),
+      forgeCache: preview ?? optional(cachePath) ?? new Uint8Array(),
       now: at,
       options: { reconcile: false },
-      flags: { full: ask.full, mine },
+      flags: {
+        full: ask.full,
+        mine,
+        retry: ask.retry,
+        ...(ask.repo === undefined ? {} : { repo: ask.repo }),
+      },
       locale: vars,
     });
     // What the answer depends on, as it is after the reads above.
     if (planStamps(ask.pdir) !== seen) deferNow("a plan changed while the board was read");
     if (stampOf(assetsPath) !== ask.assetsSeen) deferNow("assets changed while the board was read");
-    if (!absent(join(dirname(assetsPath), ".forge-states.json")))
-      deferNow("forge cache needs Python");
+    if (stampOf(cachePath) !== cacheSeen) deferNow("forge cache changed while the board was read");
     checkPriorityPolicy(env);
     return { lines, proposal };
   };
+}
+
+function applyReconciledGroups(
+  records: Parameters<Rank>[0],
+  lagIdsByPlan: Parameters<Rank>[3],
+): void {
+  // Only these private backlog records are re-read without the board's effective groups.
+  for (const plan of records) {
+    const lagging = lagIdsByPlan?.get(plan.slug);
+    if (lagging !== undefined)
+      for (const row of plan.rows ?? []) if (rankingDone(row, lagging)) row.group = "done";
+  }
 }

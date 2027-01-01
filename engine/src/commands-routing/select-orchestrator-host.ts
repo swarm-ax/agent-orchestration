@@ -16,12 +16,13 @@ export function loadSelfHost(
   env: RoutingEnv,
   harness: string,
   receipt: boolean,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): SelectHost & { tip: string | undefined } {
   const host = loadSelectHost(
     env,
     "",
     (early) => {
-      requireNoOwnerDecision(early, ref);
+      requireNoOwnerDecision(early, owner, ref);
       const unwatched = watchSelectCheckouts(early.journal, [env.repoRoot], env);
       if (unwatched !== undefined) deferNow(unwatched);
     },

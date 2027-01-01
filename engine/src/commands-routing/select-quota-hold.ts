@@ -1,8 +1,9 @@
-// The tracked `select` answer while every offer that meets the tier is exhausted: exit 4, the
-// resume follow-up and the pending gate, and never a receipt.
+// The tracked `select` answers that wait, and never write a receipt: exit 4 while every offer that
+// meets the tier is exhausted, with the resume follow-up and the pending gate; exit 0 while the pick's
+// instance is full, with the pending gate alone.
 import type { Offers } from "./exhausted-tier.ts";
 import { holdInputs } from "./quota-hold-inputs.ts";
-import { writeQuotaHold } from "./quota-hold-write.ts";
+import { prepareInstanceQueue, writeQuotaHold } from "./quota-hold-write.ts";
 import { FOLLOWUP, quotaHold } from "./quota-hold.ts";
 import { ledgerOf } from "./record-state.ts";
 import type { ReviewerCall } from "./reviewer-select.ts";
@@ -19,6 +20,75 @@ import {
   type RoutingResult,
 } from "./types.ts";
 
+/** The input digest of a recording that may find a gate left pending once it holds the lock. */
+export function gateDigest(
+  call: ReviewerCall,
+  host: SelectHost,
+  env: RoutingEnv,
+): string | undefined {
+  try {
+    return env.queryFiles?.locked && holdInputs(call, host, env).inputDigest;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A hold of a recording needs the gate index read as Python reads it (#3447). */
+export function requireAnswerableHold(env: RoutingEnv): void {
+  if (env.queryFiles?.locked !== undefined) deferNow("a hold with --catalog needs Python");
+}
+
+/** The forms whose hold the port does not write. */
+const unported = (call: ReviewerCall, held: SelectHold): boolean =>
+  call.plan !== undefined ||
+  call.range !== undefined ||
+  call.override !== undefined ||
+  held.shadowed === true ||
+  held.aliased === true;
+
+function holdTarget(call: ReviewerCall, host: SelectHost, env: RoutingEnv, held: SelectHold) {
+  const verify = () => {
+    if (!host.journal.verify()) conflictDefer("the host changed meanwhile");
+  };
+  const at = {
+    ledger: ledgerOf(host),
+    ref: call.ref,
+    runId: call.runId,
+    nowMs: host.now.ms,
+    verify,
+    capMarks: held.capMarks,
+  };
+  return { ...holdInputs(call, host, env), ...at };
+}
+
+/** Any doubt met before the write leaves the hold to Python. */
+function written<T>(write: () => T): T {
+  try {
+    return write();
+  } catch (error) {
+    if (mustSurface(error)) throw error;
+    return deferNow(error instanceof Error ? error.message : "the hold needs Python");
+  }
+}
+
+/** `gate.hold("queue_step")`: returns its write. Whatever leaves it to Python does so here. */
+export function prepareQueue(
+  call: ReviewerCall,
+  host: SelectHost,
+  env: RoutingEnv,
+  held: SelectHold,
+): () => string[] {
+  requireAnswerableHold(env);
+  if (host.queryOnly === true || unported(call, held)) deferNow("instance caps");
+  if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
+  const write = written(() => prepareInstanceQueue(holdTarget(call, host, env, held), env));
+  return () => {
+    const notes = written(write);
+    saveArchiveCache(host.pending, env.env);
+    return notes;
+  };
+}
+
 export function trackedQuotaHold(
   offers: Offers,
   call: ReviewerCall,
@@ -26,8 +96,9 @@ export function trackedQuotaHold(
   env: RoutingEnv,
   held: SelectHold,
 ): RoutingResult | undefined {
-  if (call.plan !== undefined || call.range !== undefined || held.shadowed === true)
-    return undefined;
+  requireAnswerableHold(env);
+  if (host.queryOnly === true) deferNow("query cannot record a quota hold");
+  if (unported(call, held)) return undefined;
   const hold = quotaHold(offers, call, host);
   if (hold === undefined) return undefined;
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
@@ -35,32 +106,14 @@ export function trackedQuotaHold(
   const provider = hold.needs.startsWith("provider:") ? hold.needs.slice(9).split("/")[0] : "";
   if (provider !== undefined && provider !== "" && offers.poolId(provider) !== provider)
     deferNow("a follow-up on a pool alias");
-  let written: ReturnType<typeof writeQuotaHold>;
-  try {
-    const verify = () => {
-      if (!host.journal.verify()) conflictDefer("the host changed meanwhile");
-    };
-    const { ref, runId } = call;
-    const at = {
-      ledger: ledgerOf(host),
-      ref,
-      runId,
-      nowMs: host.now.ms,
-      verify,
-      capMarks: held.capMarks,
-    };
-    written = writeQuotaHold({ ...holdInputs(call, host, env), ...at }, hold, env);
-  } catch (error) {
-    if (mustSurface(error)) throw error;
-    return deferNow(error instanceof Error ? error.message : "the hold needs Python");
-  }
+  const done = written(() => writeQuotaHold(holdTarget(call, host, env, held), hold, env));
   saveArchiveCache(host.pending, env.env);
   return handled(4, [
     ...held.advisories,
     ...hold.notes,
-    written.line,
+    done.line,
     ...hold.tail,
-    ...written.gateNotes,
-    action(`${hold.until}; ${FOLLOWUP[written.status]}`),
+    ...done.gateNotes,
+    action(`${hold.until}; ${FOLLOWUP[done.status]}`),
   ]);
 }

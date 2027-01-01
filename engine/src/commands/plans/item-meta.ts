@@ -108,7 +108,10 @@ export function parseNow(text: string | true | undefined, env: PlansEnv): Now {
 
 const OWNER_FIELDS = new Map([["owner thread", "owner"]]);
 
-export function findPlanOwner(plan: Plan, max?: number): string | undefined {
+export function findPlanOwner(
+  plan: Pick<Plan, "plain" | "span">,
+  max?: number,
+): string | undefined {
   if (plan.span === undefined) return undefined;
   const values = planFields(plan.plain.slice(0, plan.span[1]), OWNER_FIELDS).get("owner") ?? [];
   let cleaned = values.length === 1 ? (values[0] ?? "") : "";

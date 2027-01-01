@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { renameSync, rmSync } from "node:fs";
+import { renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -10,6 +10,7 @@ import {
   NOW,
   port,
   python,
+  recorded,
   sandbox,
   snapshot,
   type Scenario,
@@ -54,14 +55,14 @@ const rollout =
     .map((row) => JSON.stringify(row))
     .join("\n") + "\n";
 
-type Step = { args: string[]; exit?: number; archive?: boolean };
+type Step = { args: string[]; exit?: number; archive?: boolean; directory?: string };
 
 function parity(spec: Scenario, steps: Step[]): void {
   void test(spec.name, () => {
     const py = sandbox(spec);
     const ts = sandbox(spec);
     try {
-      for (const { args, exit = 0, archive } of steps) {
+      for (const { args, exit = 0, archive, directory } of steps) {
         if (archive === true) {
           for (const root of [py, ts])
             renameSync(join(root, LEDGER), join(root, LEDGER + ".archive-0000000000000001"));
@@ -72,6 +73,10 @@ function parity(spec: Scenario, steps: Step[]): void {
         assert.equal(expected.exitCode, exit, expected.stdout + expected.stderr);
         assert.deepEqual(port(ts, spec, argv), expected);
         assert.deepEqual(snapshot(ts), snapshot(py));
+        if (directory !== undefined) {
+          for (const root of [py, ts])
+            assert.ok(statSync(join(root, "work", directory)).isDirectory());
+        }
       }
     } finally {
       for (const root of [py, ts]) rmSync(root, { recursive: true, force: true });
@@ -246,5 +251,246 @@ parity(
       ],
       exit: 1,
     },
+  ],
+);
+
+const single = (id: string) => [...MANUAL, "--run-id", id];
+const large = '{"event":"complete","padding":"' + "x".repeat(180) + '"}\n';
+parity(
+  {
+    name: "single capture checks large active and archived ledgers and explicit single layout",
+    files: {
+      [LEDGER]: large.repeat(5500),
+      [`${CFG}assets.yaml`]: ENABLED + "    layout: single\n",
+    },
+  },
+  [{ args: single("a") }, { args: single("a"), archive: true }, { args: single("b") }],
+);
+
+parity(
+  {
+    name: "the default cap counts usage across archives and active rows before admitting a new key",
+    files: {
+      [LEDGER]: recorded(5000),
+      [LEDGER + ".archive-0000000000000001"]: recorded(4999),
+    },
+  },
+  [{ args: single("a") }, { args: single("a") }, { args: single("b"), exit: 1 }],
+);
+
+parity(
+  {
+    name: "T3 bulk stops counting at the first excess new run and commits the prefix",
+    files: {
+      [`${CFG}assets.yaml`]: ENABLED + "    usage_max_rows: 1\n",
+      "work/export.json": JSON.stringify({
+        recentRuns: [run("a"), run("a"), run("bad id"), run("b"), run("another bad id")],
+      }),
+    },
+  },
+  [
+    { args: T3, exit: 1 },
+    { args: T3, exit: 1 },
+  ],
+);
+
+parity(
+  {
+    name: "bulk source errors prepare the ledger directory without writing a row",
+    files: {
+      "work/AGENTS.md": '## Orchestration\n- Ledger: {"usage_source_bytes": 8}\n',
+      "work/export.json": '{"recentRuns":[]}',
+    },
+  },
+  [T3, ["--from", "claude"], ["--from", "codex", "--sessions", "absent"]].map((args, i) => ({
+    directory: `new-${i}`,
+    args: [...args, "--ledger", `new-${i}/events`],
+    exit: 1,
+  })),
+);
+
+const oneT3 = (id: string) => [...T3, "--run-id", id, "--role", "implementer"];
+parity(
+  {
+    name: "single T3 requires one terminal run with the exact opaque ID",
+    files: {
+      "work/export.json": JSON.stringify({
+        structuredContent: {
+          threads: [
+            {
+              threadId: "worker",
+              recentRuns: [
+                run("x%41", {
+                  usage: { inputTokens: 8 },
+                  effectiveServiceTier: "fast",
+                  executedModel: "engine-a",
+                }),
+                run("xA"),
+                run("busy", { status: "running" }),
+                run("repeat"),
+                run("repeat"),
+              ],
+            },
+          ],
+        },
+      }),
+    },
+  },
+  [
+    { args: oneT3("x%41") },
+    { args: oneT3("xA") },
+    ...["busy", "repeat", "absent"].map((id) => ({ args: oneT3(id), exit: 1 })),
+  ],
+);
+
+for (const field of [
+  "x",
+  '{"usage_max_rows":0}',
+  '{"usage_enabled":1}',
+  '{"usage_source_bytes":1.0}',
+]) {
+  parity(
+    {
+      name: `invalid checkout Ledger field ${field} stops before reading the source`,
+      files: { "work/AGENTS.md": `## Orchestration\n- Ledger: ${field}\n` },
+    },
+    [{ args: T3, exit: 1 }],
+  );
+}
+parity(
+  {
+    name: "reporting preferences and checkout policy leave usage capture enabled",
+    files: {
+      [`${CFG}assets.yaml`]:
+        ENABLED +
+        "    retention_enabled: false\n    daily_timezone: local\n    daily_min_ratio: 0.5\n    friction_default_severity: P2\n",
+      "work/AGENTS.md": '## Orchestration\n- Ledger: {"daily_min_ratio":0.25,"usage_max_rows":1}\n',
+    },
+  },
+  [{ args: single("first") }, { args: single("second"), exit: 1 }],
+);
+
+parity(
+  {
+    name: "single T3 context uses the recorded window before the explicit catalog",
+    files: {
+      "work/catalog.yaml": CATALOG,
+      "work/export.json": JSON.stringify({
+        recentRuns: [
+          {
+            runId: "recorded",
+            status: "completed",
+            executedModel: "engine-a",
+            usage: { contextWindow: 800, contextInputTokens: 300 },
+          },
+        ],
+      }),
+    },
+  },
+  [
+    {
+      args: [...T3, "--run-id", "recorded", "--role", "orchestrator", "--catalog", "catalog.yaml"],
+    },
+  ],
+);
+
+const tiers = ["ultrafast", "Priority", "FAST", "STANDARD", "another.tier"];
+parity(
+  {
+    name: "T3 service tiers with multiple plan threads and an opaque provider",
+    files: {
+      "work/export.json": JSON.stringify({
+        threads: tiers.map((tier) => ({
+          threadId: `worker-${tier}`,
+          recentRuns: [
+            run(`run-${tier}`, {
+              providerInstanceId: "opaque-instance",
+              effectiveServiceTier: tier,
+              driverKind: "codex",
+              executedModel: "gpt-6.2-sol",
+            }),
+          ],
+        })),
+      }),
+      [`${CFG}plans/work.threads.json`]: JSON.stringify({
+        repo: "project",
+        threads: tiers.slice(0, -1).map((tier) => ({
+          id: `worker-${tier}`,
+          role: "implementer",
+          ref: "#42",
+          state: tier === "FAST" ? "closed" : "running",
+        })),
+      }),
+    },
+  },
+  [{ args: T3 }],
+);
+
+for (const zone of ["local", "UTC", "Europe/Paris", 42]) {
+  parity(
+    {
+      name: `checkout daily_timezone ${zone} preserves validation and the row cap`,
+      files: {
+        "work/AGENTS.md": `## Orchestration\n- Ledger: {"daily_timezone":${JSON.stringify(zone)},"usage_max_rows":1}\n`,
+      },
+    },
+    [
+      { args: single("one"), exit: zone === 42 ? 1 : 0 },
+      { args: single("two"), exit: 1 },
+    ],
+  );
+}
+
+for (const threshold of [0, 2097152, 4194304]) {
+  parity(
+    {
+      name: `single stream with explicit storage and session settings, rotate_bytes ${threshold}`,
+      files: {
+        [`${CFG}assets.yaml`]:
+          ENABLED +
+          `    rotate_bytes: ${threshold}
+    usage_rotate_bytes: 128
+    optimistic_attempts: 3
+    retention_enabled: true
+    retention_days: 7
+    usage_live_seconds: 300
+    index: true
+    index_timeout_ms: 5000
+    index_retry_min_us: 50
+    index_retry_max_us: 500
+    index_rebuild_attempts: 2
+`,
+        "work/export.json": JSON.stringify({ recentRuns: [run("first"), run("next")] }),
+      },
+    },
+    [{ args: T3 }, { args: single("manual") }],
+  );
+}
+
+parity(
+  {
+    name: "single capture skips unrelated malformed rows and escaped invalid JSON on replay",
+    files: {
+      [LEDGER]: '{bad}\n{"event":"usage","run_key":"\\u0041",NaN}\n',
+      [LEDGER + ".archive-0000000000000001"]: "",
+    },
+  },
+  [{ args: single("first") }, { args: single("first") }],
+);
+
+parity(
+  {
+    name: "bulk counts unterminated archive tails and Python floats but skips damaged rows",
+    files: {
+      [`${CFG}assets.yaml`]: ENABLED + "    usage_max_rows: 4\n",
+      [LEDGER]: 'false\n{bad}\n{"event":"usage","x":NaN}\n{"event":"usage","n":-Infinity}\n',
+      [LEDGER + ".archive-0000000000000001"]: 'null\r{"event":"usage","x":Infinity}',
+      [LEDGER + ".archive-0000000000000002"]: '{"event":"usage",',
+      "work/export.json": JSON.stringify({ recentRuns: [run("first"), run("next")] }),
+    },
+  },
+  [
+    { args: T3, exit: 1 },
+    { args: T3, exit: 1 },
   ],
 );

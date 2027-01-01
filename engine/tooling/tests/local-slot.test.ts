@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
-import { cgroupCpus, cgroupMemory } from "../cgroup.ts";
+import { cgroupCpus, cgroupHeadroom, cgroupMemory, sharedCpus } from "../cgroup.ts";
 import { acquireVerifySlot, verifySlotCount, withVerifySlot } from "../local-priority.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
@@ -22,6 +22,8 @@ const VARIABLES = [
   "CI",
   "AO_VERIFY_SLOT",
   "AO_VERIFY_SLOTS",
+  "AO_NATIVE_BUILD_SLOTS",
+  "AO_NATIVE_BUILD_MAX_LOAD",
   "AO_VERIFY_SLOT_DIR",
   "AO_VERIFY_SLOT_HELD",
   "AO_NATIVE_BUILD_SLOT_HELD",
@@ -45,7 +47,12 @@ function sandbox(t: TestContext, env: Record<string, string> = {}) {
   const saved = VARIABLES.map((name) => [name, process.env[name]] as const);
   for (const name of VARIABLES) Reflect.deleteProperty(process.env, name);
   const dir = join(root, "slots");
-  Object.assign(process.env, { HOME: root, AO_VERIFY_SLOT_DIR: dir, ...env });
+  Object.assign(process.env, {
+    HOME: root,
+    AO_VERIFY_SLOT_DIR: dir,
+    AO_NATIVE_BUILD_SLOTS: "1",
+    ...env,
+  });
   const lines: string[] = [];
   t.mock.method(process.stderr, "write", (text: string) => lines.push(text) > 0);
   t.after(() => {
@@ -78,18 +85,17 @@ function clock(holder: DatabaseSync, wakes: number) {
   };
 }
 
-void test("the slot count is a fifth of the CPUs, with an override", (t) => {
+void test("the slot count is two fifths of the CPUs, with an override", (t) => {
   sandbox(t);
   const table = [
     [1, 1],
     [4, 1],
-    [9, 1],
-    [10, 2],
-    [14, 2],
-    [15, 3],
-    [19, 3],
-    [20, 4],
-    [64, 12],
+    [5, 2],
+    [10, 4],
+    [14, 5],
+    [15, 6],
+    [20, 8],
+    [64, 8],
   ] as const;
   for (const [cpus, slots] of table) assert.equal(verifySlotCount(cpus), slots, `${cpus} CPUs`);
   process.env["AO_VERIFY_SLOTS"] = "7";
@@ -99,6 +105,70 @@ void test("the slot count is a fifth of the CPUs, with an override", (t) => {
     assert.throws(() => acquireVerifySlot("verify", noWait), /AO_VERIFY_SLOTS must be a positive/u);
   }
 });
+
+void test("native-build validates its own override", (t) => {
+  sandbox(t);
+  for (const bad of ["0", "-1", "two", "1.5", "10000"]) {
+    process.env["AO_NATIVE_BUILD_SLOTS"] = bad;
+    assert.throws(
+      () => acquireVerifySlot("native-build", noWait),
+      /AO_NATIVE_BUILD_SLOTS must be a positive/u,
+    );
+  }
+});
+
+const unavailable = "host MemAvailable unavailable";
+const nativeCases = [
+  [24 * 2 ** 20, Infinity, false, ""],
+  [24 * 2 ** 20 - 1, Infinity, false, "host MemAvailable below 24 GiB"],
+  [0, Infinity, false, unavailable],
+  [36 * 2 ** 20 - 1, Infinity, true, "host MemAvailable below 36 GiB for concurrent native builds"],
+  [36 * 2 ** 20, Infinity, true, ""],
+  [64 * 2 ** 20, 24 * 2 ** 30, false, ""],
+  [64 * 2 ** 20, 24 * 2 ** 30 - 1, false, "less than 24 GiB left in the cgroup"],
+  [64 * 2 ** 20, 36 * 2 ** 30 - 1, true, "less than 36 GiB left in the cgroup"],
+] as const;
+
+for (const [index, [memory, room, busyExtra, reason]] of nativeCases.entries())
+  void test(
+    `native-build host admission case ${index + 1}`,
+    { skip: process.platform !== "linux" },
+    (t) => {
+      const { dir, lines } = sandbox(t, { AO_NATIVE_BUILD_SLOTS: "003" });
+      mkdirSync(dir);
+      const base = lock(dir, "native-build");
+      // Simulate an older checkout occupying slot 0 and a live extra holder above a free slot.
+      const extra = busyExtra ? lock(dir, "native-build-3") : undefined;
+      t.after(() => {
+        if (base.isOpen) base.close();
+        extra?.close();
+      });
+      const host = reason === "" ? noWait : clock(base, 6);
+      const readHostFile = () => (memory ? `MemAvailable: ${memory} kB` : "MemFree: 123 kB");
+      const slot = acquireVerifySlot("native-build", {
+        ...host,
+        readHostFile,
+        headroom: () => room,
+      });
+      try {
+        assert.throws(
+          () => lock(dir, reason === "" ? "native-build-1" : "native-build"),
+          /database is locked/u,
+        );
+        if (reason === "") {
+          assert.deepEqual(lines, []);
+          acquireVerifySlot("verify", noWait).release();
+          assert.equal(existsSync(join(dir, "slot-0.lock.sqlite")), false);
+        } else {
+          assert.equal(slot.waitedMs, 6_000);
+          assert.equal(lines.length, 1);
+          assert.equal(lines[0]?.includes(reason), true);
+        }
+      } finally {
+        slot.release();
+      }
+    },
+  );
 
 void test("a held slot excludes others, stays empty on disk and is private", (t) => {
   const { dir } = sandbox(t, { AO_VERIFY_SLOTS: "1" });
@@ -206,12 +276,15 @@ for (const [kind, file, message] of notices)
     const first = acquireVerifySlot(kind, early);
     assert.equal(first.waitedMs, 5_000);
     first.release();
-    assert.deepEqual(lines, []);
+    assert.equal(lines.length, 0);
     const late = clock(lock(dir, file), 6);
     const second = acquireVerifySlot(kind, late);
     assert.equal(second.waitedMs, 6_000);
     second.release();
-    assert.deepEqual(lines, [message]);
+    assert.deepEqual(
+      lines.map((line) => line.replace(/; holders: [^\n]+/u, "")),
+      [message],
+    );
     for (const ms of [...early.sleeps, ...late.sleeps]) assert.ok(ms >= 150 && ms <= 350);
   });
 
@@ -513,3 +586,57 @@ void test("failed work releases the slot", async (t) => {
   );
   lock(dir, "slot-0").close();
 });
+
+void test("a shared pool follows cpusets and quotas, not the caller's affinity", (t) => {
+  const level = mkdtempSync(join(scratchRoot(), "shared-cpus-"));
+  t.after(() => rmSync(level, { recursive: true, force: true }));
+  assert.equal(sharedCpus(20, [], ""), 20);
+  assert.equal(sharedCpus(20, [], "Cpus_allowed_list:\t0-3,8\n"), 5);
+  assert.equal(sharedCpus(20, [level], "Cpus_allowed_list:\t0-19\n"), 20);
+  writeFileSync(join(level, "cpuset.cpus.effective"), "4-5\n");
+  assert.equal(sharedCpus(20, [level], "Cpus_allowed_list:\t0\n"), 2);
+  assert.equal(sharedCpus(20, [level], ""), 2);
+  writeFileSync(join(level, "cpuset.cpus.effective"), "0-9,16-25\n");
+  writeFileSync(join(level, "cpu.max"), "800000 100000\n");
+  assert.equal(sharedCpus(32, [level], ""), 8);
+});
+
+void test("cgroup headroom counts droppable cache as free and ignores unlimited levels", (t) => {
+  const open = mkdtempSync(join(scratchRoot(), "headroom-"));
+  const limited = mkdtempSync(join(scratchRoot(), "headroom-"));
+  t.after(() => {
+    for (const dir of [open, limited]) rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(join(open, "memory.max"), "max\n");
+  writeFileSync(join(open, "memory.current"), "900\n");
+  assert.equal(cgroupHeadroom([open]), Infinity);
+  writeFileSync(join(limited, "memory.max"), "1000\n");
+  writeFileSync(join(limited, "memory.current"), "900\n");
+  writeFileSync(join(limited, "memory.stat"), "inactive_file 300\nslab_reclaimable 100\n");
+  assert.equal(cgroupHeadroom([open, limited]), 500);
+});
+
+void test(
+  "a freed first slot does not let a build skip the memory rule",
+  { skip: process.platform !== "linux" },
+  (t) => {
+    const { dir, lines } = sandbox(t, { AO_NATIVE_BUILD_SLOTS: "3" });
+    mkdirSync(dir);
+    const running = lock(dir, "native-build-1");
+    t.after(() => {
+      if (running.isOpen) running.close();
+    });
+    let room = 24 * 2 ** 30 - 1;
+    const host = clock(running, 6);
+    const slot = acquireVerifySlot("native-build", {
+      ...host,
+      readHostFile: () => `MemAvailable: ${64 * 2 ** 20} kB`,
+      headroom: () => room,
+    });
+    assert.equal(slot.waitedMs, 6_000);
+    assert.equal(lines[0]?.includes("less than 24 GiB left in the cgroup"), true);
+    slot.release();
+    room = 0;
+    acquireVerifySlot("native-build", { ...noWait, headroom: () => room }).release();
+  },
+);

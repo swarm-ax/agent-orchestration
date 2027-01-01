@@ -40,6 +40,16 @@ export function bytes(path: string): Buffer {
   }
 }
 export const sessionsCommandEnv = "AO_WORKTREES_SESSIONS_COMMAND";
+export const t3SessionsSetup = `export ${sessionsCommandEnv}='["swarmready","worktree","sessions","--harness","t3","--lookup-timeout-ms","60000"]'`;
+export const missingSessionsAction = `sessions exporter missing. For T3 Code, run ${t3SessionsSetup}. For another harness, configure its exporter using the format in orch worktrees ownership --help. With exact checkout ownership evidence, run orch worktrees --retire --path DIR`;
+export const timeoutEnv = "AO_WORKTREES_SESSIONS_TIMEOUT_MS";
+
+export function exportTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const value = Number(env[timeoutEnv] ?? "60000");
+  if (!Number.isInteger(value) || value <= 0 || value > 2_147_483_647)
+    throw new Error(`set ${timeoutEnv} to a positive number of milliseconds and rerun`);
+  return value;
+}
 
 /** The assets file in use, beside which the ledger and plans live, and its content. */
 export function ownershipAssets(): { file: string; config: AssetsLoad } {
@@ -106,6 +116,8 @@ export function locators(
         key === "path" ? { owner_ref, state, path } : { owner_ref, state, admin_dir: path },
       );
   }
+  // A later checkout can reuse the same branch or PR.
+  if (state === "clear") return claims;
   if (row.branch !== undefined) {
     if (!text(row.branch)) throw new Error("invalid ownership branch");
     const branch = row.branch.startsWith("refs/heads/") ? row.branch : "refs/heads/" + row.branch;
@@ -113,8 +125,7 @@ export function locators(
     claims.push({ owner_ref, state, branch });
   }
   if (row.pr !== undefined) claims.push({ owner_ref, state, pr: prClaim(row.pr, repo) });
-  if (state === "active" && claims.length === 0 && !gone)
-    throw new Error("no verified ownership locator");
+  if (claims.length === 0 && !gone) throw new Error("no verified ownership locator");
   return claims;
 }
 

@@ -8,10 +8,20 @@ import { resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
-import { parseFlags, text, type Spec } from "./argv.ts";
+import { shellQuote } from "../supervision/text.ts";
+import {
+  parseLocated,
+  text,
+  type Spec,
+  flagStamp,
+  keptAssets,
+  SKIP_NOTE,
+  unlocatedNow,
+} from "./location.ts";
+import { reportClock } from "./report-clock.ts";
 import { configuredReportContext, defaultReportContext } from "./report-host.ts";
-import { recordReport, reportLedger } from "./report-lock.ts";
-import { climbs } from "./sandbox.ts";
+import { scanReport, recordReport, reportLedger, type ReportMatches } from "./report-lock.ts";
+import { reportPlan, type PlanRefresh } from "./report-plan.ts";
 import {
   deferNow,
   guarded,
@@ -27,24 +37,50 @@ const REPORT: Spec = {
     "--event": null,
     "--kind": ["update", "ack", "resource-release", "no-reply"],
     "--ledger": null,
+    "--assets": null,
+    "--now": null,
+    "--available": null,
+    "--repo": null,
+    "--repo-dir": null,
+    "--conversation-language": null,
+    "--plan": null,
+    "--item": null,
+    "--state": null,
   },
-  switches: [],
+  switches: ["--full"],
   required: ["--event", "--kind"],
 };
 
 const BOARD_HINT = "run orch.py board --mine '<your-thread-id>'";
 
-function formatAction(seen: boolean, silent: boolean, kind: string, language: string): string {
-  if (seen || silent) return "action: none";
-  const report = `report once in ${language}`;
-  return kind === "update" ? `action: ${report}; then ${BOARD_HINT}` : `action: ${report}`;
+function formatAction(
+  { seen, refreshed }: ReportMatches,
+  silent: boolean,
+  kind: string,
+  language: string,
+  assets: string,
+  refresh: PlanRefresh | undefined,
+): string {
+  const actions: string[] = [];
+  if (!seen && !refreshed && refresh !== undefined) {
+    actions.push(
+      "record the current state: fill <item-id> and <current-state>, then run " +
+        `orch.py item ${shellQuote(refresh.path)} '<item-id>' --state '<current-state>'${keptAssets(assets)}`,
+    );
+  }
+  if (!seen && !silent) {
+    actions.push(`report once in ${language}`);
+    if (kind === "update") actions.push(BOARD_HINT + keptAssets(assets));
+  }
+  return "action: " + (actions.join("; then ") || "none");
 }
 
-export function runReport(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
+export function runReport(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    const flags = parseFlags(REPORT, argv);
+    const unported = "--available --repo --repo-dir --conversation-language --item --state --full";
+    const { flags, env, given } = parseLocated(REPORT, argv, input, unported);
     const assets = resolve(env.cwd, env.assetsPath);
-    if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || climbs(env.assetsPath))
+    if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//"))
       deferNow("assets path needs Python");
     const event = text(flags, "--event");
     if (!safeRef(event)) deferNow("event id needs Python");
@@ -55,6 +91,10 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
         "rerun report from the reporting checkout",
         "error: the caller environment is unavailable",
       );
+    const wall = new Date();
+    const clock = reportClock(caller, wall);
+    const now = text(flags, "--now");
+    const ts = now === "" ? clock : flagStamp(now);
     const ctx = isAbsent(assets)
       ? defaultReportContext(env)
       : configuredReportContext({ ...env, env: caller });
@@ -64,8 +104,26 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
       ]);
     const silent =
       kind === "no-reply" || ((kind === "ack" || kind === "resource-release") && !ctx.acks);
+    const plan = text(flags, "--plan");
+    const refresh =
+      plan === ""
+        ? undefined
+        : reportPlan({ ...env, env: caller }, ctx, plan, {
+            kind,
+            when: now === "" ? wall.getTime() : Date.parse(ts),
+            fixedClock: now !== "",
+          });
     const ledger = reportLedger(text(flags, "--ledger"), assets, env.cwd);
-    const seen = recordReport({
+    if (unlocatedNow(flags, caller)) {
+      const recorded = scanReport(ledger, ctx.repo, event, [SKIP_NOTE], refresh?.key);
+      return handled(0, [
+        SKIP_NOTE,
+        formatAction(recorded, silent, kind, ctx.language, given, refresh),
+      ]);
+    }
+    const recorded = recordReport({
+      ts,
+      refreshKey: refresh?.key,
       ledger,
       repo: ctx.repo,
       event,
@@ -75,6 +133,6 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
       caller,
       skillVersion: env.skillVersion,
     });
-    return handled(0, [formatAction(seen, silent, kind, ctx.language)]);
+    return handled(0, [formatAction(recorded, silent, kind, ctx.language, given, refresh)]);
   });
 }

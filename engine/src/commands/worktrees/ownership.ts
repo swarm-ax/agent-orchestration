@@ -1,23 +1,29 @@
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 // Keep the exporter runner out of the forge entry's import graph to preserve blocking stdin.
 import { runBounded } from "../../host/discovery-process.ts";
 import { isArgv } from "../../supervision/adapter-command.ts";
 import { ledgerClaims } from "./ownership-ledger.ts";
-import { planClaims } from "./ownership-local.ts";
+import { planClaims, reason } from "./ownership-local.ts";
 import { checkoutMentions } from "./ownership-mentions.ts";
 import {
   bytes,
   locators,
+  missingSessionsAction,
   object,
   ownershipAssets,
   repository,
+  exportTimeoutMs,
   sessionsCommandEnv,
+  timeoutEnv,
+  t3SessionsSetup,
   text,
   type Claim,
   type Row,
 } from "./ownership-source.ts";
+import { recordOwnershipStatus, type OwnershipSource } from "./ownership-status.ts";
+import { locateSwarmready, requireVerified } from "./swarmready-bin.ts";
 
 const lifetime = 15 * 60_000;
 const usage = "Usage: orch worktrees ownership --repo-dir DIR [--sessions-file PATH] --json";
@@ -45,7 +51,11 @@ function sessionLocators(
     [resumable, retry].every((flag) => flag === false || flag === undefined) &&
     (pendingBackgroundTasks?.length ?? 0) === 0;
   if (checkout === "none") {
-    if ([row.path, row.admin_dir, row.branch, row.pr].some((v) => v !== undefined))
+    if (
+      [row.path, row.admin_dir, row.branch, row.pr, row.name, row.title].some(
+        (v) => v !== undefined,
+      )
+    )
       throw new Error("session with checkout none has an ownership locator");
     return [];
   }
@@ -62,7 +72,9 @@ function sessionLocators(
 
 function sessionClaims(snapshot: Row, repo: string) {
   if (snapshot.complete !== true || !Array.isArray(snapshot.sessions))
-    throw new Error("incomplete sessions export");
+    throw new Error(
+      `incomplete sessions export; if the exporter's own lookup timed out, raise it in ${sessionsCommandEnv} (SwarmReady: --lookup-timeout-ms 60000)`,
+    );
   const seen = new Set<string>();
   const rows = snapshot.sessions.map((entry: unknown) => {
     const row = object(entry);
@@ -82,7 +94,11 @@ function sessionClaims(snapshot: Row, repo: string) {
       throw new Error("unresolved running subagent");
     return sessionLocators(row, id, state, running, repo);
   });
-  return { claims, ids: seen };
+  return {
+    claims,
+    ids: seen,
+    rows: new Map(rows.map(({ id, row }) => [id, JSON.stringify(row)])),
+  };
 }
 const passed = [
   "PATH",
@@ -97,7 +113,13 @@ const passed = [
   "T3_USERDATA_DIR",
 ];
 
-function exportSessions(dir: string, command: string): string {
+function exportSessions(
+  dir: string,
+  command: string,
+  threads: string[],
+  binary: string,
+  caller: NodeJS.ProcessEnv,
+): string {
   const action = `fix ${sessionsCommandEnv} (a JSON argv array) and rerun`;
   let argv: string[];
   try {
@@ -106,26 +128,43 @@ function exportSessions(dir: string, command: string): string {
   } catch {
     throw new Error(action);
   }
+  const timeoutMs = exportTimeoutMs(caller);
   const env: NodeJS.ProcessEnv = {};
-  for (const key of passed) env[key] = process.env[key];
+  for (const key of passed) env[key] = caller[key];
   const [file = "", ...args] = argv;
-  const result = runBounded(file, [...args, "--repo-dir", dir, "--json"], {
-    cwd: dir,
-    env,
-    timeoutMs: 5_000,
-    maxBytes: 8 * 1024 * 1024,
-  });
-  if (result.errorCode === "ETIMEDOUT") throw new Error(`exporter timed out; ${action}`);
+  const builtIn =
+    basename(file) === "swarmready" && args[0] === "worktree" && args[1] === "sessions";
+  const result = runBounded(
+    builtIn ? binary : file,
+    [...args, "--repo-dir", dir, ...threads.flatMap((id) => ["--thread-id", id]), "--json"],
+    {
+      cwd: dir,
+      env,
+      timeoutMs,
+      maxBytes: 8 * 1024 * 1024,
+    },
+  );
+  if (result.errorCode === "ETIMEDOUT")
+    throw new Error(
+      `exporter timed out after ${String(timeoutMs)} ms; raise ${timeoutEnv} and rerun`,
+    );
   if (result.status !== 0 || result.errorCode !== undefined)
     throw new Error(`exporter failed; ${action}`);
   if (result.stdout.includes("\ufffd")) throw new Error(`unreadable exporter output; ${action}`);
   return result.stdout;
 }
 
-function readSessions(dir: string, file: string | undefined, command: string): Row {
+function readSessions(
+  dir: string,
+  file: string | undefined,
+  command: string,
+  threads: string[],
+  binary: string,
+  env: NodeJS.ProcessEnv,
+): Row {
   const json =
     file === undefined
-      ? exportSessions(dir, command)
+      ? exportSessions(dir, command, threads, binary, env)
       : new TextDecoder("utf-8", { fatal: true }).decode(bytes(file));
   const snapshot = object(JSON.parse(json));
   if (snapshot.ok === undefined && snapshot.data === undefined) return snapshot;
@@ -133,14 +172,55 @@ function readSessions(dir: string, file: string | undefined, command: string): R
   return object(snapshot.data);
 }
 
-function emit(dir: string, sessions: string | undefined): void {
+function checkContract(dir: string, binary: string, env: NodeJS.ProcessEnv): void {
+  const action = "point AO_SWARMREADY_BIN at a released swarmready with ownership v1, then rerun";
+  const result = runBounded(binary, ["worktree", "contract", "--json"], {
+    cwd: dir,
+    env,
+    timeoutMs: 5000,
+    maxBytes: 1024 * 1024,
+  });
+  if (result.errorCode !== undefined || result.status !== 0)
+    throw new Error(
+      `contract command failed (${result.errorCode ?? String(result.status)}); ${action}`,
+    );
+  try {
+    const envelope = object(JSON.parse(result.stdout));
+    const { schema, closedRoot, unclaimed } = object(object(envelope.data).ownership);
+    if (
+      envelope.ok === true &&
+      envelope.schema === 1 &&
+      schema === 1 &&
+      closedRoot === true &&
+      Array.isArray(unclaimed) &&
+      unclaimed.includes("clear") &&
+      unclaimed.includes("unknown")
+    )
+      return;
+  } catch {
+    // Untrusted contract output is not included in diagnostics.
+  }
+  throw new Error(`invalid ownership v1 contract response; ${action}`);
+}
+
+async function emit(dir: string, sessions: string | undefined, env: NodeJS.ProcessEnv) {
   const repo = repository(dir);
   if (!text(repo)) throw new Error("invalid repository");
-  const now = Date.now();
-  let observed = now;
+  let binary: string;
+  try {
+    const located = requireVerified(await locateSwarmready({ mode: "manual", env }), "manual");
+    if (!located.ok) throw new Error(located.message);
+    binary = located.path;
+    checkContract(dir, binary, env);
+  } catch (error) {
+    process.stderr.write(`ownership: swarmready-contract: ${reason(error)}\n`);
+    writeSnapshot(repo, Date.now(), [{ id: "swarmready-contract", status: "failed" }], [], env);
+    return;
+  }
+  let observed = Date.now();
   const claims: Claim[] = [];
-  const sources: { id: string; status: "ok" | "failed" }[] = [];
-  const collect = (id: string, read: () => Claim[]) => {
+  const sources: { id: OwnershipSource; status: "ok" | "failed" }[] = [];
+  const collect = (id: OwnershipSource, read: () => Claim[]) => {
     try {
       claims.push(...read());
       sources.push({ id, status: "ok" });
@@ -151,48 +231,108 @@ function emit(dir: string, sessions: string | undefined): void {
     }
   };
   const { file, config } = ownershipAssets();
-  // Read first: the ledger depends on whether the export is valid. It is still reported last.
-  let live: ReturnType<typeof sessionClaims> | undefined;
-  let failure: unknown;
-  const command = process.env[sessionsCommandEnv];
+  const command = env[sessionsCommandEnv];
   const hasSessions = sessions !== undefined || command !== undefined;
-  if (hasSessions)
+  if (!hasSessions) process.stderr.write(`ownership: ${missingSessionsAction}\n`);
+  let failure: unknown;
+  const read = (threads: string[]) => {
     try {
-      const snapshot = readSessions(dir, sessions, command ?? "");
+      const snapshot = readSessions(dir, sessions, command ?? "", threads, binary, env);
       const readAt = Date.now();
       const at = Date.parse(text(snapshot.observed_at) ? snapshot.observed_at : "");
       if (
         snapshot.repo !== repo ||
         !(at <= readAt) ||
-        new Date(at).toISOString() !== snapshot.observed_at
+        new Date(at).toISOString() !== snapshot.observed_at ||
+        (threads.length > 0 && at < observed)
       )
         throw new Error("invalid sessions observation");
       observed = at;
       if (readAt >= at + lifetime) throw new Error("stale sessions export");
-      live = sessionClaims(snapshot, repo);
+      return sessionClaims(snapshot, repo);
     } catch (error) {
       failure = error;
+      return undefined;
     }
-  const host = { mentions: checkoutMentions(dir, repo), ids: live?.ids };
-  collect("plans", () => planClaims(file, repo, config, host));
-  collect("ledger", () => ledgerClaims(file, repo, config, live !== undefined));
+  };
+  let live = hasSessions ? read([]) : undefined;
+  const request = new Set<string>();
+  const host = {
+    mentions: checkoutMentions(dir, repo),
+    ids: live?.ids,
+    named: new Set<string>(),
+    ...(live !== undefined && sessions === undefined ? { request } : {}),
+  };
+  collect("plans", () => {
+    const plans = planClaims(file, repo, config, host);
+    if (request.size === 0) return plans;
+    // Ask for every named thread: one the first export listed can leave its scope here.
+    const threads = [...new Set([...request, ...host.named])].sort();
+    if (threads.some((id) => !text(id) || id.startsWith("--")))
+      throw new Error("fix invalid plan thread IDs");
+    // The expanded export replaces the first one. Never combine conflicting
+    // observations or lose a repo-local claim while resolving another thread.
+    let before = live;
+    const reread = (ids: string[]) => {
+      const next = read(ids);
+      if (next === undefined) {
+        live = undefined;
+        throw failure;
+      }
+      return next;
+    };
+    const changed = (after: ReturnType<typeof reread>) =>
+      [...(before?.ids ?? new Set<string>())].some(
+        (id) => before?.rows.get(id) !== after.rows.get(id),
+      );
+    live = reread(threads);
+    if (changed(live)) {
+      // Threads move on a busy host, so take the pair of exports once more.
+      before = reread([]);
+      live = reread(threads);
+      if (changed(live)) {
+        failure = new Error("sessions changed during thread lookup; retry ownership");
+        live = undefined;
+        throw failure;
+      }
+    }
+    const listed = live.ids;
+    const missing = threads.filter((id) => !listed.has(id));
+    if (missing.length > 0)
+      throw new Error("fix missing plan threads in sessions export: " + missing.join(", "));
+    return plans;
+  });
+  collect("ledger", () => ledgerClaims(file, repo, config));
   if (hasSessions)
     collect("sessions", () => {
       if (live === undefined) throw failure;
       return live.claims;
     });
+  writeSnapshot(repo, observed, sources, claims, env);
+}
+
+function writeSnapshot(
+  repo: string,
+  observed: number,
+  sources: { id: OwnershipSource; status: "ok" | "failed" }[],
+  claims: Claim[],
+  env: NodeJS.ProcessEnv,
+): void {
+  const failures = sources.filter(({ status }) => status === "failed").map(({ id }) => id);
+  recordOwnershipStatus(env, failures);
   process.stdout.write(
     JSON.stringify({
       repo,
       observed_at: new Date(observed).toISOString(),
       valid_until: new Date(observed + lifetime).toISOString(),
-      complete: sources.every(({ status }) => status === "ok"),
+      unclaimed: "unknown",
+      complete: failures.length === 0,
       sources,
       claims,
     }) + "\n",
   );
 }
-export function runOwnership(args: string[]): number {
+export async function runOwnership(args: string[]): Promise<number> {
   try {
     const { values } = parseArgs({
       args,
@@ -205,17 +345,23 @@ export function runOwnership(args: string[]): number {
     });
     if (values.help === true) {
       process.stdout.write(`${usage}
-Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists all its threads. A valid export covers ledger runs without a locator; without one, those under 24 h old leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
-Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json.
+Plans and ledger are read alongside assets. An active plan item without a Branch or path needs a valid export listing all its threads; one that names no thread only keeps unclaimed checkouts protected. An unclaimed checkout stays unknown even when all sources are idle. Sessions require a complete, repository-scoped export less than 15 minutes old.
+Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json and repeats with --thread-id ID for each missing plan thread. Each call is stopped after ${timeoutEnv} milliseconds (default 60000). For T3 Code, set the SwarmReady lookup limit in the command:
+${t3SessionsSetup}
+For another harness, set ${sessionsCommandEnv} to its own exporter argv in the format above.
 Sessions export (plain JSON or in data of a successful SwarmReady v1 envelope): {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, run?, pendingBackgroundTasks?, checkout?: "none", path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;
     }
     if (!text(values["repo-dir"]) || values.json !== true) throw new Error("missing arguments");
-    emit(resolve(values["repo-dir"]), values["sessions-file"]);
+    await emit(resolve(values["repo-dir"]), values["sessions-file"], process.env);
     return 0;
-  } catch {
-    process.stderr.write(usage + "\nAction: supply a readable Git checkout and retry.\n");
+  } catch (error) {
+    process.stderr.write(
+      `ownership: ${reason(error)}\n` +
+        usage +
+        "\nAction: supply a readable Git checkout and retry.\n",
+    );
     return 2;
   }
 }

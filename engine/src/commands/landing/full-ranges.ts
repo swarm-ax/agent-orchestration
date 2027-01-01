@@ -165,6 +165,16 @@ function inherited(git: Git, rows: Rows, target: Range, start: number, open: Row
   }
   return result;
 }
+// An unscoped optional review needs no identity receipt. Unknown entries cannot prove that.
+function optionalReview(rc: RC, target: Range): boolean {
+  if (rc.pol.lp.required || rc.a.risk === "high" || rc.entries === undefined) return false;
+  return !rc.entries.some(
+    ([, r]) =>
+      r.get("event") === "implementation" &&
+      r.get("base") === target.base &&
+      r.get("head") === target.head,
+  );
+}
 type Match = ReturnType<import("./review-evidence.ts").LandingReviewEvidencePorts["landingReview"]>;
 export function fullRanges(
   rawRc: RC,
@@ -179,7 +189,7 @@ export function fullRanges(
   const options = rc.pol.lp.options as unknown as Options;
   const paths = options.text_only_paths ?? [];
   const match = matcher(
-    rc.git,
+    probe ? deltas.matcherGit(rc.git, rows) : rc.git,
     paths,
     rc.pol.lp.options["chain_automatic_merges"] === false,
     probe,
@@ -239,20 +249,14 @@ export function fullRanges(
     defer("clean contained finding");
   const pending = hasFindings ? outsideReviews : [];
   const exactClean = (r: Row) => r.base === base && r.head === head && r.result === "clean";
-  const receipt =
-    rc.entries === undefined ||
-    rc.entries.some(
-      ([, r]) =>
-        r.get("event") === "implementation" && r.get("base") === base && r.get("head") === head,
-    );
+  const optional = optionalReview(rc, target);
+  const last = reviews.findLast(([, r]) => exactClean(r) && !deltas.byAuthor(r));
   const unqualified = (r: Row) =>
-    exactClean(r) &&
-    (rc.pol.lp.required || rc.a.risk === "high" || receipt || r.role !== "reviewer");
-  if (pending.some((x) => rows.slice(Number(x._position)).some(unqualified)))
+    exactClean(r) && (!optional || (r.role !== "reviewer" && deltas.byAuthor(r)));
+  // One-based positions: the earliest finding's suffix includes all later ones.
+  const firstOpen = pending[0];
+  if (firstOpen && rows.slice(Number(firstOpen._position)).some(unqualified))
     defer("review qualification");
-  const last = reviews.findLast(
-    ([, r]) => exactClean(r) && r.role !== "implementer" && !rev.truthy(r._implementer_run),
-  );
   const start = last?.[0] ?? first[0];
   const inheritedFindings = inherited(rc.git, rows, target, start, pending);
   return { reviews, head, inheritedFindings, lines: reports(text, equiv, target, rc) };
@@ -359,14 +363,12 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   if (base === undefined || head === undefined) return defer("unresolvable range");
   checkRangeObjects({ ...rc }, rows, base, head);
   try {
-    const { reviews, inheritedFindings } = fullRanges(
-      { ...rc },
-      classify(rc, rows),
+    const checked = classify(rc, rows);
+    const { reviews, inheritedFindings } = fullRanges({ ...rc }, checked, base, head, true);
+    checkRecovery({ ...rc, git: deltas.matcherGit(rc.git, checked) }, reviews, inheritedFindings, {
       base,
       head,
-      true,
-    );
-    checkRecovery({ ...rc }, reviews, inheritedFindings, { base, head });
+    });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }

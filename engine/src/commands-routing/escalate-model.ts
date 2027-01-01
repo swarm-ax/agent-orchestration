@@ -1,11 +1,10 @@
 import * as models from "../reviewer-selection/entry.ts";
 import { noEscalation } from "./escalate-fallback.ts";
 import { orchestratorStep } from "./escalate-orchestrator.ts";
+import { modelRank, rankModels } from "./escalate-rank.ts";
 import {
   offerContext,
-  modelRank,
   nextEffort,
-  rankModels,
   reviewStage,
   rungScore,
   stepTo,

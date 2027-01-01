@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   lines,
+  makeLock,
   paused,
   rounds,
   NOW,
@@ -187,7 +188,15 @@ const cases = [
   observed(
     "no effort on replay",
     { effort: undefined },
-    { ledger: bound(run, true), defers: true },
+    {
+      ledger: bound(run, true),
+      // A partial replay is answered only where the permanent locks already exist.
+      prepare({ work }) {
+        writeFileSync(join(work, "seen.json"), seen({ effort: undefined }));
+        for (const name of ["reviews", "write", "gates.json"])
+          makeLock(join(work, "../home", `ledger.jsonl.${name}.lock.sqlite`));
+      },
+    },
   ),
   observed("first observed binding preserves escape spelling"),
   observed("first observed binding omits an invalid worker", { childThreadId: "not an id" }),
@@ -206,7 +215,7 @@ const cases = [
     { childThreadId: "bad id", effort: undefined },
     { defers: true },
   ),
-  observed("missing observed run", { childRunId: undefined }, { defers: true, refused: true }),
+  observed("missing observed run", { childRunId: undefined }, { refused: true }),
   observed("invalid observed run", { childRunId: "bad turn" }, { defers: true, refused: true }),
   observed("different prior turn", {}, { ledger: bound("other", true) }),
   observed("historical decoded turn", {}, { ledger: bound("turn:01", false) }),
@@ -332,18 +341,16 @@ for (const ledger of ["active", "empty", "absent", "explicit", "replay"]) {
         assert.deepEqual(state, before);
         return;
       }
-      if (ledger === "replay") {
-        const second = oracle.python(argv);
-        assert.deepEqual(results, [
-          { status, stdout, stderr },
-          { status: second.status, stdout: second.stdout, stderr: second.stderr },
-        ]);
-        assert.deepEqual(state, oracle.state());
-        return;
+      // The writer that loses the bind replays the receipt the other one bound.
+      const second = oracle.python(argv);
+      assert.deepEqual(results, [
+        { status, stdout, stderr },
+        { status: second.status, stdout: second.stdout, stderr: second.stderr },
+      ]);
+      if (ledger !== "replay") {
+        assert.equal(status, 0, stdout);
+        assert.equal(state["home/ledger.jsonl"]?.split('"event":"select"').length, 2);
       }
-      assert.equal(status, 0, stdout);
-      assert.deepEqual(results.filter(Boolean), [{ status, stdout, stderr }]);
-      assert.equal(state["home/ledger.jsonl"]?.split('"event":"select"').length, 2);
       assert.deepEqual(state, oracle.state());
     } finally {
       rmSync(base, { recursive: true, force: true });
@@ -396,7 +403,7 @@ void test("observed without selection", () =>
       {
         args: direct,
         before: direct.map((v) => (v.endsWith("@high") ? v.replace("@high", "@low") : v)),
-        defers: true,
+        oracleExitCode: 0,
       },
     ),
     observed(
@@ -409,26 +416,16 @@ void test("observed without selection", () =>
       {},
       { args: [...direct, "--role", "reviewer"], ledger: lines(...rounds(2)) },
     ),
-    observed(
-      "capped",
-      {},
-      { args: direct, ledger: lines(...rounds(3)), defers: true, refused: true },
-    ),
+    observed("capped", {}, { args: direct, ledger: lines(...rounds(3)) }),
     observed(
       "explicit reviewer at the cap",
       {},
       {
         args: [...direct, "--role", "reviewer"],
         ledger: lines(...rounds(3)),
-        defers: true,
-        refused: true,
       },
     ),
-    observed(
-      "paused",
-      {},
-      { args: direct, files: paused("item A", "#12"), defers: true, refused: true },
-    ),
+    observed("paused", {}, { args: direct, files: paused("item A", "#12") }),
     observed(
       "generated item",
       {},

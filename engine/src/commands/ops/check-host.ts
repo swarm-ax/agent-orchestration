@@ -9,13 +9,28 @@ import {
   type YamlMap,
   type YamlValue,
 } from "../../core/entry.ts";
-import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
+import { inferProbe, providerQuirk, UNPROVEN } from "../../host/quirks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import {
+  activationNotice,
+  compatibilityWarnings,
+  contextPolicyFields,
+  globDiagnostics,
+  globLines,
+  policyRisk,
+  settledText,
+} from "../selection/policy-diagnostics.ts";
 import { deferNow } from "../selection/types.ts";
 import { codexDefault } from "./check-codex-config.ts";
-import { tierReport, type DefaultTier } from "./check-tier-report.ts";
-import { fromCwd, readIfPresent } from "./files.ts";
-import type { OpsContext } from "./result.ts";
+import {
+  capped,
+  standardTier,
+  tierPool,
+  tierReport,
+  tierView,
+  type DefaultTier,
+} from "./check-tier-report.ts";
+import { fromCwd, readIfPresent, type OpsContext } from "./files.ts";
 
 const MAX = 1 << 20;
 const set = (value: string | undefined) => (value === "" ? undefined : value);
@@ -107,10 +122,20 @@ function checkoutRoot(ctx: OpsContext): string {
   return git.code === 0 && existsSync(git.stdout.trim()) ? git.stdout.trim() : ctx.cwd;
 }
 
-export function checkPolicy(ctx: OpsContext): { root: string; source: string } | undefined {
+type Report = { warnings: string[]; repairs: string[]; cap?: Record<"root" | "source", string> };
+
+/** What `check` prints of the checkout's policy; `repairs` end it, `cap` has a wrong Retro option. */
+export function checkPolicy(
+  ctx: OpsContext,
+  assets: YamlMap,
+  full: boolean,
+  tiers: boolean,
+): Report {
   const root = checkoutRoot(ctx);
+  const texts: string[] = [];
   const policy = loadPolicy(root, (file) => {
     const found = readIfPresent(`${root}/${file}`, MAX);
+    if (found !== undefined) texts.push(found);
     return found === undefined ? undefined : Buffer.from(found);
   });
   if (
@@ -119,14 +144,28 @@ export function checkPolicy(ctx: OpsContext): { root: string; source: string } |
     policy.fields.has("Skill-version") ||
     str(policy.fields.get("High risk")).includes("auto-activating") ||
     !plainGlobs(policy.fields) ||
-    ![...policy.fields].every(([key, value]) => knownKeys(key, value))
+    ![...policy.fields].every(([key, value]) => knownKeys(key, value)) ||
+    policy.fields.get("Retro")?.includes("cap_exempt_severity") === true
   )
-    deferNow("host report");
-  const retro = parsed(policy.fields.get("Retro") ?? "{}");
-  if (!retro || !Object.hasOwn(retro, "cap_exempt_severity")) return undefined;
-  if (["off", "critical", "high"].includes(str(retro.cap_exempt_severity))) return undefined;
-  if (Object.keys(retro).length !== 1 || policy.source === undefined) deferNow("host report");
-  return { root, source: policy.source };
+    settledText(texts);
+  else return { warnings: [], repairs: [] };
+  const at = policy.source ?? "AGENTS.md";
+  const { unknown, review } = contextPolicyFields(policy, root);
+  const risk = policyRisk(policy.fields.get("High risk") ?? "", root, at, false);
+  const { issues, repairs } = globDiagnostics(policy.fields, at);
+  if (tiers && issues.length > 0) deferNow("service tier changes before policy repairs");
+  const fix = `repair policy globs in ${at}: list allowed characters instead of negated classes and use normalized repo-relative paths, then rerun check`;
+  return {
+    warnings: [
+      ...compatibilityWarnings(root, policy, unknown, ctx.env.HOME),
+      ...(risk.automatic ? activationNotice(assets, review, { ...ctx, assetsPath: "" }) : []),
+    ],
+    ...(policy.invalidFields.has("Retro.cap_exempt_severity") && { cap: { root, source: at } }),
+    repairs:
+      issues.length === 0
+        ? []
+        : [...globLines({ issues, repairs }, (items) => capped(items, full)), `action: ${fix}`],
+  };
 }
 
 function expanded(ctx: OpsContext, path: string): string {
@@ -161,15 +200,15 @@ function realPath(path: string): string {
   return parent === path ? path : join(realPath(parent), basename(path));
 }
 
-type CodexAccount = { path: string; provider: string; pool: YamlMap | undefined };
+type Account = { path: string; provider: string; pool: YamlMap | undefined };
 
 function accountFiles(
   ctx: OpsContext,
   providers: YamlValue[],
-): { claude: Set<string>; codex: CodexAccount[] } | null {
+): { claude: Account[]; codex: Account[] } | null {
   const seen = new Set<string>();
-  const claude = new Set([homePath(ctx, set(ctx.env.CLAUDE_CONFIG_DIR) ?? "~/.claude")]);
-  const codex: CodexAccount[] = [];
+  const claude: Account[] = [];
+  const codex: Account[] = [];
   for (const provider of providers) {
     if (!(provider instanceof Map)) return null;
     const id = str(provider.get("id"));
@@ -185,8 +224,8 @@ function accountFiles(
       const [key, variable, home, file] = ACCOUNTS[kind];
       const own = set(str(probe.get(key)));
       const path = homePath(ctx, own ?? set(ctx.env[variable]) ?? home);
-      if (kind === "claude") claude.add(path);
-      else codex.push({ path: join(path, file), provider: id, pool: provider });
+      const accounts = kind === "claude" ? claude : codex;
+      accounts.push({ path: join(path, file), provider: id, pool: provider });
       found = `${kind}:${realPath(path)}`;
     }
     if (seen.has(found)) return null;
@@ -197,28 +236,25 @@ function accountFiles(
 
 function accountDefaults(
   ctx: OpsContext,
-  providers: YamlValue,
+  view: ReturnType<typeof tierView>,
   catalog: YamlMap,
 ): DefaultTier[] | null {
+  const providers = view.assets.get("providers");
   const pools = Array.isArray(providers) ? providers : [];
   const files = accountFiles(ctx, pools);
   if (files === null) return null;
   const { claude, codex } = files;
-  for (const home of claude) {
-    const found = readIfPresent(join(home, ACCOUNTS.claude[3]), MAX);
-    if (found === undefined) continue;
-    const settings = parsed(found);
-    if (settings === undefined || settings.fastMode === true) return null;
-  }
-  if (codex.length === 0) {
-    const home = homePath(ctx, set(ctx.env.CODEX_HOME) ?? "~/.codex");
-    const pool = pools.find(
-      (row) => row instanceof Map && str(row.get("id")).toLowerCase() === "codex",
-    );
-    codex.push({
-      path: join(home, ACCOUNTS.codex[3]),
-      provider: "codex",
-      pool: pool instanceof Map ? pool : undefined,
+  for (const kind of ["codex", "claude"] as const) {
+    const accounts = files[kind];
+    if (accounts.length > 0) continue;
+    const [, variable, fallback, file] = ACCOUNTS[kind];
+    const home = homePath(ctx, set(ctx.env[variable]) ?? fallback);
+    const path = join(home, file);
+    if (!existsSync(path)) continue;
+    accounts.push({
+      path,
+      provider: kind,
+      pool: tierPool(view, kind),
     });
   }
   const defaults: DefaultTier[] = [];
@@ -227,41 +263,82 @@ function accountDefaults(
     if (setting === null) return null;
     if (setting !== undefined) defaults.push(setting);
   }
+  for (const account of claude) {
+    const setting = claudeDefault(account, catalog);
+    if (setting === null) return null;
+    if (setting !== undefined) defaults.push(setting);
+  }
   return defaults;
+}
+
+function claudeDefault(
+  { path, provider, pool }: Account,
+  catalog: YamlMap,
+): DefaultTier | null | undefined {
+  const found = readIfPresent(path, MAX);
+  if (found === undefined) return undefined;
+  const settings = parsed(found);
+  if (settings === undefined) return null;
+  if (settings.fastMode !== true) return undefined;
+  const names = providerQuirk(
+    catalog,
+    pool,
+    provider,
+    str(pool?.get("id")) || provider,
+    "standard_service_tiers",
+    "claude",
+  );
+  if (names === UNPROVEN) return null;
+  return standardTier("fast", names)
+    ? undefined
+    : { provider, path, profile: undefined, tier: "fast", claude: true };
 }
 
 export function accountTierReport(
   ctx: OpsContext,
+  assetsPath: string,
   assets: YamlMap,
   catalog: YamlMap,
   now: number,
   full: boolean,
 ): ReturnType<typeof tierReport> {
-  const defaults = accountDefaults(ctx, assets.get("providers") ?? [], catalog);
-  return defaults === null ? undefined : tierReport(defaults, assets, now, full);
+  const view = tierView({ cwd: ctx.cwd, assetsPath, env: ctx.env }, assets);
+  const defaults = accountDefaults(ctx, view, catalog);
+  return defaults === null ? undefined : tierReport(defaults, view, now, full);
 }
 
 const STAMP = pythonRegex(String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|\+00:00)\Z`);
 
-export function recentInstall(ctx: OpsContext, lockfile: string | undefined, now: number): boolean {
+/** `check_install_staleness`. */
+export function staleInstalls(
+  ctx: OpsContext,
+  lockfile: string | undefined,
+  now: number,
+): string[] {
   const paths =
     lockfile === undefined
       ? [homePath(ctx, "~/.agents/.skill-lock.json"), `${ctx.cwd}/skills-lock.json`]
       : [fromCwd(ctx.cwd, lockfile)];
-  return paths.every((path) => {
-    if (!existsSync(path)) return true;
+  const notes: string[] = [];
+  for (const [index, path] of paths.entries()) {
+    if (!existsSync(path)) continue;
     const lock = parsed(readIfPresent(path, MAX) ?? "");
     const skills = lock === undefined ? undefined : fields(lock.skills ?? {});
-    if (skills === undefined) return false;
+    if (skills === undefined) return deferNow("host report");
     const record = skills["agent-orchestration"];
-    if (record === undefined) return true;
+    if (record === undefined) continue;
     const skill = fields(record);
     const stamp = str(skill?.updatedAt ?? skill?.installedAt);
     const at = STAMP.test(stamp) ? Date.parse(stamp) : Number.NaN;
     if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 19) !== stamp.slice(0, 19))
-      return false;
-    return now - at <= 604_800_000;
-  });
+      deferNow("host report");
+    if (now - at <= 604_800_000) continue;
+    const [scope, flag] = index === 0 ? ["global", "-g"] : ["project", "-p"];
+    notes.push(
+      `[note] installed agent-orchestration (${scope}) last updated ${stamp.slice(0, 10)} (>7d ago); run: npx skills check ${flag} && npx skills update agent-orchestration ${flag}`,
+    );
+  }
+  return notes;
 }
 
 export function ghWarning(ctx: OpsContext): string[] {

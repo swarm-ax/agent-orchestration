@@ -16,6 +16,8 @@ import { deferOnUnsafeLock, SIDECARS } from "../commands/shared/lock-db.ts";
 import { action, finish, handled, type RoutingEnv } from "./types.ts";
 
 export const RESTORE_LEDGER = "restore ledger access and rerun select";
+export const ID_IN_USE =
+  "pass a fresh --run-id (or --run-id auto); this ID already exists in the ledger";
 
 /** The store preserves pre-write failures as causes of a review deferral. */
 export function surfaceLockTimeout(error: unknown): void {

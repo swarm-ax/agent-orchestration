@@ -79,6 +79,18 @@ void test("idle wakes and superseded runs are not batches", () => {
   assert.equal(m.activeQueueHours, 0);
 });
 
+void test("backoff timers are excluded regardless of verdict or job visibility", () => {
+  for (const conclusion of ["success", "failure", "cancelled"]) {
+    const title = "ao-land-queue-backoff w42-2";
+    const m = compute([
+      run(conclusion, [["wake-after-backoff", conclusion, 5, 6]]),
+      run(conclusion, [["wake-after-backoff", conclusion, 5, 6]], { title }),
+      run(conclusion, [], { title }),
+    ]);
+    assert.deepEqual([m.runsScanned, m.batches.total, m.cancelledOther], [0, 0, 0], conclusion);
+  }
+});
+
 void test("a failed plan is a red batch even when every other job was skipped", () => {
   for (const conclusion of ["failure", "cancelled"]) {
     const failed = run(conclusion, [
@@ -471,6 +483,7 @@ function cli() {
     return { total_count: rows.length, workflow_runs: rows };
   });
   const deps: CliDeps = {
+    env: {},
     github: f.github,
     repo: "o/r",
     out: (line) => void lines.push(line),
@@ -507,6 +520,7 @@ void test("a failed job read stops the other readers", async () => {
     return { total_count: 20, workflow_runs: many(20, rawRun) };
   });
   const deps: CliDeps = {
+    env: {},
     github: f.github,
     repo: "o/r",
     out: () => assert.fail("unexpected output"),
@@ -544,6 +558,7 @@ void test("metrics accepts a window of up to seven days and nothing else", async
 void test("other commands refuse --hours", async () => {
   const f = cli();
   const deps: CliDeps = {
+    env: {},
     github: f.github,
     repo: "o/r",
     out: () => assert.fail("unexpected output"),

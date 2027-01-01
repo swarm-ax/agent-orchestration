@@ -38,11 +38,12 @@ export const RELEASE_PINS: readonly PinRule[] = [
   ],
 ];
 const FIXED =
-  "engine/package.json engine/pnpm-lock.yaml engine/pnpm-workspace.yaml engine/tsconfig.json .nvmrc".split(
+  "engine/bridge.py engine/contracts/wire-v1.json engine/package.json engine/pnpm-lock.yaml engine/pnpm-workspace.yaml engine/tsconfig.json .nvmrc".split(
     " ",
   );
 export const SOURCE_HASH_INPUTS: readonly SourceHashInput[] = [
   { kind: "closure", entry: "engine/src/native.ts" },
+  { kind: "closure", entry: "engine/src/cli.ts" },
   { kind: "closure", entry: "engine/tooling/native-build.ts" },
   { kind: "closure", entry: "engine/tooling/build-node-bundle.ts" },
   {

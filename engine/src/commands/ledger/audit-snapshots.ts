@@ -1,8 +1,9 @@
-// Read-only thread snapshot inspection for `ledger-check`; non-exact shapes defer silently.
 import { isUtf8 } from "node:buffer";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
+// Read-only thread snapshot inspection for `ledger-check`; non-exact shapes defer silently.
+import { rowTruthy } from "../../backlog/distinct.ts";
 import { strip as pyStrip } from "../../core/yaml.ts";
 import { pythonRegex as re } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
@@ -20,7 +21,7 @@ const SIGNAL_ASCII = re(String.raw`^[A-Za-z0-9_.-]+\Z`);
 const NON_ASCII = re(String.raw`[^\x00-\x7f]`);
 const NAN_INF = re(String.raw`\b(?:NaN|-?Infinity)\b`);
 const LONG_INT = re(String.raw`(?<![0-9])[0-9]{4301}`);
-const SUSPICIOUS = re(String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`, "i");
+const SUSPICIOUS = re(String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`, "i");
 const isObj = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
@@ -29,7 +30,7 @@ const plainPlan = (n: string): string =>
 const okOpt = (o: Record<string, unknown>, k: string, fn: (v: unknown) => boolean): boolean =>
   !Object.hasOwn(o, k) || fn(o[k]);
 
-type SnapThread = { id: string; ref: string; state: string; role: string };
+type SnapThread = { id: string; ref: string; state: string; role: string; progress: unknown };
 
 function parseThread(raw: unknown): SnapThread | undefined {
   if (!isObj(raw)) return undefined;
@@ -42,14 +43,23 @@ function parseThread(raw: unknown): SnapThread | undefined {
     okOpt(raw, "work_type", (v) => str(v) && WORK_TYPE.test(v)) &&
     okOpt(raw, "wait_kind", (v) => str(v) && WAIT_KINDS.has(v)) &&
     ["notifies", "pending_work"].every((k) => okOpt(raw, k, (v) => typeof v === "boolean"));
-  return valid ? { id: id as string, ref: ref as string, state: state as string, role } : undefined;
+  return valid
+    ? {
+        id: id as string,
+        ref: ref as string,
+        state: state as string,
+        role,
+        progress: raw.progress_at,
+      }
+    : undefined;
 }
 
-function parseSnapshot(value: unknown): { repo: string; threads: SnapThread[] } | undefined {
+type Snapshot = { repo: string; threads: SnapThread[]; updated: unknown };
+
+function parseSnapshot(value: unknown): Snapshot | undefined {
   if (!isObj(value)) return undefined;
   const { repo, threads: rawThreads, owner_thread: owner } = value;
   if (!str(repo) || repo === "" || repo === "unknown") return undefined;
-  if (pyStrip(repo) !== repo) deferNow("snapshot repo needs Python");
   if (SUSPICIOUS.test(repo) || !Array.isArray(rawThreads)) return undefined;
   const threads: SnapThread[] = rawThreads.flatMap((r) => parseThread(r) ?? []);
   if (threads.length !== rawThreads.length) return undefined;
@@ -71,7 +81,7 @@ function parseSnapshot(value: unknown): { repo: string; threads: SnapThread[] } 
     )
   )
     return undefined;
-  return { repo, threads };
+  return { repo, threads, updated: value.updated_at };
 }
 
 function deepJson(text: string): boolean {
@@ -101,22 +111,35 @@ function readNames(dir: string): string[] {
   }
 }
 
-function matchesRepoFilter(
-  data: unknown,
-  repoKey: (name: string) => string,
-  repoFilter: string,
-): boolean {
-  if (!isObj(data) || !str(data.repo)) return false;
-  if (pyStrip(data.repo) !== data.repo) deferNow("snapshot repo needs Python");
-  return repoKey(data.repo) === repoFilter;
+type Tally = {
+  selections: ReadonlySet<string>;
+  active: Map<string, number>;
+  note: (reason: string, detail: string) => void;
+  recent: (stamp: unknown) => boolean;
+};
+
+/** The open attempts of one snapshot, and its current threads that have no select. */
+function countThreads(plan: string, snap: Snapshot, repo: string, tally: Tally): void {
+  const { selections, active, note, recent } = tally;
+  for (const t of snap.threads) {
+    const ref = cleanRef(t.ref) ?? "item";
+    const key = JSON.stringify([repo, ref, t.role]);
+    if (OPEN.has(t.state)) active.set(key, (active.get(key) ?? 0) + 1);
+    const seen = rowTruthy(t.progress) ? t.progress : snap.updated;
+    const current = OPEN.has(t.state) || recent(seen);
+    if (t.state !== "queued" && !selections.has(key) && current)
+      note("delegation(s) without a select", `${plan}: ${ref} (${t.role})`);
+  }
 }
 
 export function snapshotAttempts(
   plansDir: string,
   selections: ReadonlySet<string>,
-  repoKey: (name: string) => string,
+  aliasRepo: (name: string) => string,
   note: (reason: string, detail: string) => void,
   repoFilter?: string,
+  /** Whether a closed thread last seen at this stamp still counts; by default every one does. */
+  recent: (stamp: unknown) => boolean = () => true,
 ): Map<string, number> {
   const active = new Map<string, number>();
   for (const name of readNames(plansDir)) {
@@ -131,20 +154,14 @@ export function snapshotAttempts(
       if (NAN_INF.test(text)) deferNow("snapshot constant");
       if (repoFilter !== undefined) continue;
     }
-    if (repoFilter !== undefined && !matchesRepoFilter(data, repoKey, repoFilter)) continue;
+    const mapped = isObj(data) && str(data.repo) ? aliasRepo(data.repo) : undefined;
+    if (repoFilter !== undefined && mapped !== repoFilter) continue;
     const snap = parseSnapshot(data);
     if (snap === undefined) {
       note("unreadable thread snapshot(s)", plan);
       continue;
     }
-    const repo = repoKey(snap.repo);
-    for (const t of snap.threads) {
-      const ref = cleanRef(t.ref) ?? "item";
-      const key = JSON.stringify([repo, ref, t.role]);
-      if (OPEN.has(t.state)) active.set(key, (active.get(key) ?? 0) + 1);
-      if (t.state !== "queued" && !selections.has(key))
-        note("delegation(s) without a select", `${plan}: ${ref} (${t.role})`);
-    }
+    countThreads(plan, snap, mapped ?? snap.repo, { selections, active, note, recent });
   }
   return active;
 }

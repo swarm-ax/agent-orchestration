@@ -471,7 +471,18 @@ def _resolve_target(core, a, root, assets, state):
     # An explicit --base that Git cannot relate to --head is not an omitted one (#1012 review r1, F14).
     if explicit and head and (error := _range_error(core, root, supplied, base, head)):
         decision = decision._replace(range_error=error)
+    if core._opt_str(a, "write_receipt") and decision.remote in facts:
+        a._receipt_local_tip = facts[decision.remote].local
     return decision
+
+
+def check_receipt_target(core, root, a):
+    target = a._review_target
+    ref = f"refs/remotes/{target.remote}/{target.branch}"
+    rc, out = core._run_git(root, "--no-replace-objects", "rev-parse", "--verify", "--quiet",
+                            "--end-of-options", ref + "^{commit}")
+    if rc not in (0, 1) or (out.strip() if not rc else None) != a._receipt_local_tip:
+        raise ValueError(f"{ref} changed before writing the landing receipt")
 
 
 def review(core, a, root, assets):

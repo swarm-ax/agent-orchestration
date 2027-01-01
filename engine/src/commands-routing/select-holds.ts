@@ -9,13 +9,15 @@ import { CORRECTION_DISABLED, capAction, sameRun, truthy } from "../commands/rev
 import { repoNamer, requireRoot } from "./record-identity.ts";
 import type { SelectHost } from "./select-host.ts";
 import {
+  aliasAdvice,
+  budgetRows,
   capMatcher,
   type NumberedHistory,
   numberedHistory,
   numberedHold,
 } from "./select-numbered.ts";
 import * as subject from "./select-subject.ts";
-import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
+import { deferNow, repeatedFlags, type RoutingEnv, type SelectContext } from "./types.ts";
 
 export type HeldCall = {
   context?: SelectContext;
@@ -37,6 +39,8 @@ export type SelectHold = {
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
   shadowed?: true | undefined;
+  /** A round of the pull request is spelled another way, which the advisory and the rows report. */
+  aliased?: boolean;
   capMarks?: readonly string[];
   roundRuns?: readonly string[];
   linkedIssues?: readonly string[];
@@ -48,22 +52,6 @@ export type SelectCorrection = (
   caps: Scan["rounds"],
   history?: History,
 ) => string | undefined | { reserved: true };
-
-// scanItem admits only raw and cleaned spellings for a verified PR. Preserve the last label
-// for capAction and leave repeated or missing runs to Python's history reconciliation.
-function budgetRows(rounds: Scan["rounds"], ref: string): Scan["rounds"] {
-  if (!ref.startsWith("github.com/") || new Set(rounds.map((row) => row.get("ref"))).size < 2)
-    return rounds;
-  // An adjudication is bound to the ref its round recorded.
-  if (rounds.some((row) => row.has("adjudication_ids"))) return rounds;
-  const seen = new Set<string>();
-  for (const row of rounds) {
-    const run = row.get("run_id");
-    if (typeof run !== "string" || run === "" || seen.has(run)) return rounds;
-    seen.add(run);
-  }
-  return rounds.map((row) => new Map(row).set("ref", ref));
-}
 
 /** select does not verify a previous dispatch. Only an unbound final slot is open. */
 function unclaimed(caps: Scan["rounds"]): boolean {
@@ -123,7 +111,7 @@ const correctionDisabled = (
   truthy(decision.get("cap_v1"));
 
 const savedCapAction = (
-  actionArgs: { ref: string; current_harness: string; assets: string | undefined },
+  actionArgs: { ref: string } & ReturnType<typeof repeatedFlags>,
   decision: Scan["rounds"][number],
   repo: string,
   checkout: string | undefined,
@@ -173,12 +161,14 @@ function capHold(
     range,
     current_harness,
     assets,
+    catalog,
     correction,
     history,
     trackedImplementer,
   }: {
     current_harness: string;
     assets: string | undefined;
+    catalog: string | undefined;
     ref: string;
     repo: string;
     own: boolean;
@@ -193,7 +183,7 @@ function capHold(
   requireCapRows(caps, range, ref);
   const options = policyOptions(host, env, own);
   const decision = recordedCap(caps);
-  const actionArgs = { ref, current_harness, assets };
+  const actionArgs = { ref, current_harness, assets, catalog };
   if (decision !== undefined && decision.get("decision") !== "final-review")
     return savedCapAction(actionArgs, decision, repo, checkout);
   const budget = budgetRows(rounds, ref);
@@ -302,11 +292,7 @@ function numberedHeld(
   const { ref } = call;
   const capMarks = Array.from(numbered.marks);
   const hold = numberedHold(numbered, host, env, {
-    args: {
-      ref,
-      current_harness: call.context?.actionHarness ?? "",
-      assets: call.context?.actionAssets,
-    },
+    args: { ref, ...repeatedFlags(call.context) },
     repo,
     repoDir: call.repoDir ?? "",
     ledger: join(dirname(host.plansDir), "ledger.jsonl"),
@@ -339,6 +325,7 @@ function held(
   const hasRange = call.rangeFinal !== undefined;
   const { numbered, localCap } = provenRows(call, item);
   const { rounds, round, other } = scanItem(
+    "select",
     rows,
     false,
     call.trackedImplementer ? { ...item, trackedImplementer: true } : item,
@@ -353,15 +340,21 @@ function held(
   if (proven !== undefined) return proven;
   const { kind, external } = item.identity;
   requireSayableRounds(rounds.length > 0, kind, other);
-  const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
+  const aliases = aliasAdvice(
+    rounds.map((entry) => entry.get("ref")),
+    item,
+    round,
+  );
+  const advisories = round
+    ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`]
+    : [...aliases];
   const shadowed = round ? true : undefined;
   const scope = {
     ref,
     repo,
     own,
     range: hasRange ? { final: call.rangeFinal === true, head: call.rangeHead } : undefined,
-    current_harness: call.context?.actionHarness ?? "",
-    assets: call.context?.actionAssets,
+    ...repeatedFlags(call.context),
     checkout: inside ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,
@@ -378,6 +371,7 @@ function held(
     hold,
     advisories,
     shadowed,
+    aliased: aliases.length > 0,
     roundRuns,
     linkedIssues,
   };

@@ -91,9 +91,9 @@ void test("Codex compares event time across UTC and local days and reads split U
   const cfg = { codex_home: "~/override" };
   const home = join(env.HOME, "override");
   const early = record("2026-12-24T21:45:00Z", { primary: window(99, 300) });
-  const latest = record("2026-12-24T22:12:02.123456Z", {
+  const latest = record("2026-W52-4T22:12:02.123456Z", {
     primary: window("85.05", "300", Date.parse(FUTURE) / 1000),
-    secondary: window(85.049, 10080, "2026-12-31T08:00:00.123456+02:00"),
+    secondary: window(85.049, 10080, "2026W534T080000.123456+0200"),
   });
   rollout(home, 25, "local", early, NOW.ms / 1000 + 5);
   rollout(
@@ -128,7 +128,7 @@ void test("Codex stops at the mtime cutoff and skips malformed windows", async (
 });
 
 const BUCKETS = [
-  { remaining_fraction: 0.08, reset_time: FUTURE, window: " Five_Hour " },
+  { remaining_fraction: 0.08, reset_time: "2026-W52-5T03:00:00.000001Z", window: " Five_Hour " },
   { remaining_fraction: 0, resets_at: FUTURE, window: "weekly" },
   { remaining_fraction: 0.9, window: "daily" },
   { remaining_fraction: 0.7, reset_time: EXPIRED },
@@ -170,11 +170,11 @@ function agy(env: ReturnType<typeof sandbox>, script: string) {
 
 void test("Antigravity invokes agy with the account HOME and maps CLI failures", async (t) => {
   const env = sandbox(t);
-  const { probeAntigravity } = await import("./probe-sampler-antigravity.ts");
+  const { prepareAntigravity } = await import("./probe-sampler-antigravity.ts");
   const cfg = { home: "~/account", group: "plan" };
-  const opts = { env, catalog: CATALOG };
+  const caller = { cwd: env.HOME, env, catalog: CATALOG };
   const compare = () =>
-    assert.deepEqual(probeAntigravity(cfg, NOW, CONTEXT, opts), oracle(env, "agy", cfg));
+    assert.deepEqual(prepareAntigravity(cfg, caller).sample(NOW), oracle(env, "agy", cfg));
   compare();
   agy(
     env,
@@ -188,16 +188,25 @@ printf '%s' '${JSON.stringify({ groups: [{ name: "Plan", models: ["First"], buck
   compare();
   agy(env, "printf '%s' '{bad'");
   compare();
-  assert.deepEqual(
-    probeAntigravity(cfg, NOW, CONTEXT, {
-      ...opts,
-      run: (_command, _args, options) => {
-        assert.equal(options.timeout, 20_000);
-        return { status: null, stdout: "", error: { code: "ETIMEDOUT" } };
-      },
-    }),
-    oracle(env, "timeout", cfg),
-  );
+  agy(env, "printf '%s\\377' '[]'");
+  compare();
+  agy(env, "printf '\\377' >&2; printf '%s' '[]'");
+  compare();
+  const timed = prepareAntigravity(cfg, {
+    ...caller,
+    run: ({ options }) => {
+      assert.equal(options.timeout, 20_000);
+      const error = { code: "ETIMEDOUT" };
+      return {
+        status: null,
+        signal: null,
+        stdout: Buffer.from(""),
+        stderr: Buffer.from(""),
+        error,
+      };
+    },
+  });
+  assert.deepEqual(timed.sample(NOW), oracle(env, "timeout", cfg));
 });
 
 void test("probe samples preserve Python's serialized field order", async (t) => {
@@ -211,33 +220,21 @@ void test("probe samples preserve Python's serialized field order", async (t) =>
   assert.deepEqual(Object.keys(got.result), [...keys, "windows"]);
 });
 
-void test("Antigravity ignores empty PATH entries even with an executable in CWD", (t) => {
+void test("Antigravity resolves empty PATH entries from the caller folder as Python does", async (t) => {
   const env = sandbox(t);
+  const { prepareAntigravity } = await import("./probe-sampler-antigravity.ts");
   const cwd = join(env.HOME, "cwd");
   mkdirSync(cwd);
   agy({ ...env, PATH: cwd }, "exit 17");
   agy(env, "exit 23");
-  const source = `
-    import { probeAntigravity } from ${JSON.stringify(new URL("./probe-sampler-antigravity.ts", import.meta.url).href)};
-    const now = ${JSON.stringify(NOW)};
-    const context = ${JSON.stringify(CONTEXT)};
-    for (const PATH of ["", ${JSON.stringify(`:${env.PATH}:`)}]) {
-      console.log(JSON.stringify(probeAntigravity({}, now, context, { env: { PATH } })));
-    }
-  `;
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
-    cwd,
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const errors = result.stdout
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as unknown);
-  assert.deepEqual(errors, [
-    { ok: false, error: "unverified (agy CLI not installed)" },
-    { ok: false, error: "unverified (agy exited 23)" },
-  ]);
+  for (const [PATH, error] of [
+    ["", "unverified (agy CLI not installed)"],
+    [`:${env.PATH}:`, "unverified (agy exited 17)"],
+    [`missing:..:${env.PATH}`, "unverified (agy exited 23)"],
+  ] as const) {
+    const plan = prepareAntigravity({}, { cwd, env: { ...env, PATH }, catalog: undefined });
+    assert.deepEqual(plan.sample(NOW), { ok: false, error });
+  }
 });
 
 void test("Codex rejects timestamps and resets outside Python's UTC range", async (t) => {

@@ -1,8 +1,9 @@
 // The lines a reviewer `select` takes from follow-ups: cut 4.
 import { preference } from "../core/assets.ts";
 import type { YamlMap } from "../core/yaml.ts";
-import { staleNote } from "../outcomes/entry.ts";
+import { nonIterableFollowups, staleNote } from "../outcomes/followups.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { Defer } from "../reviewer-selection/text.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
 
@@ -27,12 +28,18 @@ function pendingApproval(assets: YamlMap): boolean {
  * `selection_notes` after the ranked offer's own advisories, which are the pick's notes. Python's
  * reviewer path never reaches `_due_lines` (only the implementer paths do), so nothing is due.
  */
-export function ledgerLines(host: Pick<SelectHost, "assets" | "now">): string[] {
+export function ledgerLines(
+  host: Pick<SelectHost, "assets" | "now">,
+  advisoryOnly = false,
+): string[] {
+  if (advisoryOnly && nonIterableFollowups(host.assets.get("followups")))
+    return ["advisory: reminder unavailable; retry on the next run"];
   let note: string | undefined;
   try {
     note = staleNote(host.assets, host.now);
   } catch (error) {
-    return deferNow(`ledger lines: ${error instanceof Error ? error.message : "unread state"}`);
+    if (error instanceof Defer) return deferNow(`ledger lines: ${error.message}`);
+    throw error;
   }
   if (pendingApproval(host.assets)) deferNow("ledger lines: a pending approval");
   return note === undefined ? [] : [note];

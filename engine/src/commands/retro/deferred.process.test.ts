@@ -14,6 +14,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { waitForClose } from "../../../tooling/test-child.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream } from "./entry.ts";
 
 const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
@@ -65,6 +66,10 @@ function runCli(cwd: string, argv: string[], env: Record<string, string>) {
   return { exitCode: done.status, stdout: done.stdout, stderr: done.stderr };
 }
 
+/** The retro lock the dispatch of a reservation leaves behind; a release defers without one. */
+const seedRetroLock = (cfg: string): void =>
+  holdLockDb(join(cfg, "ledger.jsonl.retro.lock.sqlite")).release();
+
 function gitRepo(dir: string, policyText?: string): { base: string; head: string } {
   mkdirSync(join(dir, ".agents"), { recursive: true });
   writeFileSync(
@@ -94,7 +99,7 @@ function gitRepo(dir: string, policyText?: string): { base: string; head: string
   return { base, head: g("rev-parse", "HEAD") };
 }
 
-void test("live retro report matches Python and defers on stale starts or steering env", () => {
+void test("retro report matches Python for live and stale starts and defers on steering env", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");
     const work = join(box, "work");
@@ -140,17 +145,16 @@ void test("live retro report matches Python and defers on stale starts or steeri
       py(work, argv, env),
     );
 
-    // stale start (> 6h ago) defers
+    // stale start (> 6h ago): no retro is running, so the report answers
     const staleTs = `${new Date(Date.now() - 7 * 3_600_000).toISOString().slice(0, 19)}+00:00`;
     writeFileSync(
       ledger,
       JSON.stringify({ ts: staleTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
         "\n",
     );
-    assert.equal(
-      runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env }).status,
-      "defer",
-    );
+    const stale = runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env });
+    const { exitCode, stdout, stderr } = py(work, argv, env);
+    assert.deepEqual(stale, { status: "handled", exitCode, stdout, stderr });
   });
 });
 
@@ -572,6 +576,7 @@ void test("dispatch release matches missing claims, releases once and checks lay
     const work = join(box, "work");
     mkdirSync(cfg, { recursive: true });
     mkdirSync(work, { recursive: true });
+    seedRetroLock(cfg);
     const assetsPath = join(cfg, "assets.yaml");
     const ledger = join(cfg, "ledger.jsonl");
     const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
@@ -599,6 +604,7 @@ void test("dispatch release matches missing claims, releases once and checks lay
     // Matching reservation is released natively (writes a released row under lock)
     const cfg2 = join(box, "cfg2");
     mkdirSync(cfg2, { recursive: true });
+    seedRetroLock(cfg2);
     const stateDir = join(box, ".local/state/agent-orchestration");
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(join(stateDir, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
@@ -644,6 +650,7 @@ void test("dispatch release matches missing claims, releases once and checks lay
     // Releasing an expired reservation reports already expired with no new write
     const cfg3 = join(box, "cfg3");
     mkdirSync(cfg3, { recursive: true });
+    seedRetroLock(cfg3);
     const ledger3 = join(cfg3, "ledger.jsonl");
     const pastExp = `${new Date(Date.now() - 30_000).toISOString().slice(0, 19)}+00:00`;
     writeFileSync(
@@ -804,6 +811,7 @@ void test("F4: reservation appearing while waiting for lock defers instead of re
       reservation_state: "reserved",
       expires_at: exp,
     });
+    seedRetroLock(cfg);
     const holder = spawn(
       "python3",
       [
@@ -864,7 +872,7 @@ c.close()
   }
 });
 
-void test("F4 (r2): rotated ledger segment appearing while waiting for lock defers", async () => {
+void test("F4 (r2): rotated ledger segment appearing while waiting for lock is read", async () => {
   const { spawn } = await import("node:child_process");
   const box = mkdtempSync(join(tmpdir(), "retro-deferred-f4-rot-"));
   try {
@@ -874,10 +882,18 @@ void test("F4 (r2): rotated ledger segment appearing while waiting for lock defe
     mkdirSync(work, { recursive: true });
     const ledger = join(cfg, "ledger.jsonl");
     const lockDb = ledger + ".retro.lock.sqlite";
-    const archive = join(cfg, "ledger.jsonl.archive-20261227T000000Z");
+    const archive = join(cfg, "ledger.jsonl.archive-0000000000000001");
     const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
     writeFileSync(ledger, "");
-    const unrelatedRow = JSON.stringify({ ts: tsNow, event: "note", repo: "demo", text: "hi" });
+    const archived = JSON.stringify({
+      ts: tsNow,
+      event: "dispatch",
+      repo: "demo",
+      ref: "12",
+      claim: "c-1",
+      reservation_state: "released",
+    });
+    seedRetroLock(cfg);
     const holder = spawn(
       "python3",
       [
@@ -896,7 +912,7 @@ c.close()
 `,
         lockDb,
         archive,
-        unrelatedRow,
+        archived,
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
@@ -917,7 +933,10 @@ c.close()
       if (holder.exitCode === null && holder.signalCode === null) holder.kill();
       await waitForClose(holder);
     }
-    assert.equal(res.status, "defer");
+    // Seen only under the lock: the reservation is already released, so nothing is appended.
+    assert.equal(res.status, "handled");
+    assert.equal(res.stdout, "ok: released dispatch reservation for 12\n");
+    assert.equal(readFileSync(ledger, "utf8"), "");
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
@@ -997,6 +1016,7 @@ void test("F5, F6, F7, F8, F9 regressions", () => {
     const work = join(box, "work");
     mkdirSync(cfg, { recursive: true });
     mkdirSync(work, { recursive: true });
+    seedRetroLock(cfg);
     const ledger = join(cfg, "ledger.jsonl");
     const assetsPath = join(cfg, "assets.yaml");
     const env = makeEnv(box);
@@ -1221,6 +1241,7 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
       { AO_NATIVE: "1" },
       { AO_PYTHON_CLI: ORACLE },
       { AO_ENGINE_BIN: "/nonexistent/orch" },
+      { ORCH_BIN: "/nonexistent/orch" },
       {
         AO_ENGINE: "ts",
         AO_NATIVE: "1",
@@ -1283,7 +1304,6 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
 
       for (const steering of [
         { AO_LEDGER_CACHE: "0" },
-        { ORCH_BIN: "/nonexistent/orch" },
         { GIT_DIR: "/nonexistent" },
         { AGENT_ORCHESTRATION_HARNESS: "codex" },
       ]) {
@@ -1313,7 +1333,7 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
   });
 });
 
-void test("retro-check --upstream handles plain assets and clean archives, defers on dirty archive or steering", () => {
+void test("retro-check --upstream handles plain assets and relevant archives, defers under steering", () => {
   withBox((box) => {
     const work = join(box, "orchard");
     const cfg = join(box, ".config/agent-orchestration");
@@ -1343,6 +1363,7 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
       "--issue-body",
       "issue.md",
     ];
+    seedRetroLock(cfg);
     const oracleWithTerms = py(
       work,
       argv,
@@ -1394,7 +1415,7 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
       assetsPath,
       env: makeEnv(box),
     });
-    assert.equal(dirty.status, "defer");
+    assert.deepEqual(dirty, { status: "handled", ...py(work, argv, makeEnv(box)) });
     assert.deepEqual(readdirSync(cfg).sort(), afterDirty);
   });
 });

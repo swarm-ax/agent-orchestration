@@ -29,9 +29,8 @@ export {
 export type { Aliases, Gate };
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const sleep = (s: number): void => void Atomics.wait(pause, 0, 0, Math.max(0, s * 1000));
-function toMap(r: Record<string, string>) {
+function toMap(r: Record<string, string>, marks: ReturnType<typeof refShadow>) {
   const row = new Map<string, forge.PyJson>(Object.entries(r));
-  const marks = refShadow();
   if (marks.length > 0 && r["ref"] !== undefined) {
     const shadow: forge.PyJson[] = marks.map(
       (mark): forge.PyJson =>
@@ -65,6 +64,7 @@ export const nodeGatePorts = (
   env: h.Env,
   cwd: string,
   print: h.Print,
+  shadow: () => ReturnType<typeof refShadow> = refShadow,
 ): GatePorts => ({
   files: gateFiles(cwd),
   locks: forge.nodeLocks({ sleep }),
@@ -74,7 +74,8 @@ export const nodeGatePorts = (
   append: (row, comp) => {
     try {
       const w = reviewWriter(ledger, assets, { env, skillVersion: h.installedVersion() });
-      const held = w(toMap(row), () => undefined, undefined, comp && toMap(comp));
+      const marks = shadow();
+      const held = w(toMap(row, marks), () => undefined, undefined, comp && toMap(comp, marks));
       if (held !== undefined) throw new AppendFailed(`gate append held: ${held}`);
     } catch (error) {
       if (error instanceof AppendFailed) throw error;
@@ -89,22 +90,27 @@ export function portedLocalRef(rawRef: unknown, clean: string): string | undefin
   if (raw !== "" && !h.CTRL.test(raw) && (portedRef(raw) || plainLabel(raw, clean))) return raw;
   return undefined;
 }
-export function decorateLocal(row: h.Row, rawRef?: unknown, identity?: h.Row): h.Row {
+export function decorateLocal(
+  row: h.Row,
+  rawRef?: unknown,
+  identity?: h.Row,
+  shadow?: readonly unknown[],
+): h.Row {
   const [label, repo] = [row.ref, row.repo];
-  if (
-    h.isTelemetry(row.event) ||
-    row.component === "skill:agent-orchestration" ||
-    Object.hasOwn(row, "ref_identity")
-  )
-    return row;
+  if (h.isTelemetry(row.event) || row.component === "skill:agent-orchestration") return row;
+  const extra = shadow && shadow.length > 0 ? { ref_shadow: [...shadow] } : {};
+  // Python's decorate adds ref_shadow to an inherited identity too.
+  if (Object.hasOwn(row, "ref_identity"))
+    return h.isStr(label) && label !== "" ? { ...row, ...extra } : row;
   if (!h.isStr(label) || !h.isStr(repo)) return row;
   if (identity)
     return {
       ...row,
       ref_identity: identity.kind === "local" ? { ...identity, namespace: repo } : identity,
+      ...extra,
     };
   const id = portedLocalRef(rawRef, label);
   return id !== undefined
-    ? { ...row, ref_identity: refIdentity(repo, id) }
+    ? { ...row, ref_identity: refIdentity(repo, id), ...extra }
     : h.defer("non-local ref_identity needs Python");
 }

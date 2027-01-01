@@ -30,7 +30,7 @@ const FLATTENED_ROUTE = pythonRegex(
 );
 const SHORT_NUMBER = pythonRegex(String.raw`^(?:pr[-_]+|#)?0*([1-9][0-9]*|0)\Z`, "i");
 const EXACT_SHORTHAND = pythonRegex(String.raw`^#[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}\Z`);
-const NUMERIC_SHORTHAND = pythonRegex(String.raw`^#([0-9]+)\Z`);
+const NUMERIC_SHORTHAND = pythonRegex(String.raw`^#?([0-9]+)\Z`);
 const DOUBTFUL_EDGE = pythonRegex(
   String.raw`^[\s\x00-\x1f\x7f\u180e\ufeff]|[\s\x00-\x1f\x7f\u180e\ufeff]\Z`,
 );
@@ -41,6 +41,7 @@ type ScopeReceipt = {
   assets: YamlMap;
   view: DispatchLedgerView;
   journal?: ReadJournal;
+  bareNumber?: boolean;
 };
 
 type ScopeEnv = {
@@ -201,9 +202,11 @@ function scanScopeLedger(
 export const shorthandIdentity = (ref: string): ReturnType<typeof unverified> =>
   unverified(NUMERIC_SHORTHAND.exec(ref)?.[1] ?? "");
 
-function requirePlainShorthand(row: ScopeReceipt["row"], requested: string): void {
+function requirePlainShorthand({ row, bareNumber }: ScopeReceipt, requested: string): void {
   if (row.role !== "orchestrator" && row.ref !== requested) return;
   const ref = row.ref;
+  // No writer marks a bare number, so a marker read from the ledger stays refused below.
+  if (bareNumber === true) return;
   if (typeof ref !== "string" || !EXACT_SHORTHAND.test(ref) || cleanRef(ref) !== ref)
     defer("unrecognized exact shorthand receipt");
   if (row.ref_identity !== undefined && !sameIdentity(row.ref_identity, shorthandIdentity(ref)))
@@ -236,10 +239,11 @@ function checkShorthandScope(
   accepted: ScopeReceipt,
   env: ScopeEnv,
   namedCheckout: boolean,
+  byName: boolean,
 ): ShorthandScopeDecision {
   const { row, assets, view } = accepted;
   if (row.exact_shorthand !== true) return { status: "allow" };
-  requirePlainShorthand(row, ref);
+  requirePlainShorthand(accepted, ref);
   if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
   if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
   if (transfersSet(preference(assets, "review.repo_transfers"))) defer("repository transfers");
@@ -253,23 +257,29 @@ function checkShorthandScope(
   if (!sameCheckoutPath(top ?? resolve(where.cwd), resolve(env.cwd, env.repoRoot)))
     defer("checkout root needs Python");
   const aliases = repoAliases(assets);
-  const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
   let matchesCheckout: boolean | undefined;
-  const inProject = (): boolean => (matchesCheckout ??= repoOf("", where, alias) === row.repo);
+  // `--repo-name` names the project itself, which the checkout then need not be of.
+  const inProject = (): boolean =>
+    byName || (matchesCheckout ??= repoOf("", where, aliases) === row.repo);
   const foreign = foreignShorthand(
     row,
     aliases,
     { ...where, cwd: top ?? where.cwd },
     accepted.journal,
   );
+  // The checkout's history proves nothing about a named project.
   const otherRepo = (entry: Record<string, unknown>): boolean =>
+    !byName &&
     top === where.cwd &&
     SHORT_NUMBER.test(ref) &&
     preference(assets, "review.legacy_item_refs") === undefined &&
     inProject() &&
     foreign(entry);
   const implementations = scanScopeLedger(view, row, ref, inProject, otherRepo);
-  if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
+  if (implementations.length > 0) {
+    if (byName) defer("other rows name the requested item");
+    requireNoPlanTransfer(implementations, where);
+  }
   if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
   return inProject() ? { status: "allow" } : { status: "refuse", message: SCOPE_REFUSAL };
 }
@@ -285,9 +295,10 @@ export function shorthandScope(
   accepted: ScopeReceipt,
   env: ScopeEnv,
   namedCheckout = false,
+  byName = false,
 ): ShorthandScopeDecision {
   try {
-    return checkShorthandScope(ref, accepted, env, namedCheckout);
+    return checkShorthandScope(ref, accepted, env, namedCheckout, byName);
   } catch (error) {
     return {
       status: "defer",

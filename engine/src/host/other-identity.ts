@@ -3,6 +3,8 @@ import { isAscii, isPrintable } from "../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 
+export { observationOnly } from "../commands/shared/observation-row.ts";
+
 export const ROUTE_SEG = pythonRegex(
   String.raw`(?:/(?:pull-requests|pulls?|merge_requests|issues)/|-(?:pull-requests|pulls?|merge_requests|issues)-)`,
   "i",
@@ -152,6 +154,15 @@ export function classifyOwnRow(
   if (fact === undefined || fact.repoPath !== subject.path || fact.itemId !== subject.number)
     return false;
   return refMatchesForge(row.ref, subject.ref, subject.path, fact);
+}
+
+export function selectPullLabel(ref: string, path: string, item: string): boolean {
+  const prefix = `https:-${cleanRef(`github.com/${path}`)}-pull-${item}`;
+  return (
+    ref.startsWith(prefix) &&
+    ref.lastIndexOf("-pull-") === prefix.lastIndexOf("-pull-") &&
+    PULL_LABEL.exec(ref)?.[1] === item
+  );
 }
 
 export function isPlainUnverifiedReceipt(

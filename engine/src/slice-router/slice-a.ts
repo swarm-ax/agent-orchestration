@@ -7,7 +7,12 @@
  */
 import { runDispatchCheck, runLaunch, type DispatchResult } from "../commands-dispatch/entry.ts";
 import type { DispatchEnv } from "../commands-dispatch/result.ts";
-import { runDefer, runEscalate, runSelect, type RoutingResult } from "../commands-routing/entry.ts";
+import {
+  runDefer,
+  runEscalate,
+  runSelectCommand,
+  type RoutingResult,
+} from "../commands-routing/entry.ts";
 import {
   runClassify,
   runPolicy,
@@ -37,7 +42,7 @@ type Handler = (
   argv: readonly string[],
   env: SliceAEnv,
   vars: RouteContext["env"],
-  policyHarness?: string,
+  globalHarness?: string,
 ) => SelectionResult | RoutingResult | DispatchResult;
 
 /** Harness detection needs the variables too. */
@@ -57,11 +62,11 @@ const dispatchEnv = (env: SliceAEnv, vars: RouteContext["env"]): DispatchEnv => 
 });
 
 const HANDLERS: Record<SliceACommand, Handler> = {
-  classify: runClassify,
-  surface: (argv, env, vars) => runSurface(argv, selectionEnv(env, vars)),
+  classify: (argv, env, vars) => runClassify(argv, { ...env, env: vars }),
+  surface: (argv, env, vars, harness) => runSurface(argv, selectionEnv(env, vars), harness),
   policy: (argv, env, vars, harness) => runPolicy(argv, selectionEnv(env, vars), harness),
   severity: (argv, env, vars) => runSeverity(argv, selectionEnv(env, vars)),
-  select: runSelect,
+  select: runSelectCommand,
   defer: runDefer,
   escalate: runEscalate,
   "dispatch-check": (argv, env, vars) => runDispatchCheck(argv, dispatchEnv(env, vars)),
@@ -81,7 +86,7 @@ export function dispatchSliceA(
   command: string,
   argv: readonly string[],
   ctx: SliceAContext,
-  policyHarness?: string,
+  globalHarness?: string,
 ): SliceAResult {
   const route = routeCommand(command, ctx.route);
   if (route.runtime !== "native" && route.runtime !== "node") return defer(route.reason);
@@ -91,7 +96,7 @@ export function dispatchSliceA(
     const env = resolveEnv(ctx, command === "dispatch-check" || command === "launch");
     if (typeof env === "string") return defer(env);
     if (command === "select") env.repoRoot = ctx.repoRoot ?? checkoutRoot(ctx) ?? "";
-    return normalize(HANDLERS[command as SliceACommand](argv, env, ctx.route.env, policyHarness));
+    return normalize(HANDLERS[command as SliceACommand](argv, env, ctx.route.env, globalHarness));
   } catch (error) {
     noteHandlerError(error);
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);

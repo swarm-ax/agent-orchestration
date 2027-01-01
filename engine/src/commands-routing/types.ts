@@ -20,7 +20,24 @@ export type SelectContext = {
   harness: string;
   actionHarness: string;
   actionAssets?: string | undefined;
+  actionCatalog?: string | undefined;
   note: string;
+};
+
+/** What the commands an answer prints repeat of the call. */
+export const repeatedFlags = (
+  context: SelectContext | undefined,
+): { current_harness: string; assets: string | undefined; catalog: string | undefined } => ({
+  current_harness: context?.actionHarness ?? "",
+  assets: context?.actionAssets,
+  catalog: context?.actionCatalog,
+});
+
+/** A recording whose ranking inputs Python opens only once it holds the reviews lock. */
+export type LockedInputs = {
+  held: boolean;
+  /** Ends the call under the lock, without a defer, on the inputs as they are now. */
+  again: () => never;
 };
 
 type SelectHooks = {
@@ -50,6 +67,7 @@ export type RoutingEnv = {
   selectCapture?: SelectCapture | undefined;
   /** For the call's record: tries, and `lockBudget`'s wait once the command ends. */
   lockMeter?: LockMeter | undefined;
+  queryFiles?: import("./select-query-files.ts").QueryFiles | undefined;
   /** `--ledger`; else the ledger beside the assets. */
   ledgerPath?: string | undefined;
   /** `--now`; else the wall clock. */
@@ -104,14 +122,21 @@ export const isConflict = (error: unknown): boolean => error instanceof Conflict
 /** What a broad catch must rethrow: a conflict may be retried, and a spent lock budget must not
  * become a defer. A decided result must reach `guarded`. */
 export const mustSurface = (error: unknown): boolean =>
-  isConflict(error) || error instanceof ReviewsLockTimeoutError || error instanceof Finished;
+  isConflict(error) ||
+  error instanceof ReviewsLockTimeoutError ||
+  error instanceof Finished ||
+  finishedResult(error) !== undefined;
 
 /** Ends the command with a decided result from anywhere below `guarded`. */
 export function finish(result: RoutingResult): never {
   throw new Finished(result);
 }
 
-export function guarded(run: () => RoutingResult, selectArgv?: readonly string[]): RoutingResult {
+export function guarded(
+  run: () => RoutingResult,
+  selectArgv?: readonly string[],
+  onInputRefusal?: () => void,
+): RoutingResult {
   try {
     return run();
   } catch (error) {
@@ -120,13 +145,15 @@ export function guarded(run: () => RoutingResult, selectArgv?: readonly string[]
     const reason =
       deferralReason(error) ?? (result?.status === "defer" ? result.reason : undefined);
     if (reason !== undefined) return { kind: "defer", reason };
-    if (result?.status === "handled")
+    if (result?.status === "handled") {
+      onInputRefusal?.();
       return {
         kind: "handled",
         exitCode: result.exitCode,
         stdout: result.stdout,
         stderr: result.stderr,
       };
+    }
     // Python would queue on the same lock and hold it for seconds: fail closed instead.
     if (error instanceof ReviewsLockTimeoutError)
       return handled(1, [action(selectLockAction(error, selectArgv ?? []))]);
@@ -145,4 +172,4 @@ export const handled = (exitCode: number, lines: string[], stderr = ""): Routing
 });
 
 export const action = (text: string): string => "action: " + text;
-export { localPlan, transfersSet, withoutPython } from "../commands/shared/standalone.ts";
+export { transfersSet, withoutPython } from "../commands/shared/standalone.ts";

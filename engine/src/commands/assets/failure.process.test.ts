@@ -444,7 +444,10 @@ void test("openTarget enforces F3/F8 guards and appendRow seals and deduplicates
       box.env.assetsPath,
       BASE_ASSETS + "harnesses:\n  codex:\n    preferences:\n      ledger: {}\n",
     );
-    expectDefer(() => openTarget(box.dir, undefined, box.env.assetsPath, box.env.env, true));
+    assert.equal(
+      openTarget(box.dir, undefined, box.env.assetsPath, box.env.env, true).real,
+      box.ledger,
+    );
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }

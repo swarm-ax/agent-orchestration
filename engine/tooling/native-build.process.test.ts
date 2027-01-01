@@ -22,7 +22,7 @@ import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../src/lifecycle-supervisor.ts";
-import { tryLock } from "./scratch-dir.ts";
+import { seedEngineInputs, tryLock } from "./engine-inputs.fixture.ts";
 
 const userFolder = `ao-scratch-${String(process.getuid?.())}`;
 
@@ -35,6 +35,7 @@ function checkout(t: TestContext, version: string) {
   const skill = join(root, "skills", "agent-orchestration");
   for (const dir of ["src", "tooling/guard", "tooling/cross", "tooling/parity"])
     mkdirSync(join(engine, dir), { recursive: true });
+  seedEngineInputs(engine);
   mkdirSync(skill, { recursive: true });
   for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json"])
     writeFileSync(join(engine, name), "{}");
@@ -43,11 +44,13 @@ function checkout(t: TestContext, version: string) {
     "native-build.ts",
     "cgroup.ts",
     "local-priority.ts",
+    "slot-holders.ts",
     "scratch-dir.ts",
     "scratch-place.ts",
     "scratch-root.ts",
     "native-build-cache.ts",
     "native-build-lowering.ts",
+    "native-build-targets.ts",
     "build-identity.ts",
     "engine-source-hash.ts",
     "build-node-bundle.ts",
@@ -508,6 +511,43 @@ await test("a failing scriptc#5798 IR guard stops the build before it writes the
   assert.equal(box.defines(), "");
 });
 
+await test("the IR guard's timers fire while a coverage run is still going", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const fired = join(box.root, "timer-fired");
+  writeFileSync(
+    join(box.root, "engine", "tooling", "parity", "scriptc-map-iter-guard.ts"),
+    `import { writeFileSync } from "node:fs";\nexport const INTL_ACTION = "Replace Intl";\nexport async function guardNativeIr() {\n  await new Promise((done) => setTimeout(done, 50));\n  writeFileSync(${JSON.stringify(fired)}, "");\n}\n`,
+  );
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+for attempt in $(seq 300); do [ -e '${fired}' ] && break; sleep 0.02; done
+[ -e '${fired}' ] || exit 3
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
+`,
+  );
+  // The fixture compiler writes no executable, so a build that passes coverage ends in ENOENT.
+  const result = box.build();
+  assert.doesNotMatch(result.stderr, /scriptc coverage failed/u);
+  assert.match(result.stderr, /ENOENT/u);
+});
+
+await test("a coverage run ends at its shared output limit and reads no stdin", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  // Neither stream is over 16 MiB alone, and the descendant keeps both open.
+  const holder = join(box.root, "holder.pid");
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh\ncat >/dev/null\nsleep 60 &\necho $! >'${holder}'\n` +
+      "yes | head -c 9000000\nyes | head -c 9000000 >&2\nwait\n",
+  );
+  const result = box.build();
+  // Throws unless the holder is still alive, so the run did not wait for it to close the pipes.
+  process.kill(Number(readFileSync(holder, "utf8")));
+  assert.match(result.stderr, /coverage output is over \d+ bytes \(ENOBUFS\)/u);
+  assert.equal(box.defines(), "");
+});
+
 await test("a second lowering stops the build, and missing timing records only warn", (t) => {
   const box = checkout(t, '  version: "1.2.3"');
   const states = join(box.root, "states");
@@ -724,6 +764,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     HOME: box.root,
     AO_TEST_TMPDIR: scratchBase,
     AO_VERIFY_SLOT_DIR: slotDir,
+    AO_NATIVE_BUILD_SLOTS: "1",
   };
   const lock = tryLock(join(slotDir, "native-build.lock.sqlite"));
   assert.ok(lock !== undefined);

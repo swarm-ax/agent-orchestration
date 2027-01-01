@@ -1,11 +1,12 @@
-import { chmodSync, lstatSync, mkdirSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync } from "node:fs";
 import { availableParallelism, getPriority, homedir, setPriority } from "node:os";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { exitStatus, superviseCommand } from "../src/lifecycle-supervisor.ts";
-import { cgroupCpus, cgroupMemory, type CgroupMemory } from "./cgroup.ts";
+import { cgroupHeadroom, cgroupMemory, readText, sharedCpus, type CgroupMemory } from "./cgroup.ts";
 import { refuse, tryLock } from "./scratch-dir.ts";
+import { slotHolderSuffix } from "./slot-holders.ts";
 
 export { availableParallelism };
 
@@ -32,9 +33,17 @@ export function localWorkerCap(workers: number, explicit?: number, ci = process.
 
 // tools/local_slot.py mirrors this pool; keep the file names, variables and messages equal.
 export type SlotKind = "verify" | "native-build" | "replay";
-type SlotHost = { now(): number; sleep(ms: number): void; memory(): CgroupMemory };
+type SlotHost = {
+  now(): number;
+  sleep(ms: number): void;
+  memory(): CgroupMemory;
+  headroom?: () => number;
+  readHostFile?: (path: string) => string;
+};
 type Slot = { count: number; db?: DatabaseSync };
 
+// No fixed number of native builds: memory decides, and this only ends the file search.
+const NATIVE_SLOT_LIMIT = 10_000;
 const HELD_ENV = {
   verify: "AO_VERIFY_SLOT_HELD",
   "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
@@ -47,13 +56,18 @@ const realHost: SlotHost = {
   now: () => performance.now(),
   sleep: (ms) => void Atomics.wait(sleepCell, 0, 0, ms),
   memory: cgroupMemory,
+  headroom: cgroupHeadroom,
 };
 
-export function verifySlotCount(cpus = cgroupCpus()): number {
-  const setting = process.env["AO_VERIFY_SLOTS"] ?? "";
-  if (setting === "") return Math.max(1, Math.floor(cpus / 5));
+export function verifySlotCount(cpus = sharedCpus()): number {
+  return slotCount("AO_VERIFY_SLOTS", Math.max(1, Math.min(8, Math.floor((cpus * 2) / 5))));
+}
+
+function slotCount(name: string, fallback: number): number {
+  const setting = process.env[name] ?? "";
+  if (setting === "") return fallback;
   if (!/^0*[1-9][0-9]{0,3}$/u.test(setting))
-    throw new Error("AO_VERIFY_SLOTS must be a positive integer below 10000");
+    throw new Error(`${name} must be a positive integer below 10000`);
   return Number(setting);
 }
 
@@ -99,9 +113,117 @@ function slotDirectory(): string {
   throw failure;
 }
 
-function waitForLock(kind: SlotKind, count: number, host: SlotHost): DatabaseSync {
+function nativeHostCapacity(read: (path: string) => string): number | string {
+  const memory =
+    process.platform === "linux"
+      ? /^MemAvailable:[ \t]+([0-9]+)[ \t]+kB$/mu.exec(read("/proc/meminfo"))?.[1]
+      : undefined;
+  if (memory === undefined) return "host MemAvailable unavailable";
+  if (Number(memory) < 24 * 2 ** 20) return "host MemAvailable below 24 GiB";
+  return Number(memory);
+}
+
+const nativeLock = (index: number) =>
+  index === 0 ? "native-build.lock.sqlite" : `native-build-${index}.lock.sqlite`;
+
+/**
+ * One native build always runs; each further one needs memory, on the host and under the cgroup
+ * limit. Every slot passes the same check, so a freed first slot cannot skip it.
+ */
+function tryNativeSlot(
+  directory: string,
+  count: number,
+  room: number,
+  read = readText,
+): { db?: DatabaseSync; block?: string } {
+  // Slot 0 first and outside the try: without it the caller runs without a slot and says why.
+  let index = 0;
+  let candidate = tryLock(join(directory, nativeLock(index)));
+  try {
+    while (candidate === undefined && ++index < count)
+      candidate = tryLock(join(directory, nativeLock(index)));
+    if (candidate === undefined) return {};
+    // Hold the candidate before listing siblings so simultaneous starts see each other.
+    const own = nativeLock(index);
+    let others = 0;
+    for (const name of readdirSync(directory)) {
+      if (name === own || !/^native-build(-[1-9][0-9]*)?\.lock\.sqlite$/u.test(name)) continue;
+      const other = tryLock(join(directory, name), false);
+      if (other === undefined) others++;
+      else other.close();
+    }
+    if (others > 0) {
+      const available = nativeHostCapacity(read);
+      if (typeof available === "string") return { block: available };
+      const needed = 24 + 12 * (others - 1);
+      if (available < needed * 2 ** 20)
+        return { block: `host MemAvailable below ${needed} GiB for concurrent native builds` };
+      // A build that has just started has not used its share of the cgroup limit yet.
+      const reserved = 12 * (others + 1);
+      if (room < reserved * 2 ** 30)
+        return {
+          block: `less than ${reserved} GiB left in the cgroup for concurrent native builds`,
+        };
+    }
+    const db = candidate;
+    candidate = undefined;
+    return { db };
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error)) throw error;
+    return { block: error.message };
+  } finally {
+    candidate?.close();
+  }
+}
+
+function reportWait(
+  directory: string,
+  kind: SlotKind,
+  count: number,
+  memory: CgroupMemory,
+  short: boolean,
+  block?: string,
+): void {
+  const wanted =
+    kind === "verify"
+      ? "a free verification slot"
+      : count > 1
+        ? "a free native-build slot"
+        : `the ${kind} slot`;
+  const percent = Math.floor(memory.share * 100);
+  const reason = short
+    ? `memory (cgroup at ${percent}% of its limit, full avg10=${memory.full})`
+    : block !== undefined
+      ? `${wanted} (other native builds are running: ${block})`
+      : `${wanted} (${count} of ${count} busy)`;
+  const override =
+    short || block !== undefined
+      ? ""
+      : kind === "verify"
+        ? "AO_VERIFY_SLOTS=N or "
+        : count > 1
+          ? "AO_NATIVE_BUILD_SLOTS=N or "
+          : "";
+  const holders = slotHolderSuffix({ directory, kind, count });
+  process.stderr.write(
+    `[verify-slot] waiting for ${reason}; set ${override}AO_VERIFY_SLOT=0 to override${holders}\n`,
+  );
+}
+
+function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
+  const count =
+    kind === "verify"
+      ? verifySlotCount()
+      : kind === "native-build"
+        ? slotCount("AO_NATIVE_BUILD_SLOTS", NATIVE_SLOT_LIMIT)
+        : 1;
   const directory = slotDirectory();
-  const names = Array.from({ length: count }, (_, i) => (kind === "verify" ? `slot-${i}` : kind));
+  const names =
+    kind === "verify"
+      ? Array.from({ length: count }, (_, i) => `slot-${i}`)
+      : kind === "replay"
+        ? [kind]
+        : [];
   const started = host.now();
   let noticed = false;
   for (;;) {
@@ -111,17 +233,14 @@ function waitForLock(kind: SlotKind, count: number, host: SlotHost): DatabaseSyn
       const db = tryLock(join(directory, `${name}.lock.sqlite`));
       if (db !== undefined) return db;
     }
+    const native =
+      !short && kind === "native-build"
+        ? tryNativeSlot(directory, count, host.headroom?.() ?? Infinity, host.readHostFile)
+        : undefined;
+    if (native?.db !== undefined) return native.db;
     if (!noticed && host.now() - started >= 5_000) {
       noticed = true;
-      const wanted = kind === "verify" ? "a free verification slot" : `the ${kind} slot`;
-      const percent = Math.floor(memory.share * 100);
-      const reason = short
-        ? `memory (cgroup at ${percent}% of its limit, full avg10=${memory.full})`
-        : `${wanted} (${count} of ${count} busy)`;
-      const override = kind === "verify" && !short ? "AO_VERIFY_SLOTS=N or " : "";
-      process.stderr.write(
-        `[verify-slot] waiting for ${reason}; set ${override}AO_VERIFY_SLOT=0 to override\n`,
-      );
+      reportWait(directory, kind, count, memory, short, native?.block);
     }
     host.sleep(150 + Math.random() * 200);
   }
@@ -147,7 +266,7 @@ export function acquireVerifySlot(
       throw new Error("take the replay slot before the native-build slot, not while holding it");
     slot = { count: 0 };
     try {
-      slot.db = waitForLock(kind, kind === "verify" ? verifySlotCount() : 1, host);
+      slot.db = waitForLock(kind, host);
     } catch (error) {
       // Only file system and SQLite errors carry a code.
       if (!(error instanceof Error && "code" in error)) throw error;

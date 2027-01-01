@@ -48,6 +48,7 @@ export type Plan = {
   paused: boolean;
   /** The item IDs a pause record holds. */
   held: ReadonlySet<string>;
+  itemHolds?: ReadonlyMap<string, string>;
   pauseReasons?: ReadonlyMap<string, string>;
 };
 
@@ -68,6 +69,11 @@ function dependsOnSelf(row: Row, ids: ReadonlyMap<string, Row[]>): boolean {
     seen.add(ref);
   }
   return false;
+}
+
+/** Reconciliation changes the ranking group, not the recorded state or dependency readiness. */
+export function rankingDone(row: Row, lagging: ReadonlySet<string> | undefined): boolean {
+  return row.group === "done" || (row.group !== "needs-owner" && lagging?.has(row.id) === true);
 }
 
 /** A row's own blockers, before its dependencies are looked at. */

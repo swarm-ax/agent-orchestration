@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -67,6 +67,15 @@ function effects(run: Run) {
 
 const cases = [
   { name: "no plan", plans: [] },
+  {
+    name: "owner answer before self-selection",
+    plans: [
+      plan(
+        "t-1",
+        '| ID | Needs owner | Ref | Decisions |\n| A | yes: Ship? | orchestrator-self-t-1 | [{"at":"2026-01-01","question":"Ship?","text":"yes"}] |',
+      ),
+    ],
+  },
   { name: "excluded provider", plans: [], extra: ["--exclude-provider", "claude"] },
   { name: "a single owned plan", plans: [plan("t-1")] },
   { name: "unowned coordinator", plans: [plan("t-2", reports)] },
@@ -96,7 +105,14 @@ for (const { name, plans, env, extra = [] } of cases)
         assert.equal(got.outcome.code, 0);
         fixture((ref) => {
           setup(ref, plans, env);
-          assert.deepEqual(effects(got), effects(oracle(ref, args)));
+          const expected = effects(oracle(ref, args));
+          assert.deepEqual(effects(got), {
+            ...expected,
+            outcome: {
+              ...expected.outcome,
+              stdout: expected.outcome.stdout.replaceAll(ref.root, b.root),
+            },
+          });
         });
       });
     });
@@ -154,7 +170,7 @@ void test("orchestrator receipt honors a write-deferred journal before creating 
     assert.equal(oracle(b, [...argv, ...auto]).outcome.code, 0);
   }));
 
-function race(b: Box, mutate: () => void): string {
+function raced(b: Box, mutate: () => void) {
   // Seed Python's normal reviews lock so unchanged bytes include the held lock's file.
   const args = [...argv, ...auto];
   assert.equal(oracle(b, args).outcome.code, 0);
@@ -211,14 +227,51 @@ function race(b: Box, mutate: () => void): string {
     });
     assert.ok(changed, "changed the snapshot during reviews lock acquisition");
     assert.equal(reloads, 1);
-    assert.equal(result.kind, "handled", JSON.stringify(result));
-    assert.equal(result.exitCode, 0);
-    return result.stdout;
+    return result;
   } finally {
     DatabaseSync.prototype.exec = exec;
     void holder.terminate();
   }
 }
+
+function race(b: Box, mutate: () => void): string {
+  const result = raced(b, mutate);
+  assert.equal(result.kind, "handled", JSON.stringify(result));
+  assert.equal(result.exitCode, 0);
+  return result.stdout;
+}
+
+void test(
+  "a plan with a name that is not UTF-8 at reviews lock acquisition leaves no receipt",
+  { skip: process.platform !== "linux" },
+  () =>
+    fixture((b) => {
+      setup(b, [plan("t-1", reports)]);
+      const added = Buffer.from(join(b.root, "home", "plans", "caf\u00e9.md"), "latin1");
+      const result = raced(b, () => {
+        writeFileSync(added, plan("t-1", "- Reports to: other\n"));
+      });
+      // The answer without this plan would name `parent`.
+      if (result.kind === "handled") assert.ok(!result.stdout.includes("ask coordinator"));
+      assert.equal(readFileSync(b.ledger, "utf8"), "");
+      const said = pythonSelect(b, [...argv, ...auto]);
+      assert.equal(said.status, 0);
+      assert.ok(said.stdout.includes("ask the user first"), said.stdout);
+    }),
+);
+
+void test("a coordinator outside ASCII leaves a receipt to Python before any lock", () =>
+  fixture((b) => {
+    setup(b, [plan("t-1", "- Reports to: caf\u00e9\n")]);
+    const before = tree(b.root);
+    assert.deepEqual(runSelect([...argv, ...auto], b.env), {
+      kind: "defer",
+      reason: "coordinator target needs Python",
+    });
+    assert.deepEqual(tree(b.root), before);
+    const said = oracle(b, [...argv, ...auto]).outcome;
+    assert.ok(said.stdout.includes("ask coordinator caf\u00e9"), said.stdout);
+  }));
 
 void test("a plan changing at reviews lock acquisition invalidates the orchestrator result", () =>
   fixture((b) => {
@@ -248,4 +301,33 @@ void test("a ledger change at reviews lock acquisition invalidates the orchestra
     const result = oracle(b, [...argv, ...auto]).outcome;
     assert.equal(result.code, 0);
     assert.ok(result.stdout.includes("launch the orchestrator on claude/"), result.stdout);
+  }));
+
+const runtime = {
+  event: "runtime-evidence",
+  ref: "orchestrator-self-t-1",
+  repo: "orchard",
+  ref_identity: { version: 1, kind: "unverified", item_kind: "unknown", item_id: "1", claim: "" },
+};
+
+void test("orchestrator still answers beside runtime-evidence without recording a receipt", () =>
+  fixture((b) => {
+    setup(b, []);
+    writeFileSync(b.ledger, jsonLine(runtime));
+    const before = tree(b.root);
+    const result = runSelect(argv, b.env);
+    assert.equal(result.kind, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(tree(b.root), before);
+  }));
+
+void test("dropped runtime-evidence does not consume the 64 MiB retention budget", () =>
+  fixture((b) => {
+    setup(b, []);
+    const line = jsonLine({ ...runtime, ref: "other" }).padStart(65536);
+    const chunk = line.repeat(16);
+    for (let i = 0; i < 65; i++) appendFileSync(b.ledger, chunk);
+    const result = runSelect(argv, b.env);
+    assert.equal(result.kind, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 0);
   }));

@@ -142,7 +142,10 @@ void test("renders regex delimiters and diagnoses flags and actions", () => {
   assert.ok(
     bad.includes(`regex flags unsupported; matching is case-insensitive (${failuresExample})`),
   );
-  for (const regex of ["(unclosed", "\\N{EM DASH}", "(?P<key>ok)"]) {
+  const named = "Known failures: /(?P<key>ok)/ => rerun";
+  const namedResult = run(["- " + named]);
+  assert.equal(output(namedResult, 0), `policy: AGENTS.md\n${named}\n${valid}\n`);
+  for (const regex of ["(unclosed", "\\N{EM DASH}"]) {
     assert.deepEqual(run([`- Known failures: /${regex}/ => rerun`]), {
       kind: "defer",
       reason: "Known failures diagnostics or Python re",
@@ -273,11 +276,15 @@ void test("keeps the other commands' parsers deferring what only policy answers"
     ["Review-options", '{"by_harness":{"codex":{"extra":true}}}', "unknown policy option"],
     ["Priority", '{"thresholds":{"P3":1}}', "unknown policy option"],
     ["Review-options", '{"post_cap_fix_review":true}', "strict policy options"],
-    ["Skill-version", ">=99.0.0", "typed policy field"],
   ];
   for (const [key, value, message] of cases)
     for (const read of [parseField, dispatchPolicyField])
       assert.throws(() => read(key, value, "."), { message }, `${key}: ${value}`);
+  // `dispatch-check` holds on the version itself, before it parses any field.
+  assert.throws(() => parseField("Skill-version", ">=99.0.0", "."), {
+    message: "typed policy field",
+  });
+  assert.deepEqual(dispatchPolicyField("Skill-version", ">=99.0.0", "."), { errors: [] });
   for (const read of [parseField, dispatchPolicyField])
     assert.deepEqual(read("Board", '{"state_prefixes":{}}', "."), { errors: [] });
 });

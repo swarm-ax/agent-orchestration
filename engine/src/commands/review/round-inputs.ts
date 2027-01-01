@@ -17,6 +17,8 @@ import { truthy, type Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 import { reviewResult } from "./review-cli.ts";
 import { reviewIdentity, type IdentityPorts } from "./review-identity.ts";
+
+export type { IdentityPorts };
 import { integerPreference } from "./round-options.ts";
 
 /** `_assets_at(ap)`: the view the command reads, and the file text it was parsed from. */
@@ -26,6 +28,8 @@ export interface RoundAssets {
   readonly text: string;
   /** The view's `harness`, the one `detect_harness` found; absent or null without one. */
   readonly harness?: string | null;
+  /** `scoped_review_requirement`: the cross-family requirement the harness overlay itself sets. */
+  readonly reviewRequirement?: boolean | "strict" | undefined;
 }
 
 /** `orch_gate_target.review(...)`: the target tip's facts the round reads. */

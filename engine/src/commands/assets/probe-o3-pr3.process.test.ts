@@ -175,19 +175,35 @@ function snapshot(root: string) {
     });
 }
 
-void test("approval reset binding and unsupported capability writes defer without touching state", (t) => {
-  const cases = [
+void test("reset binding matches Python and unsupported writes defer without touching state", (t) => {
+  for (const { yaml, flags } of [
     { yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", "next-reset"), flags: [] },
     {
       yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", '"reset:week"'),
       flags: ["--capabilities"],
     },
+    {
+      yaml:
+        EMPTY +
+        "  - {id: work, resets_at: 2026-12-25T15:00:00+00:00}\n" +
+        GRANTS.replace("2026-12-25T12:00:00Z", "next-reset"),
+      flags: [],
+    },
+    {
+      yaml:
+        EMPTY +
+        "  - {id: work, window: 5h, resets_at: 2026-12-25T15:00:00+00:00}\n" +
+        GRANTS.replace("2026-12-25T12:00:00Z", '"reset:5h"'),
+      flags: [],
+    },
+  ])
+    parity(t, yaml, flags, pythonRegex("action:"));
+  const cases = [
     { yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", '"20261225T120000+0000"'), flags: [] },
     {
       yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", "2600-12-25T12:00:00Z"),
       flags: ["--capabilities"],
     },
-    { yaml: EMPTY + GRANTS + "  ledger: {layout: split}\n", flags: ["--capabilities"] },
     {
       yaml: EMPTY + GRANTS,
       flags: ["--capabilities"],
@@ -218,7 +234,8 @@ void test("approval reset binding and unsupported capability writes defer withou
 });
 
 void test("live probe decides unsupported approvals before calling a sampler", (t) => {
-  const yaml = EMPTY + "  - id: codex\n" + GRANTS.replace("2026-12-25T12:00:00Z", "next-reset");
+  const yaml =
+    EMPTY + "  - id: codex\n" + GRANTS.replace("2026-12-25T12:00:00Z", "next-reset, bound: []");
   const { cwd, env } = fixture(t, yaml);
   const before = snapshot(cwd);
   let sampled = false;
@@ -238,4 +255,37 @@ void test("live probe decides unsupported approvals before calling a sampler", (
   assert.equal(sampled, false);
   assert.equal(result.status, "defer");
   assert.deepEqual(snapshot(cwd), before);
+});
+
+void test("retired split storage refuses without committing expired grants", (t) => {
+  const dir = fixture(t, EMPTY + GRANTS + "  ledger: {layout: split}\n");
+  const before = snapshot(dir.cwd);
+  const result = spawnSync(
+    process.execPath,
+    ["-e", DRIVER, "--", "--assets", "assets.yaml", "--now", NOW, "--capabilities"],
+    dir,
+  );
+  assert.equal(result.status, 1);
+  assert.ok(result.stdout.includes("set preferences.ledger.layout to single"));
+  assert.deepEqual(snapshot(dir.cwd), before);
+});
+
+void test("capabilities defers before normalizing a non-directory assets path", (t) => {
+  for (const [offers, code] of [
+    [[], 0],
+    [["--available", "work:m"], 1],
+  ] as const) {
+    const py = fixture(t, EMPTY + GRANTS);
+    const ts = fixture(t, EMPTY + GRANTS);
+    const args = ["--capabilities", "--assets", "assets.yaml/.", "--now", NOW, ...offers];
+    const initial = snapshot(ts.cwd);
+    const expected = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...args], py);
+    assert.ifError(expected.error);
+    assert.equal(expected.status, code, expected.stdout + expected.stderr);
+    assert.deepEqual(fs.readFileSync(join(py.cwd, "assets.yaml"), "utf8"), EMPTY + GRANTS);
+    const actual = spawnSync(process.execPath, ["-e", DRIVER, "--", ...args], ts);
+    assert.ifError(actual.error);
+    assert.equal(actual.status, 75, actual.stdout + actual.stderr);
+    assert.deepEqual(snapshot(ts.cwd), initial);
+  }
 });

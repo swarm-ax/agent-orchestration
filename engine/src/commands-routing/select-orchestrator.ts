@@ -2,9 +2,9 @@ import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { text, type Flags } from "./argv.ts";
 import { badPairs, parseRung, type SelectInputs } from "./inputs.ts";
-import { orchestratorPick, rankLadder } from "./ladder-rank.ts";
+import { instanceCaps, mayQueue, orchestratorPick, rankLadder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
-import { GATE_RECORD_WARNING, recordSelection } from "./record-selection.ts";
+import { recordSelection } from "./record-selection.ts";
 import { REASONS } from "./reviewer-rank.ts";
 import { loadSelfHost, saveArchiveCache, withArchiveMemo } from "./select-orchestrator-host.ts";
 import {
@@ -48,6 +48,7 @@ export function selectOrchestratorRef(
   flags: Flags,
   initial: SelfOffers,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
   refresh: () => SelfOffers,
 ): RoutingResult {
   const ref = text(flags, "--ref");
@@ -68,11 +69,12 @@ export function selectOrchestratorRef(
     let offers = initial;
     for (let attempt = 0; ; attempt++) {
       try {
-        return attemptSelection({ ref, runId, coordination, current }, offers, env, attempt);
+        return attemptSelection({ ref, runId, coordination, current }, offers, env, attempt, owner);
       } catch (error) {
         if (!isConflict(error) || attempt + 1 >= ATTEMPTS) throw error;
       }
       env.selectHooks?.onReload?.();
+      owner.note = "";
       offers = refresh();
     }
   });
@@ -93,11 +95,15 @@ function attemptSelection(
   { inputs, pairs, harness }: SelfOffers,
   env: RoutingEnv,
   attempt: number,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult {
   if (pairs.length === 0 || badPairs(pairs).length > 0) deferNow("--ref needs Python");
-  const host = loadSelfHost(ref, inputs, env, harness, runId !== undefined);
+  const host = loadSelfHost(ref, inputs, env, harness, runId !== undefined, owner);
+  // The port writes no queue here, so it leaves the call to Python before the first lock.
+  if (mayQueue(instanceCaps(host, { role: "orchestrator", ref }, env), pairs))
+    deferNow("instance caps");
   const ladder = rankLadder(
-    { coordination, risk: "", ignored: [], pairs, current },
+    { coordination, risk: "", ignored: [], pairs, current, capsCounted: true },
     env,
     harness,
     host,
@@ -115,7 +121,7 @@ function attemptSelection(
   return handled(0, [
     ...ladder.lines,
     ...notes,
-    ...(recorded.gateWarning ? [GATE_RECORD_WARNING] : []),
+    ...(recorded.gateNotes ?? []),
     action(recorded.action),
   ]);
 }

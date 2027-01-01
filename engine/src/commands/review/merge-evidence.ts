@@ -1,7 +1,7 @@
 // `merge-resolution` evidence validation for `review-round --merge-from`:
 // ports the `merge=True` path of `validate_review_evidence` (`orch_review_receipts.py`) and
 // `_check_range_diff`, `_range_diff_prerequisites`, `_checked_range_diffs` (`orch_review_ranges.py`).
-import { family, loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
+import { family, type Catalog } from "../../reviewer-selection/entry.ts";
 import { optStr, orchCommand, type LandArgs } from "../landing/command.ts";
 import {
   MergeChainVerificationError,
@@ -31,7 +31,6 @@ import {
 import { qualifyingReview, receiptModel } from "./qualifying.ts";
 import { Defer } from "./report-text.ts";
 import { reviewRowShape, runKey, shown, type Retry } from "./resolutions.ts";
-import { catalogFile } from "./review-identity.ts";
 
 export { preservesPatch, reviewEntries, reviewOutcome };
 export type { ReviewOptions };
@@ -46,10 +45,11 @@ export interface MergeEvidenceContext {
   readonly preserves: (source: CommitRange, target: CommitRange) => boolean;
   readonly requested?: readonly [unknown, unknown] | undefined;
   readonly a: LandArgs;
-  readonly ap: string;
+  readonly catalog: () => Catalog;
   readonly env?: Env;
   readonly chainAutomaticMerges: boolean;
   readonly crossFamilyHighRisk: boolean;
+  readonly allowSameFamily: (fam: string, catalog: Catalog) => boolean;
 }
 
 interface CheckDeps {
@@ -165,13 +165,17 @@ function checkPriorSource(
   const qualifying = unresolved.filter(
     ([, r]) => r.base === old[0] && r.head === old[1] && !authorRuns.has(runKey(r.run_id) ?? ""),
   );
+  const sameFamily = ctx.allowSameFamily(oldAuth.fam, catalog);
   const okOld = qualifyingReview(
     earlier.map(([, p]) => p),
     qualifying.map(([, p]) => p),
     catalog,
     oldAuth.author,
     oldAuth.fam,
-    { sameFamilyRange: [old[0], old[1]] as readonly [unknown, unknown], verifiedTransitions: true },
+    {
+      sameFamilyRange: sameFamily ? ([old[0], old[1]] as readonly [unknown, unknown]) : undefined,
+      verifiedTransitions: true,
+    },
   );
   if (okOld !== undefined) return undefined;
   const rawRef = (oldReviews[0] ?? earlier[0])?.[1]?.ref;
@@ -188,7 +192,8 @@ function checkPriorSource(
     "--implementer",
     String(oldAuth.author.model),
   ];
-  return `record a independent review of ${old[0]}..${old[1]} before using --merge-from: ${orchCommand(ctx.a, "review-round", args, FILES)}${ROUND_TAIL}`;
+  const accepted = sameFamily ? "independent" : `cross-family outside ${oldAuth.fam}`;
+  return `record a ${accepted} review of ${old[0]}..${old[1]} before using --merge-from: ${orchCommand(ctx.a, "review-round", args, FILES)}${ROUND_TAIL}`;
 }
 
 function checkCurrentMergeRow(
@@ -206,14 +211,20 @@ function checkCurrentMergeRow(
     return "use --merge-from only when HEAD merges the reviewed head and current base";
   if (row.implementer !== curAuth.author.model || row.author_family !== curAuth.fam)
     return `pass --implementer ${String(curAuth.author.model)} from the rebased range's scope receipt`;
+  const sameFamily = ctx.allowSameFamily(curAuth.fam, catalog);
   if (authorRuns.has(runKey(row.run_id) ?? ""))
     return `review run ${String(row.run_id)} is an implementer run; use a distinct reviewer run: ${retryCmd}`;
   const okCur = qualifyingReview([row], [row], catalog, curAuth.author, curAuth.fam, {
-    sameFamilyRange: [current[0], current[1]] as readonly [unknown, unknown],
+    sameFamilyRange: sameFamily
+      ? ([current[0], current[1]] as readonly [unknown, unknown])
+      : undefined,
     verifiedTransitions: true,
   });
+  const accepted = sameFamily
+    ? "an independent reviewer"
+    : `a cross-family reviewer outside ${curAuth.fam}`;
   return okCur === undefined
-    ? `range-diff ${current[0]}..${current[1]} requires an independent reviewer; record with ${retryCmd}`
+    ? `range-diff ${current[0]}..${current[1]} requires ${accepted}; record with ${retryCmd}`
     : undefined;
 }
 
@@ -287,9 +298,6 @@ export function validateMergeEvidence(
   retry: Retry,
   ctx: MergeEvidenceContext,
 ): string | undefined {
-  const undiscovered =
-    optStr(ctx.a, "review_discovery") === undefined && optStr(ctx.a, "available") === undefined;
-  if (!undiscovered && ctx.crossFamilyHighRisk) throw new Defer("cross_family_high_risk");
   const earlierRaw = rows.slice(0, n - 1);
   if (earlierRaw.some((r) => isSet(r.delta_from) || r.scope === "range-diff"))
     throw new Defer("range-diff evidence verification is not ported");
@@ -302,7 +310,7 @@ export function validateMergeEvidence(
   const authorRuns = new Set<string>([...ctx.implementerRuns, ...ctx.orchestratorRuns()]);
   let catalog: Catalog;
   try {
-    catalog = loadCatalog(catalogFile(ctx.a.catalog), ctx.ap);
+    catalog = ctx.catalog();
   } catch (error) {
     if (error instanceof Defer) throw error;
     return "pass a readable --catalog for range-diff evidence";

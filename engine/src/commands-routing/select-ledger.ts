@@ -1,9 +1,12 @@
-import { closeSync } from "node:fs";
+import { closeSync, lstatSync } from "node:fs";
 
 import {
+  ARCHIVE,
+  archivesOf,
   linesOf,
   openSegment,
   streamLedgerLines,
+  suffixesOf,
   type ReadFailure,
 } from "../commands/ledger/reader.ts";
 import type { ReadJournal } from "../commands/review/entry-e1.ts";
@@ -132,7 +135,10 @@ export function loadSelectLedger(
   env: RoutingEnv["env"],
   journal: ReadJournal,
   afterRead?: () => void,
+  queryOnly = false,
 ): LoadedLedger {
+  if (queryOnly && env.AO_LEDGER_CACHE !== "0" && lstatSync(ledger, { throwIfNoEntry: false }))
+    deferNow("selection cache update");
   const direct = env["PYTHONINTMAXSTRDIGITS"] !== undefined;
   let pendingDefer: string | undefined;
   const defer = (reason: string) => {
@@ -140,6 +146,8 @@ export function loadSelectLedger(
     journal.deferWrites();
   };
   const loaded = journal.scanLedger(ledger, (scan) => {
+    if (queryOnly && env.AO_LEDGER_CACHE !== "0" && scan.archives.length)
+      deferNow("selection cache update");
     const result = readRows(
       scan.archives,
       streamLedgerLines(scan.readActiveChunks(), failDefer, () =>
@@ -154,6 +162,26 @@ export function loadSelectLedger(
   return pendingDefer === undefined ? loaded : { ...loaded, pendingDefer };
 }
 
+const SELECTIONS = new Set<unknown>(["select", "select-receipt", "dispatch-check"]);
+
+/** `_append_ledger`'s run ID check, for the writers' lock and any layout: usage rows hold no selection. */
+export function selectionRecorded(real: string, run: string): boolean {
+  const archives = suffixesOf(real).filter((suffix) => ARCHIVE.test(suffix));
+  for (const path of [...archives.map((suffix) => real + suffix), real]) {
+    const segment = openSegment(path, failDefer);
+    if (segment === undefined) continue;
+    try {
+      for (const text of fdLines(segment.fd, path)) {
+        const row = text.includes(run) ? parseEntryLine(text, true) : undefined;
+        if (row !== undefined && SELECTIONS.has(row["event"]) && row["run_id"] === run) return true;
+      }
+    } finally {
+      closeSync(segment.fd);
+    }
+  }
+  return false;
+}
+
 export function saveArchiveCache(
   pending: readonly PendingArchiveWrite[],
   env: RoutingEnv["env"],
@@ -164,4 +192,14 @@ export function saveArchiveCache(
   } catch {
     // Cache write failures must never change output or exit code.
   }
+}
+
+export function requireQueryOnly(journal: ReadJournal, file: string, env: RoutingEnv): void {
+  if (
+    env.env.AO_LEDGER_CACHE !== "0" &&
+    (lstatSync(file, { throwIfNoEntry: false }) !== undefined || archivesOf(file).length > 0)
+  )
+    deferNow("selection cache update");
+  if (journal.readFile(file + ".gates.json").kind !== "absent")
+    deferNow("query requires a gate update");
 }

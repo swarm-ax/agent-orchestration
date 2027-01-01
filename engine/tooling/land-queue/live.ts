@@ -1,4 +1,12 @@
-import { admit, cascadeDescendants, requiresReviewGate, reviewDecisions } from "./admission.ts";
+import {
+  admit,
+  holdOnRedMain,
+  spareHeld,
+  cascadeDescendants,
+  rejectionReasons,
+  reviewDecisions,
+  withPrCheckDecisions,
+} from "./admission.ts";
 import { planBisect, withoutSeal } from "./bisect.ts";
 import { certify, MAIN, publicationFailure, REMOTE } from "./certify.ts";
 import type { Cycle, Input, LiveDeps as BaseDeps, Ops, Plan, Rejection } from "./certify.ts";
@@ -10,7 +18,7 @@ import { restoreRetargets, safeBranchesToDelete } from "./retarget.ts";
 import * as state from "./state.ts";
 import type { ActiveWal, PendingBisect, QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
-import type { BatchEntry, BisectStep, PlannedBatch, PullSnapshot } from "./types.ts";
+import type { BatchEntry, BisectStep, PullSnapshot } from "./types.ts";
 
 export { MAIN, REMOTE };
 export type LiveDeps = BaseDeps & { github: Pick<GitHub, "statusesRest"> };
@@ -92,7 +100,8 @@ async function ejectBatch(cycle: Cycle, wal: ActiveWal, refSha: Sha, rejection: 
   for (const { number, ancestor } of cascadeDescendants([...reasons.keys()], open))
     reasons.set(number, [`ancestor-ejected:#${ancestor}`]);
   await abandon(cycle, wal, refSha);
-  await eject(cycle, open, reasons, jobUrl);
+  const ejectable = await spareHeld(open, membersOf(wal), cycle.github, cycle.runUrl);
+  await eject(cycle, ejectable, reasons, jobUrl);
   await continueQueue(cycle, new Set(reasons.keys()), wal);
 }
 
@@ -152,27 +161,6 @@ async function reconcile(cycle: Cycle, start: Turn): Promise<{ turn: Turn; waits
   return { turn, waits };
 }
 
-function rejectionReasons(
-  open: PullSnapshot[],
-  batch: PlannedBatch,
-  blocked: Set<number>,
-): Reasons {
-  const reasons: Reasons = new Map();
-  for (const { number, reason } of batch.ejected) reasons.set(number, [reason]);
-  for (const { number, action, reason, files } of batch.conflicts)
-    if (action === "eject")
-      reasons.set(number, [reason, ...files.slice(0, 20).map((file) => `- ${file}`)]);
-  if (!requiresReviewGate()) return reasons;
-  for (const { number, headSha } of open) {
-    const lines = reasons.get(number);
-    if (lines && (blocked.has(number) || lines[0] === "invalid-land-head"))
-      lines.push(
-        `action: node engine/tooling/land-queue/cli.ts enqueue ${number} --head ${headSha}`,
-      );
-  }
-  return reasons;
-}
-
 export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan> {
   const { repo, github, runUrl, steps } = deps;
   const { lane, prNumbers, bisectDepth, expectedBaseSha, expectedProbeTree } = input;
@@ -187,10 +175,12 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   if (waits.length > 0 && !attaching) return none(waits.join("; "));
   const open = await github.openPulls();
   const selected = steps.selectPulls(open, turn.wal, []);
-  const pulls = probing ? probes.labelOnly(selected, prNumbers) : selected;
-  const queued = new Set(pulls.filter((p) => queueLabels(p).length > 0).map((p) => p.number));
+  const wanted = probing ? probes.labelOnly(selected, prNumbers) : selected;
+  const { candidates, lines } = await holdOnRedMain(wanted, github, runUrl);
+  log.push(...lines);
+  const queued = new Set(candidates.filter((p) => queueLabels(p).length > 0).map((p) => p.number));
   if (queued.size === 0) return none("no queued pull requests");
-  const { admitted } = admit(pulls);
+  const { admitted } = admit(candidates);
   const heads = admitted.map(({ pull }) => pull.headSha);
   const baseSha = fetchBaseAndHeads(repo, REMOTE, MAIN, heads);
   if (expectedBaseSha !== "" && baseSha !== expectedBaseSha)
@@ -198,8 +188,11 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   const decisions = await reviewDecisions(github, repo, baseSha, admitted);
   const blocked = new Set(decisions.map(({ number }) => number));
   // Preserve branch links so children wait on blocked parents, even on a transient read failure.
-  const eligible = pulls.map((pull) => (blocked.has(pull.number) ? { ...pull, labels: [] } : pull));
-  const batch = steps.planUnjudged(repo, baseSha, eligible, [], deps.sealEnabled);
+  const unblocked = candidates.map((pull) =>
+    blocked.has(pull.number) ? { ...pull, labels: [] } : pull,
+  );
+  const pulls = await withPrCheckDecisions(unblocked, github, deps.now, probing);
+  const batch = steps.planUnjudged(repo, baseSha, pulls, [], deps.sealEnabled);
   batch.ejected = batch.ejected.filter(({ number }) => !blocked.has(number));
   for (const { number, reason, defer } of decisions)
     (defer ? batch.waiting : batch.ejected).push({ number, reason });
@@ -208,7 +201,9 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   const same = entries.length === prNumbers.length;
   if (expectedProbeTree !== "" && !(same && steps.treeOf(repo, mergeTipSha) === expectedProbeTree))
     return none(`bisect probe invalidated: [${list(entries)}] is not the probed tree`);
-  if (!probing) await eject(cycle, open, rejectionReasons(open, batch, blocked), runUrl);
+  // Held pulls carry no labels in `candidates`, so ejection skips them.
+  if (!probing)
+    await eject(cycle, candidates, rejectionReasons(candidates, batch, blocked), runUrl);
   if (entries.length === 0) return none("nothing to batch");
   const own = probing ? probes.attachedTo(turn.wal, lane) : cycle.own;
   const write = state.batchWriter(repo, REMOTE, own);
@@ -377,7 +372,10 @@ export async function finalizeLiveCycle(
     }
   }
   if (decision.action === "pass") return log;
-  else if (decision.action === "bisect" || decision.action === "eject")
+  else if (await steps.replanAfterFailure(deps.github, wal, decision.action)) {
+    log.push(`REPLAN on the next turn: no member is still queued in batch ${batchId}`);
+    await dispatchNext(cycle, { lane: String(input.lane) });
+  } else if (decision.action === "bisect" || decision.action === "eject")
     await reject(cycle, wal, refSha, verdict);
   else {
     const backoff = decision.action === "backoff";
@@ -391,7 +389,8 @@ export async function finalizeLiveCycle(
     save(cycle, { ...wal, ...change, updatedAt: nowMs }, refSha);
     const verb = backoff ? "BACKOFF" : "RETRY on the next turn";
     log.push(`${verb}: ${decision.failureClass} in batch ${batchId}; no pull is blamed`);
-    if (!backoff) await dispatchNext(cycle, own.lane === undefined ? {} : { lane: `${own.lane}` });
+    if (backoff) await steps.wakeAfterBackoff(deps, input, log);
+    else await dispatchNext(cycle, own.lane === undefined ? {} : { lane: `${own.lane}` });
   }
   // A failed job is what lets the next turn rerun this one.
   if (unpublished !== undefined)

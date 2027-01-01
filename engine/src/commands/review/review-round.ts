@@ -17,6 +17,7 @@ import {
   recordFailure,
   roundPolicy,
   roundRow,
+  type IdentityPorts,
   type PolicyPorts,
   type RoundAssets,
   type RoundTarget,
@@ -60,6 +61,7 @@ export interface RecordContext {
   readonly repoDir: string;
   readonly assets: RoundAssets;
   readonly retry: Retries["retry"];
+  readonly print?: Print;
   /** LW1: the cap step's hook for the PR's first round. */
   readonly lineageStart?: StartHook;
 }
@@ -84,7 +86,7 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly logRepo: (root: string, assets: RoundAssets) => string | undefined;
   readonly defaultLedger: (assetsPath: string) => string;
   /** The identity router's `admission_hold(repo=, path=, reader="review-round")`. */
-  readonly admissionHold: (repo: string, path: string) => string | undefined;
+  readonly admissionHold: (repo: string, path: string, held?: Print) => string | undefined;
   /** `get_now(--now).isoformat(timespec="seconds")`. */
   readonly now: () => string;
   /** `core._Gate(a, "review-round", a.ref, assets=, repo=, now=)`. */
@@ -102,6 +104,8 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly finish: (input: Finishing, gate: Gate, retries: Retries, out: Out) => number;
   readonly gateLastReason?: (gate: Gate) => string | undefined;
   readonly precheckLand?: (ctx: LandPrecheck) => void;
+  /** The catalog the identity, the history and the range evidence share: one read per call. */
+  readonly catalog?: IdentityPorts["catalog"];
   readonly landCheck?: (args: Record<string, unknown>, print: Print) => LandCheckRun;
   /** Cross-PR lineage for the round's checkout; without it the round is Python's. */
   readonly lineage?: (repoDir: string) => RoundLineage;
@@ -153,8 +157,7 @@ interface Round {
   readonly path: string;
 }
 
-export const inspectsTarget = (a: Row): boolean =>
-  !truthy(a.cap) && (truthy(a.base) || truthy(a.brief));
+const inspectsTarget = (a: Row): boolean => !truthy(a.cap) && (truthy(a.base) || truthy(a.brief));
 
 /** `_review_round` up to its ledger snapshot: the round's checkout, or the exit code it printed. */
 function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
@@ -184,7 +187,7 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
     logRepo: (repoDir) => ports.logRepo(repoDir, assets()),
     admissionHold: (repo) => {
       seen.path = named(a.ledger) ?? ports.defaultLedger(ap);
-      return ports.admissionHold(repo, seen.path);
+      return ports.admissionHold(repo, seen.path, ports.print);
     },
   });
   if (pre.kind === "exit") {
@@ -243,6 +246,7 @@ function recordTurn<G>(
   const identity = {
     repoDir,
     ap: round.ap,
+    catalog: ports.catalog,
     assets: () => ports.assets(round.ap).map,
     fixCommand: (base: unknown, head: unknown) =>
       ports.fixCommand({ repoDir, repo, ref, base, head, delta: null, rebase: null, resolves: [] }),
@@ -295,7 +299,7 @@ function recordTurn<G>(
     },
     beforeWrite: out.commit,
   };
-  const context = { repoDir, assets, retry: retry.retry };
+  const context = { repoDir, assets, retry: retry.retry, print: ports.print };
   const turn = ports.record(
     input,
     start === undefined ? context : { ...context, lineageStart: start },

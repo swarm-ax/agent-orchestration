@@ -5,6 +5,8 @@ import { strict } from "../landing/version-observation.ts";
 import { qualifyingReview, receiptModel } from "./qualifying.ts";
 import * as g from "./range-delta-git.ts";
 import * as rd from "./range-diff-git.ts";
+import { prepareFullHistory } from "./range-full-history.ts";
+import { checkTextHistory, deferTextHistory } from "./range-text-history.ts";
 import { Defer } from "./report-text.ts";
 import { checkResolutions, reviewRowShape, runKey, type Retry } from "./resolutions.ts";
 
@@ -19,11 +21,12 @@ export interface RangeEvidenceContext {
   readonly catalog: () => Catalog;
   readonly authorFor: (base: string, head: string) => Row;
 
+  readonly implementerRuns: ReadonlySet<string>;
   readonly rangeAuthorRuns: ReadonlySet<string>;
-  readonly allowSameFamily: (fam: string) => boolean;
+  readonly allowSameFamily: (fam: string, catalog: Catalog) => boolean;
   readonly chainAutomaticMerges?: boolean;
   readonly crossFamilyHighRisk?: unknown;
-  readonly hasTextOnlyPaths?: boolean;
+  readonly textOnlyPaths: unknown;
 }
 
 const defer = (msg: string): never => {
@@ -56,13 +59,15 @@ function readScopeAuthor(
   return { author: { ...raw, model: typeof id === "string" ? id : "" }, fam };
 }
 
-// Inspect raw rows before any filtering. Python owns historical coverage and resolutions.
+// Keep the direct path for clean reviews, including current delta and resolution requests.
 function directReviews(
   ctx: RangeEvidenceContext,
   earlier: readonly Row[],
-  old: Range,
-): readonly Row[] {
-  if (ctx.hasTextOnlyPaths === true) defer("text_only_paths rebase history needs Python");
+  row: Row,
+  explicit: readonly string[],
+): readonly Row[] | ((options: Options) => readonly Row[]) {
+  const old: Range = [String(row.old_base), String(row.old_head)];
+  const paths: readonly unknown[] = Array.isArray(ctx.textOnlyPaths) ? ctx.textOnlyPaths : [];
   if (
     earlier.some(
       (p) =>
@@ -80,10 +85,28 @@ function directReviews(
         g.truthy(p.resolves) ||
         g.truthy(p.cap_decision),
     )
-  )
-    defer("complex historical rebase-from needs Python");
+  ) {
+    if (explicit.length === 0 && !Object.hasOwn(row, "delta_from"))
+      return prepareFullHistory(ctx, earlier, old, paths);
+    if (paths.length > 0) return deferTextHistory();
+    return defer("complex historical rebase-from needs Python");
+  }
+  if (paths.length > 0) {
+    if (
+      explicit.length > 0 ||
+      Object.hasOwn(row, "delta_from") ||
+      earlier.some((prior) => Object.hasOwn(prior, "resolves") && !Array.isArray(prior.resolves))
+    )
+      return deferTextHistory();
+    checkTextHistory(ctx.git, earlier, old, paths);
+    return earlier.filter((prior) => !ctx.implementerRuns.has(runKey(prior.run_id) ?? ""));
+  }
   const exact = (p: Row) => p.base === old[0] && p.head === old[1];
-  if (earlier.some((p) => !exact(p))) defer("non-exact historical rebase-from needs Python");
+  if (earlier.some((p) => !exact(p))) {
+    if (explicit.length === 0 && !Object.hasOwn(row, "delta_from"))
+      return prepareFullHistory(ctx, earlier, old, paths);
+    defer("non-exact historical rebase-from needs Python");
+  }
   return earlier;
 }
 
@@ -93,14 +116,17 @@ function checkRangeDiff(
   earlier: readonly Row[],
   explicit: readonly string[],
   retryReview: Retry,
+  options: Options,
 ): void {
-  const ready = directReviews(ctx, earlier, [String(row.old_base), String(row.old_head)]);
+  const direct = directReviews(ctx, earlier, row, explicit);
   if (explicit.length > 0 && !g.truthy(row.delta_from))
     g.fail(
       `review ${String(row.run_id)} covers only the range-diff; record a full review with ${retryReview(row, explicit)}`,
     );
   const [old, cur] = rd.checkRangeDiffShape(ctx, row);
-  if (ready.length === 0) {
+  const ready = typeof direct === "function" ? direct(options) : direct;
+  const exact = earlier.find((p) => p.base === old[0] && p.head === old[1] && p.dirty === false);
+  if (ready.length === 0 && exact === undefined) {
     const kind = g.truthy(ctx.crossFamilyHighRisk) ? "cross-family" : "independent";
     const cmd = rd.sourceCmd(ctx, strOr(ctx.commandArgs.ref, "ITEM"), old);
     g.fail(
@@ -108,11 +134,11 @@ function checkRangeDiff(
     );
   }
   const models = ctx.catalog();
-  const oldRef = strOr(ready[0]?.ref, "ITEM");
+  const oldRef = strOr((exact ?? earlier[0])?.ref, "ITEM");
   const retry = rd.rebaseCmd(ctx, row, old, cur, { model: strOr(row.implementer, "MODEL") });
   const oldAuth = readScopeAuthor(ctx, models, row, old, retry);
   const qual = ready.filter((p) => !ctx.rangeAuthorRuns.has(runKey(p.run_id) ?? ""));
-  const oldSame = ctx.allowSameFamily(oldAuth.fam);
+  const oldSame = ctx.allowSameFamily(oldAuth.fam, models);
   const oldOk = qualifyingReview(earlier, qual, models, oldAuth.author, oldAuth.fam, {
     sameFamilyRange: oldSame ? ([old[0], old[1]] as readonly [unknown, unknown]) : undefined,
     verifiedTransitions: true,
@@ -133,7 +159,7 @@ function checkRangeDiff(
     g.fail(
       `review run ${String(row.run_id)} is an implementer run; use a distinct reviewer run: ${retry}`,
     );
-  const curSame = ctx.allowSameFamily(curAuth.fam);
+  const curSame = ctx.allowSameFamily(curAuth.fam, models);
   const curOk = qualifyingReview([row], [row], models, curAuth.author, curAuth.fam, {
     sameFamilyRange: curSame ? ([cur[0], cur[1]] as readonly [unknown, unknown]) : undefined,
     verifiedTransitions: true,
@@ -165,7 +191,7 @@ export function validateRangeEvidence(
   if (!rangeDiff && explicit.length > 0 && earlier.some((r) => r.scope === "merge-resolution"))
     defer("merge-resolution resolution history is not ported");
   try {
-    if (rangeDiff) checkRangeDiff(ctx, e, earlier, explicit, retry);
+    if (rangeDiff) checkRangeDiff(ctx, e, earlier, explicit, retry, options);
     if (explicit.length === 0) return undefined;
     const c = checkResolutions(e, n, options, explicit, rows, retry);
     if (c.kind === "invalid") return c.message;

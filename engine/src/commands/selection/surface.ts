@@ -9,7 +9,7 @@ import { surfaceGate } from "./surface-gate.ts";
 import { otherRepository, surfaceInputs, surfaceLocation } from "./surface-inputs.ts";
 import {
   action,
-  deferNow,
+  orchCommand,
   flagText,
   guarded,
   handled,
@@ -71,10 +71,9 @@ function option(
 }
 
 /** `--expected-hours` as Python's argparse and `float()` read it. */
-function hoursFrom(expected: string): number {
+function hoursFrom(expected: string): number | undefined {
   const number = float.exec(expected)?.[1];
-  if (number === undefined) deferNow("expected hours need argparse");
-  return Number(asciiDigits(number).replaceAll("_", ""));
+  return number === undefined ? undefined : Number(asciiDigits(number).replaceAll("_", ""));
 }
 
 /** The policy and its `Surface` options, `null` when Python asks to repair them. */
@@ -90,6 +89,7 @@ function surfaceResult(
   ask: boolean,
   unknownRepo: boolean,
   notes: string[],
+  explicit: string | undefined,
 ): SelectionResult {
   const conversation = RULES.includes(rule);
   const [mode, role] = conversation ? ["conversation", "orchestrator"] : ["subagent", "worker"];
@@ -101,7 +101,7 @@ function surfaceResult(
   if (ask) return handled(3, [...head, action(APPROVAL)]);
   return handled(0, [
     ...head,
-    action("launch orchestrator conversation via orch.py launch <spec>"),
+    action(`launch orchestrator conversation via ${orchCommand(explicit, ["launch"])} <spec>`),
   ]);
 }
 
@@ -117,7 +117,11 @@ function surfaceFlags(argv: readonly string[]): ReturnType<typeof readFlags> {
   return flags;
 }
 
-export function runSurface(argv: readonly string[], env: SelectionEnv): SelectionResult {
+export function runSurface(
+  argv: readonly string[],
+  env: SelectionEnv,
+  explicit?: string,
+): SelectionResult {
   return guarded(() => {
     const flags = surfaceFlags(argv);
     // An empty `--flag=` value is an argparse error, so only an omitted flag takes the default.
@@ -126,11 +130,21 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     const children = wholeNumber(given("--children"));
     const expected = given("--expected-hours");
     const expectedHours = hoursFrom(expected);
+    if (expectedHours === undefined)
+      return handled(
+        2,
+        [],
+        "error: --expected-hours requires a number\naction: rerun surface with --expected-hours <number>\n",
+      );
     if (phases < 0 || children < 0 || !(expectedHours >= 0 && expectedHours < Infinity))
       return handled(1, [action("pass non-negative counts and finite expected hours")]);
     const repo = flagText(flags, "--repo", "");
     if (repo !== "" && !validRepoName(repo)) {
-      if (nonAsciiRepo.test(repo)) deferNow("non-ASCII repository name");
+      if (nonAsciiRepo.test(repo))
+        return handled(1, [
+          "error: invalid repository name or alias",
+          action("pass a canonical repository name or alias with --repo"),
+        ]);
       return handled(1, [action("pass a canonical repository name or alias with --repo")]);
     }
     const path = flagText(flags, "--assets", env.assetsPath);
@@ -139,9 +153,7 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     if (project === null)
       return handled(1, [action("repair the repository's surface policy and rerun surface")]);
     const current =
-      repo === ""
-        ? undefined
-        : logCheckoutRepo(surfaceLocation(scope, root), (name) => name, policy, false);
+      repo === "" ? undefined : logCheckoutRepo(surfaceLocation(scope, root), new Map(), policy);
     const otherRepo = otherRepository(repo, current, prefs);
     const at = (key: keyof typeof DEFAULTS) => option(prefs, project, key);
     const fires = [
@@ -162,6 +174,6 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
       repo: repo === "" ? null : repo,
       now: flagText(flags, "--now", ""),
     });
-    return surfaceResult(rule, ask, repo !== "" && current === undefined, notes);
+    return surfaceResult(rule, ask, repo !== "" && current === undefined, notes, explicit);
   });
 }

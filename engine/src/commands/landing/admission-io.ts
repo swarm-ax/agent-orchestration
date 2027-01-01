@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import type { Exec, ExecRequest } from "../../core/git-exec.ts";
 import { readRegularFile } from "../../regular-file.ts";
 import { gitConfigSemantic } from "../review/git-config-watch.ts";
-import { nodeTempTree, PyValueError, IDENTITY_CHANGED } from "./forge/entry.ts";
+import { nameAlternate, nodeTempTree, PyValueError, IDENTITY_CHANGED } from "./forge/entry.ts";
 
 function checkoutRevision(root: string): string {
   const paths = [resolve(root, "AGENTS.md"), resolve(root, ".agents/orchestration.md")];
@@ -94,6 +94,7 @@ function checkoutCommand(request: ExecRequest) {
 }
 
 export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
+  const directories = new Set<string>();
   const stores = new Map<string, { directory: string; alternate: string }>();
   const exec: Exec = (request) => {
     if (request.file !== "git") return base(request);
@@ -106,6 +107,8 @@ export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
       const alternate = JSON.stringify(path);
       try {
         const directory = nodeTempTree.make(resolve(tmpdir(), "orch-replay-"));
+        directories.add(directory);
+        nameAlternate(directory, path);
         store = { directory, alternate };
         stores.set(root, store);
       } catch {
@@ -124,15 +127,22 @@ export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
         ? store.alternate + ":" + existing
         : store.alternate,
     };
-    return base({ ...request, env });
+    const args =
+      writes && request.args.includes("--remerge-diff")
+        ? request.args.flatMap((arg) =>
+            arg === "--remerge-diff" ? [arg, "--no-show-signature"] : [arg],
+          )
+        : request.args;
+    return base({ ...request, args, env });
   };
   return {
     exec,
     close: () => {
       const failed: string[] = [];
-      for (const store of stores.values())
-        if (!nodeTempTree.remove(store.directory)) failed.push(store.directory);
+      for (const directory of directories)
+        if (!nodeTempTree.remove(directory)) failed.push(directory);
       stores.clear();
+      directories.clear();
       if (failed.length) throw new Error("Cannot remove " + failed.join(", "));
     },
   };

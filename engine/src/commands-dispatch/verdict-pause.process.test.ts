@@ -1,6 +1,6 @@
 import { flags, lines, paused, receipt, runCases } from "./verdict-harness.process.test.ts";
 
-// Which paused plans leave the verdict to Python.
+// Which paused plans hold the verdict, and which leave it to Python.
 await runCases([
   // U+16EA0 is a letter only in Node's newer Unicode, so each reader picks another ref column.
   {
@@ -29,14 +29,10 @@ await runCases([
   {
     name: "a plan pausing this bare number",
     files: paused("ref #12"),
-    defers: true,
-    refused: true,
   },
   {
     name: "a plan pausing a row linked by a bare number",
     files: paused("ref #14", "#12, #14"),
-    defers: true,
-    refused: true,
   },
   {
     name: "a paused plan notes its number",
@@ -59,36 +55,26 @@ await runCases([
       "ref o/r#14",
       "[x](https://github.com/o/r/pull/12) https://github.com/o/r/pull/14",
     ),
-    defers: true,
-    refused: true,
   },
   {
     name: "a plan pausing this pull request",
     files: paused("ref o/r#12"),
-    defers: true,
-    refused: true,
   },
-  { name: "a plan pausing its row", files: paused("item A", "#12"), defers: true, refused: true },
+  { name: "a plan pausing its row", files: paused("item A", "#12") },
   {
     name: "a plan pausing a linked row",
     files: paused("ref o/r#14", "#12, #14"),
-    defers: true,
-    refused: true,
   },
-  { name: "a paused plan naming it", files: paused("plan", "o/r#12"), defers: true, refused: true },
+  { name: "a paused plan naming it", files: paused("plan", "o/r#12") },
   {
     name: "a pause on a URL with a fragment",
     files: paused("ref https://github.com/o/r/pull/14#discussion_r1", "#12, #14"),
-    defers: true,
-    refused: true,
   },
   {
     name: "a pause on an item ID",
     files: {
       "plans/p.md": paused("ref i-0a1b", "#12")["plans/p.md"]?.replace("| A |", "| i-0a1b |") ?? "",
     },
-    defers: true,
-    refused: true,
   },
   {
     name: "a URL with a tab inside its number",
@@ -99,8 +85,6 @@ await runCases([
   {
     name: "a link that joins digits",
     files: paused("plan", "[x](https://github.com/o/r/pull/1)2"),
-    defers: true,
-    refused: true,
   },
   {
     name: "an unrelated note follows a carriage return after the pause marker",

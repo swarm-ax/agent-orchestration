@@ -1,15 +1,16 @@
 // A negative identity result only relaxes preflight. The full ledger still feeds every reader.
 import { isAscii, isPrintable } from "../../commands-dispatch/pycompat.ts";
-import { preference } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
 import { defer } from "../review/node-round-helpers.ts";
+import { checkChainAdvice } from "./chain-advisory.ts";
 import * as ld from "./entry.ts";
 import { discover } from "./ledger-witnesses.ts";
 import { isOwnShortIdentity, isShortRef, reviewOnlyShortRef } from "./ref-shadow.ts";
 export { defer };
+export { chainAdvice } from "./chain-advisory.ts";
 type Row = rev.Row;
 
 const TARGET = pythonRegex(
@@ -233,6 +234,8 @@ export function possiblePlan(r: Row, p: ld.LandingPolicy, base: string): boolean
   if (typeof r.base !== "string" || r.base.toLowerCase() !== base || !rev.truthy(r.head))
     return false;
   if (r.ref === p.ref || r.ref === p.legacyItem?.ref || typeof r.ref !== "string") return false;
+  // Python moves a plan's rounds only to a forge-shaped ref, so a local request has none.
+  if (discover(p.ref, {}).shape === "local") return false;
   const id = r.ref_identity;
   return id === undefined
     ? discover(r.ref, {}).shape === "local"
@@ -295,7 +298,9 @@ export function reviewOnlyForgeRef(a: Ns, ref: string): string | undefined {
   if ((target !== undefined && target !== null) || ld.usesLandingForge(a) || raw === undefined)
     return undefined;
   // Other forges can require identity resolution even for exact-range evidence.
-  return raw.startsWith("github.com/") && ld.parseForgeItem(raw) && cleanRef(raw) === ref
+  return raw.startsWith("github.com/") &&
+    ld.parseForgeItem(raw) &&
+    (raw === ref || cleanRef(raw) === ref)
     ? raw
     : undefined;
 }
@@ -305,8 +310,6 @@ const badRef = (a: Ns, r: string): boolean =>
   ((!exactTarget(a, r) && (ld.prNum(r) !== null || !ld.isPlainRef(r))) ||
     !matchesRef(ld.optStr(a, "ref") ?? r, r));
 
-export const chainAdv = (assets: ld.LandingPolicy["approvalAssets"]): boolean =>
-  preference(assets, "review.chain_plan") === "advisory";
 export function precheckPolicy(
   a: Ns,
   pol: Pick<ld.LandingPolicy, "ref" | "signal" | "approvalAssets">,
@@ -314,7 +317,8 @@ export function precheckPolicy(
 ): readonly [string, string | undefined] {
   if (badRef(a, pol.ref)) defer("store-or-ref");
   if (ld.optStr(a, "clear_followup") !== undefined) defer("--clear-followup");
-  if (pol.signal !== "none" || chainAdv(pol.approvalAssets)) defer("signal-or-advisory");
+  if (pol.signal !== "none") defer("signal-or-advisory");
+  checkChainAdvice(a, pol.ref, pol.approvalAssets);
   const bArg = ld.optStr(a, "base")?.toLowerCase();
   if (bArg === undefined || !rev.isCommitSha(bArg)) return defer("non-full --base");
   if (git !== undefined && rev.reviewCommit(git, bArg) === undefined) defer("unresolvable --base");

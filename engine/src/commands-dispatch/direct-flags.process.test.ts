@@ -110,7 +110,10 @@ function formatResult(result: ReturnType<typeof runDispatchCheck>) {
   };
 }
 
-function assertMatchesPython(args: (work: string) => string[], options: SandboxOptions = {}): void {
+function assertMatchesPython(
+  args: (work: string) => string[],
+  options: SandboxOptions = {},
+): number {
   const pyBox = makeSandbox(options);
   const tsBox = makeSandbox(options);
   try {
@@ -132,6 +135,7 @@ function assertMatchesPython(args: (work: string) => string[], options: SandboxO
     assert.equal(ts.stdout, py.stdout, "stdout mismatch");
     assert.equal(ts.stderr, py.stderr, "stderr mismatch");
     assert.deepEqual(tree(tsBox.home), tree(pyBox.home), "home tree mismatch");
+    return ts.exitCode;
   } finally {
     pyBox.cleanup();
     tsBox.cleanup();
@@ -215,11 +219,11 @@ void test("flag-based observation with existing empty gates index matches Python
   });
 });
 
-void test("flag-based observation defers safely on non-default tier, mismatch, bad run, orchestrator, held gate", () => {
-  assertDefers(liveArgs({ "--service-tier": "fast" }));
-  assertDefers(liveArgs({ "--effort": "low" }));
-  assertDefers(liveArgs({ "--worker-run": "bad run" }));
-  assertDefers(liveArgs({ "--role": "orchestrator" }));
+void test("flag-based observation records a mismatch for the fast tier, matching Python", () => {
+  assert.equal(assertMatchesPython(liveArgs({ "--service-tier": "fast" })), 3);
+});
+
+void test("flag-based observation defers safely on a malformed gate index", () => {
   assertDefers(liveArgs(), {
     homeFiles: {
       "ledger.jsonl.gates.json": JSON.stringify({
@@ -227,6 +231,11 @@ void test("flag-based observation defers safely on non-default tier, mismatch, b
       }),
     },
   });
+});
+
+void test("flag-based observation keeps a malformed turn out of the row and admits an orchestrator", () => {
+  assertMatchesPython(liveArgs({ "--worker-run": "bad run" }));
+  assertMatchesPython(liveArgs({ "--role": "orchestrator" }));
 });
 
 const refIdentity = {

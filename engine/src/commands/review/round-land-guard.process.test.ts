@@ -213,7 +213,7 @@ void test("F1 pre-write defer: prior dirty round and chain_plan: advisory defer 
     ...fxDirty.env,
     AO_ALLOW_PYTHON: "0",
   });
-  assert.equal(noPy.status, 3, `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`);
+  assert.equal(noPy.status, 1, `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`);
   assert.equal(noPy.stderr.includes("engine failed after writing"), false, noPy.stderr);
   assert.equal(readFileSync(fxDirty.tsLedger, "utf8"), seed);
   // With Python fallback enabled, it falls back cleanly and queues!
@@ -229,7 +229,7 @@ void test("F1 pre-write defer: prior dirty round and chain_plan: advisory defer 
     .cleanArgs("r2-nb", fxNb.tsLedger, ["--finding-class", "follow-up=1"])
     .map((arg) => (arg === "clean" ? "findings" : arg));
   const nbNoPy = runNative(fxNb.repo, nbArgs, { ...fxNb.env, AO_ALLOW_PYTHON: "0" });
-  assert.equal(nbNoPy.status, 3, `STDOUT:\n${nbNoPy.stdout}\nSTDERR:\n${nbNoPy.stderr}`);
+  assert.equal(nbNoPy.status, 1, `STDOUT:\n${nbNoPy.stdout}\nSTDERR:\n${nbNoPy.stderr}`);
   assert.equal(nbNoPy.stderr.includes("engine failed after writing"), false, nbNoPy.stderr);
   assert.equal(readFileSync(fxNb.tsLedger, "utf8"), nbSeed);
   const nbWithPy = runNative(fxNb.repo, nbArgs, fxNb.env);

@@ -11,12 +11,15 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import type { Saves } from "../../backlog/ledger-segments.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readBounded } from "../../supervision/plans.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { deferNow, type SelectionEnv } from "../selection/types.ts";
 
 /** Resolved once by the caller; nothing here reads the process environment except git. */
+export { forgeCachePath } from "../shared/sandbox.ts";
+
 export type BoardEnv = SelectionEnv & {
   /** `$HOME`, the base of Python's `~`-relative output paths. */
   home: string;
@@ -24,8 +27,14 @@ export type BoardEnv = SelectionEnv & {
   env?: NodeJS.ProcessEnv;
 };
 
+/** A board run: the ledger read's cache writes wait in `saves` until the board has answered. */
+export type BoardRun = BoardEnv & { saves: Saves };
+
 const SHOWN_MAX = 120;
 const unprintable = pythonRegex(String.raw`[^\x20-\x7e]`);
+const ledgerCompanion = pythonRegex(
+  String.raw`^ledger\.jsonl\.(?:archive-|rollup|(?:order|usage\.jsonl)\Z)`,
+);
 
 /** Only a clean ENOENT proves absence; a dangling link, ENOTDIR or a permission error is not. */
 export function absent(path: string): boolean {
@@ -47,19 +56,23 @@ const plain = (path: string): string => {
  * summary before it validates anything. Only a host where none of them exists has one fixed
  * outcome, so anything else (present, dangling, unreadable) defers. The plans folder the caller
  * will list itself (`plans`) may exist: `plansEntries` decides what is inside it.
+ * Reconciliation can read ledger segments even when the active ledger is absent.
  */
-export function requireQuietHost(env: BoardEnv, plans?: string): void {
+export function requireQuietHost(env: BoardEnv, plans?: string, reconcile = false): void {
   const assets = resolve(env.cwd, plain(env.assetsPath));
   const dir = dirname(assets);
   const folder = join(dir, "plans");
   for (const path of [assets, ...(folder === plans ? [] : [folder]), join(dir, "ledger.jsonl")])
     if (!absent(path)) deferNow("assets, plans or ledger present or unreadable");
+  let names: string[] = [];
   try {
-    if (readdirSync(dir).some((name) => name.startsWith(".worktrees-")))
-      deferNow("worktree summary present");
+    names = readdirSync(dir);
+    if (names.some((name) => name.startsWith(".worktrees-"))) deferNow("worktree summary present");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") deferNow("assets directory unreadable");
   }
+  if (reconcile && names.some((name) => ledgerCompanion.test(name)))
+    deferNow("board reconciliation of ledger segments without assets needs Python");
   const root = checkoutRoot(env.cwd, env.env);
   for (const file of [".agents/orchestration.md", "AGENTS.md"])
     if (!absent(join(root, file))) deferNow("repo policy present or unreadable");

@@ -163,6 +163,18 @@ class PostCapRebaseC1C2(ReceiptFixture, unittest.TestCase):
 
         self.assertIn("--close-and-redesign", self.cli(*land_b2, rc=3))
 
+    def test_verified_ref_uses_post_cap_rebase_review_without_false_advisory(self):
+        self.ref = "github.com/o/r#1"
+        self.git("remote", "set-url", "origin", "https://github.com/o/r.git")
+        self._cap_land()
+        self._clean_rebase(self.base, self.head, "up-verified")
+        _, _, review, land = self._prepare_three_family("rev-verified")
+        (self.root / review[review.index("--from-report") + 1]).write_text("VERDICT: clean\n")
+        self.assertIn("review complete", self.cli(*review))
+        out = self.cli(*land)
+        self.assertIn("action: land now", out)
+        self.assertNotIn("(cap-update) current=distinct shadow=same", out)
+
     def test_c1_regression_and_unexecuted_persist_close_and_redesign(self):
         cases = [
             ("regression", "VERDICT: regression\n"),

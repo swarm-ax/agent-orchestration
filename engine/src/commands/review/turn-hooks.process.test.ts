@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { scratch } from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import { parseAssets } from "../../core/assets.ts";
-import { loadCatalog, norm, resolver } from "../../reviewer-selection/entry.ts";
+import { loadCatalog } from "../../reviewer-selection/entry.ts";
 import {
   reviewAuthorRuns,
   reviewContext,
@@ -80,15 +80,6 @@ OPS = {
 }
 `;
 
-function canonicalOf(assetsPath: string): (model: string | null) => string | null {
-  const match = resolver(loadCatalog(CATALOG_PATH, assetsPath));
-  return (raw) => {
-    if (raw === null) return null;
-    const id = match(raw, true, true)[0]?.get("id");
-    return typeof id === "string" ? id : norm(raw) || null;
-  };
-}
-
 void test("reviewContext and reviewHistoryContext match Python across attempts, receipts, expiry, and advisories", () => {
   scratch("ao-p4b-ctx-", (top) => {
     const assetsPath = join(top, "assets.yaml");
@@ -151,7 +142,7 @@ void test("reviewContext and reviewHistoryContext match Python across attempts, 
 
     const aliases = { "old-repo": "repo" };
     const aliasMap = new Map(Object.entries(aliases));
-    const canonical = canonicalOf(assetsPath);
+    const catalog = () => loadCatalog(CATALOG_PATH, assetsPath);
     const cases: readonly [Row, string, typeof loaded.assets][] = [
       [{ repo: "repo", ref: "PR-12", implementer: "claude-opus-5-5" }, assetsText, loaded.assets],
       [{ repo: "repo", ref: "PR-55", implementer: "claude-opus-5-5" }, assetsText, loaded.assets],
@@ -195,7 +186,7 @@ void test("reviewContext and reviewHistoryContext match Python across attempts, 
           aliases: aliasMap,
           row,
           now: NOW_US,
-          canonical,
+          catalog,
           assets,
         });
         assert.deepEqual(["ok", got], py[index], `ctx case ${index}`);
@@ -207,7 +198,7 @@ void test("reviewContext and reviewHistoryContext match Python across attempts, 
           aliases: aliasMap,
           row: { repo: "repo", ref: "PR-12", implementer: "claude-opus-5-5" },
           now: NOW_US,
-          canonical,
+          catalog,
           assets: loaded.assets,
           commandArgs: cmdArgs,
         },
@@ -222,7 +213,7 @@ void test("reviewContext and reviewHistoryContext match Python across attempts, 
           aliases: aliasMap,
           row: { repo: "repo", ref: "PR-12", implementer: "claude-opus-5-5" },
           now: NOW_US,
-          canonical,
+          catalog,
           assets: loaded.assets,
           commandArgs: cmdArgs,
         },
@@ -237,7 +228,7 @@ void test("reviewContext and reviewHistoryContext match Python across attempts, 
           aliases: aliasMap,
           row: { repo: "repo", ref: "PR-12", implementer: "claude-opus-5-5" },
           now: NOW_US,
-          canonical: () => {
+          catalog: () => {
             throw new Error("boom");
           },
           assets: loaded.assets,

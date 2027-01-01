@@ -8,12 +8,14 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import process from "node:process";
 
 import { record } from "../contracts.ts";
 import { runtimePath } from "../daemon-client.ts";
 import { socketPath } from "../daemon-path.ts";
+import { engineFile, isCheckoutRoot, selfEntry } from "../self-entry.ts";
+import { skillFile } from "../skill-dir.ts";
 import { harnesses, hasControl, helperFor, type Harness } from "./install-config.ts";
 import { gitProbe, gitRefusal, realTarget, type GitProbe } from "./install-git.ts";
 
@@ -117,9 +119,15 @@ function plan(options: InstallOptions, harness: Harness, path: string) {
   const refusal = gitRefusal(path, env, options.probe ?? gitProbe);
   if (refusal !== undefined)
     throw new Error(`${refusal}; action: register in a user-level config outside any repository`);
-  const engineDir = resolve(options.engineDir ?? join(import.meta.dirname, "..", ".."));
+  const engineDir = resolve(options.engineDir ?? engineFile(""));
   if (hasControl(engineDir)) throw new Error("the engine path contains control characters");
-  const helper = helperFor(engineDir);
+  const launcher =
+    options.engineDir === undefined && (selfEntry().endsWith(".mjs") || !isCheckoutRoot(engineDir))
+      ? skillFile("scripts/orch", env)
+      : undefined;
+  if (launcher !== undefined && hasControl(launcher))
+    throw new Error("the launcher path contains control characters");
+  const helper = helperFor(engineDir, launcher);
   const before = existsSync(path) ? readFileSync(path, "utf8") : "";
   const edit = harness.edit(before, name, resolveUrl(options), helper);
   if (!edit.ok)

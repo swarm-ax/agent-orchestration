@@ -5,9 +5,9 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs, withoutPython } from "./result.ts";
+import { statedSubject } from "./verdict-claim.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
-import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 import {
   boundCandidate,
   type DispatchRole,
@@ -24,6 +24,7 @@ import {
   type History,
   noteElsewhere,
   noteOwn,
+  plainSelectIgnore,
   requireSettled,
   PULL,
   PULL_URL,
@@ -32,22 +33,28 @@ import {
   selectAncestors,
   dispatchSubjectOf,
   dispatchReviewRow,
-  suffixedSubject,
+  withOldRows,
+  signal,
+  namesItem,
   type Subject,
 } from "./verdict-subject.ts";
 
 export { observedIdentity } from "./observed-identity.ts";
 export { contextMismatch } from "./expected-context.ts";
-export { buildDispatchInvalidates, checkRetroEntries };
+export { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 export { selectAncestors };
+export { requireSettledOldRows } from "./verdict-subject.ts";
 export type BoundGuard = { workerRun: string; legacy: boolean; worker: string | undefined };
 
 function checkedRun(
   prior: BoundSelect | undefined,
-  supplied: string | undefined,
-  allowMissing: boolean,
-  observed: boolean,
+  args: ReturnType<typeof readArgs>,
+  ranged: boolean,
+  orchestrator: boolean,
 ): string {
+  const supplied = flagValue(args, "--worker-run");
+  const observed = args.flags.has("--observed");
+  const allowMissing = ranged || orchestrator || (observed && args.flags.has("--resumed"));
   const run = supplied ?? (typeof prior?.row.worker_run === "string" ? prior.row.worker_run : "");
   // These paths report a missing turn after checking the receipt and settings.
   if (!isRunId(run) && !(allowMissing && supplied === undefined)) deferNow("worker run");
@@ -114,24 +121,24 @@ export function requireAttempt(
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
-  const suffixed = suffixedSubject(ref, repo, accepted, where);
+  // A range or `--repo-name` changes how Python reads a claim, which is not modelled.
+  const unclaimable = range !== undefined || args.flags.has("--repo-name");
+  const suffixed = statedSubject(ref, repo, accepted, where, unclaimable);
   if (!shorthand && unverifiedIdentity(row) && suffixed === undefined)
     deferNow("unverified receipt");
   const observed = args.flags.has("--observed");
   const prior = boundCandidate(accepted, ref, range !== undefined, observed);
-  const run = checkedRun(
-    prior,
-    flagValue(args, "--worker-run"),
-    range !== undefined || orchestrator,
-    observed,
-  );
+  const run = checkedRun(prior, args, range !== undefined, orchestrator);
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const ancestryTip: { value?: string } = {};
   const root = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const ancestry = selectAncestors(root, assets, () => ancestryTip.value, journal);
-  const workerScope = shorthand
+  const found = shorthand
     ? undefined
     : (suffixed ?? workerSubject(ref, repo, assets, where, ancestry));
+  // A final review and `--repo-name` read those rows for more than this verdict models.
+  const otherTurn = (id: unknown): boolean => typeof id === "string" && id !== run && isRunId(id);
+  const workerScope = withOldRows(found, assets, row.run_id, [unclaimable, args.flags, otherTurn]);
   const identity = workerScope === undefined ? shorthandIdentity(ref) : workerScope.identity;
   if (orchestrator && run.includes("%")) deferNow("an encoded worker turn");
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, identity))
@@ -151,28 +158,6 @@ export function requireAttempt(
     ancestry,
     ancestryTip,
   };
-}
-
-// A gate's record and the skill's own friction signal: no reader of this verdict admits by them.
-const signal = (row: Record<string, unknown>): boolean =>
-  row.event === "gate" ||
-  row.event === "usage" ||
-  row.event === "quota-sample" ||
-  (row.event === "friction" && row.component === "skill:agent-orchestration");
-
-/** Every string a parsed value holds, at any depth. */
-function strings(value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  if (typeof value !== "object" || value === null) return [];
-  return Object.values(value).flatMap(strings);
-}
-
-/** Whether the row's ref, or any string of its identity, names the item. Python decodes an
- * encoded label (`%31`), so one is left to it. */
-function spelled(row: Record<string, unknown>, names: Subject["names"]): boolean {
-  const labels = [...strings(row.ref), ...strings(row.ref_identity)];
-  if (labels.some((label) => label.includes("%"))) deferNow("an encoded label needs Python");
-  return labels.some(names);
 }
 
 /** Whether the row names the subject's repository, resolving configured `repo_aliases`. */
@@ -302,7 +287,7 @@ function selectionHistory(
   if (!differs(row, subject)) return;
   const history = selectHistoryRow(row, subject);
   if (history === "round") rounds.push(parsedRow(source));
-  return history;
+  return history ?? (plainSelectIgnore(row, subject, source.text) ? "uncertain" : undefined);
 }
 
 function itemHistory(
@@ -316,6 +301,7 @@ function itemHistory(
 ): History {
   if (selecting) return selectionHistory(row, subject, source, rounds);
   if (!allowSameOther) return;
+  if (subject.oldRow?.(row) === true) return "skip";
   if (legacyLocal(row, subject)) {
     if (row.event === "review-round") rounds.push(parsedRow(source));
     return "skip";
@@ -338,6 +324,7 @@ function hasReviewHistory(rounds: PyObject[], selecting: boolean, caps?: PyObjec
  * identity of the number, and another repository's row that could stand for this one. A `run`
  * no row can hold, such as `false`, looks for no binding. */
 export function scanItem(
+  flags: ReturnType<typeof readArgs>["flags"] | "select",
   rows: Iterable<Source>,
   run: unknown,
   subject: Subject,
@@ -363,8 +350,8 @@ export function scanItem(
       if (withoutPython()) continue;
       corrected = true;
     }
-    if (signal(row)) continue;
-    if (!spelled(row, subject.names)) continue;
+    if (signal(row, flags)) continue;
+    if (!namesItem(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);
     const proven = selecting ? numbered?.(row) : undefined;
     if (proven !== undefined) {
@@ -396,13 +383,14 @@ export function scanItem(
 
 /** `scanItem` over preloaded entries for a dispatch that must also be under its cap. */
 export function requireFreshPull(
+  flags: ReturnType<typeof readArgs>["flags"],
   entries: Iterable<Source>,
   run: unknown,
   subject: Subject,
   budget?: BudgetOptions,
   bound?: BoundGuard,
 ): { rounds: PyObject[]; round: boolean } {
-  const { rounds, round } = scanItem(entries, run, subject, undefined, true, bound);
+  const { rounds, round } = scanItem(flags, entries, run, subject, undefined, true, bound);
   // A copy: natively an outcome item shares the two-key shape, and a narrowed subject would be one.
   if (budget !== undefined)
     requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);

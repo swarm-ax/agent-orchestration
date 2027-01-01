@@ -37,7 +37,14 @@ void test("orch worktrees: an assets retire: off is never re-enabled by AGENTS.m
 
 void test("orch worktrees --path lists and retires one checkout through swarmready", (t) => {
   const row = { path: "/w/a b", branch: null, verdict: "retired", reason: "retired" };
-  const host = fakeHost(t, answers([row]));
+  const host = fakeHost(
+    t,
+    `case " $* " in
+      *" --apply "*) ${answers([row])} ;;
+      *" --path "*) printf '{"data":[{"path":"%s","verdict":"keep","reason":"dirty"}],"error":null}' "\${CALLS%/*}/linked" ;;
+      *) ${answers([])} ;;
+    esac`,
+  );
   const retire = orch(host, ["--retire", "--path", "../linked"]);
   assert.deepEqual([retire.status, retire.stdout], [0, "retired '/w/a b'\naction: ok\n"]);
   const preview = orch(host, ["--path", host.tree]);
@@ -45,7 +52,11 @@ void test("orch worktrees --path lists and retires one checkout through swarmrea
   const [applied, refreshed, listed] = host.calls();
   assert.ok(applied?.includes(`--path ${host.tree} --apply`) === true, applied);
   assert.ok(refreshed?.startsWith("worktree retire ") === true, refreshed);
-  assert.ok(listed?.startsWith("worktree inventory ") === true, listed);
+  const command = process.platform === "darwin" ? "inventory" : "retire";
+  assert.ok(listed?.startsWith(`worktree ${command} `) === true, listed);
+  assert.ok(listed.includes(`--path ${host.tree}`));
+  assert.ok(!listed.includes("--apply"));
+  assert.ok(!listed.includes("--mode auto"));
 });
 
 void test("orch worktrees: a missing or failing swarmready exits 1 and deletes nothing", (t) => {
@@ -174,4 +185,92 @@ void test("orch worktrees warns about an override for its removed runtime choice
     orch(host, []).stderr,
     "warning: remove preferences.runtime.slice_overrides['worktrees'] (invalid entry)\n",
   );
+});
+
+void test("ownership, preview and retirement share the verified binary and identify callback failures", (t) => {
+  const host = fakeHost(
+    t,
+    `case "$2" in
+      contract)
+        echo '{"schema":1,"ok":true,"data":{"ownership":{"schema":1,"closedRoot":true,"unclaimed":["unknown","clear"]}}}'
+        ;;
+      sessions)
+        exec "$NODE_TEST" "$EXPORT_TEST" "$@"
+        ;;
+      *)
+        exec "$NODE_TEST" "$CONSUMER_TEST" "$@"
+        ;;
+    esac`,
+  );
+  fs.mkdirSync(join(host.top, "plans"));
+  fs.writeFileSync(join(host.top, "ledger.jsonl"), "");
+  const decoy = join(host.top, "decoy");
+  fs.mkdirSync(decoy);
+  fs.writeFileSync(join(decoy, "swarmready"), "#!/bin/sh\nexit 42\n", { mode: 0o700 });
+  const producer = join(host.top, "export.mjs");
+  const consumer = join(host.top, "consumer.mjs");
+  fs.writeFileSync(
+    producer,
+    `if (process.argv.includes('--fail')) process.exit(7);
+     console.log(JSON.stringify({ repo: process.cwd(), observed_at: new Date().toISOString(),
+       complete: true, sessions: [] }));`,
+  );
+  fs.writeFileSync(
+    consumer,
+    `import { spawnSync } from "node:child_process";
+     import { readFileSync } from "node:fs";
+     const args = process.argv.slice(2);
+     const { command } = JSON.parse(readFileSync(args[args.indexOf("--ownership") + 1], "utf8"));
+     const child = spawnSync(command[0], command.slice(1).map((arg) =>
+       arg === "{repo-dir}" ? process.cwd() : arg), { encoding: "utf8" });
+     const complete = child.status === 0 && JSON.parse(child.stdout).complete;
+     console.log(JSON.stringify({ data: [{ path: process.env.TARGET_TEST, verdict: "keep",
+       reason: "unknown-orchestration-owner", ownership: complete ? "snapshot" : "unknown" }] }));`,
+  );
+  // The built-in exporter uses a restricted environment. Embed the fake's absolute inputs so
+  // the session probe works through the same boundary as the real executable.
+  const binary = join(host.top, "package", "bin", "swarmready");
+  const script = fs.readFileSync(binary, "utf8");
+  const literal = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  fs.writeFileSync(
+    binary,
+    script
+      .replace('"$NODE_TEST"', literal(process.execPath))
+      .replace('"$EXPORT_TEST"', literal(producer))
+      .replace('"$NODE_TEST"', literal(process.execPath))
+      .replace('"$CONSUMER_TEST"', literal(consumer))
+      .replace('"$CALLS"', literal(join(host.top, "calls"))),
+  );
+  const cwdEnv = {
+    ...host.env,
+    PATH: [decoy, host.env.PATH, process.env.PATH].join(":"),
+    AO_NODE: process.execPath,
+    AO_ENGINE: "node",
+    AGENT_ORCHESTRATION_ASSETS: host.assets,
+    AO_OFFLINE: "1",
+    TARGET_TEST: host.tree,
+  };
+  const sessions = (extra: string[] = []) =>
+    JSON.stringify(["swarmready", "worktree", "sessions", ...extra]);
+  const run = (args: string[], extra: string[] = []) =>
+    spawnSync(process.execPath, [cli, "worktrees", ...args], {
+      cwd: host.repo,
+      env: { ...cwdEnv, AO_WORKTREES_SESSIONS_COMMAND: sessions(extra) },
+      encoding: "utf8",
+    });
+  const ownership = run(["ownership", "--repo-dir", host.repo, "--json"]);
+  assert.equal(ownership.status, 0, ownership.stderr);
+  assert.equal(
+    (JSON.parse(ownership.stdout) as { complete: boolean }).complete,
+    true,
+    ownership.stderr,
+  );
+  for (const args of [[], ["--path", host.tree], ["--retire", "--path", host.tree]]) {
+    const success = run(args);
+    assert.ok(success.stdout.includes("action: ok"), success.stderr + success.stdout);
+    const failed = run(args, ["--fail"]);
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.ok(failed.stdout.includes("ownership check failed: sessions"), failed.stdout);
+  }
+  assert.ok(fs.existsSync(host.tree));
 });

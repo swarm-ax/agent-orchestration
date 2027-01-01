@@ -1,4 +1,3 @@
-// Top-level live `probe` runner + `probe --init` under lock K (AC-16d3a, #618).
 import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference, preferenceNumber } from "../../core/assets.ts";
@@ -11,16 +10,22 @@ import * as defaults from "./probe-live-defaults.ts";
 import * as pe from "./provider-edit.ts";
 import * as tx from "./transaction.ts";
 
-type Rows = readonly h.QuotaSampleRow[];
-export type QuotaSampleSink = (l: string, s: Rows, iso: string, min: number) => void;
+export type { QuotaSampleSink } from "./probe-sample-sink.ts";
 export type LiveProbeOptions = h.StatusCommandOptions &
   Partial<h.EnvProbes> & {
     readonly cwd?: string;
+    readonly bridgedAvailability?: h.BridgeAvailability;
     readonly samplers?: h.ProbeSamplers;
-    readonly onQuotaSamples?: QuotaSampleSink;
+    readonly onQuotaSamples?: defaults.QuotaSampleSink;
   };
 type Pre = ReturnType<typeof loadPreflight>;
-type Ctx = Pre & { samples: Rows; acts: readonly h.SampleAct[] };
+
+type Refresh = ReturnType<typeof prepareRefresh>;
+type Ctx = Pre &
+  ReturnType<typeof defaults.collectProbeResults> & {
+    history: ReturnType<typeof defaults.planQuotaHistory>;
+    refresh: Refresh;
+  };
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const listP = (a: YamlMap) =>
@@ -33,80 +38,25 @@ const dec = (b: Buffer): string => {
   }
 };
 
-function badGroup(g: YamlValue): boolean {
-  if (!h.isMap(g)) return false;
-  const [nm, pct, ms] = [g.get("name"), g.get("used_percent"), g.get("models")];
-  if (nm !== undefined && nm !== null && typeof nm !== "string") return true;
-  if (!h.has(typeof nm === "string" ? nm : undefined)) return false;
-  const badP =
-    pct !== undefined && pct !== null && (typeof pct !== "number" || !Number.isFinite(pct));
-  return badP || (Array.isArray(ms) && ms.some((m) => typeof m !== "string"));
+// The report runs before sampling too, so a grant it cannot read defers before any side effect.
+function checkDefer(
+  a: YamlMap,
+  ps: readonly YamlMap[],
+  r: Pre,
+  existed: boolean,
+  savedFast?: defaults.FastTierDefault[],
+): defaults.FastTierDefault[] {
+  if (existed) h.checkProbeGroups(ps, r.given);
+  const fast = savedFast ?? defaults.fastTierDefaults(a, r);
+  defaults.fastTierReport(fast, a, r.now.ms);
+  return fast;
 }
 
-type Extra = readonly (readonly [string, "codex" | "claude"])[];
-const HOMES = [
-  ["config_dir", "settings.json", "claude"],
-  ["codex_home", "config.toml", "codex"],
-] as const;
-
-// A pool's own account directory holds a fast-tier default too.
-function accountConfigs(a: YamlMap, r: Pre): Extra {
-  const extra: [string, "codex" | "claude"][] = [];
-  for (const p of listP(a)) {
-    const c = p.get("probe");
-    if (!h.isMap(c)) continue;
-    for (const [key, file, backend] of HOMES) {
-      if (!c.has(key)) continue;
-      const dir = c.get(key);
-      if (typeof dir !== "string") res.deferNow("probe home");
-      if (h.has(dir))
-        extra.push([join(h.callerPath(r.cwd, h.expandUser(dir, r.home)), file), backend]);
-    }
-  }
-  return extra;
-}
-
-function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean): void {
-  h.checkFollowups(a, r.harness, r.p.available !== undefined, true);
-  if (existed) {
-    for (const p of ps) {
-      const gs = p.get("groups");
-      if (Array.isArray(gs) && gs.some(badGroup)) res.deferNow("bad group");
-    }
-  }
-  checkFastTier(r, existed ? accountConfigs(a, r) : []);
-}
-
-function checkFastTier(r: Pre, extra: Extra) {
-  const cx = h.expandUser(h.has(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home);
-  const cl = h.expandUser(
-    h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude",
-    r.home,
-  );
-  const checks: readonly (readonly [string, "codex" | "claude"])[] = [
-    [join(h.callerPath(r.cwd, cx), "config.toml"), "codex"],
-    [join(h.callerPath(r.cwd, cl), "settings.json"), "claude"],
-    ...extra,
-  ];
-  for (const [f, backend] of checks) {
-    try {
-      if (
-        r.ops.lstat(f) !== undefined &&
-        ((r.p.catalog !== undefined && r.catalog?.has("quirks") === true) ||
-          defaults.hasFastTierDefault(f, backend, r.raw))
-      )
-        res.deferNow("fast-tier");
-    } catch {
-      res.deferNow("fast-tier");
-    }
-  }
-}
-
-function mergeActs(nextIn: string[], st: Ctx, a: YamlMap, emits: h.ProbeEmit[]) {
-  const threshold = preferenceNumber(a, "low_threshold", 85);
-  const exhaustedThreshold = preferenceNumber(a, "exhausted_threshold", 98);
+function mergeActs({ next: nextIn, assets: admitted }: Refresh, st: Ctx, emits: h.ProbeEmit[]) {
+  const threshold = st.p.lowThreshold ?? preferenceNumber(st.a, "low_threshold", 85);
+  const exhaustedThreshold =
+    st.p.exhaustedThreshold ?? preferenceNumber(st.a, "exhausted_threshold", 98);
   const byId = new Map<string, YamlMap>();
-  const admitted = h.admitProbe(nextIn.join("\n"), st.harness);
   for (const p of listP(admitted)) {
     const id = h.strOf(p, "id");
     if (h.has(id)) byId.set(id, p);
@@ -149,95 +99,111 @@ function mergeActs(nextIn: string[], st: Ctx, a: YamlMap, emits: h.ProbeEmit[]) 
   return { next, tally, worst };
 }
 
-function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
-  if (st.samples.length && (st.existed || st.p.init)) {
-    const layout = preference(a, "ledger.layout");
-    if (layout !== undefined && layout !== "single") res.deferNow("quota ledger layout");
-    if (!defaults.supportsRotation(preference(a, "ledger.rotate_bytes"), base ?? ""))
-      res.deferNow("quota ledger rotation");
-    if (sampleMinutes(a) !== sampleMinutes(st.a)) res.deferNow("quota sampling interval changed");
-  }
-}
-
-function refreshApprovals(base: string | undefined, a: YamlMap, st: Pre) {
-  const opts = st.catalog === undefined ? undefined : { catalog: st.catalog };
-  const approvals = h.planProbeApprovals(a, st.raw, st.now.ms, opts);
-  const lines = approvals.apply(pe.prepareAssetsLines(base, st.nowIso), st.nowIso);
-  return { lines, notices: approvals.notices };
-}
-
-function applyPlan(
+function prepareRefresh(
   base: string | undefined,
-  exists: boolean,
-  st: Ctx,
-  prepared?: ReturnType<typeof refreshApprovals>,
+  a: YamlMap,
+  st: Pre,
+  fast: defaults.FastTierDefault[],
+  ps: readonly YamlMap[],
+  targets: readonly YamlMap[],
 ) {
-  if (exists !== st.existed) res.deferNow("existence changed");
-  const a = exists ? h.admitProbe(base ?? "", st.harness) : new Map<string, YamlValue>();
-  checkSamplePreferences(a, base, st);
-  const ps = discovery.visible(a, listP(a), st);
-  if (exists) checkDefer(a, ps, st, true);
-  const refreshed = prepared ?? refreshApprovals(exists ? base : undefined, a, st);
-  let next = refreshed.lines;
-  const clr = [...refreshed.notices];
-  if (exists)
+  const kept = new Set(fast.map((d) => defaults.resolvePoolId(a, d.provider)));
+  const grants = h.planProbeApprovals(a, st.catalog, st.clock, (target) =>
+    kept.has(defaults.resolvePoolId(a, target)),
+  );
+  const lines = grants.apply(pe.prepareAssetsLines(base, st.nowIso, { probe: true }));
+  h.checkProbeLayout(lines, a, targets, st.nowIso);
+  let next = lines;
+  const expired: string[] = [];
+  if (base !== undefined)
     for (const p of ps) {
       const id = h.strOf(p, "id");
       if (h.has(id))
         next = h.clearProvider(next, p, id, {
           now: st.now,
           nowIso: st.nowIso,
-          emits: clr,
+          emits: expired,
           admitted: a,
         });
     }
-  const emits: h.ProbeEmit[] = clr.map((text): h.ProbeEmit => ({ text, compact: true }));
-  const m = mergeActs(next, st, a, emits);
+  const body = next.join("\n");
+  const text = h.stampUndated(body, h.checkFollowups(a), st.clock.seconds);
+  if (text !== body) next = splitLines(text);
+  const assets = h.admitProbe(text, st.harness).a;
+  return { next, grants, approvals: grants.notices, expired, fast, assets };
+}
+
+function applyLockedPlan(base: string | undefined, st: Ctx) {
+  const doc = h.probeDocument(base, st.harness);
+  if (doc.existed !== st.existed) res.deferNow("existence changed");
+  const sampled = st.acts.flatMap((act) => (act.ok ? [act.pid] : []));
+  const unchanged = h.probeSaveRows(st, doc, sampled);
+  const { a, providerIds } = doc;
+  if (
+    st.p.provider !== undefined &&
+    defaults.resolvePoolId(a, st.p.provider) !== defaults.resolvePoolId(st.a, st.p.provider)
+  )
+    res.deferNow("probe selection changed");
+  // Thresholds, TTL, durability and interval belong to the admitted invocation.
+  if (st.history.kind === "append" && st.rows.length > 0) {
+    defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "defer");
+    if (defaults.rotateAt(a) !== st.history.binding.rotation) res.deferNow("quota history changed");
+  }
+  if (st.p.capabilities)
+    defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "refuse");
+  const visible = discovery.visible(a, listP(a), { ...st, providerIds });
+  const prior = sampled.length === 0 ? undefined : st.refresh;
+  const fast = checkDefer(a, visible, st, doc.existed, prior?.fast);
+  // Python clears expiry before sampling. The writer wins changes made to those rows
+  // during the sample, including a newly exhausted status.
+  const expiries = prior
+    ? discovery.visible(st.a, listP(st.a), st).filter((row) => unchanged(h.strOf(row, "id") ?? ""))
+    : visible;
+  const refresh = prepareRefresh(doc.preText, a, st, fast, expiries, []);
+  if (st.refresh.grants.resets || refresh.grants.resets)
+    h.checkResetInputs(st, doc, st.observed, unchanged);
+  return applyPlan(doc, st, refresh, { initial: prior ?? refresh });
+}
+
+const compactEmit = (text: string): h.ProbeEmit => ({ text, compact: true });
+
+function applyPlan(
+  { preText: base, existed: exists, bom }: ReturnType<typeof h.probeDocument>,
+  st: Ctx,
+  refreshed: Refresh,
+  {
+    initial = refreshed,
+    summary,
+    rerun,
+  }: {
+    initial?: Refresh;
+    summary?: ReturnType<typeof discovery.probeFollowups>;
+    rerun?: readonly string[];
+  } = {},
+) {
+  const { next, fast, assets } = refreshed;
+  const emits = [...initial.approvals, ...refreshed.expired].map(compactEmit);
+  const m = mergeActs(refreshed, st, emits);
+  emits.push(
+    ...refreshed.approvals.filter((text) => !initial.approvals.includes(text)).map(compactEmit),
+  );
+  m.next = refreshed.grants.bind(m.next, st.observed, emits);
   const body = exists
     ? pe.finalizeAssetsText(splitLines(base ?? ""), m.next)
     : (pe.finalizeAssetsText([], m.next) ?? "");
-  const merged = body ?? base ?? "";
-  const text = h.stampUndated(merged, a, st.nowIso);
+  const needsView =
+    fast.length > 0 || st.harness === undefined || st.p.discovery.pairs !== undefined;
+  const updated =
+    body !== undefined && m.next !== next && needsView ? h.probeEditView(body, st.harness) : assets;
   return {
-    bytes: body === undefined && text === merged ? undefined : Buffer.from(text, "utf8"),
+    bytes: body === undefined ? undefined : Buffer.from(bom + body, "utf8"),
     emits,
-    summary: discovery.probeFollowups(
-      st.p.available === undefined ? a : h.admitProbe(text, st.harness),
-      st,
-    ),
+    fastTier: defaults.fastTierReport(fast, updated, st.now.ms),
+    summary:
+      (m.next === next ? summary : undefined) ?? discovery.probeFollowups(updated, st, rerun),
     tally: m.tally,
     worst: m.worst,
   };
-}
-
-const ledgerPath = (st: Pre) => st.p.ledger ?? join(dirname(resolve(st.raw)), "ledger.jsonl");
-
-function sampleMinutes(a: YamlMap): number {
-  const m = preference(a, "ledger.quota_sample_min_minutes");
-  return typeof m === "number" && Number.isInteger(m) && m >= 0 ? m : 15;
-}
-
-function flushSamples(st: Ctx, emits: h.ProbeEmit[], sink?: QuotaSampleSink): boolean {
-  const { samples } = st;
-  if (samples.length === 0) return true;
-  const min = sampleMinutes(st.a);
-  try {
-    const ledger = ledgerPath(st);
-    if (sink) sink(ledger, samples, st.nowIso, min);
-    else defaults.appendQuotaSamples(ledger, samples, st.nowIso, min, st.env);
-  } catch (error) {
-    if (res.deferralReason(error) !== undefined) return false;
-    // Preserve a decided command result without exposing the private Finished class.
-    const outcome = res.guarded(() => {
-      throw error;
-    }, "quota history failure");
-    if (outcome.status === "handled") throw error;
-    emits.push({
-      text: "advisory: quota history could not be saved; restore ledger access and rerun probe",
-      compact: true,
-    });
-  }
-  return true;
 }
 
 const claudeDirOf = (r: Pre) => (configured: unknown) => {
@@ -249,41 +215,47 @@ const claudeDirOf = (r: Pre) => (configured: unknown) => {
 function commitLive(
   st: Ctx,
   dry: ReturnType<typeof applyPlan>,
-  argv: readonly string[],
+  rerun: readonly string[],
   o?: LiveProbeOptions,
+  evidence?: ReturnType<typeof defaults.planProbeEvidence>,
 ): res.CommandResult {
-  if (!st.existed && !st.p.init) {
-    const note = `[note] no assets file at ${st.given}: probing with defaults without saving (pass --init to create it)`;
-    return res.handled(dry.worst, [
-      note,
-      ...h.formatProbeOutput(dry.emits, st.p.full),
-      ...dry.summary.lines,
-      discovery.decision(dry.tally, true, dry.summary),
-    ]);
-  }
-  const rerun = o?.rerunArgv ?? ["orch.py", "probe", ...argv];
+  const unsaved = !st.existed && !st.p.init;
+  const options = {
+    full: st.p.full,
+    given: st.given,
+    unsaved,
+    note: st.rows.length && st.history.kind === "skip" ? st.history.note : undefined,
+  };
+  const finalEvidence = () => evidence?.(true) ?? [];
+  if (unsaved) return discovery.renderProbe(dry, dry.emits, finalEvidence(), options);
+  if (evidence !== undefined && dry.bytes === undefined && st.acts.length === 0)
+    return discovery.renderProbe(dry, dry.emits, evidence(), options);
   const txOpts: tx.AssetsTransactionOptions = {
+    ...o,
     argv: rerun,
     create: st.p.init,
     durability: st.existed && preference(st.a, "daemon.durability") === "on",
-    ops: { ...st.ops },
-    ...(o?.wait === undefined ? {} : { wait: o.wait }),
-    ...(o?.nowMs === undefined ? {} : { nowMs: o.nowMs }),
-    ...(o?.hooks === undefined ? {} : { hooks: o.hooks }),
+    ops: st.ops,
   };
   let out = dry;
   try {
     tx.editAssetsTransaction(
-      st.raw,
+      st.real,
       ({ bytes, exists }) => {
+        if (tx.resolveAssetsTarget(st.raw, st.ops) !== st.real)
+          res.deferNow("assets target changed");
         const base = exists ? dec(bytes) : undefined;
-        out = exists === st.existed && base === st.preText ? dry : applyPlan(base, exists, st);
+        out = base === st.snapshot ? dry : applyLockedPlan(base, st);
         return out.bytes;
       },
       txOpts,
     );
   } catch (err) {
-    if (res.deferralReason(err) !== undefined || err instanceof AssetsTargetError)
+    if (
+      res.deferralReason(err) !== undefined ||
+      res.finishedResult(err) !== undefined ||
+      err instanceof AssetsTargetError
+    )
       return res.handled(1, [
         `action: assets changed during write; rerun ${rerun.map(h.shellQuote).join(" ")}`,
       ]);
@@ -291,20 +263,22 @@ function commitLive(
     throw err;
   }
   const emits = [...out.emits];
-  if (!flushSamples(st, emits, o?.onQuotaSamples))
+  if (!defaults.flushSamples(st, emits))
     return res.handled(1, [
       `action: assets saved but quota history changed; rerun ${rerun.map(h.shellQuote).join(" ")}`,
     ]);
-  return res.handled(out.worst, [
-    ...h.formatProbeOutput(emits, st.p.full),
-    ...out.summary.lines,
-    discovery.decision(out.tally, false, out.summary),
-  ]);
+  return discovery.renderProbe(out, emits, finalEvidence(), options);
 }
 
-function readProbeAssets(raw: string, ops: tx.AssetsFileOps, init: boolean): string | undefined {
+function readProbeAssets(
+  raw: string,
+  real: string,
+  ops: tx.AssetsFileOps,
+  init: boolean,
+  requireExisting: boolean,
+): string | undefined {
   try {
-    const real = tx.resolveAssetsTarget(raw, ops);
+    if (requireExisting) return dec(defaults.readCapabilityAssets(raw));
     const snap = ops.readFile(real);
     if (init || snap !== undefined) h.checkProbeAccess(real);
     return snap === undefined ? undefined : dec(snap.bytes);
@@ -313,28 +287,26 @@ function readProbeAssets(raw: string, ops: tx.AssetsFileOps, init: boolean): str
   }
 }
 
-const loadCatalog = (c: string | undefined, r: string, s: boolean) =>
-  c === undefined ? undefined : (defaults.loadCatalogOrEmpty(c, r, s) ?? res.deferNow("catalog"));
-
-function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
-  const source = o?.env ?? process.env;
-  const home = o?.home ?? source.HOME;
-  if (!h.has(home)) res.deferNow("missing HOME");
-  const env: h.Env = o?.home === undefined ? source : { ...source, HOME: o.home };
-  const harness = h.detectHarness(env);
-  const p = h.parseLiveProbeArgv(argv);
-  const cwd = o?.cwd ?? process.cwd();
-  const targeted = p.init || p.provider !== undefined || p.available !== undefined;
+function loadPreflight(p: h.ParsedLiveProbe, o?: LiveProbeOptions) {
+  const { env, home, cwd } = h.liveCaller(o);
+  const harness = h.detectHarness(env, p.discovery.kind === "capabilities");
+  const targeted =
+    p.capabilities || p.init || p.provider !== undefined || p.discovery.pairs !== undefined;
   if (!targeted && cwd !== process.cwd()) res.deferNow("live probe cwd");
-  const { iso: nowIso, now } = h.parseLiveProbeNow(p.now, env);
+  const clock = h.parseLiveProbeNow(p.now, env);
   const ops: tx.AssetsFileOps = { ...tx.nodeAssetsFileOps(), ...o?.ops };
   const given = p.assets ?? assetsPath(env, home);
-  const raw = h.callerPath(cwd, given);
-  const ledger = p.ledger === undefined ? undefined : h.callerPath(cwd, p.ledger);
+  const readPath = p.capabilities ? h.capabilityPath : h.callerPath;
+  const raw = readPath(cwd, given);
+  const ledger = p.ledger === undefined ? undefined : readPath(cwd, p.ledger);
   const catalog = p.catalog === undefined ? undefined : h.catalogPathFromCwd(cwd, p.catalog);
-  const preText = readProbeAssets(raw, ops, p.init);
-  const loadedCatalog = loadCatalog(catalog, raw, preText !== undefined || p.init);
-  const a = preText === undefined ? new Map<string, YamlValue>() : h.admitProbe(preText, harness);
+  const kind = p.capabilities ? p.discovery.kind : undefined;
+  const real = tx.resolveAssetsTarget(raw, ops);
+  const snapshot = readProbeAssets(raw, real, ops, p.init, kind === "omitted");
+  const loadedCatalog = defaults.loadCatalogOrEmpty(catalog, raw, snapshot !== undefined || p.init);
+  if (loadedCatalog === undefined) res.deferNow("catalog");
+  const doc = h.probeDocument(snapshot, harness);
+  defaults.checkCapabilityConfiguration(kind, doc.a, { env, home, cwd, raw, ledger });
   return {
     env,
     home,
@@ -344,54 +316,83 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
     targeted,
     p: { ...p, ledger, catalog },
     catalog: loadedCatalog,
-    nowIso,
-    now,
+    clock,
+    nowIso: clock.iso,
+    now: clock.now,
     ops,
     raw,
-    preText,
-    existed: preText !== undefined,
-    a,
+    real,
+    ...doc,
   };
 }
 
-/** Run AC-16d3a live `probe` + `probe --init` under lock K with Check #62/#65 invariants. */
 export function runLiveProbeCommand(
   argv: readonly string[],
   options?: LiveProbeOptions,
+  parsed?: h.ParsedLiveProbe,
 ): res.CommandResult {
   return res.guarded(() => {
-    const pre = loadPreflight(argv, options);
-    const { env, p, now, raw, preText, existed, a } = pre;
+    const pre = loadPreflight(
+      parsed ?? h.parseLiveProbeArgv(argv, options?.cwd ?? process.cwd()),
+      options,
+    );
+    const { env, p, raw, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
-    checkDefer(a, ps, pre, existed);
-    const refreshed = refreshApprovals(preText, a, pre);
+    const fast = checkDefer(a, ps, pre, existed);
+    const samplable = targets.filter((x) => h.inferProbe(x) !== undefined);
+    const refreshed = prepareRefresh(preText, a, pre, fast, ps, samplable);
+    // Check active host pauses before a readout can make a follow-up ready.
+    const summary = discovery.probeFollowups(refreshed.assets, { ...pre, admitHostPauses: true });
+    const initial = { ...pre, history: { kind: "none" } as const, refresh: refreshed };
+    const pending = () =>
+      refreshed.grants.resets ||
+      samplable.length > 0 ||
+      preText === undefined ||
+      pe.finalizeAssetsText(splitLines(preText), refreshed.next) !== undefined;
+    const evidence = p.capabilities
+      ? defaults.planProbeEvidence(defaults.ledgerPath(pre), pre, pending)
+      : undefined;
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");
-    const samplers =
-      options?.samplers ??
-      defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted, p.catalog);
+    const samplers = options?.samplers ?? defaults.defaultSamplers(env);
     const local = pre.targeted
       ? h.localSamplers(samplers, pre.cwd, claudeDirOf(pre), pre.ops)
       : samplers;
-    const { acts, samples } = h.sampleTargets(
+    const plans = defaults.prepareTargets(
       targets,
-      { cacheDir, fresh: p.fresh, cacheTtl, cwd: pre.cwd },
-      now,
+      { ...pre, cacheDir, fresh: p.fresh, cacheTtl },
+      options?.samplers,
       local,
     );
-    const skipL =
-      p.now !== undefined &&
-      p.ledger === undefined &&
-      p.assets === undefined &&
-      !h.has(env.AGENT_ORCHESTRATION_ASSETS);
-    const st: Ctx = { ...pre, acts, samples };
-    const dry = applyPlan(preText, existed, st, refreshed);
-    if (samples.length > 0 && (existed || p.init)) {
-      if (skipL) res.deferNow("quota ledger");
-      if (!options?.onQuotaSamples)
-        defaults.preflightQuotaSamples(ledgerPath(pre), samples, pre.nowIso, sampleMinutes(a), env);
-    }
-    return commitLive(st, dry, argv, options);
+    const known = defaults.collectProbeResults(
+      plans.flatMap((t) => (t.kind === "local" ? [t.sample] : [])),
+    );
+    const live = plans.some((t) => t.kind === "live");
+    const rerun = options?.rerunArgv ?? defaults.orchCommandWords(undefined, ["probe", ...argv]);
+    const dry = applyPlan(
+      pre,
+      { ...initial, ...known },
+      refreshed,
+      known.acts.length === 0 ? { summary } : undefined,
+    );
+    const history = defaults.planQuotaHistory(
+      pre,
+      live ? undefined : known.rows,
+      options?.onQuotaSamples,
+    );
+    return defaults
+      .readyProbe(pre.raw, live, (mark) => {
+        const result = live
+          ? defaults.collectProbeResults(
+              plans.map((t) => (t.kind === "local" ? t.sample : t.run())),
+            )
+          : known;
+        const st: Ctx = { ...initial, ...result, history };
+        const final = live ? applyPlan(pre, st, refreshed, { rerun }) : dry;
+        mark("saving assets");
+        return commitLive(st, final, rerun, options, evidence);
+      })
+      .execute();
   });
 }

@@ -2,10 +2,24 @@ import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import { calibrated, capabilityLine, cooled, markHandbacks } from "./history.ts";
-import { implementerHost } from "./implementer-host.ts";
-import { penalize, paceAdvice, bands } from "./pace-order.ts";
-import { dispatchRef, noteLines, pickable, POLICIES, type Row } from "./rank.ts";
-import { consider, orderOffers, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
+import {
+  implementerHost,
+  requireFreeInstances,
+  requireQuietFollowups,
+} from "./implementer-host.ts";
+import { formStop, STACKED } from "./implementer-stop.ts";
+import { dispatchRef, noteLines, POLICIES, type Row } from "./rank.ts";
+import {
+  bands,
+  consider,
+  orderOffers,
+  paceAdvice,
+  penalize,
+  requireOneRoute,
+  reserveNotes,
+  spareAdvisory,
+  type Scanned,
+} from "./reviewer-rank.ts";
 import { requireDefaults, viewed } from "./reviewer-view.ts";
 import {
   action,
@@ -45,6 +59,7 @@ function ranked(
   ui: boolean,
   surface: string,
   harness: string,
+  env: RoutingEnv,
 ): RoutingResult {
   const { catalog, resolve, now } = host;
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
@@ -52,7 +67,7 @@ function ranked(
   if (rows.some((row, index) => row !== host.rows[index]))
     deferNow("a ledger provider alias needs resolution");
   if (pairs.some((pair) => shared(pair) !== pair)) deferNow("a harness alias needs resolution");
-  const grants = requireDefaults(given, catalog, { ...call, now }, false, true);
+  const grants = requireDefaults(given, catalog, { ...call, now }, false, true, false, true);
   const assets = cooled(given, rows, resolve, now);
   const floors = models.tierFloors(assets);
   const bump = call.risk === "high" ? 1 : 0;
@@ -74,36 +89,45 @@ function ranked(
     granted: new Set(),
     excluded: new Map(),
   };
+  const offers = { author: undefined, assets, shared, poolId, grants, scan };
   for (const pair of pairs) consider({ context, grants, shared, poolId, highRisk }, scan, pair);
   if (scan.granted.size) deferNow("skipped implementer offers");
-  if (new Set(scan.rows.map((row) => row.provider + "\n" + row.id)).size !== scan.rows.length)
-    deferNow("two routes to one model");
+  const below = { ...call, available: pairs, implementer: "", capsCounted: true };
+  const stop = formStop({ offers, tier, floor, below }, { host, env, harness }, surface, ui);
+  if (stop !== undefined) {
+    host.passed();
+    return stop;
+  }
+  requireOneRoute(scan.rows);
   if (family) applyFamilyKeys(scan.rows, family);
   penalize(scan.rows);
   const evidence = { rows, assets, catalog, resolve, now: now.ms, ...call };
   const lines = markHandbacks(scan.rows, evidence);
   const original = [...scan.rows];
-  const sort = (offers: Row[]) => {
-    orderOffers(catalog, offers);
-    bands(offers, assets);
-    return offers[0];
+  const sort = (order: Row[]) => {
+    orderOffers(catalog, order);
+    bands(order, assets);
+    return order[0];
   };
   sort(scan.rows);
   const order = calibrated(scan.rows, evidence, undefined, true);
-  const pick = pickable({ ...scan, rows: [...order.rows] });
+  const pick = order.rows[0] ?? deferNow("no offer meets the tier");
   if (scan.notes.length > 0 && (family !== "" || ui) && (pick.key[0] === 1 || pick.key[1] === 1))
     deferNow("skipped implementer offers");
   lines.push(...order.lines);
   const providers = scan.rows.map((row) => row.provider);
   const advisory = capabilityLine(evidence, providers, pick.provider, harness);
   if (advisory !== undefined) lines.push(advisory);
-  if (surface) lines.unshift("surface: conversation (stacked)");
+  if (surface) lines.unshift(STACKED);
   else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
+  lines.push(...reserveNotes(pick, scan.rows, { offers, host, available: pairs, tier, floor }));
   lines.push(...spareAdvisory(scan, paceAdvice(original, pick, sort)));
   if (scan.notes.length > 0) lines.push(...noteLines(scan.notes));
   const dispatch = action(
     `dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`,
   );
+  // Python reads the follow-ups only for an offer it dispatches.
+  requireQuietFollowups(host);
   host.passed();
   lines.push(dispatch);
   return handled(0, lines);
@@ -155,6 +179,7 @@ export function selectImplementer(
   pairs: readonly string[],
   env: RoutingEnv,
   harness: string,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult {
   const family = text(flags, "--prefer-family").toLowerCase();
   const surface = text(flags, "--surface-rule");
@@ -171,8 +196,11 @@ export function selectImplementer(
     deferNow("untracked implementer arguments");
   requireForm(flags, family, surface);
   try {
-    const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"));
-    return ranked(host, pairs, { complexity, risk }, family, flags.has("--ui"), surface, harness);
+    const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"), owner);
+    const asking = { role: "implementer", ref: text(flags, "--ref") || undefined };
+    requireFreeInstances(host, asking, env);
+    const ui = flags.has("--ui");
+    return ranked(host, pairs, { complexity, risk }, family, ui, surface, harness, env);
   } catch (error) {
     if (mustSurface(error)) throw error;
     return deferNow(error instanceof Error ? error.message : "implementer ranking needs Python");

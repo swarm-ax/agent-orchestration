@@ -8,10 +8,9 @@ export { shorthandIdentity } from "./shorthand-scope.ts";
 
 export type DispatchRole = "reviewer" | "implementer" | "orchestrator";
 
-export function dispatchRole({ role, exact_shorthand: shorthand }: Accepted["row"]): DispatchRole {
+export function dispatchRole({ role }: Accepted["row"]): DispatchRole {
   if (role !== "reviewer" && role !== "implementer" && role !== "orchestrator")
     deferNow("receipt role");
-  if (role === "orchestrator" && shorthand !== true) deferNow("receipt role and shorthand");
   return role;
 }
 
@@ -58,7 +57,8 @@ export function boundCandidate(
   if (isFinal) requireBoundFinalRange(accepted, bound);
   if (
     bound.row.exact_run !== true &&
-    (isFinal || !observed || (bound.row.exact_run !== undefined && bound.row.exact_run !== false))
+    ((!isFinal && !observed) ||
+      (bound.row.exact_run !== undefined && bound.row.exact_run !== false))
   )
     deferNow("legacy binding");
   if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))

@@ -1,11 +1,12 @@
 import { dirname } from "node:path";
 
-import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
-import { dispatchPolicyField } from "../commands/selection/policy-fields.ts";
-import { isWholeDecimal, preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
+import { parseJson, readAssets } from "../commands/selection/io.ts";
+import { isWholeDecimal, preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { withBareNumber } from "./bare-number.ts";
 import {
   createReadJournal,
+  dispatchAssetsBytes,
   loadDispatchLedger,
   watchDispatchInputs,
   withArchiveMemo,
@@ -13,9 +14,9 @@ import {
   type LedgerEntry,
   type ReadJournal,
 } from "./dispatch-ledger.ts";
+import { harnessAssets, requireQuietPolicy } from "./harness-scope.ts";
 import { requireNoPause } from "./pause-check.ts";
 import {
-  checkSkillVersion,
   isAscii,
   isRung,
   literalPath,
@@ -25,9 +26,16 @@ import {
   refBlankOrUnprintable,
   serviceTiers,
 } from "./receipt-parse.ts";
-import { deferNow, type DispatchEnv, type DispatchHooks, transfersSet } from "./result.ts";
+import {
+  deferNow,
+  type DispatchEnv,
+  type DispatchHooks,
+  transfersSet,
+  verificationOff,
+} from "./result.ts";
 
 export { withArchiveMemo };
+export { requireNoLocalPlan } from "./local-plan.ts";
 export { rereadOnce } from "../commands/review/entry-e1.ts";
 
 const roles = ["implementer", "reviewer", "orchestrator"];
@@ -136,20 +144,7 @@ function validReceipt(row: Fields): boolean {
   return Object.values(scores).every((value) => validScore(value, escalation));
 }
 
-function requireQuietPolicy(root: string): void {
-  const check: FieldCheck = (key, value) =>
-    key === "Skill-version" ? [] : dispatchPolicyField(key, value, root).errors;
-  const policy = readPolicy(root, check, false);
-  checkSkillVersion(policy.fields.get("Skill-version"));
-  if (
-    policy.invalidFields.has("Skill-version") ||
-    policy.errors.some((error) => error.startsWith("cannot read "))
-  )
-    deferNow("repository policy needs Python");
-}
-
 function requirePlainAssets(assets: YamlMap): void {
-  if (assets.has("harnesses")) deferNow("harness overlays");
   if ((preference(assets, "ledger.layout") ?? "single") !== "single") deferNow("ledger layout");
   const providers = assets.get("providers") ?? [];
   if (!Array.isArray(providers)) return deferNow("providers shape");
@@ -195,6 +190,8 @@ export type Accepted = {
   bound?: BoundSelect;
   /** Total `select` rows sharing `run_id` with this receipt. */
   selectCount: number;
+  /** `row.exact_shorthand` was inferred by `withBareNumber`, not read from the ledger. */
+  bareNumber: boolean;
 };
 
 function lookup(
@@ -240,6 +237,8 @@ export function prepareReceiptInput(
   input: Omit<Selection, "selection"> & { selection?: string },
   env: DispatchEnv,
 ): { assetsPath: string; home: string; ledger: string; now: number; nowMicros: bigint } {
+  // `--assets` is already literal here; Python reads the variable's `~` literally too.
+  if (env.assetsPath.startsWith("~")) deferNow("literal home assets path");
   const userHome = env.env?.HOME;
   const assetsPath = literalPath(env.cwd, env.assetsPath, userHome);
   const home = dirname(assetsPath);
@@ -271,13 +270,20 @@ export function openDispatchJournal(
   return journal;
 }
 
-export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
+export function receiptAssets(
+  env: DispatchEnv,
+  assetsPath: string,
+  harness?: string,
+  journal?: ReadJournal,
+): YamlMap {
   requireQuietPolicy(env.repoRoot);
-  const assets = readAssets(assetsPath);
+  const readBytes =
+    journal === undefined ? undefined : (path: string) => dispatchAssetsBytes(journal, path);
+  const assets = harnessAssets(readAssets(assetsPath, readBytes), harness, env);
   requirePlainAssets(assets);
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
-  if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
-    deferNow("dispatch verification is not check");
+  // Defers any value of `dispatch.verify` that Python refuses.
+  verificationOff(assets);
   return assets;
 }
 
@@ -312,7 +318,8 @@ export function readReceipt(
   if (!isRunId(input.selection)) return badSelection;
   if (view.malformed === 2) deferNow("ledger line needs Python");
   const found = lookup(view.entries, input.selection, () => ttlHours(assets), nowMicros);
-  return typeof found === "string"
-    ? found
-    : { ...found, assets, assetsPath, ledger, view, journal };
+  if (typeof found === "string") return found;
+  const row = withBareNumber(found.row, input.ref);
+  const bareNumber = row !== found.row;
+  return { ...found, row, bareNumber, assets, assetsPath, ledger, view, journal };
 }

@@ -8,7 +8,10 @@ import {
   requireSafeWriteLock,
   safeAttemptTarget,
   sealParts,
-  stampOf,
+  logStamp,
+  SKIP_NOTE,
+  SKIP_REASON,
+  unlocatedNow,
   writeWithHost,
   type LedgerMutationEnv,
 } from "./common.ts";
@@ -22,7 +25,7 @@ import {
   type LogCheckout,
   type Where,
 } from "./log-repo.ts";
-import { cleanNote, rowLine } from "./note.ts";
+import { cleanNote, rowLine, shownRepo } from "./note.ts";
 
 const ISSUE_REPO = String.raw`[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+`;
 const ISSUE_NUMBER = String.raw`[1-9][0-9]{0,9}`;
@@ -33,22 +36,24 @@ const ISSUE_URL = pythonRegex(
 export const isIssueUrl = (raw: string): boolean => ISSUE_URL.test(raw.trim().toLowerCase());
 const COMPONENT = pythonRegex(String.raw`^(?:project|skill:[a-z0-9][a-z0-9._-]{0,79})\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
-/** The only flags each non-attempt event takes here; every other flag defers. */
-const COMMON = ["--event", "--ref", "--note", "--repo", "--repo-dir", "--now", "--surface"];
-const ALLOWED = {
-  friction: new Set([
-    ...COMMON,
-    "--category",
-    "--severity",
-    "--issue",
-    "--unlinked",
-    "--run-id",
-    "--component",
-    "--ledger",
-  ]),
-  revert: new Set([...COMMON, "--pr-head", "--revert-sha", "--ledger"]),
-};
-/** Appends one row beside the assets file, under the same checks as an attempt row. */
+const NOTE_FLAGS = "--event --ref --note --repo --repo-dir --now --surface --assets --ledger";
+const FRICTION_FLAGS = new Set(
+  [
+    NOTE_FLAGS,
+    "--category --severity --issue --unlinked --run-id --component",
+    // Argparse accepts this metadata; Python's note event never uses it.
+    "--complexity --risk --provider --model --effort --reviewer --outcome --role",
+    "--findings --unflagged --failure-class --rubric --service-tier --effective --requested",
+    "--surface-rule --catalog --ui --provisional --handback",
+  ]
+    .join(" ")
+    .split(" "),
+);
+const REVERT_FLAGS = new Set(`${NOTE_FLAGS} --pr-head --revert-sha`.split(" "));
+/**
+ * Appends one row beside the assets file, under the same checks as an attempt row. False when
+ * the call names no ledger location for its `--now`, so nothing is recorded.
+ */
 function append(
   flags: Flags,
   env: LedgerMutationEnv,
@@ -57,11 +62,12 @@ function append(
   row: (ts: string) => Record<string, unknown>,
   ledger?: string,
   safe?: LogCheckout,
-): void {
-  const ts = stampOf(flags, env);
+): boolean {
+  const ts = logStamp(flags, env);
   const target = ledger === undefined ? ledgerBeside(assets, plain) : ledgerAt(assets, ledger);
   requireSafeWriteLock(target);
   if (safe !== undefined) safeAttemptTarget(target, safe);
+  if (unlocatedNow(flags, env.env)) return false;
   const seal = sealParts(env);
   writeWithHost(
     target,
@@ -74,6 +80,7 @@ function append(
       }),
     env,
   );
+  return true;
 }
 
 const REDACTED =
@@ -100,13 +107,13 @@ function noteRepo(
 ): { repo: string; unknown: boolean; fallback: boolean } {
   const named = text(flags, "--repo");
   if (named !== "")
-    return { repo: explicitRepo(named, assets.repoKey), unknown: false, fallback: false };
+    return { repo: explicitRepo(named, assets.aliases), unknown: false, fallback: false };
   const derived =
     checkout === undefined
       ? { repo: undefined, fallback: false }
       : flags.has("--repo-dir")
-        ? { repo: logCheckoutRepo(checkout, assets.repoKey), fallback: false }
-        : logNoteRepo(checkout, assets.repoKey);
+        ? { repo: logCheckoutRepo(checkout, assets.aliases), fallback: false }
+        : logNoteRepo(checkout, assets.aliases);
   return {
     repo: derived.repo ?? "unknown",
     unknown: derived.repo === undefined,
@@ -116,7 +123,7 @@ function noteRepo(
 
 /**
  * `log --event friction`: the note is cleaned and the issue link is stored in canonical form.
- * The `--ref` was already checked by the caller.
+ * The caller already checked parsing and event-specific flags. Attempt metadata is ignored.
  */
 export function logFriction(
   flags: Flags,
@@ -124,7 +131,7 @@ export function logFriction(
   checkout: LogCheckout | undefined,
   forge?: ForgeRef,
 ): CommandResult {
-  if ([...flags.keys()].some((name) => !ALLOWED.friction.has(name)))
+  if ([...flags.keys()].some((name) => !FRICTION_FLAGS.has(name)))
     deferNow("friction flag needs Python");
   const missing = ["--ref", "--note"].filter((name) => text(flags, name).trim() === "");
   if (missing.length > 0) {
@@ -139,12 +146,12 @@ export function logFriction(
   if (!COMPONENT.test(component)) deferNow("component is refused by Python");
   const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
   const { note, changed } = cleanNote(written);
-  const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
+  const assets = logAssets(env.cwd, env.assetsPath, env.env, true, true);
   const { repo, unknown, fallback } = noteRepo(flags, checkout?.root, assets);
   const refused = categoryRefusal(flags);
   if (refused !== undefined) {
     // Python reads `--now` before it refuses.
-    stampOf(flags, env);
+    logStamp(flags, env);
     return unknown && refused.status === "handled"
       ? handled(refused.exitCode, [UNKNOWN_REPO, refused.stdout.slice(0, -1)], refused.stderr)
       : refused;
@@ -155,7 +162,7 @@ export function logFriction(
   if (changed) notes.push(REDACTED);
   const issue = issueOf(text(flags, "--issue"));
   if (flags.has("--issue") && issue === undefined) {
-    stampOf(flags, env);
+    logStamp(flags, env);
     return handled(1, [
       ...notes,
       "action: pass #N, owner/repo#N or an issue URL with log --event friction --issue",
@@ -190,8 +197,11 @@ export function logFriction(
     if (component !== "skill:agent-orchestration") row.ref_identity = identity;
     return row;
   };
-  append(flags, env, assets, plain, build, ledger, fallback ? checkout : undefined);
-  return handled(0, [...notes, `ok: logged friction for ${repo}`]);
+  const wrote = append(flags, env, assets, plain, build, ledger, fallback ? checkout : undefined);
+  const outcome = wrote
+    ? `ok: logged friction for ${shownRepo(repo)}`
+    : `ok: skipped friction write with ${SKIP_REASON}`;
+  return handled(0, [...notes, outcome]);
 }
 
 /** `log --event revert --ref X`: a note event; the caller refused a missing `--ref` earlier. */
@@ -201,7 +211,7 @@ export function logRevert(
   checkout: LogCheckout,
   forge?: ForgeRef,
 ): CommandResult {
-  if ([...flags.keys()].some((name) => !ALLOWED.revert.has(name)))
+  if ([...flags.keys()].some((name) => !REVERT_FLAGS.has(name)))
     deferNow("revert flag needs Python");
   const ref = text(flags, "--ref");
   if (ref.trim() === "") deferNow("revert without a ref");
@@ -211,7 +221,7 @@ export function logRevert(
     if (value !== "") shas[key] = SHA.test(value) ? value.toLowerCase() : deferNow("commit SHA");
   }
   const { note, changed } = cleanNote(text(flags, "--note"));
-  const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
+  const assets = logAssets(env.cwd, env.assetsPath, env.env, true, true);
   const { repo, unknown, fallback } = noteRepo(flags, checkout.root, assets);
   const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
   const identity =
@@ -222,7 +232,7 @@ export function logRevert(
           fetchedRepositories(checkout.input),
           text(flags, "--repo") !== "" && !flags.has("--repo-dir"),
         );
-  append(
+  const wrote = append(
     flags,
     env,
     assets,
@@ -242,6 +252,8 @@ export function logRevert(
   return handled(0, [
     ...(unknown ? [UNKNOWN_REPO] : []),
     ...(changed ? [REDACTED] : []),
-    `ok: logged revert for ${repo}`,
+    ...(wrote
+      ? [`ok: logged revert for ${shownRepo(repo)}`]
+      : [SKIP_NOTE, "ok: skipped revert write"]),
   ]);
 }

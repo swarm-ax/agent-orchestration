@@ -67,6 +67,27 @@ await test("a deferred command, or one that is not ported, leaves the work to Py
   }
 });
 
+await test("valid prefixed commands outside the allowlist defer before config reads", async () => {
+  for (const args of [
+    "classify --size 1 --uncertainty 1 --deps 1 --consequences 1 --verification 1 --coordination 1 --idempotency-key k".split(
+      " ",
+    ),
+    ...["surface", "severity", "policy"].map((name) => [name, "--idempotency-key", "k"]),
+    ["select", "--implementer", "m", "--ref", "#7"],
+    ["select", "--implementer", "m", "--ref", "other/x#7", "--idempotency-key", "k"],
+    ["log", "--event", "friction"],
+    ["followups"],
+    ["board", "--nudge"],
+  ]) {
+    const argv = ["--harness=demo", ...args];
+    for (const allowPython of [true, false]) {
+      const { log, options } = harness({ allowPython });
+      assert.equal(await runPorted(argv, options), allowPython ? undefined : 1);
+      assert.deepEqual([log.reads, log.loads, log.out], [0, 0, ""]);
+    }
+  }
+});
+
 await test("the default engine, a python pin and bad settings never load a handler", async () => {
   const cases: Record<string, Partial<WireOptions>> = {
     "no assets file": { read: () => undefined },
@@ -119,7 +140,7 @@ await test("the assets reach the router as plain objects that keep every key, __
   assert.deepEqual(Object.keys(runtime), ["engine", "__proto__", "list"]);
   assert.equal(Object.hasOwn(runtime, "__proto__"), true);
   assert.deepEqual(runtime.list, ["a"]);
-  assert.equal(Object.getPrototypeOf(runtime), Object.prototype);
+  assert.ok(Object.getPrototypeOf(runtime) === Object.prototype);
 });
 
 await test("a followed command runs its hook under an opted-in engine; unported skips handlers, ported falls back on defer (L3, #617)", async () => {

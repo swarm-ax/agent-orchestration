@@ -146,16 +146,16 @@ const earlyDefers: EarlyCase[] = [
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
-    name: "date-only --now reads past prepareReceiptInput to Skill-version policy",
+    name: "date-only --now reads past prepareReceiptInput to the pause record",
     args: ["--ref", "x", "--selection", "sel-1", "--now", "2026-03-02"],
-    reason: "repository policy needs Python",
+    reason: "invalid pause record",
     home: {
       "assets.yaml": "harnesses:\n  t3: {}\n",
       "plans/p.md": "## Current state\n<!-- orch:paused {] -->\n",
       "ledger.jsonl": "",
       "ledger.jsonl.order": "",
     },
-    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: >=0.0.1\n" },
   },
   {
     name: "malformed --now defers before reading policy, assets, plans, or ledger",
@@ -167,17 +167,17 @@ const earlyDefers: EarlyCase[] = [
       "ledger.jsonl": "",
       "ledger.jsonl.order": "",
     },
-    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: >=0.0.1\n" },
   },
   {
-    name: "lexical parent --ledger reads past prepareReceiptInput to Skill-version policy",
+    name: "lexical parent --ledger reads past prepareReceiptInput to the ledger layout",
     args: ["--ref", "x", "--selection", "sel-1", "--ledger", "a/../l.jsonl", "--now", NOW],
-    reason: "repository policy needs Python",
+    reason: "ledger layout",
     home: {
-      "assets.yaml": "harnesses:\n  t3: {}\n",
+      "assets.yaml": "preferences:\n  ledger:\n    layout: ordered\n",
       "plans/p.md": "## Current state\n<!-- orch:paused {] -->\n",
     },
-    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: >=0.0.1\n" },
   },
   {
     name: "trailing-slash --ledger path defers before reading policy, assets, plans, or ledger",
@@ -187,7 +187,7 @@ const earlyDefers: EarlyCase[] = [
       "assets.yaml": "harnesses:\n  t3: {}\n",
       "plans/p.md": "## Current state\n<!-- orch:paused {] -->\n",
     },
-    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: >=0.0.1\n" },
   },
   {
     name: "orchestrator receipt defers on a path-shaped ref",
@@ -234,14 +234,6 @@ const earlyDefers: EarlyCase[] = [
     remote: "https://github.com/o/other.git",
   },
   {
-    name: "accepted receipt with --observed defers without writing",
-    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", "missing.json"],
-    reason: "observed or resumed",
-    home: { "ledger.jsonl": lines(receipt()) },
-    git: true,
-    remote: "https://github.com/o/r.git",
-  },
-  {
     name: "invalid --worker-run defers before subjectOf reads git or ledger",
     args: [
       "--ref",
@@ -267,22 +259,22 @@ const earlyDefers: EarlyCase[] = [
     remote: "https://github.com/o/other.git",
   },
   {
-    name: "--observed file defers before reading a split ledger",
+    name: "--observed file defers on a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", "seen.json"],
-    reason: "observed or resumed",
+    reason: "unsupported ledger layout",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
-    name: "invalid --observed JSON defers before reading a split ledger",
+    name: "invalid --observed JSON defers on a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", "seen.json"],
-    reason: "observed settings need Python: invalid json",
+    reason: "unsupported ledger layout",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
     work: { "seen.json": "{" },
   },
   {
-    name: "mixed --observed and settings flags defer before reading a split ledger",
+    name: "mixed --observed and settings flags defer on a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--observed", "seen.json", "--model", "model"],
-    reason: "observed settings need Python: exclusive flags",
+    reason: "unsupported ledger layout",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
@@ -309,10 +301,8 @@ const earlyDefers: EarlyCase[] = [
     },
   },
   ...[
-    { name: "tilde", path: "~/seen.json", reason: "observed or resumed" },
     { name: "NUL", path: "seen\0.json", reason: "observed value" },
     { name: "oversized", path: "large.json", reason: "observed or resumed" },
-    { name: "unreadable", path: "missing.json", reason: "observed or resumed" },
   ].map(({ name, path, reason }) => ({
     name: `resumed observation ${name} defers safely`,
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", path, "--resumed"],
@@ -327,15 +317,15 @@ const earlyDefers: EarlyCase[] = [
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
-    name: "non-ASCII --model defers before reading a split ledger",
+    name: "non-ASCII --model defers on a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--model", "m\u00e9"],
-    reason: "observed value",
+    reason: "unsupported ledger layout",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
-    name: "non-default --service-tier defers before reading a split ledger",
+    name: "non-default --service-tier defers on a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--service-tier", "fast"],
-    reason: "a service tier other than default",
+    reason: "unsupported ledger layout",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
@@ -349,42 +339,17 @@ const earlyDefers: EarlyCase[] = [
     },
   },
   {
-    name: "dispatch.verify off defers before reading a split ledger",
+    name: "dispatch.verify off with avoided models defers before reading a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW],
-    reason: "dispatch verification is not check",
+    reason: "dispatch verification is off with avoided models",
     home: {
-      "assets.yaml": assets.replace("never", "never\n  dispatch:\n    verify: off"),
+      "assets.yaml": assets.replace(
+        "never",
+        "never\n  dispatch:\n    verify: off\n  models:\n    avoid: [x]",
+      ),
       "ledger.jsonl": "",
       "ledger.jsonl.order": "",
     },
-  },
-  {
-    name: "stale receipt with --observed and --resumed defers before reading ledger",
-    args: [
-      "--ref",
-      ref,
-      "--selection",
-      "sel-1",
-      "--now",
-      NOW,
-      "--observed",
-      "missing.json",
-      "--resumed",
-    ],
-    reason: "observed or resumed",
-    home: { "ledger.jsonl": lines(receipt(stale)) },
-  },
-  {
-    name: "exact_shorthand mismatch with --observed defers before reading ledger or git",
-    args: ["--ref", "#6", "--selection", "sel-1", "--now", NOW, "--observed", "missing.json"],
-    reason: "observed or resumed",
-    home: {
-      "ledger.jsonl": lines(
-        receipt({ exact_shorthand: true, ref: "#5", role: "implementer", ref_identity: undefined }),
-      ),
-    },
-    git: true,
-    remote: "https://github.com/o/r.git",
   },
 ];
 
@@ -423,6 +388,29 @@ const preservedRefusals: HandledCase[] = [
     name: "blank ref with non-ASCII selection still refuses as Python does",
     args: ["--ref", " ", "--selection", "s\u00e9l", "--now", NOW],
     home: { "ledger.jsonl": lines(receipt(stale)) },
+  },
+  ...["missing.json", "~/seen.json"].map((path) => ({
+    name: `accepted receipt with --observed ${path}`,
+    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", path, "--resumed"],
+    home: { "ledger.jsonl": lines(receipt()) },
+    git: true,
+    remote: "https://github.com/o/r.git",
+  })),
+  {
+    name: "a stale receipt answers before an unreadable --observed",
+    args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", "missing.json"],
+    home: { "ledger.jsonl": lines(receipt(stale)) },
+  },
+  {
+    name: "another shorthand answers before an unreadable --observed",
+    args: ["--ref", "#6", "--selection", "sel-1", "--now", NOW, "--observed", "missing.json"],
+    home: {
+      "ledger.jsonl": lines(
+        receipt({ exact_shorthand: true, ref: "#5", role: "implementer", ref_identity: undefined }),
+      ),
+    },
+    git: true,
+    remote: "https://github.com/o/r.git",
   },
 ];
 

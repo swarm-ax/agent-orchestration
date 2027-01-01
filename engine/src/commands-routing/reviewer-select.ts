@@ -1,14 +1,16 @@
 // The tracked `select` of one item: Python's order of holds, refusals, ranking and record. Every
 // defer comes before the one write. On a relevant tail or host conflict under the reviews lock,
 // it releases the lock and re-reads, at most `ATTEMPTS` times in all, before deferring fail-closed.
-import type { PyJson } from "../commands/landing/forge/py-json.ts";
+import { instanceCaps, mayQueue, queueAction, quotaMask, withinCaps } from "./instance-caps.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
 import {
-  GATE_RECORD_WARNING,
   lockCapHold,
+  lockedInputs,
   recordSelection,
+  requireLockedInputs,
   runInputs,
+  scoreRow,
 } from "./record-selection.ts";
 import {
   rankReviewer,
@@ -24,7 +26,12 @@ import {
   type SelectInputs,
 } from "./select-early.ts";
 import { saveArchiveCache, withArchiveMemo } from "./select-ledger.ts";
-import { trackedQuotaHold } from "./select-quota-hold.ts";
+import {
+  gateDigest,
+  prepareQueue,
+  requireAnswerableHold,
+  trackedQuotaHold,
+} from "./select-quota-hold.ts";
 import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
 import {
   action,
@@ -100,8 +107,12 @@ function observeScopeShadow(
     held.advisories.push(`advisory: ${initialRef} (scope) current=distinct shadow=unresolved`);
 }
 
-function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
-  const { host, at } = loadHeldHost(initial, env);
+function reviewInputs(
+  initial: ReviewerCall,
+  env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
+) {
+  const { host, at } = loadHeldHost(initial, env, owner);
   const prepared = prepareRange(initial, host, at?.root ?? env.repoRoot, env);
   const counted = {
     ref: prepared.call.ref,
@@ -127,7 +138,7 @@ function capHoldResult(
 ): RoutingResult {
   // The hold's commands repeat --ledger.
   if (env.ledgerPath !== undefined) deferNow("--ledger hold needs Python");
-  if (prepared.call.range && !host.journal.verify())
+  if ((prepared.call.range || host.queryOnly === true) && !host.journal.verify())
     deferNow("review inputs changed during select");
   if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
   if (prepared.call.runId !== undefined && prepared.call.runId !== "") lockCapHold(host, env);
@@ -135,50 +146,82 @@ function capHoldResult(
   return handled(3, [...held.advisories, action(held.hold ?? "")]);
 }
 
-function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
+function attemptSelect(
+  initial: ReviewerCall,
+  env: RoutingEnv,
+  attempt: number,
+  owner: import("./owner-result.ts").OwnerOutput,
+): RoutingResult {
   if (env.lockMeter !== undefined) env.lockMeter.attempts = attempt + 1;
-  const { host, at, prepared, held } = reviewInputs(initial, env);
+  const { host, at, prepared, held } = reviewInputs(initial, env, owner);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
     if (initial.override !== undefined) deferNow("override hold needs Python");
     return capHoldResult(held, host, prepared, env);
   }
   const call = prepared.filter();
+  requireLockedInputs(call, host, env, held.advisories);
   runInputs(call, host);
-  const onEmpty: RankCall["onEmpty"] = (offers) => {
+  const onEmpty: NonNullable<RankCall["onEmpty"]> = (offers) => {
     const hold = trackedQuotaHold(offers, call, host, env, held);
     if (hold !== undefined) finish(hold);
   };
-  const pick =
-    call.override !== undefined
-      ? rankOverride({ ...call, override: call.override }, host, call.context.harness)
-      : call.trackedImplementer
-        ? rankTracked({ ...call, onEmpty }, host, call.context.harness)
-        : rankReviewer({ ...call, onEmpty }, host);
+  const { ref, repo, override, context } = call;
+  const role = call.trackedImplementer === true ? "implementer" : "reviewer";
+  const caps = instanceCaps(host, { role, ref, repo }, env);
+  // Before anything locks: a retry may find the instance full.
+  const limited = mayQueue(caps, call.available);
+  const record = limited ? prepareQueue(call, host, env, held) : undefined;
+  const rank = (available: readonly string[], empty?: () => void) => {
+    const discovery = call.discovery ?? call.available;
+    const { implementer, complexity, risk } = call;
+    // One literal: natively a spread of a spread loses its type.
+    const within = { available, discovery, implementer, complexity, risk, capsCounted: true };
+    if (override !== undefined) return rankOverride(within, override, host, context.harness);
+    // Natively a union of the two function types loses its type.
+    const ended: RankCall["onEmpty"] = (offers) => {
+      if (empty === undefined) onEmpty(offers);
+      else empty();
+    };
+    const ranked: RankCall = { ...within, onEmpty: ended };
+    return call.trackedImplementer
+      ? rankTracked(ranked, host, context.harness)
+      : rankReviewer(ranked, host);
+  };
+  const { pick, all, capped, queue } = withinCaps(
+    caps,
+    call.available,
+    rank,
+    ({ rung, candidates, stage }) => ({ rungs: [rung, ...candidates], stage }),
+  );
+  if (queue !== undefined && record !== undefined) {
+    const lines = [...held.advisories, ...surfaceLines(call.surfaceRule), ...ledgerLines(host)];
+    const next = action(queueAction(caps, queue, ref, context, env));
+    return handled(0, [...lines, ...record(), next]);
+  }
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
-    const c6Hold = reviewerItemC6(call.c6, host, call);
+    const c6Hold = reviewerItemC6(call.c6, host, call, env.env);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
-    if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
+    if (c6Hold !== undefined) {
+      requireAnswerableHold(env);
+      return handled(1, [...held.advisories, ...c6Hold]);
+    }
   }
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);
-  // Natively a map of a narrower value type does not lift into a row's.
-  const scores = new Map<string, PyJson>();
-  for (const [rung, score] of Array.from(pick.scoreBreakdown)) scores.set(rung, score);
-  const mask = new Map<string, PyJson>();
-  for (const [reason, count] of Array.from(pick.quotaReasonMask)) mask.set(reason, count);
   const chosen = {
     poolId: pick.poolId,
     rung: pick.rung,
     serviceTier: pick.serviceTier,
     candidates: pick.candidates,
-    scoreBreakdown: scores,
+    scoreBreakdown: scoreRow(pick.scoreBreakdown),
     provisional: pick.provisional,
-    quotaReasonMask: mask,
+    quotaReasonMask: quotaMask(all.quotaReasonMask, capped),
     action: pick.action,
     followup: pick.followup,
     overrideMetadata: "overrideMetadata" in pick ? pick.overrideMetadata : undefined,
     shadowed: held.shadowed === true,
+    aliased: held.aliased === true,
     capMarks: held.capMarks,
   };
   const recorded = recordSelection(call, host, chosen, env, {
@@ -188,18 +231,19 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     linkedIssues: held.linkedIssues,
     hasCooldown: pick.hasCooldown,
     attempt,
+    capped: limited,
+    digest: gateDigest(call, host, env),
   });
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
   saveArchiveCache(host.pending, env.env);
   const contract = call.explicit && !call.trackedImplementer ? REPORT_CONTRACT : [];
-  const gateNote = recorded.gateWarning === true ? [GATE_RECORD_WARNING] : [];
   return handled(0, [
     ...held.advisories,
     ...contract,
     ...surfaceLines(call.surfaceRule),
     ...pick.notes,
     ...selection,
-    ...gateNote,
+    ...(recorded.gateNotes ?? []),
     action(recorded.action),
   ]);
 }
@@ -207,20 +251,28 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
 export function selectReviewer(
   call: ReviewerCall,
   env: RoutingEnv,
-  refresh?: () => { call: ReviewerCall } | { done: RoutingResult },
+  owner: import("./owner-result.ts").OwnerOutput,
+  refresh: () => { call: ReviewerCall } | { done: RoutingResult },
 ): RoutingResult {
   return withArchiveMemo(() => {
     let current = call;
+    if (env.queryFiles?.recorded !== undefined)
+      env.queryFiles.locked = lockedInputs(() => {
+        owner.note = "";
+        const next = refresh();
+        return "done" in next ? next.done : attemptSelect(next.call, env, ATTEMPTS, owner);
+      });
     for (let attempt = 0; ; attempt++) {
       try {
-        return attemptSelect(current, env, attempt);
+        return attemptSelect(current, env, attempt, owner);
       } catch (error) {
         if (!isConflict(error) || attempt + 1 >= ATTEMPTS) throw error;
       }
       env.selectHooks?.onReload?.();
-      const next = refresh?.();
-      if (next !== undefined && "done" in next) return next.done;
-      current = next?.call ?? current;
+      owner.note = "";
+      const next = refresh();
+      if ("done" in next) return next.done;
+      current = next.call;
     }
   });
 }

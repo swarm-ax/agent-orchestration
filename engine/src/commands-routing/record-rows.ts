@@ -1,4 +1,4 @@
-import { pyStrip, shellQuote } from "../commands-dispatch/pycompat.ts";
+import { shellQuote } from "../commands-dispatch/pycompat.ts";
 // What a reviewer `select` records for a pick: the rows of `receipt_row` and `record_floor`, the
 // rubric they carry and the bind suffix of the action.
 import { orchCommand } from "../commands/landing/command.ts";
@@ -8,6 +8,7 @@ import type { Row } from "../commands/review/projection.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { ReviewRange } from "./argv.ts";
+import { parseRubric } from "./inputs.ts";
 import { deferNow, type SelectContext } from "./types.ts";
 
 /** What the record reads of the call. */
@@ -28,6 +29,13 @@ export type RecordedCall = {
   rubric?: string | undefined;
 };
 
+/** Natively a map of a narrower value type does not lift into a row's. */
+export function scoreRow(scores: ReadonlyMap<string, PyObject>): Map<string, PyJson> {
+  const row = new Map<string, PyJson>();
+  for (const [rung, score] of Array.from(scores)) row.set(rung, score);
+  return row;
+}
+
 /** What the record reads of the ranked pick. */
 export type RecordedPick = {
   poolId: string;
@@ -47,6 +55,8 @@ export type RecordedPick = {
   /** Set when the cap advisory about another repository's round is printed. */
   overrideMetadata?: { overrideReason: string; preOverridePick?: string } | undefined;
   shadowed?: boolean;
+  /** Set when the cap advisory about another spelling of the pull request is printed. */
+  aliased?: boolean;
   capMarks?: readonly string[] | undefined;
 };
 
@@ -56,21 +66,17 @@ export type Stamp = {
   repo: string;
   identity: PyObject;
   shadowed: boolean;
+  aliased?: boolean;
   scopeShadowed?: boolean;
   capMarks?: readonly string[] | undefined;
 };
 
-const SCORES = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
 const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const QUOTA_REASON_KEYS: readonly string[] = ["exhausted", "capacity", "capped", "over_pace"];
 const QUOTA_REASON_SET = new Set<string>(QUOTA_REASON_KEYS);
 
-/** `decorate`: the identity of the ref, then the mark of the cap advisory. */
-function decorated(
-  row: Map<string, PyJson>,
-  { identity, shadowed, scopeShadowed, capMarks }: Stamp,
-): Row {
-  row.set("ref_identity", identity);
+/** The `ref_shadow` marks of the advisories the call printed. */
+export function shadowMarks({ shadowed, aliased, scopeShadowed, capMarks }: Stamp): PyJson[] {
   const marks: PyJson[] = [];
   for (const current of capMarks ?? [])
     marks.push(
@@ -78,6 +84,14 @@ function decorated(
         ["reader", "cap"],
         ["current", current],
         ["shadow", "unresolved"],
+      ]),
+    );
+  if (aliased === true)
+    marks.push(
+      new Map<string, PyJson>([
+        ["reader", "cap"],
+        ["current", "distinct"],
+        ["shadow", "same"],
       ]),
     );
   for (const reader of [shadowed ? "cap" : "", scopeShadowed === true ? "scope" : ""]) {
@@ -89,25 +103,19 @@ function decorated(
     ]);
     marks.push(mark);
   }
+  return marks;
+}
+
+/** `decorate`: the identity of the ref, then the mark of the cap advisory. */
+function decorated(row: Map<string, PyJson>, stamp: Stamp): Row {
+  row.set("ref_identity", stamp.identity);
+  const marks = shadowMarks(stamp);
   if (marks.length) row.set("ref_shadow", marks);
   return row as unknown as Row;
 }
 
-/** `_parse_rubric`, with the six scores in `RUBRIC_KEYS` order. */
 export function rubricOf(text: string): PyObject {
-  const found = new Map<string, number>();
-  for (const part of text.split(",")) {
-    const cut = part.indexOf("=");
-    const key = pyStrip(part.slice(0, Math.max(cut, 0)));
-    const value = pyStrip(part.slice(cut + 1));
-    if (cut < 0 || !SCORES.includes(key) || found.has(key) || !["0", "1", "2"].includes(value))
-      return deferNow("the rubric is refused");
-    found.set(key, Number(value));
-  }
-  if (found.size !== SCORES.length) return deferNow("the rubric is refused");
-  const ordered = new Map<string, PyJson>();
-  for (const key of SCORES) ordered.set(key, found.get(key) ?? 0);
-  return ordered;
+  return parseRubric(text) ?? deferNow("the rubric is refused");
 }
 
 export function receiptRow(

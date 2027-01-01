@@ -3,13 +3,14 @@
 import contextlib
 import io
 import os
+import re
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools import local_slot
+from tools import local_slot, slot_holders
 
 
 def no_wait(_):
@@ -37,9 +38,10 @@ class LocalSlot(unittest.TestCase):
         self.dir = self.root / "slots"
         self.enterContext(patch.dict(os.environ))
         for name in ("CI", "AO_VERIFY_SLOT", "AO_VERIFY_SLOT_HELD", "AO_NATIVE_BUILD_SLOT_HELD",
-                     "AO_REPLAY_SLOT_HELD", "AO_VERIFY_MEM_MAX_RATIO", "AO_VERIFY_MEM_PSI_FULL", "XDG_RUNTIME_DIR"):
+                     "AO_REPLAY_SLOT_HELD", "AO_NATIVE_BUILD_MAX_LOAD", "AO_VERIFY_MEM_MAX_RATIO", "AO_VERIFY_MEM_PSI_FULL", "XDG_RUNTIME_DIR"):
             os.environ.pop(name, None)
-        os.environ.update(HOME=str(self.root), AO_VERIFY_SLOT_DIR=str(self.dir), AO_VERIFY_SLOTS="1")
+        os.environ.update(HOME=str(self.root), AO_VERIFY_SLOT_DIR=str(self.dir), AO_VERIFY_SLOTS="1",
+                          AO_NATIVE_BUILD_SLOTS="1")
         self.enterContext(patch.object(local_slot, "_warned", None))
         self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
@@ -56,10 +58,23 @@ class LocalSlot(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
             self.lock(name)
 
-    def test_slot_count_is_a_fifth_of_the_cpus_with_an_override(self):
+    def test_a_shared_pool_follows_cpusets_and_quotas_not_affinity(self):
+        level = Path(self.dir.parent) / "level"
+        level.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(local_slot.shared_cpus(20, [], ""), 20)
+        self.assertEqual(local_slot.shared_cpus(20, [], "Cpus_allowed_list:\t0-3,8\n"), 5)
+        self.assertEqual(local_slot.shared_cpus(20, [level], "Cpus_allowed_list:\t0-19\n"), 20)
+        (level / "cpuset.cpus.effective").write_text("4-5\n")
+        self.assertEqual(local_slot.shared_cpus(20, [level], "Cpus_allowed_list:\t0\n"), 2)
+        self.assertEqual(local_slot.shared_cpus(20, [level], ""), 2)
+        (level / "cpuset.cpus.effective").write_text("0-9,16-25\n")
+        (level / "cpu.max").write_text("800000 100000\n")
+        self.assertEqual(local_slot.shared_cpus(32, [level], ""), 8)
+
+    def test_slot_count_is_two_fifths_of_the_cpus_with_an_override(self):
         del os.environ["AO_VERIFY_SLOTS"]
-        for cpus, slots in ((1, 1), (4, 1), (9, 1), (10, 2), (14, 2), (15, 3), (19, 3), (20, 4), (64, 12)):
-            with self.subTest(cpus=cpus), patch.object(local_slot, "cgroup_cpus", return_value=cpus):
+        for cpus, slots in ((1, 1), (4, 1), (5, 2), (10, 4), (14, 5), (15, 6), (20, 8), (64, 8)):
+            with self.subTest(cpus=cpus), patch.object(local_slot, "shared_cpus", return_value=cpus):
                 self.assertEqual(local_slot.slot_count(), slots)
         os.environ["AO_VERIFY_SLOTS"] = "7"
         self.assertEqual(local_slot.slot_count(20), 7)
@@ -68,6 +83,58 @@ class LocalSlot(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "AO_VERIFY_SLOTS must be a positive"):
                 with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
                     pass
+
+    def test_native_build_validates_its_own_override(self):
+        for bad in ("0", "-1", "two", "1.5", "10000"):
+            os.environ["AO_NATIVE_BUILD_SLOTS"] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "AO_NATIVE_BUILD_SLOTS must be a positive"):
+                with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0, 0)):
+                    pass
+
+    def test_native_build_has_no_default_limit(self):
+        del os.environ["AO_NATIVE_BUILD_SLOTS"]
+        self.dir.mkdir()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))
+            stack.enter_context(patch.object(local_slot, "read_text", return_value=f"MemAvailable: {256 * 2**20} kB"))
+            for name in ["native-build", *(f"native-build-{i}" for i in range(1, 6))]:
+                stack.callback(self.lock(name).close)
+            with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0, 0),
+                                        headroom=lambda: float("inf")):
+                self.taken("native-build-6")
+
+    def test_native_build_admits_extra_slots_by_memory_only(self):
+        os.environ["AO_NATIVE_BUILD_SLOTS"] = "003"
+        for available, room, busy_extra, reason in (
+                (24 * 2**20, float("inf"), False, ""),
+                (24 * 2**20 - 1, float("inf"), False, "host MemAvailable below 24 GiB"),
+                (0, float("inf"), False, "host MemAvailable unavailable"),
+                (36 * 2**20 - 1, float("inf"), True, "host MemAvailable below 36 GiB for concurrent native builds"),
+                (36 * 2**20, float("inf"), True, ""),
+                (64 * 2**20, 24 * 2**30, False, ""),
+                (64 * 2**20, 24 * 2**30 - 1, False, "less than 24 GiB left in the cgroup"),
+                (64 * 2**20, 36 * 2**30 - 1, True, "less than 36 GiB left in the cgroup")):
+            reading = f"MemAvailable: {available} kB" if available else "MemFree: 123 kB"
+            with self.subTest(available=available, room=room, busy_extra=busy_extra), contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))
+                stack.enter_context(patch.object(local_slot, "read_text", return_value=reading))
+                self.dir.mkdir(exist_ok=True)
+                base = self.lock("native-build")
+                stack.callback(base.close)
+                if busy_extra:
+                    stack.callback(self.lock("native-build-2").close)
+                clock = Clock(base, 6)
+                self.stderr.seek(0)
+                self.stderr.truncate()
+                with local_slot.verify_slot("native-build", now=clock.now,
+                                            sleep=clock.sleep if reason else no_wait,
+                                            memory=lambda: (0, 0), headroom=lambda room=room: room) as waited:
+                    self.taken("native-build" if reason else "native-build-1")
+                    self.assertEqual(waited, 6 if reason else 0)
+                    if reason:
+                        self.assertIn(reason, self.stderr.getvalue())
+                    else:
+                        self.assertEqual(self.stderr.getvalue(), "")
 
     def test_held_slot_excludes_others_stays_empty_and_is_private(self):
         with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
@@ -232,8 +299,27 @@ class LocalSlot(unittest.TestCase):
                     clock = Clock(self.lock(name), wakes)
                     with local_slot.verify_slot(kind, now=clock.now, sleep=clock.sleep, memory=lambda: (0, 0)) as waited:
                         self.assertEqual(waited, wakes)
-                    self.assertEqual(self.stderr.getvalue(), expected)
+                    self.assertEqual(re.sub(r"; holders: [^\n]+", "", self.stderr.getvalue()), expected)
                     self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
+
+    @unittest.skipUnless(hasattr(os, "major"), "requires device numbers")
+    def test_holder_details_fall_back_when_unavailable(self):
+        self.dir.mkdir()
+        proc = self.root / "proc"
+        proc.mkdir()
+        slot = self.dir / "slot-0.lock.sqlite"
+        slot.touch()
+        stat = slot.stat()
+        pid = 123
+        with self.subTest("non-Linux"), patch.object(slot_holders, "_holders") as discover:
+            self.assertEqual(slot_holders.slot_holder_suffix(self.dir, "verify", 1, platform="darwin"), "")
+            discover.assert_not_called()
+        self.assertEqual(slot_holders.slot_holder_suffix(self.dir, "verify", 1, platform="linux", proc=proc), "")
+        (proc / "locks").write_text(f"1: POSIX ADVISORY WRITE {pid} "
+                                    f"{os.major(stat.st_dev):x}:{os.minor(stat.st_dev):x}:{stat.st_ino} "
+                                    "1073741825 1073741825\n")
+        (proc / "uptime").write_text("55.0 0.0\n")
+        self.assertEqual(slot_holders.slot_holder_suffix(self.dir, "verify", 1, platform="linux", proc=proc), "")
 
     def test_short_memory_pauses_admission_until_it_drops(self):
         for short, enough, text in (((0.8, 0), (0.799, 0), "80% of its limit, full avg10=0"),

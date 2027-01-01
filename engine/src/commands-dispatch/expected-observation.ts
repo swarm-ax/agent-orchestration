@@ -3,7 +3,7 @@ import { appendPreflight } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { readRegularFile } from "../regular-file.ts";
+import { dispatchAssetsBytes } from "./dispatch-ledger.ts";
 import { unboundScope } from "./expected-scope.ts";
 import {
   action,
@@ -13,8 +13,9 @@ import {
   flagValue,
   handled,
   type readArgs,
+  verificationOff,
 } from "./result.ts";
-import { observationAdvisory, verified } from "./verdict-settings.ts";
+import { observationAdvisory, settingsDeferral, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 
 type Args = ReturnType<typeof readArgs>;
@@ -39,6 +40,8 @@ export function plainExpected(
 function prepare(args: Args, ref: string, rung: string, env: DispatchEnv) {
   const scope = unboundScope(args, ref, env);
   const { assets, assetsPath, vars, view } = scope;
+  // An `off` check records no observation; the direct check answers it.
+  if (verificationOff(assets)) return undefined;
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   const settings = verified(
     { rung, service_tier: "default" },
@@ -70,7 +73,7 @@ function prepare(args: Args, ref: string, rung: string, env: DispatchEnv) {
   };
   const write = reviewWriter(
     view.real,
-    { map: assets, text: readRegularFile(assetsPath, "utf8") },
+    { map: assets, text: dispatchAssetsBytes(scope.journal, assetsPath)?.toString("utf8") ?? "" },
     { env: vars, skillVersion: skillVersion() },
   );
   appendPreflight(view.real);
@@ -90,12 +93,14 @@ export function expectedObservation(
   ref: string,
   rung: string,
   env: DispatchEnv,
-): DispatchResult {
+): DispatchResult | undefined {
   let ready: ReturnType<typeof prepare>;
   try {
     ready = prepare(args, ref, rung, env);
+    if (ready === undefined) return undefined;
     if (!ready.journal.verify({ invalidates: () => true })) throw new Error("state changed");
   } catch (error) {
+    if (settingsDeferral(error)) return undefined;
     return deferKeepingReason(error, "state on disk");
   }
   const { row, write, status, advisory } = ready;

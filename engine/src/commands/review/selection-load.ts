@@ -5,7 +5,7 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import {
   checkedView,
   type View,
-  loadCatalog,
+  loadTextCatalog,
   resolver,
   offerModel,
   pools,
@@ -30,7 +30,7 @@ export interface SelectionPorts {
   readonly ap: string;
   /** `_opt_str(a, "ledger") or def_ledger(ap)`. */
   readonly ledger: string;
-  /** `core._assets_at(ap)`: the assets mapping. */
+  /** `core._assets_at(ap)`: the assets as the caller's harness sees them (`harnessView`). */
   readonly assets: () => YamlMap;
   /** `get_now(a.now)` in epoch microseconds. */
   readonly now: () => number;
@@ -67,7 +67,6 @@ function assetsAt(ports: SelectionPorts): View {
     if (error instanceof Defer) throw error;
     throw new Defer("Python prints the assets error");
   }
-  if (assets.has("harnesses")) throw new Defer("harness overlays need Python");
   return checkedView(assets);
 }
 
@@ -130,8 +129,8 @@ function boundReviewer(a: Args, ports: SelectionPorts, view: View, bound: PyObje
   const parsed = parsePme(reviewer);
   if (parsed === undefined) return reviewer;
   const [provider, mid, effort] = parsed;
-  // `loadCatalog` defers wherever Python prints a catalog error.
-  const resolve = resolver(loadCatalog(catalogFile(a.catalog), ports.ap));
+  // `loadTextCatalog` defers wherever Python prints a catalog error.
+  const resolve = resolver(loadTextCatalog(catalogFile(a.catalog), ports.ap));
   const model = offerModel(
     resolve,
     mid,

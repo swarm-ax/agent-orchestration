@@ -3,7 +3,7 @@
 
 import { repoAliases } from "../commands/landing/identity.ts";
 import { preferenceNumber } from "../core/entry.ts";
-import type { YamlMap } from "../core/yaml.ts";
+import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import {
   calibrateRanking,
   calibrationSettings,
@@ -37,6 +37,23 @@ export const cooled = (
   match: models.Resolve,
   now: models.Now,
 ): YamlMap => (rows.length === 0 ? assets : capacityOverlay(assets, rows, match, now));
+
+/** The assets file with the cooldowns laid over it, as Python digests it. The overlay reads no alias. */
+export function overlaid(
+  file: YamlMap,
+  host: { assets: YamlMap; rows: readonly LedgerRow[]; resolve: models.Resolve; now: models.Now },
+): YamlMap {
+  const given = file.get("providers") as YamlValue[];
+  const bare = given.map((pool): YamlValue => new Map(pool as YamlMap));
+  for (const pool of bare) (pool as YamlMap).delete("aliases");
+  const { rows } = models.viewed(host.assets, host.rows);
+  const view = cooled(new Map(file).set("providers", bare), rows, host.resolve, host.now);
+  for (const [at, pool] of (view.get("providers") as YamlValue[]).entries()) {
+    const aliases = (given[at] as YamlMap).get("aliases");
+    if (aliases !== undefined) (pool as YamlMap).set("aliases", aliases);
+  }
+  return view;
+}
 
 export type Evidence = {
   rows: readonly LedgerRow[];

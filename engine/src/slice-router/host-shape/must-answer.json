@@ -1028,6 +1028,33 @@
     "stage": 3
   },
   {
+    "args": [
+      "board",
+      "--publish",
+      "board.json",
+      "--plans-dir",
+      "{box}/home/board-json/plans",
+      "--now",
+      "2026-12-01T03:30:00Z"
+    ],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
+    "args": [
+      "board",
+      "--reconcile",
+      "--publish",
+      "board.json",
+      "--plans-dir",
+      "{box}/home/board-json/plans",
+      "--now",
+      "2026-12-01T03:30:00Z"
+    ],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
     "args": ["board", "--reconcile"],
     "expect": "handled",
     "stage": 3
@@ -1321,6 +1348,12 @@
   },
   {
     "args": ["land-check", "--ref", "item-7", "--risk", "low"],
+    "expect": "handled",
+    "exitCode": 3,
+    "stage": 4
+  },
+  {
+    "args": ["land-check", "--ref", "item-7", "--risk", "low", "--repo-dir", "."],
     "expect": "handled",
     "exitCode": 3,
     "stage": 4
@@ -1931,6 +1964,7 @@
   {
     "args": ["retro-check", "--repo", "orchard", "--dispatch", "12", "--claim", "c-1", "--release"],
     "expect": "handled: refusal",
+    "exitCode": 1,
     "stage": 3
   },
   {
