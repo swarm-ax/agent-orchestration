@@ -117,7 +117,9 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
         // `requirePlanProof` has checked the branch name and that `origin` is the only remote.
         const branch = r.preflight.current.get("base_ref");
         if (typeof branch !== "string") return defer("plan transfer live branch");
-        const target = watchRef(git, d, "refs/remotes/origin/" + branch);
+        const base = r.preflight.current.get("base");
+        const tip = typeof base === "string" ? base : null;
+        const target = watchRef(git, d, "refs/remotes/origin/" + branch, undefined, tip);
         opts.plan.watch(files.realpath(lp), () => {
           let same = false;
           try {

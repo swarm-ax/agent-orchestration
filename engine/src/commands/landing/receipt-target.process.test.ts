@@ -52,7 +52,10 @@ void test("a ref that Git cannot read confirms nothing, not even itself", (t) =>
   // A ref that only Git can read leaves the whole command to Python.
   const resolved = () => ({ ...failed, code: 0, text: base });
   for (const expected of [undefined, base])
-    assert.throws(() => watchRef(resolved, repo, ref, expected), { message: "receipt target" });
+    assert.throws(() => watchRef(resolved, repo, ref, expected, base), {
+      message: "receipt target",
+    });
+  assert.throws(watchRef(resolved, repo, ref, undefined, "another tip"), moved(ref));
 });
 
 void test("a tip is checked by its id, not by the ref that held it", async (t) => {

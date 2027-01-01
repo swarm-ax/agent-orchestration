@@ -9,12 +9,14 @@ export type WatchedTarget = Readonly<{ ref: string; prepare: ReceiptRequest["pre
 
 /** `check_receipt_target`: before the writer locks the ref must be at the commit of `expected`, by
  * default where it is now; under them, file reads alone must find the same tip. An unreadable ref
- * never passes. With `expected`, a tip that moved is prepared again, outside the locks. */
+ * never passes. With `expected`, a tip that moved is prepared again, outside the locks.
+ * `live` is the commit of the ref that the decision approved. */
 export function watchRef(
   git: Git,
   root: string,
   ref: string,
   expected?: string | null,
+  live: string | null | undefined = expected,
 ): ReceiptRequest["prepareTarget"] {
   const read = (): string | null | undefined => {
     try {
@@ -29,8 +31,9 @@ export function watchRef(
     const out = git(["rev-parse", "--verify", "--quiet", "--end-of-options", id + "^{commit}"]);
     return out.code === 0 ? out.text.trim() : "";
   };
-  // A ref that only Git can read leaves the whole command to Python from the start.
-  if (read() === undefined && commit(ref) !== "") throw new Defer("receipt target");
+  // An approved ref that only Git can read leaves the whole command to Python from the start.
+  if (live !== "" && read() === undefined && commit(ref) === live)
+    throw new Defer("receipt target");
   const same = (tip: string | null | undefined): boolean => {
     if (tip === undefined || tip === approved) return tip !== undefined;
     const id = commit(tip ?? "");
