@@ -7,7 +7,7 @@ import type { probeClock } from "./probe-clock.ts";
 import { checkProbeLayout, LEDGER_ADVISORY, readEvidence } from "./probe-evidence.ts";
 import {
   probeAccountSetting,
-  probeSettingsFile,
+  settingsFile,
   type ProbeCaller,
   type ProbeIdentitySource,
 } from "./probe-paths.ts";
@@ -27,7 +27,7 @@ function checkFastTierConfig(caller: ProbeCaller, assets: string): void {
     ["claude", "settings.json"],
   ] as const) {
     const home = caller.userPath(probeAccountSetting(backend, undefined, caller.env));
-    if (hasFastTierDefault(probeSettingsFile(home, file), backend, assets))
+    if (hasFastTierDefault(settingsFile(home, file), backend, assets))
       deferNow("fast-tier config needs Python");
   }
 }

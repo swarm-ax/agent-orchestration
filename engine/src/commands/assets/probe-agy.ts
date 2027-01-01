@@ -44,11 +44,12 @@ export function resolveAgy(
     .filter((command) => executable(command));
   if (commands.length === 0) return undefined;
   if (home !== undefined && typeof home !== "string") deferNow("unknown probe account");
+  const unknownHome = "agy home needs caller account resolution";
   if (home !== undefined && home !== "")
     child.HOME =
-      userPath?.(home).shown ??
+      userPath?.(home, true, unknownHome).shown ??
       expandUser(home, child.HOME) ??
-      deferNow("agy home needs caller account resolution");
+      deferNow(unknownHome);
   return {
     commands,
     args: ["-p", "/usage", "--output-format", "json"],

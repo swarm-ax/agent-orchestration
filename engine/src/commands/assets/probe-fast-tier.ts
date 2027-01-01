@@ -6,7 +6,7 @@ import { opened, settingsFiles, type Source } from "../board/tick-pools.ts";
 import { deferNow } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
 import { claudeFastMode } from "./probe-accounts.ts";
-import { probeSettingsFile, type ProbeCaller } from "./probe-paths.ts";
+import { settingsFile, type ProbeCaller } from "./probe-paths.ts";
 import { casefold, isPyPrintable, pyAsciiInner, pyShown } from "./probe-text.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 
@@ -74,7 +74,7 @@ export function fastTierDefaults(
   const view = { raw: assets, canonicalProvider: (id: string) => resolvePoolId(assets, id) };
   const found: FastTierDefault[] = [];
   const pathOf = (home: string, file: string) =>
-    probeSettingsFile(caller.userPath(home, admitPaths), file);
+    settingsFile(caller.userPath(home, admitPaths), file);
   for (const backend of ["codex", "claude"] as const)
     for (const [provider, path] of settingsFiles(view, backend, caller.cwd, caller.env, pathOf)) {
       const set = configured(path, backend);

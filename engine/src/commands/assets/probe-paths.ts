@@ -34,7 +34,7 @@ export type ProbeCaller = {
   readonly cwd: string;
   readonly env: Env;
   readonly home: string | undefined;
-  readonly userPath: (path: string, admit?: boolean) => ProbePath;
+  readonly userPath: (path: string, admit?: boolean, unknownHome?: string) => ProbePath;
 };
 
 export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource): ProbeCaller {
@@ -49,7 +49,7 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
   };
   const home = env.HOME ?? accountHome();
   const expanded = new Map<string, ProbePath>();
-  const userPath = (setting: string, admit = true): ProbePath => {
+  const userPath: ProbeCaller["userPath"] = (setting, admit = true, unknownHome) => {
     const cached = expanded.get(setting);
     if (cached !== undefined) return cached;
     if (!admit) deferNow("probe account changed during write");
@@ -60,7 +60,8 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
       const base = user === "" ? home : accountHome(user);
       const tail = slash === -1 ? "" : setting.slice(slash);
       shown =
-        expandUser(`~${tail}`, base) ?? deferNow("probe home needs caller account resolution");
+        expandUser(`~${tail}`, base) ??
+        deferNow(unknownHome ?? "probe home needs caller account resolution");
     }
     const path = probePath(cwd, shown);
     expanded.set(setting, path);
@@ -87,8 +88,7 @@ export function probeFiles(
   };
 }
 
-export const probeSettingsFile = (home: ProbePath, file: string): string =>
-  pyJoin(home.lexical, file);
+export const settingsFile = (home: ProbePath, file: string): string => pyJoin(home.lexical, file);
 
 export const probeFileInRealParent = (raw: string): string =>
   resolveAssetsTarget(raw, undefined, { requireOpenable: true, followLeaf: false });
