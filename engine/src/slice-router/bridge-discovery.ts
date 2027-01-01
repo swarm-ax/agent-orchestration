@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import process from "node:process";
 
 import { runDiscover, saveDiscovery, type SelectCapture } from "../commands/ops/discover.ts";
+export { splitSelectPrefix } from "../commands/shared/py-argparse.ts";
 import type { ReadBytes, YamlMap, YamlValue } from "../core/entry.ts";
 import { withAssetsFlag } from "../host/discovery-action.ts";
 import {
