@@ -12,6 +12,7 @@ export function checkChainAdvice(
   // Short and forge labels can require Python's identity cache even for --plan.
   if (
     ld.usesLandingForge(a) ||
+    ld.optStr(a, "repo_name") !== undefined ||
     ld.optStr(a, "plan_ref") !== undefined ||
     a["ref"] !== ref ||
     !ld.isPlainRef(ref) ||

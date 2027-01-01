@@ -77,3 +77,51 @@ void test("local chain advice follows evidence exactly once and leaves explicit 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+void test("advisory with a project override hands off before an identity hold", () => {
+  const { dir, repo, assets, env, base, head } = makeRepoFixture(
+    "## Orchestration\n- Land: squash merge\n",
+  );
+  try {
+    writeFileSync(assets, "preferences:\n  review:\n    chain_plan: advisory\n");
+    const state = join(dir, "state");
+    const ledger = join(state, "ledger.jsonl");
+    const ref = "item-7";
+    const args = [
+      "--repo",
+      repo,
+      "--repo-name",
+      "zeta",
+      "--ref",
+      ref,
+      "--risk",
+      "low",
+      "--ledger",
+      ledger,
+      "--assets",
+      assets,
+    ];
+    for (const range of [[], ["--base", base, "--head", head]]) {
+      const data =
+        range.length === 0
+          ? ""
+          : JSON.stringify({ ...cleanRow(ref, base, head, "r"), repo: "zeta" }) + "\n";
+      for (const plan of [[], ["--plan"]]) {
+        const argv = [...args, ...range, ...plan];
+        writeFileSync(ledger, data);
+        const files = readdirSync(state);
+        const meter = { attempts: 0, waitMs: 0 };
+        const result = landCheckCmd(argv, { cwd: repo, env }, { meter, timedOut: false });
+        assert.equal(result.status, "defer", JSON.stringify(result));
+        assert.equal(meter.attempts, 0);
+        assert.deepEqual(readdirSync(state), files);
+        assert.equal(readFileSync(ledger, "utf8"), data);
+        const expected = runPy(argv, repo, env);
+        assert.equal(expected.exitCode, 0, expected.stdout);
+        if (plan.length === 0) assert.ok(expected.stdout.includes("land now"));
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
