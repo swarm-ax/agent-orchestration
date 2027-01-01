@@ -1,12 +1,18 @@
 import { cleanRef } from "../../projection/clean-ref.ts";
-import type { Entry } from "../review/ledger-read.ts";
-import { reviewOutcome, type ReviewOptions } from "../review/outcome.ts";
-import { truthy, type Row } from "../review/projection.ts";
+import {
+  reviewOutcome,
+  truthy,
+  type Entry,
+  type ReviewOptions,
+  type Row,
+} from "../review/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { ReviewsLockTimeoutError } from "../review/reviews-lock.ts";
 import { deferralReason } from "../shared/result.ts";
 import { LANDING_RECHECK_ATTEMPTS } from "./forge/recheck.ts";
+import type { StageText } from "./forge/state-files.ts";
 import type { PlanEvidence } from "./plan-evidence.ts";
+import { publishReceipt, type ReceiptRequest } from "./receipt-publication.ts";
 import { HOLD, INPUTS_CHANGED, LandingError } from "./stop.ts";
 
 export type PublishPlan = (path: string, receipt: string, validateEffect: () => void) => void;
@@ -158,4 +164,50 @@ export function settledRounds(
   if (unbound > (reviews.at(-1)?.[0] ?? 0))
     throw new LandingError("record range evidence for the latest unbound review before landing");
   return { ...found, reviews };
+}
+
+type Checks = Pick<ReceiptRequest, "realpath" | "current" | "inputs"> & {
+  deadline: () => number | undefined;
+};
+type Publisher = {
+  watch: (check: ReceiptRequest["prepareTarget"], real: string) => void;
+  invalidated: () => boolean;
+  reload: () => void;
+  publish: (target: string, bytes: string, validateEffect: () => void) => boolean;
+};
+
+export function receiptPublisher(
+  locks: ReceiptRequest["locks"],
+  stage: StageText,
+  checks: Checks,
+): Publisher {
+  let prepareTarget: ReceiptRequest["prepareTarget"] | undefined;
+  let ledger = "";
+  let invalidated = false;
+  return {
+    watch(check, real) {
+      prepareTarget = check;
+      ledger = real;
+    },
+    invalidated: () => invalidated,
+    reload: () => {
+      invalidated = false;
+    },
+    publish: (target, bytes, validateEffect) => {
+      if (!prepareTarget) throw new Defer(INPUTS_CHANGED);
+      const output = { target, bytes, stage };
+      const deadline = checks.deadline();
+      const result = publishReceipt({
+        ...checks,
+        locks,
+        deadline,
+        ledger,
+        prepareTarget,
+        validateEffect,
+        output,
+      });
+      invalidated = result === "changed";
+      return result === "published";
+    },
+  };
 }
