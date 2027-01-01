@@ -21,9 +21,14 @@ const workers = {
     import { existsSync, readdirSync, readFileSync, readlinkSync, readSync, writeSync } from "node:fs";
     import { acquireVerifySlot } from ${JSON.stringify(cli)};
     let said = false;
+    let reported = false;
     const host = { readHostFile: (path) => path === "/proc/meminfo"
       ? "MemAvailable: " + process.env.TEST_HOST_MEM_KIB + " kB" : "0.01 0 0",
-      now: () => 0, memory: () => ({ share: 0, full: 0 }), headroom: () => Infinity, sleep: () => {
+      now: () => said ? 5000 : 0, memory: () => ({ share: 0, full: 0 }), headroom: () => Infinity, sleep: () => {
+      if (said && !reported && process.env.TEST_FULL_STDERR === "1") {
+        writeSync(1, "noticed\\n");
+        reported = true;
+      }
       if (!said) writeSync(1, "busy\\n");
       said = true;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
@@ -129,15 +134,17 @@ function start(
   language: Language,
   kind: string,
   mode = "",
+  capture = false,
 ) {
   const [command, flags] =
     language === "node" ? [process.execPath, ["--input-type=module", "-e"]] : ["python3", ["-c"]];
   const child = spawn(command, [...flags, workers[language], kind, mode], {
     cwd: repository,
     env,
-    stdio: ["pipe", "pipe", "inherit"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
   t.after(() => child.kill("SIGKILL"));
+  if (!capture) child.stderr.resume();
   return { child, lines: createInterface({ input: child.stdout })[Symbol.asyncIterator]() };
 }
 type Worker = Pick<ReturnType<typeof start>, "lines">;
@@ -151,6 +158,97 @@ async function next(worker: Worker): Promise<string> {
 const exited = async (child: ChildProcess): Promise<void> => {
   if (child.exitCode === null && child.signalCode === null) await once(child, "exit");
 };
+
+for (const [holderLanguage, waiterLanguage] of [
+  ["node", "python"],
+  ["python", "node"],
+] as const)
+  void test(
+    `${waiterLanguage} names a live ${holderLanguage} holder and closes stderr on SIGTERM`,
+    {
+      ...limit,
+      skip: process.platform !== "linux",
+    },
+    async (t) => {
+      const { env } = sandbox(t, 1);
+      const holder = start(t, env, holderLanguage, "verify");
+      assert.equal(await next(holder), "held");
+      const waiter = start(t, env, waiterLanguage, "verify", "", true);
+      const lines = createInterface({ input: waiter.child.stderr })[Symbol.asyncIterator]();
+      assert.equal(await next(waiter), "busy");
+      assert.match(
+        String((await lines.next()).value),
+        new RegExp(`holders: pid ${holder.child.pid} \\(.*process age [0-9]+s\\)$`, "u"),
+      );
+      waiter.child.kill("SIGTERM");
+      assert.equal((await lines.next()).done, true);
+      await exited(waiter.child);
+      assert.equal(waiter.child.signalCode, "SIGTERM");
+      holder.child.stdin.end();
+      assert.equal(await next(holder), "released");
+    },
+  );
+
+void test(
+  "a full stderr pipe keeps its nonblocking mode while Node waits",
+  {
+    ...limit,
+    skip: process.platform !== "linux",
+  },
+  (t) => {
+    const { env } = sandbox(t, 1);
+    const result = spawnSync(
+      "python3",
+      [
+        "-c",
+        `
+import os, select, sqlite3, subprocess, sys
+from pathlib import Path
+
+db = sqlite3.connect(Path(os.environ["AO_VERIFY_SLOT_DIR"]) / "slot-0.lock.sqlite", isolation_level=None)
+db.execute("BEGIN IMMEDIATE")
+reader, writer = os.pipe2(os.O_NONBLOCK)
+try:
+    while True:
+        os.write(writer, b"x" * 4096)
+except BlockingIOError:
+    pass
+with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=writer, bufsize=0) as waiter:
+    try:
+        assert select.select([waiter.stdout], [], [], 10)[0]
+        assert waiter.stdout.readline() == b"busy\\n"
+        assert select.select([waiter.stdout], [], [], 10)[0]
+        assert waiter.stdout.readline() == b"noticed\\n"
+        db.close()
+        waiter.stdin.close()
+        assert waiter.stdout.readline() == b"held\\n"
+        assert waiter.stdout.readline() == b"released\\n"
+        assert not os.get_blocking(writer)
+        os.read(reader, 65536)
+        assert waiter.wait(timeout=10) == 0
+    finally:
+        if waiter.poll() is None:
+            waiter.kill()
+os.close(writer)
+os.close(reader)
+`,
+        process.execPath,
+        "--input-type=module",
+        "-e",
+        workers.node,
+        "verify",
+        "",
+      ],
+      {
+        env: { ...env, TEST_FULL_STDERR: "1" },
+        cwd: repository,
+        encoding: "utf8",
+        timeout: 25_000,
+      },
+    );
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+  },
+);
 
 void test(
   "Node and Python contenders share the slots without a double hold or a loss",

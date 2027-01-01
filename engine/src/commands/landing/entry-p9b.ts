@@ -157,7 +157,14 @@ export function landCheckNamespace(
   print: (line: string) => void,
   observation?: { meter?: f.LockMeter | undefined },
 ): { readonly rc: number; readonly lastReason: string | undefined } {
-  const co: NodeCompositorOptions = { lockMeter: observation?.meter };
+  // The native one-call namespace can lose the gate reason across its staged copies.
+  const gate: { reason: string | null } = { reason: null };
+  const co: NodeCompositorOptions = {
+    lockMeter: observation?.meter,
+    reportReason: (reason) => {
+      gate.reason = reason;
+    },
+  };
   if (opts.closing) co.closing = opts.closing;
   const env: Env = Object.assign({}, opts, { out: print });
   return withReplay(
@@ -174,7 +181,9 @@ export function landCheckNamespace(
       const rc = p8.landCheckCmd(landArgs, ports, (a) =>
         p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
       );
-      const reason = landArgs["_last_hold_reason"];
+      const reason =
+        landArgs["_last_hold_reason"] ??
+        (rc === 3 && gate.reason === "review-required" ? gate.reason : null);
       return { rc, lastReason: typeof reason === "string" && reason !== "" ? reason : undefined };
     },
     (message) => {

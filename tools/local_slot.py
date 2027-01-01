@@ -1,4 +1,4 @@
-"""Mirror of the slot pool in the engine's local-priority.ts; keep names, variables and messages equal."""
+"""Python mirror of the engine slot pool, with matching names, variables and messages."""
 
 from contextlib import contextmanager
 import os
@@ -11,6 +11,7 @@ import sys
 import time
 
 from .cgroup_memory import _cgroup_levels, cgroup_headroom, cgroup_memory, read_text
+from .slot_holders import slot_holder_suffix
 from .test_scratch import is_own, try_lock
 
 HELD_ENV = {"verify": "AO_VERIFY_SLOT_HELD", "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
@@ -162,7 +163,7 @@ def _try_native_slot(directory, count, room):
             candidate.close()
 
 
-def _report_wait(kind, count, share, full, short, block):
+def _report_wait(directory, kind, count, share, full, short, block):
     wanted = ("a free verification slot" if kind == "verify" else
               "a free native-build slot" if count > 1 else f"the {kind} slot")
     reason = (f"memory (cgroup at {int(share * 100)}% of its limit, full avg10={full:g})" if short
@@ -170,7 +171,8 @@ def _report_wait(kind, count, share, full, short, block):
               else f"{wanted} ({count} of {count} busy)")
     override = ("" if short or block is not None else "AO_VERIFY_SLOTS=N or " if kind == "verify" else
                 "AO_NATIVE_BUILD_SLOTS=N or " if count > 1 else "")
-    print(f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override", file=sys.stderr, flush=True)
+    holders = slot_holder_suffix(directory, kind, count)
+    print(f"[verify-slot] waiting for {reason}; set {override}AO_VERIFY_SLOT=0 to override{holders}", file=sys.stderr, flush=True)
 
 
 def _wait_for_lock(kind, now, sleep, memory, headroom):
@@ -194,7 +196,7 @@ def _wait_for_lock(kind, now, sleep, memory, headroom):
                 return db
         if not noticed and now() - started >= 5:
             noticed = True
-            _report_wait(kind, count, share, full, short, block)
+            _report_wait(directory, kind, count, share, full, short, block)
         sleep(random.uniform(0.15, 0.35))
 
 

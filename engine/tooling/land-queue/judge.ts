@@ -1,6 +1,7 @@
 import { observeJobs, type Job, type Results } from "./actions.ts";
 import { classifyFailure } from "./classify.ts";
 import type { Deps, Input } from "./coordinator.ts";
+import { MAIN, WORKFLOW } from "./live.ts";
 import * as state from "./state.ts";
 import type { ActiveWal, QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG as CONFIG, type FailureDecision } from "./types.ts";
@@ -61,6 +62,27 @@ export async function judge(
       });
   const failed = jobs.map((job) => `- ${job.name}: ${job.steps.map((s) => s.name).join()}`);
   return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs, jobs };
+}
+
+export async function wakeAfterBackoff(deps: Deps, input: Input, lines: string[]): Promise<void> {
+  if (deps.backoffWake !== true) return;
+  const batchId = `w${input.runId}-${input.runAttempt}`;
+  try {
+    await deps.github.dispatchWorkflow(
+      WORKFLOW,
+      MAIN,
+      { batchId },
+      {
+        batch_id: batchId,
+        backoff_wake: "true",
+        lane: String(input.lane),
+      },
+    );
+  } catch (error) {
+    lines.push(
+      `- could not schedule the backoff wake: ${String(error)}; to wake manually: gh workflow run ${WORKFLOW} --ref ${MAIN} -f lane=${input.lane}`,
+    );
+  }
 }
 
 export async function finalizeFailedBatch(

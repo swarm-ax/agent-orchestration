@@ -4,12 +4,13 @@ import assert from "node:assert/strict";
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import {
@@ -60,7 +61,21 @@ type Case = {
   mask?: number;
   /** Passes `--assets` and `--ledger`, which the queue action repeats. */
   paths?: true;
+  /** The only plan of the host. */
+  plan?: string;
 };
+
+/** An open question about the item, asked at `asked`, and an answer given at noon. */
+const question = (asked: string): string =>
+  [
+    "Owner thread: elsewhere",
+    "Repo: orchard",
+    "## Current state",
+    "| ID | State | Ref | Needs owner | Threads | Decisions | Asked at | Rejected decisions |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    `| A | done | next | yes: Ship? | none | [{"at": "2026-11-20T12:00:00Z", "question": "Ship?", "text": "yes", "source": "there"}] | ${asked} | [] |`,
+    "",
+  ].join("\n");
 
 const QUEUED = "for the next batch (instance codex at cap 1/1)";
 const cases: Case[] = [
@@ -241,6 +256,20 @@ const cases: Case[] = [
     says: `queue next ${QUEUED}`,
   },
   {
+    name: "queued item with an earlier decision",
+    args: [...LONE, ...ITEM, ...task],
+    rows: [busy()],
+    plan: question("2026-11-20T13:00:00Z"),
+    says: "earlier decision",
+  },
+  {
+    name: "a decision to reuse comes before the queue",
+    args: [...LONE, ...ITEM, ...task],
+    rows: [busy()],
+    plan: question("2026-11-20T12:00:00Z"),
+    says: "reuse decision above",
+  },
+  {
     name: "queued item beside a cooldown",
     args: [...PAIR, ...ITEM, ...task],
     assets: pools(
@@ -375,10 +404,18 @@ function outcome(b: Box, start: string, run: Omit<Answer, "rows">): Answer & { g
   return { ...answer, stdout: answer.stdout.replace(RUN, "<run>"), gates: found };
 }
 
-function inBox(spec: Pick<Case, "assets" | "rows">, run: (b: Box, start: string) => void): void {
+function inBox(
+  spec: Pick<Case, "assets" | "rows" | "plan">,
+  run: (b: Box, start: string) => void,
+): void {
   fixture((b) => {
     writeFileSync(b.env.assetsPath, spec.assets ?? ONE);
     writeFileSync(b.ledger, (spec.rows ?? []).map((row) => JSON.stringify(row) + "\n").join(""));
+    const plans = join(dirname(b.ledger), "plans");
+    if (spec.plan !== undefined) {
+      mkdirSync(plans, { recursive: true });
+      writeFileSync(join(plans, "q.md"), spec.plan);
+    }
     run(b, readFileSync(b.ledger, "utf8"));
   });
 }

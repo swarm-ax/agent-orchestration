@@ -207,6 +207,7 @@ export const seen = <T extends { readonly map: YamlMap }>(
 
 // Legacy association holds inspect harness overlays first.
 export function checkGlobalPools(assets: YamlMap, available?: string): void {
+  ld.requireTextAssets(assets);
   const providers = assets.get("providers");
   // orch_harness._pool_rows exposes aliases only from a list of provider mappings.
   if (!Array.isArray(providers)) return;

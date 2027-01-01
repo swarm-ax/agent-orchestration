@@ -16,6 +16,7 @@ import {
   type PyObject,
 } from "../landing/forge/py-json.ts";
 import { deferNow } from "../selection/types.ts";
+import { localDay } from "./board-plan-time.ts";
 import { BATCH, seconds, type Plan, type Row } from "./board-plans.ts";
 
 export { withProposal, type Proposal } from "./board-proposal.ts";
@@ -25,6 +26,13 @@ export type Peer = { plan: Plan; row: Row };
 type Index = Map<string, Map<string, Peer>>;
 export type Answer = { text: string; key: string };
 type Known = { answer?: Answer; earlier?: string };
+export type DecisionRow = {
+  id: string;
+  asked: string;
+  decision: string | null;
+  decisions: string;
+  rejected: string;
+};
 type Decision = { at: string; text: string; question: string | undefined; raw: PyObject };
 
 /** `_decision_keys`: the forge refs of a cell, else its whole text. */
@@ -111,8 +119,12 @@ function parseDecision(entry: PyJson): Decision | undefined {
 
 /** `_item_decisions`; undefined where Python raises `ValueError`. */
 export function itemDecisions(row: Row): Decision[] | undefined {
-  if (row.decisions === "") return [];
-  const read = load(row.decisions);
+  return readDecisions(row.decisions);
+}
+
+function readDecisions(raw: string): Decision[] | undefined {
+  if (raw === "") return [];
+  const read = load(raw);
   if (!isList(read)) return undefined;
   const out: Decision[] = [];
   for (const entry of read) {
@@ -173,7 +185,7 @@ function decisionId(id: string, decision: Decision): string {
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
-function rejected(row: Row): Set<string> | undefined {
+function rejectedKeys(row: DecisionRow): Set<string> | undefined {
   const read = load(row.rejected === "" ? "[]" : row.rejected);
   if (!isList(read)) return undefined;
   const keys = new Set<string>();
@@ -186,24 +198,45 @@ function rejected(row: Row): Set<string> | undefined {
 
 /** `_known_answer`: the one newest answer to this row's own question, or the day of an earlier one. */
 export function knownAnswer(row: Row, matches: readonly Peer[]): Known {
-  const refused = rejected(row);
+  const project = ({ id, asked, decision, decisions, rejected }: Row): DecisionRow => ({
+    id,
+    asked,
+    decision,
+    decisions,
+    rejected,
+  });
+  const { answer, earlier } = resolveAnswer(
+    project(row),
+    matches.map((peer) => project(peer.row)),
+  );
+  if (answer !== undefined) return { answer };
+  return earlier === undefined ? {} : { earlier };
+}
+
+/** Source positions count the target itself first, then peers in decision-key order. */
+export function resolveAnswer(
+  row: DecisionRow,
+  matches: readonly DecisionRow[],
+): Known & { source?: number } {
+  const refused = rejectedKeys(row);
   if (refused === undefined) return {};
   const asked = seconds(row.asked);
   let newest = -Infinity;
-  let fresh: Answer[] = [];
+  let fresh: (Answer & { source: number })[] = [];
   let earlier: { at: number; day: string } | undefined;
-  for (const candidate of [row, ...matches.map((peer) => peer.row)])
-    for (const decision of itemDecisions(candidate) ?? []) {
+  for (const [source, candidate] of [row, ...matches].entries())
+    for (const decision of readDecisions(candidate.decisions) ?? []) {
       const key = decisionId(candidate.id, decision);
       const at = refused.has(key) ? undefined : seconds(decision.at);
       if (at === undefined) continue;
       const same = row.decision !== null && decision.question === row.decision;
       if (candidate.id === row.id && same && (asked === undefined || at >= asked)) {
         if (at > newest) [newest, fresh] = [at, []];
-        if (at === newest) fresh.push({ text: decision.text, key });
-      } else if (at > (earlier?.at ?? -Infinity)) earlier = { at, day: decision.at.slice(0, 10) };
+        if (at === newest) fresh.push({ text: decision.text, key, source });
+      } else if (at > (earlier?.at ?? -Infinity)) earlier = { at, day: localDay(decision.at) };
     }
   const [answer] = fresh;
-  if (answer !== undefined && fresh.every((other) => other.text === answer.text)) return { answer };
+  if (answer !== undefined && fresh.every((other) => other.text === answer.text))
+    return { answer: { text: answer.text, key: answer.key }, source: answer.source };
   return earlier === undefined ? {} : { earlier: earlier.day };
 }
