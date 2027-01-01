@@ -30,8 +30,6 @@ import {
   loadCat,
   stopHold,
   foreignRows,
-  contributingScope,
-  type ScopeContext,
   observationOnly,
   deferredFields,
   decidingEntries,
@@ -66,23 +64,6 @@ const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
-function matchRange(rc: RC, ctx: ScopeContext, rows: readonly Row[], allow: boolean) {
-  const [bArg, hArg, p] = [ld.optStr(rc.a, "base"), ld.optStr(rc.a, "head"), rc.pol.lp];
-  if (bArg === undefined || !rev.isCommitSha(bArg.toLowerCase())) return defer("non-full --base");
-  const [base, head] = [rev.reviewCommit(rc.git, bArg), rev.reviewCommit(rc.git, hArg ?? "HEAD")];
-  if (base === undefined || head === undefined) return defer("unresolvable range");
-  if (allow && rows.length === 0) return { reviews: [], head, lines: [], inheritedFindings: [] };
-  const badLeg = (r: Row) => r.ref === p.legacyItem?.ref && (r.base !== base || r.head !== head);
-  if (p.legacyItem && rows.some(badLeg))
-    throw new ld.LandingError("record a full independent review of the exact landing range");
-  contributingScope(rc, ctx, rows, { base, head });
-  if (rows.length) return p6b.fullRanges(rc, rows, base, head);
-  const fix = p9a.landingReviewFix(rc.a, rc.pre.repoDir, p.repo, p.ref, base, head);
-  const al = `ask the owner to decide whether to map that name to ${p.repo} in preferences.ledger.repo_aliases`;
-  const t = ` for ledger repository ${p.repo}; if already recorded under another name, ${al}`;
-  const m = `record a full review of ${base}..${head}${p.fixedRepo ? t : ""}`;
-  throw new p6b.LandingAdviceError(m, [fix]);
-}
 function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void {
   if (r.event === "review-cap" && sC && r.ref !== ref) defer("review-cap label");
   if (SCOPE.has(r.event)) defer("scope event");
@@ -247,7 +228,7 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
             else if (planRef === undefined || raw.get("ref") !== planRef)
               check(rev.reviewRow(raw, { allowFloat: true }));
         }
-        const match = (found: readonly Row[]) => matchRange(rc, ctx, found, allow);
+        const match = (found: readonly Row[]) => p6b.matchRange(rc, ctx, found, allow);
         return rc.planAuthors ? settledRounds(rows, a, p.options, match) : match(rows);
       },
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },

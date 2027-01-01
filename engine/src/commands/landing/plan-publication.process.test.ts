@@ -177,6 +177,12 @@ const report = (extra: Row = {}): Row => ({
   ref_identity: { version: 1, kind: "unverified", item_kind: "unknown", item_id: "7", claim: "" },
   ...extra,
 });
+const UNFINISHED = {
+  status: "handled",
+  exitCode: 1,
+  stdout: "action: landing could not finish after locking; check the ledger and rerun land-check\n",
+  stderr: "",
+};
 const RETRY = "the review ledger changed during verification; rerun orch.py land-check --ref ";
 
 const AT_LOCK = [
@@ -236,7 +242,7 @@ for (const label of ["plan-x", "plan_x"])
           assert.deepEqual({ calls: fx.forgeCalls(), files: fx.files() }, expected);
           return;
         }
-        assert.equal(shipped.status, "defer", JSON.stringify(shipped));
+        assert.deepEqual(shipped, UNFINISHED);
         assert.deepEqual(fx.files(), changed);
         assert.deepEqual(fx.python(), oracle);
         assert.deepEqual(fx.files(), expected.files);
@@ -259,7 +265,7 @@ for (const [name, arriving, , exact] of AT_LOCK)
       assert.deepEqual(direct, { status: "handled", ...oracle });
       assert.deepEqual({ calls: fx.forgeCalls(), files: fx.files() }, expected);
     } else {
-      assert.equal(direct.status, "defer", JSON.stringify(direct));
+      assert.deepEqual(direct, UNFINISHED);
       assert.deepEqual(fx.files(), changed);
     }
   });
@@ -329,7 +335,7 @@ for (const [name, arriving] of [
     const changed = fx.files();
     fx.reset(rows);
     const shipped = nativeAtLock(t, fx, false);
-    assert.equal(shipped.status, "defer", JSON.stringify(shipped));
+    assert.deepEqual(shipped, UNFINISHED);
     assert.deepEqual(fx.files(), changed);
   });
 }

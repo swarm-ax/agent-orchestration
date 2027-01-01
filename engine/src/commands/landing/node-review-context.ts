@@ -101,7 +101,6 @@ export { nameClaim, observeClaim, shortRefGuard } from "./ref-shadow.ts";
 export { foreignRows } from "./foreign-row.ts";
 export { localPlan, withoutPython } from "../shared/standalone.ts";
 export { benignOwn, localScopeClaim } from "./standalone-rows.ts";
-export { contributingScope, type ScopeContext } from "./contributing-scope.ts";
 export { deferredFields } from "./review-fields.ts";
 export { nonDeciding };
 export { planSession, settledRounds, type PlanSession, type PublishPlan } from "./plan-session.ts";
