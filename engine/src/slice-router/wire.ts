@@ -439,7 +439,7 @@ async function withoutPython(original: readonly string[], options: WireOptions):
     write(options.stdout, process.stdout, help);
     return 0;
   }
-  const probeCwd = callerCwdForProbe(cmd, cwd);
+  const probeCwd = cmd === "probe" ? cwd : undefined;
   const path = knownAssetsPath(env, probeCwd);
   const read = options.read ?? readFile;
   const pre = root ?? usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read);
@@ -461,19 +461,11 @@ async function withoutPython(original: readonly string[], options: WireOptions):
     shadow: false,
     held: "",
     record: () => {},
-    ...absentLegacyAssets(path, probeCwd),
+    ...(path === undefined && cmd !== "probe"
+      ? { assetsPath: `${process.execPath}/assets.yaml` }
+      : {}),
   });
   return result ?? refuse(options, "TypeScript did not answer the command");
-}
-
-const callerCwdForProbe = (command: string | undefined, cwd: string): string | undefined =>
-  command === "probe" ? cwd : undefined;
-
-function absentLegacyAssets(path: string | undefined, probeCwd: string | undefined) {
-  // Existing handlers can read this path as absent because its parent is an executable file.
-  return path === undefined && probeCwd === undefined
-    ? { assetsPath: `${process.execPath}/assets.yaml` }
-    : {};
 }
 
 function earlyProbe(
@@ -527,7 +519,7 @@ async function runRouted(
   const follow = options.follow?.get(command);
   if (!ported.has(command) && follow === undefined) return undefined;
   const cwd = options.cwd ?? process.cwd();
-  const loaded = optedIn(argv, base, read, options, callerCwdForProbe(command, cwd));
+  const loaded = optedIn(argv, base, read, options, command === "probe" ? cwd : undefined);
   if (loaded === undefined) return undefined;
   const hybrid = loaded.engine === "hybrid";
   const followed = follow !== undefined;

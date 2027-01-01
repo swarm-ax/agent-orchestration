@@ -141,6 +141,47 @@ void test("untargeted probe uses the supplied absolute cwd", (t) => {
   compare(() => fixture(t, { "work/assets.yaml": MANUAL }), ["--assets", "assets.yaml"], 0);
 });
 
+void test("an RPC worker does not borrow missing caller paths from its process", (t) => {
+  const f = fixture(t, { "work/assets.yaml": MANUAL });
+  const before = tree(f);
+  const request = JSON.stringify({
+    jsonrpc: "2.0",
+    id: "probe",
+    method: "mutate",
+    params: { command: "probe", argv: ["--assets", "assets.yaml", "--now", NOW], harness: "t3" },
+  });
+  const contexts = [
+    { cwd: f.cwd },
+    { env: f.env, umask: 0o077 },
+    { cwd: ".", env: f.env, umask: 0o077 },
+  ];
+  const result = spawnSync(process.execPath, [CLI, "--rpc-worker", "--no-durable"], {
+    cwd: f.cwd,
+    env: f.env,
+    encoding: "utf8",
+    input: contexts.map((ctx) => `${JSON.stringify(ctx)}\t${request}\n`).join(""),
+    timeout: 15_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(
+    result.stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line)),
+    contexts.map(() => ({
+      jsonrpc: "2.0",
+      id: "probe",
+      error: {
+        code: -32602,
+        message: "Invalid params",
+        data: "Supply the caller's absolute cwd and environment for probe",
+      },
+    })),
+  );
+  assert.deepEqual(tree(f), before);
+});
+
 void test("explicit assets and account homes can run when HOME is absent", (t) => {
   const setup = () => {
     const f = fixture(t, { "work/assets.yaml": MANUAL });

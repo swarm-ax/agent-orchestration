@@ -1,6 +1,3 @@
-import { userInfo } from "node:os";
-
-import type { ProbeAccountIdentity } from "../commands/assets/probe-paths.ts";
 import { dispatchAndWait } from "../dispatcher.ts";
 import { applyDiscoveryBridge } from "./bridge-discovery.ts";
 import { NODE_SLICES } from "./router.ts";
@@ -54,17 +51,6 @@ const round: Follow = async (argv, ctx, py) => {
 };
 const follow = new Map([["review-round", round]]);
 
-function localProbeAccount(): ProbeAccountIdentity {
-  try {
-    const { uid, username, homedir } = userInfo();
-    return uid === process.getuid?.()
-      ? { kind: "known", name: username, home: homedir }
-      : { kind: "unknown" };
-  } catch {
-    return { kind: "unknown" };
-  }
-}
-
 /** `more` is for a caller that replays a call with its own environment, streams and Python. */
 export const runNodePorted = (
   argv: readonly string[],
@@ -77,8 +63,5 @@ export const runNodePorted = (
     load,
     follow,
     beforeRun: applyDiscoveryBridge,
-    ...(more?.env === undefined && more?.cwd === undefined
-      ? { probeIdentity: localProbeAccount }
-      : {}),
     ...more,
   });

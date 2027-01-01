@@ -1,9 +1,10 @@
-import type { SelectCapture } from "../commands/ops/discover.ts";
 /**
  * Per-command runtime router. Pure: the caller injects the loaded assets,
  * the environment and the probed runtime availability; nothing here reads
  * files or spawns processes. Settings, defaults and overrides: README.md.
  */
+import type { ProbeIdentitySource } from "../commands/assets/probe-paths.ts";
+import type { SelectCapture } from "../commands/ops/discover.ts";
 import type { LockMeter } from "../commands/review/reviews-lock.ts";
 import type { ParsedAvailableFile } from "../host/discovery.ts";
 import { isMap, overrideWarning, resolveSlices, type SliceDecision } from "./resolve.ts";
@@ -269,4 +270,3 @@ export function routeCommand(
   const { routes, warnings } = routeCommands([command], ctx);
   return { ...(routes[command] as CommandRoute), warnings };
 }
-import type { ProbeIdentitySource } from "../commands/assets/probe-paths.ts";

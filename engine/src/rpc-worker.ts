@@ -15,7 +15,8 @@ function reply(line: Buffer, durable: boolean | undefined, pipe: boolean): strin
     }
   }
   return (
-    (executeRpc(line.subarray(tab + 1), context, { durable }, pipe) ?? '{"status":"defer"}') + "\n"
+    (executeRpc(line.subarray(tab + 1), context, { durable, remote: true }, pipe) ??
+      '{"status":"defer"}') + "\n"
   );
 }
 

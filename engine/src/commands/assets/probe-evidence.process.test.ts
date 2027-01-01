@@ -114,7 +114,8 @@ void test("a ledger directory without search bits follows Python's strict read",
         t,
         ({ cwd }) => {
           const dir = join(cwd, "d");
-          mkdirSync(join(dir, "nested"), { recursive: true });
+          mkdirSync(dir);
+          symlinkSync("..", join(dir, "nested"));
           chmodSync(dir, 0o600);
           directories.push(dir);
         },

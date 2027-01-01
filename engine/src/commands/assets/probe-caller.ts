@@ -1,12 +1,12 @@
 // Caller-relative I/O and harness projection for live probe.
-import { accessSync, constants, lstatSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, statSync, type BigIntStats } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { deferNow } from "../shared/result.ts";
+import { deferNow, finish, handled } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
 import { assetsLockPath } from "./lock.ts";
 import type { ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
-import type { ProbeSamplers } from "./probe-live-args.ts";
+import type { ParsedLiveProbe, ProbeSamplers } from "./probe-live-args.ts";
 import { probeCaller, type ProbeCaller, type ProbePath } from "./probe-paths.ts";
 import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
@@ -52,10 +52,18 @@ function catalogPathFromCwd(cwd: string, path: string): string {
 export function probeAssetsTarget(
   path: ProbePath,
   ops: AssetsFileOps,
-  create: boolean,
+  flags: Pick<ParsedLiveProbe, "init" | "discovery">,
 ): { real: string; exists: boolean } | undefined {
-  const seen = statSync(path.raw, { bigint: true, throwIfNoEntry: false });
-  if (seen === undefined && !create) return undefined;
+  let seen: BigIntStats | undefined;
+  try {
+    seen = statSync(path.raw, { bigint: true });
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOTDIR" && flags.discovery.pairs !== undefined)
+      finish(handled(1, ["action: restore read access to assets.yaml and rerun"]));
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+  }
+  if (seen === undefined && !flags.init) return undefined;
   if (seen !== undefined && !seen.isFile()) deferNow("assets target is not a regular file");
   const real = resolveAssetsTarget(path.raw, ops, { requireOpenable: true });
   const actual = ops.lstat(real);

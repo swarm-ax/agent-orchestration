@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { userInfo } from "node:os";
 
 import { inspectProbeArgv } from "../commands/assets/probe-argv.ts";
+import type { ProbeAccountIdentity } from "../commands/assets/probe-paths.ts";
 import { canonicalHelp } from "../commands/shared/canonical-help.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
 import { pyJoin } from "../commands/shared/paths.ts";
@@ -128,13 +130,26 @@ export function optedIn(
   return { assets: loaded.assets, engine: settings.engine, released };
 }
 
+function localProbeAccount(): ProbeAccountIdentity {
+  try {
+    const { uid, username, homedir } = userInfo();
+    if (uid === process.getuid?.()) return { kind: "known", name: username, home: homedir };
+  } catch {
+    // An invocation may have no passwd entry.
+  }
+  return { kind: "unknown" };
+}
+
 export function routeContext(
   assets: unknown,
   env: Env,
   options: WireOptions,
   probeBridge?: RouteContext["probeBridge"],
 ): RouteContext {
-  const { defaultEngine, allowPython, lastPython, selectCapture, probeIdentity } = options;
+  const { defaultEngine, allowPython, lastPython, selectCapture } = options;
+  const probeIdentity =
+    options.probeIdentity ??
+    (options.env === undefined && options.cwd === undefined ? localProbeAccount : undefined);
   return {
     assets,
     env,

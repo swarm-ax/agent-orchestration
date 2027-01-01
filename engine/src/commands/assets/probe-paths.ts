@@ -55,12 +55,10 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
     if (!admit) deferNow("probe account changed during write");
     let shown = setting;
     if (setting.startsWith("~")) {
-      const slash = setting.indexOf("/");
-      const user = setting.slice(1, slash === -1 ? undefined : slash);
-      const base = user === "" ? home : accountHome(user);
-      const tail = slash === -1 ? "" : setting.slice(slash);
+      const [name = "~"] = setting.split("/", 1);
+      const base = name === "~" ? home : accountHome(name.slice(1));
       shown =
-        expandUser(`~${tail}`, base) ??
+        expandUser(`~${setting.slice(name.length)}`, base) ??
         deferNow(unknownHome ?? "probe home needs caller account resolution");
     }
     const path = probePath(cwd, shown);

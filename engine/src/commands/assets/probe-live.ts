@@ -279,11 +279,8 @@ function readProbeAssets(
   ops: tx.AssetsFileOps,
   requireExisting: boolean,
 ): string | undefined {
+  if (target === undefined) return undefined;
   try {
-    if (target === undefined) {
-      if (requireExisting) res.deferNow("probe needs an existing plain assets file");
-      return undefined;
-    }
     const { real } = target;
     if (requireExisting) return dec(defaults.readCapabilityAssets(raw, real));
     const snap = ops.readFile(real);
@@ -305,13 +302,10 @@ function loadPreflight(p: h.ParsedLiveProbe, caller: ProbeCaller, o?: LiveProbeO
   const { assets, catalog, ...paths } = probeFiles(caller, p);
   const { raw, shown: given, lexical } = assets;
   const kind = p.capabilities ? p.discovery.kind : undefined;
-  const target = h.probeAssetsTarget(assets, ops, p.init);
+  const target = h.probeAssetsTarget(assets, ops, p);
   const snapshot = readProbeAssets(raw, target, ops, kind === "omitted");
-  const loadedCatalog = defaults.loadCatalogOrEmpty(
-    catalog,
-    lexical,
-    snapshot !== undefined || p.init,
-  );
+  const saved = snapshot !== undefined || p.init;
+  const loadedCatalog = defaults.loadCatalogOrEmpty(catalog, lexical, saved);
   if (loadedCatalog === undefined) res.deferNow("catalog");
   const doc = h.probeDocument(snapshot, harness);
   defaults.checkCapabilityConfiguration(kind, doc.a, caller, lexical, paths.ledger);
