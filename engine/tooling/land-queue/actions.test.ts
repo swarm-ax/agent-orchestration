@@ -189,6 +189,72 @@ void test("failedJobs and judge keep step-less timed-out shards over aggregates 
   }
 });
 
+void test("failedJobs(jobs, suites) and judge ignore non-suite coordinator and hook jobs", async () => {
+  const shard = job("typescript / ts-process-queue (1/6)", {
+    id: 704,
+    html_url: "https://github.test/job/704",
+  });
+  const timedOutShard = job("typescript / ts-process-queue (2/8)", {
+    id: 902,
+    html_url: "https://github.test/job/902",
+    conclusion: "timed_out",
+    steps: [],
+    notes: [],
+  });
+  const hookTimeout = job("on-fail-typescript", {
+    id: 905,
+    html_url: "https://github.test/job/905",
+    conclusion: "cancelled",
+    steps: [],
+    notes: [TIMEOUT, "The operation was canceled."],
+  });
+  const hookFailure = job("on-fail-typescript", {
+    id: 906,
+    html_url: "https://github.test/job/906",
+  });
+  const planFailure = job("plan", {
+    id: 907,
+    html_url: "https://github.test/job/907",
+  });
+  assert.deepEqual(failedJobs([hookTimeout, shard], ["typescript"]), [shard]);
+  assert.deepEqual(failedJobs([hookFailure, planFailure, timedOutShard], ["typescript"]), [
+    timedOutShard,
+  ]);
+  for (const [badJobs, expected] of [
+    [[hookTimeout, shard], shard],
+    [[hookFailure, planFailure, timedOutShard], timedOutShard],
+  ] as const) {
+    const verdict = await judge(
+      {
+        actions: {
+          run: () => Promise.resolve(undefined),
+          badJobs: () => Promise.resolve([...badJobs]),
+        },
+        now: () => 0,
+      },
+      {
+        infraRetries: 0,
+        pulls: [{ number: 1, headSha: "b".repeat(40), originalBase: "main", retargeted: false }],
+      },
+      {
+        command: "finalize",
+        runId: 1,
+        runAttempt: 1,
+        batchId: "b1",
+        candidateSha: "a".repeat(40),
+        expectedBaseSha: "",
+        expectedProbeTree: "",
+        prNumbers: [],
+        lane: 0,
+        bisectDepth: 0,
+        results: BROKEN,
+      },
+    );
+    assert.deepEqual(verdict.jobs, [expected]);
+    assert.equal(verdict.jobUrl, expected.html_url);
+  }
+});
+
 void test("bisects a step that failed before its job timed out", () => {
   const steps = [{ name: "Tests", conclusion: "failure" }];
   for (const { conclusion = null, notes = [] } of TIMEOUTS) {

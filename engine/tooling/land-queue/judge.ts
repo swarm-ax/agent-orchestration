@@ -62,7 +62,10 @@ export async function judge(
         steps: observeJobs({ preflight }, preflight === "failure" && !hold ? evidence : []),
         ...(hold && preflight === "failure" && { maxInfraRetries: 0 }),
       });
-  const blamed = failedJobs(blocked ? evidence : jobs);
+  const blamed = failedJobs(
+    blocked ? evidence : jobs,
+    blocked ? ["preflight"] : Object.keys(suites),
+  );
   const failed = blamed.map((job, index) => {
     const link = index === 0 ? "" : ` (${job.html_url})`;
     const detail =

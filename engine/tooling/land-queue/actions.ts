@@ -152,8 +152,12 @@ export function jobConclusion(job: Job): StepObservation["conclusion"] {
   return job.conclusion === "failure" ? "failure" : "cancelled";
 }
 
-export function failedJobs(jobs: readonly Job[]): Job[] {
-  const failures = jobs.filter((job) => jobConclusion(job) !== "cancelled");
+export function failedJobs(jobs: readonly Job[], suites?: readonly string[]): Job[] {
+  const scoped =
+    suites === undefined
+      ? jobs
+      : jobs.filter((job) => suites.some((suite) => job.name.startsWith(`${suite} / `)));
+  const failures = scoped.filter((job) => jobConclusion(job) !== "cancelled");
   const own = failures.filter((job) => !AGGREGATES.includes(job.name));
   return own.length > 0 ? own : failures;
 }

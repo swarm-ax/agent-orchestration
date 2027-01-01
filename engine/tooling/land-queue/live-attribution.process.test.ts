@@ -247,3 +247,28 @@ void test("judge keeps a step-less timed-out shard ahead of a failed aggregate a
   assert.deepEqual(verdict.jobs, [timedOut]);
   assert.deepEqual(verdict.failed, ["- typescript / ts-process (2/8): timed out"]);
 });
+
+void test("bisection ignores a timed-out on-fail-typescript hook ahead of a failed shard", async (t) => {
+  const f = liveFixture(t);
+  for (let n = 1; n <= 4; n++) f.open(n, { file: `src/file${n}.ts` });
+  await f.plan(10);
+  const requests: number[] = [];
+  f.deps.actions.jobLogTail = (id) => {
+    requests.push(id);
+    return Promise.resolve("src/file3.ts:5:1 error");
+  };
+  f.fail(
+    job({
+      name: "on-fail-typescript",
+      id: 905,
+      conclusion: "cancelled",
+      steps: [],
+      notes: ["The job has exceeded the maximum execution time of 5m0s"],
+      html_url: "https://github.test/job/905",
+    }),
+    { ...failedShard, id: 704 },
+  );
+  assert.match(await f.finalize(10, RED), /bisect attribution: suspect #3/u);
+  assert.deepEqual(requests, [704]);
+  assertBlameless(f);
+});
