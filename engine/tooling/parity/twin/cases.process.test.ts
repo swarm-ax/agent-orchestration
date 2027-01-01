@@ -26,7 +26,7 @@ if mode.startswith("defer"):
     if candidate:
         print(f"error: {reason}\\naction: this orch fixture call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers", file=sys.stderr)
         sys.exit(0 if mode == "defer-exit" else 1)
-    if os.getenv("SIDE") == "base":
+    if os.getenv("SIDE") == "base" and mode != "defer-lost-answer":
         print("old answer")
     sys.exit(0)
 if mode == "git-isolation":
@@ -42,6 +42,8 @@ retry = plan.exists()
 if not (candidate and mode == "missing-write"):
     wrong = candidate and ((mode == "first-only" and not retry) or (mode == "retry-only" and retry))
     plan.write_text("wrong" if wrong else "done")
+if candidate and mode == "tmp-write":
+    (pathlib.Path(os.environ["TMPDIR"]) / "extra").write_text("extra")
 if candidate and mode == "extra-write":
     (cfg / "extra").write_text("extra")
 if candidate and mode == "write-mode":
@@ -61,7 +63,9 @@ if not (candidate and mode == "missing-forge"):
         args[1] = "pr"
     if candidate and mode == "empty-forge":
         args[3] = "bad"
-    subprocess.run(args, check=True)
+    body = b"other" if candidate and mode == "changed-body" else bytes([0, 255, 10])
+    reply = subprocess.check_output(args, input=body)
+    assert reply == body
 print("different" if candidate and mode == "stdout" else "ok")
 print("different reason" if candidate and mode == "reason" else "reason", file=sys.stderr)
 sys.exit(3 if candidate and mode == "exit" else 0)
@@ -72,6 +76,7 @@ const mutations = [
   ["stdout", 0, "stdout differs"],
   ["reason", 0, "stderr differs"],
   ["extra-write", 0, "file .*extra differs"],
+  ["tmp-write", 0, "file tmp/extra differs"],
   ["missing-write", 0, "file .*plan differs"],
   ["write-mode", 0, "file .*plan differs"],
   ["rewrite-ledger", 0, "ledger bytes differ"],
@@ -81,6 +86,8 @@ const mutations = [
   ["missing-forge", 0, "forge calls differ"],
   ["changed-forge", 0, "forge calls differ"],
   ["empty-forge", 0, "forge calls differ"],
+  ["changed-body", 0, "forge calls differ"],
+  ["defer-lost-answer", 0, "candidate deferred where base and Python agree"],
   ["first-only", 0, "file .*plan differs"],
   ["retry-only", 1, "file .*plan differs"],
   ["defer-write", 0, "deferral wrote .*plan"],
@@ -98,7 +105,7 @@ function row(name: string): TwinCase {
     argv: [name],
     files: { [`${CONFIG}/ledger.jsonl`]: "seed\n" },
     expected: name.startsWith("defer") ? { reason: "unsupported", exit: 1 } : "answer",
-    forge: "exit 0",
+    forge: "cat",
     git: name === "git-isolation",
   };
 }
@@ -164,5 +171,45 @@ void test("setup git ignores inherited settings and hooks", () => {
     assert.equal(out.status, 0, String(out.stderr || out.error));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+void test("source CLI handoff and absolute Python both hit the veto", () => {
+  if (!bwrapWorks()) return;
+  const root = new URL("../../../../", import.meta.url).pathname;
+  const entry = join(root, "engine/src/cli.ts");
+  const oracle = { command: ["/bin/true"] };
+  const candidates = [
+    { command: [process.execPath, entry], env: { AO_ALLOW_PYTHON: "1", AO_ENGINE: "ts" } },
+    { command: ["/usr/bin/python3", "-c", "pass"] },
+  ];
+  for (const candidate of candidates) {
+    const { results } = runCases(
+      [
+        {
+          name: "source-handoff",
+          argv:
+            candidate.command[0] === process.execPath
+              ? [
+                  "review-round",
+                  "--dirty",
+                  "--ref",
+                  "item-7",
+                  "--run-id",
+                  "pass-1",
+                  "--repo",
+                  "fixture",
+                ]
+              : [],
+          expected: "answer",
+        },
+      ],
+      "fixture",
+      { python: oracle, base: oracle, candidate: { ...candidate, source: root } },
+    );
+    assert.deepEqual(
+      results[0]?.phases.map(({ failure }) => failure),
+      ["invoked the Python bridge", "invoked the Python bridge"],
+    );
   }
 });

@@ -35,12 +35,26 @@ const SKILL = "skills/agent-orchestration";
 const LEDGER = "home/.config/agent-orchestration/ledger.jsonl";
 const PATH = `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`;
 const GIT_CONFIG = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
-const GH = `#!/usr/bin/env python3
-import json, os, sys
-with open(os.environ["TWIN_FORGE_LOG"], "ab", buffering=0) as stream:
-    stream.write((json.dumps(sys.argv[1:]) + "\\n").encode("ascii"))
-os.execv("/bin/sh", ["sh", os.environ["TWIN_FORGE_REPLY"], *sys.argv[1:]])
+const GH = `#!${process.execPath}
+const { appendFileSync, readFileSync } = require("node:fs");
+const { spawnSync } = require("node:child_process");
+const stdin = readFileSync(0);
+const argv = readFileSync("/proc/self/cmdline").toString("latin1").split("\\0").slice(2, -1);
+appendFileSync(process.env.TWIN_FORGE_LOG, JSON.stringify({ argv, stdin: stdin.toString("base64") }) + "\\n");
+const reply = spawnSync("/bin/sh", [process.env.TWIN_FORGE_REPLY, ...process.argv.slice(2)], {
+  input: stdin, stdio: ["pipe", "inherit", "inherit"],
+});
+process.exitCode = reply.status ?? 1;
 `;
+const VETO = '#!/bin/sh\n: > "$TWIN_BRIDGE"\nexit 97\n';
+const PYTHON_PATHS = [
+  ...new Set(
+    PATH.split(":")
+      .flatMap((dir) => ["python", "python3"].map((name) => join(dir, name)))
+      .filter(fs.existsSync)
+      .map((path) => fs.realpathSync(path)),
+  ),
+];
 
 function command(exe: string, args: string[], cwd: string, home: string): string {
   const date = "2026-01-01T00:00:00Z";
@@ -99,6 +113,9 @@ function fixture(row: TwinCase, dir: string) {
     fs.mkdirSync(dirname(join(seed, path)), { recursive: true });
     fs.writeFileSync(join(seed, path), substitute(contents));
   }
+  fs.mkdirSync(join(dir, "veto"));
+  fs.writeFileSync(join(dir, "veto/python3"), VETO, { mode: 0o700 });
+  fs.symlinkSync("python3", join(dir, "veto/python"));
   fs.writeFileSync(join(dir, "gh"), GH, { mode: 0o700 });
   fs.writeFileSync(join(dir, "forge-reply"), row.forge ?? "exit 1\n");
   fs.writeFileSync(
@@ -117,9 +134,11 @@ function runSide(dir: string, setup: Fixture, label: string, engine: Engine): Pa
   fs.mkdirSync(tmp);
   const log = join(tmp, "forge.jsonl");
   const mark = join(tmp, "bridge");
+  const bridge = engine.source === undefined ? "" : join(engine.source, "engine/bridge.py");
+  const veto = label !== "python" && engine.source !== undefined;
   const env = {
     HOME: setup.home,
-    PATH: `${dir}:${PATH}`,
+    PATH: `${veto ? join(dir, "veto") + ":" : ""}${dir}:${PATH}`,
     LANG: "C.UTF-8",
     AO_HOST_ID: "case-fixture",
     AO_NO_DAEMON: "1",
@@ -140,6 +159,8 @@ function runSide(dir: string, setup: Fixture, label: string, engine: Engine): Pa
   const binds = [
     [setup.home, join(root, "home")],
     [setup.work, join(root, "work")],
+    ...(veto && fs.existsSync(bridge) ? [[bridge, join(dir, "bridge.py")] as const] : []),
+    ...(veto ? PYTHON_PATHS.map((at) => [at, join(dir, "veto/python3")] as const) : []),
   ] as const;
   const capture = () => {
     const transient = snapshot(tmp);

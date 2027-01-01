@@ -32,6 +32,11 @@ void test("comparison fails closed on incomplete capture and observes same-byte 
     [{ overflowed: true }, "process output exceeded the capture limit"],
     [{ stderr: "error: engine failed after writing plan" }, "engine tried to defer after writing"],
     [{ after: new Map([["file", { ...entry, digest: UNREAD }]]) }, "could not snapshot file"],
+    [{ before: new Map([["file", { ...entry, digest: UNREAD }]]) }, "could not snapshot file"],
+    [
+      { after: new Map([["file", { ...entry, kind: "other" as const }]]) },
+      "could not snapshot file",
+    ],
     [{ after: new Map([["file", { ...entry, kind: "link" as const }]]) }, "file file differs"],
     [{ after: new Map([["file", { ...entry, mtime: 2n }]]) }, "written paths differ"],
   ] as const;
@@ -45,4 +50,37 @@ void test("comparison fails closed on incomplete capture and observes same-byte 
     assert.equal(first?.failure, expected);
     assert.equal(retry?.failure, undefined);
   }
+});
+
+void test("an incomplete reference fails even when its captured fields match", () => {
+  const broken = { ...clean, started: false };
+  const good = [clean, clean] as const;
+  assert.equal(
+    compareRuns("answer", [broken, clean], good, good)[0]?.failure,
+    "Python: process did not complete",
+  );
+  assert.equal(
+    compareRuns("answer", good, [broken, clean], good)[0]?.failure,
+    "base: process did not complete",
+  );
+});
+
+void test("a deferral that restores the original bytes still fails on ctime", () => {
+  const defer = {
+    ...clean,
+    exit: 1,
+    stderr:
+      "error: unsupported\naction: this orch fixture call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
+  };
+  const restored = { ...defer, after: new Map([["file", { ...entry, ctime: 2n }]]) };
+  const python = { ...clean, stdout: "answer" };
+  assert.equal(
+    compareRuns(
+      { exit: 1, reason: "unsupported" },
+      [python, python],
+      [defer, defer],
+      [restored, defer],
+    )[0]?.failure,
+    "deferral wrote file",
+  );
 });
