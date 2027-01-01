@@ -30,6 +30,10 @@ export type HistoryAssets = {
   repoKey(name: string): string;
   /** For a ledger with `service_tier` rows: what Python then loads, which may warn or fail. */
   checkTiers(): void;
+  /** Whether `usage.flag_unapproved_fast` is enabled (defaults to true). */
+  flagUnapprovedFast?: boolean | undefined;
+  /** Whether `preferences.approved_fast` is absent/empty (`false`) or may hold grants (`true`). */
+  hasApprovedFast?: boolean | undefined;
 };
 
 function isPlainIntText(text: string): boolean {
@@ -144,11 +148,16 @@ export function historyAssets(
     }
     requireStandardTiers(host);
   };
+  const approved = preference(assets, "approved_fast");
+  const hasApprovedFast =
+    approved === undefined || approved === null ? false : !Array.isArray(approved) || approved.length > 0;
   return {
     folder: dirname(path),
     followups: followupsOf(assets, text),
     repoKey: view === undefined ? repoKey : (name) => view.repoKey(name),
     checkTiers,
+    flagUnapprovedFast: preference(assets, "usage.flag_unapproved_fast") !== false,
+    hasApprovedFast,
     assets,
     rotateAt,
     text,

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,6 +51,14 @@ const files = {
   [active]: recorded,
 };
 
+const threadKey = (id: string): string => createHash("sha256").update(id).digest("hex");
+const fastFriction = (id: string): string =>
+  JSON.stringify({
+    event: "friction",
+    failure_class: "unapproved-fast-tier",
+    thread_key: threadKey(id),
+  }) + "\n";
+
 const matching: [string, string[], Record<string, string>][] = [
   ["without usage", [], { [active]: '{"event":"select"}\n' }],
   ["provenance and means", [], files],
@@ -83,6 +92,52 @@ const matching: [string, string[], Record<string, string>][] = [
     "fast service tier without tier_thread",
     [],
     { [active]: usage({ provider: "codex", service_tier: "fast" }) },
+  ],
+  [
+    "past unapproved fast tier already recorded in friction",
+    [],
+    {
+      "assets.yaml": "providers: []\n",
+      [active]:
+        usage({ provider: "codex", service_tier: "ultrafast", tier_thread: "thread-1" }) +
+        fastFriction("thread-1"),
+    },
+  ],
+  [
+    "multiple past unapproved fast runs across threads",
+    ["--by", "model"],
+    {
+      "assets.yaml": "providers: []\n",
+      [archive]: fastFriction("thread-1") + fastFriction("thread-2"),
+      [active]:
+        usage({ model: "alpha", provider: "codex", service_tier: "fast", tier_thread: "thread-1" }) +
+        usage({ model: "alpha", source: "codex", service_tier: "fast", tier_thread: "thread-1" }) +
+        usage({
+          model: "alpha",
+          provider: "codex",
+          service_tier: "ultrafast",
+          tier_thread: "thread-2",
+        }),
+    },
+  ],
+  [
+    "fast tier with flag_unapproved_fast disabled",
+    [],
+    {
+      "assets.yaml": "preferences:\n  usage:\n    flag_unapproved_fast: false\nproviders: []\n",
+      [active]: usage({ provider: "codex", service_tier: "fast", tier_thread: "thread-unseen" }),
+    },
+  ],
+  [
+    "past unapproved fast tier filtered by --last",
+    ["--last", "1"],
+    {
+      "assets.yaml": "providers: []\n",
+      [active]:
+        usage({ provider: "codex", service_tier: "fast", tier_thread: "thread-1" }) +
+        usage({ model: "alpha" }) +
+        fastFriction("thread-1"),
+    },
   ],
 ];
 
@@ -121,6 +176,7 @@ const deferred: [string, Record<string, string>][] = [
 function withLedger(
   records: Record<string, string>,
   run: (cwd: string, assetsPath: string, env: Record<string, string>) => void,
+  pythonMayLock = false,
 ): void {
   const cwd = mkdtempSync(join(tmpdir(), "history-usage-"));
   const assetsPath = join(cwd, "assets.yaml");
@@ -135,7 +191,7 @@ function withLedger(
   try {
     for (const [name, data] of Object.entries(records)) writeFileSync(join(cwd, name), data);
     run(cwd, assetsPath, env);
-    assert.deepEqual(readdirSync(cwd).sort(), Object.keys(records).sort());
+    if (!pythonMayLock) assert.deepEqual(readdirSync(cwd).sort(), Object.keys(records).sort());
     for (const [name, data] of Object.entries(records))
       assert.equal(readFileSync(join(cwd, name), "utf8"), data);
   } finally {
@@ -145,22 +201,28 @@ function withLedger(
 
 for (const [name, flags, records] of matching) {
   void test(`history --usage matches Python for ${name}`, () => {
-    withLedger(records, (cwd, assetsPath, env) => {
-      const args = ["--usage", ...flags];
-      const actual = runLedgerCommand("history", args, { cwd, assetsPath, env });
-      assert.equal(actual.status, "handled", JSON.stringify(actual));
-      const python = spawnSync("python3", [orch.pathname, "history", ...args], {
-        cwd,
-        env,
-        encoding: "utf8",
-        timeout: 10_000,
-      });
-      assert.ifError(python.error);
-      assert.deepEqual(
-        [actual.exitCode, actual.stdout, actual.stderr],
-        [python.status, python.stdout, python.stderr],
-      );
-    });
+    const pythonMayLock = name.includes("past unapproved fast");
+    withLedger(
+      records,
+      (cwd, assetsPath, env) => {
+        const args = ["--usage", ...flags];
+        const actual = runLedgerCommand("history", args, { cwd, assetsPath, env });
+        assert.equal(actual.status, "handled", JSON.stringify(actual));
+        assert.deepEqual(readdirSync(cwd).sort(), Object.keys(records).sort());
+        const python = spawnSync("python3", [orch.pathname, "history", ...args], {
+          cwd,
+          env,
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+        assert.ifError(python.error);
+        assert.deepEqual(
+          [actual.exitCode, actual.stdout, actual.stderr],
+          [python.status, python.stdout, python.stderr],
+        );
+      },
+      pythonMayLock,
+    );
   });
 }
 

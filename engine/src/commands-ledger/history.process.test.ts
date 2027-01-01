@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -217,6 +218,13 @@ followups:
   - ref: PR-1
 `;
 const aliased: Setup = { home: { "ledger.jsonl": GATES + RICH, "assets.yaml": ALIASES } };
+
+const fastFriction = (id: string): string =>
+  line({
+    event: "friction",
+    failure_class: "unapproved-fast-tier",
+    thread_key: createHash("sha256").update(id).digest("hex"),
+  });
 
 const usage = (tier: unknown, thread: unknown = "run-1"): string =>
   line({ event: "usage", ref: "PR-1", service_tier: tier, tier_thread: thread, provider: "codex" });
@@ -452,6 +460,16 @@ const handled: [string, string[], Setup][] = [
     { home: { "assets.yaml": "followups: {ref: PR-1}\n", "ledger.jsonl": RICH } },
   ],
   ["numeric followup", [], { home: { "assets.yaml": "followups:\n  - ref: 12\n" } }],
+  [
+    "fast tier with flag_unapproved_fast disabled",
+    [],
+    {
+      home: {
+        "assets.yaml": "preferences:\n  usage:\n    flag_unapproved_fast: false\nproviders: []\n",
+        "ledger.jsonl": RICH + usage("fast", "run-unseen"),
+      },
+    },
+  ],
 ];
 
 const deferred: [string, string[], Setup][] = [
@@ -677,5 +695,29 @@ await test("history ignores identity-correction rows as non-attempts", () => {
     assert.equal(actual.exitCode, 0);
     assert.ok(actual.stdout.includes("PR-1"), actual.stdout);
     assert.ok(actual.stdout.endsWith("ok: 1 ref(s); 0 pending follow-up(s)\n"), actual.stdout);
+  });
+});
+
+// Python opens the write lock and creates host-id when calling _append_tier_friction even when
+// every affected thread already has a friction row; the engine answers read-only.
+await test("history answers: past unapproved fast tier already recorded in friction", () => {
+  inBox(tiers(usage("ultrafast", "run-1") + fastFriction("run-1")), (home, work, assetsPath) => {
+    const env = environment(home, assetsPath);
+    const actual = runLedgerCommand("history", [], { cwd: work, assetsPath, env });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    const python = spawnSync("python3", ["-I", orch, "history"], {
+      cwd: work,
+      env,
+      encoding: "utf8",
+    });
+    assert.ifError(python.error);
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [python.status, python.stdout, python.stderr],
+    );
+    assert.ok(
+      actual.stdout.startsWith("note: 1 past unapproved fast run(s) on 1 thread(s)\n"),
+      actual.stdout,
+    );
   });
 });
