@@ -118,6 +118,20 @@ for (const label of ["plan-x", "plan_x"])
       agrees(fx, want);
     });
 
+// A label that is not its own ledger key. The clean review of the PR must not hide local evidence.
+const proof = { repo_path: "org/demo", item_id: "7", proof: { fetch: "github.com/org/demo" } };
+const ref_identity = { version: 1, kind: "pr", authority: "github.com", ...proof };
+for (const label of ["plan/x", "plan x", "a\\b", "plan/", "-plan", "t\u00e2che"])
+  void test(`${label} keeps its local rounds beside a clean review of the PR`, (t) => {
+    const fx = fixture(t, label);
+    const { implementation, review } = fx.rows;
+    const forge = { ...review, run_id: "s", ref: "github.com/org/demo#7", ref_identity };
+    fx.write([implementation, { ...review, result: "findings" }, forge]);
+    agrees(fx, { ...clear, findings: ["r"], independent: ["s"] });
+    fx.write([implementation, review]);
+    agrees(fx, clear);
+  });
+
 const APPEND = `import sys
 sys.path.insert(0, sys.argv[1])
 import json, orch
@@ -194,6 +208,22 @@ void test("evidence outside the model cannot be decided", (t) => {
   defers(start, { trustedNames: new Set(["other"]) });
   defers(start, { trustedNames: new Set(["demo", "other"]) });
   defers(start, { names: new Set<string>() });
+});
+
+void test("a label whose stored rows are not proved to be its own cannot be decided", (t) => {
+  for (const label of ["./plan/x", "/tmp/plan", "plan@x", "a/pull/7", "item", "x".repeat(64)]) {
+    const fx = fixture(t, label);
+    fx.write(fx.rows.start);
+    assert.throws(() => fx.project(), Defer, label);
+  }
+  // Labels that share the ledger key `plan-x`.
+  const fx = fixture(t, "plan/x");
+  const { review, start } = fx.rows;
+  const other = { kind: "local", version: 1, namespace: "demo", local_id: "plan x" };
+  for (const identity of [other, undefined]) {
+    fx.write([...start, { ...review, run_id: "s", result: "findings", ref_identity: identity }]);
+    assert.throws(() => fx.project(), Defer);
+  }
 });
 
 void test("findings on an earlier head follow the later full review", (t) => {

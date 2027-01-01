@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
+import { cleanRef } from "../../projection/clean-ref.ts";
 import { loadTextCatalog } from "../../reviewer-selection/entry.ts";
 import { catalogFile, ledgerEntries, reviewOptions } from "../review/entry.ts";
 import { fullRanges } from "./full-ranges.ts";
@@ -46,9 +47,9 @@ export function fixture(t: TestContext, label: string, fixed = false): Fixture {
   const [ledger, receipt] = [join(work, "ledger.jsonl"), join(work, "receipt")];
   const args = ["--ref", target, "--target", target, "--repo", repo, "--risk", "low"];
   args.push("--ledger", ledger, "--assets", assets, "--write-receipt", receipt);
-  args.push("--adapter", "github", "--plan-ref", label);
+  args.push("--adapter", "github", "--plan-ref=" + label);
   const ref_identity = { kind: "local", version: 1, namespace: "demo", local_id: label };
-  const common = { repo: "demo", ref: label, ref_identity };
+  const common = { repo: "demo", ref: cleanRef(label) ?? label, ref_identity };
   const author = { event: "implementation", role: "implementer", model: "gpt-5.4" };
   const implementation = { ...common, ...author, base, head };
   const review = { ...cleanRow(label, base, head, "r"), ...common };

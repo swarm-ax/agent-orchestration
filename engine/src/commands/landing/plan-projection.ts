@@ -1,6 +1,7 @@
 // What a plan landing decides on once its review ledger has changed: a pure reading of the new rows.
 // Nothing calls this yet. Only the protected receipt publication may turn these inputs into an
 // approval, so an empty list here is never permission to land.
+import { cleanRef } from "../../projection/clean-ref.ts";
 import type { Catalog } from "../../reviewer-selection/entry.ts";
 import {
   disqualifiedRuns,
@@ -47,7 +48,9 @@ function planRows(entries: readonly Entry[], label: string, policy: LandingPolic
     throw new Defer("plan transfer policy");
   const options = policy.options as unknown as ReviewOptions;
   const mode = { validate: false, legacy: false, holdOnly: false };
-  return landingRows({ ...policy, ...mode, options, legacyItem: null, entries, planRef: label });
+  // Rows carry the label's ledger key: `plan/x` is stored under `plan-x`.
+  const planRef = cleanRef(label) ?? label;
+  return landingRows({ ...policy, ...mode, options, legacyItem: null, entries, planRef });
 }
 
 function matchBound(rows: readonly Row[], match: Context["matchRange"]) {
