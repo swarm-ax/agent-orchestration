@@ -14,7 +14,7 @@ import {
 } from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 import type { Exec } from "../../core/git-exec.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { commitBoardCache } from "../board/board-reconcile-lock.ts";
+import { openBoardCache } from "../board/board-reconcile-lock.ts";
 import { cachePath, type Instant } from "./forge-cache.ts";
 import { mergeIssueSignatures, readIssueSignatures } from "./forge-reconcile.ts";
 
@@ -27,12 +27,17 @@ const reconcileIssueSignatures = (
   oldest?: string,
 ) => {
   const { incomplete, seen } = readIssueSignatures(ctx, options, repos, oldest);
-  commitBoardCache(
-    cachePath(ctx),
-    seen.length > 0,
+  const reports = seen.length > 0;
+  const cache = openBoardCache(cachePath(ctx), reports, {
+    reports,
+    reused: false,
+    staged: reports,
+  });
+  cache.commit(
     (latest) => mergeIssueSignatures(latest, seen, now, oldest),
     seen.map(([repo]) => repo),
-  )();
+  );
+  cache.release();
   return incomplete;
 };
 

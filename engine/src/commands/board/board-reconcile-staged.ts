@@ -6,7 +6,7 @@ import { admitCache, instantOf, prepareForgeStates } from "../plans/forge-cache.
 import { mergeIssueSignatures, readIssueSignatures } from "../plans/forge-reconcile.ts";
 import * as rf from "./board-reconcile-flow.ts";
 import { ledgerReconcile, missingLedgerIssues } from "./board-reconcile-ledger.ts";
-import { commitBoardCache } from "./board-reconcile-lock.ts";
+import { openBoardCache } from "./board-reconcile-lock.ts";
 import type { BoardStatus, Rank, ReconcileResult } from "./board-view.ts";
 
 export type ReconcileRead = {
@@ -24,6 +24,8 @@ export type ReconcileRead = {
   ledger: Parameters<typeof ledgerReconcile>[0];
 };
 
+const NO_STAKE = { reports: false, reused: false, staged: false };
+
 export function prepareReconciliation(
   read: ReconcileRead,
   views: readonly BoardStatus[],
@@ -32,10 +34,13 @@ export function prepareReconciliation(
 ): Pick<ReconcileResult, "notes" | "flowActions" | "flowLines" | "proposal"> & {
   commit: () => void;
   commitStates: () => void;
+  release: () => void;
 } {
   const { ctx, path, opts, at, pre, observation, explicitRaw, explicitForge, flowRecs } = read;
-  const commitStates = commitBoardCache(path, observation.lock, observation.merge);
-  if (statesOnly)
+  if (statesOnly) {
+    // The answer shows no state, so Python's failed write changes nothing in it.
+    const cache = openBoardCache(path, observation.lock, NO_STAKE);
+    const commitStates = () => cache.commit(observation.merge);
     return {
       notes: [],
       flowActions: [],
@@ -43,7 +48,9 @@ export function prepareReconciliation(
       proposal: null,
       commit: commitStates,
       commitStates,
+      release: cache.release,
     };
+  }
 
   if (explicitRaw !== undefined && explicitForge === undefined)
     rf.deferNow("board forge repository needs Python");
@@ -62,15 +69,32 @@ export function prepareReconciliation(
       ledger.oldest,
     );
   const flow = rf.planFlow(ctx, pre, flowRecs, explicitRaw, at.micros, opts);
-  const ranking = rank(
-    views.map((view) => view.plan),
-    at.iso,
-    Buffer.from(pyDumps(mergeRefs(pre))),
-    read.lagIdsByPlan,
-    read.ledger,
-  );
+  const merged = mergeRefs(pre);
   const willLock =
     observation.lock || issueStates.lock || signatures.seen.length > 0 || flow.entries.size > 0;
+  const cache = openBoardCache(path, willLock, {
+    reports: signatures.seen.length > 0,
+    reused: observation.reused || issueStates.reused,
+    staged:
+      signatures.seen.length > 0 ||
+      flow.entries.size > 0 ||
+      observation.changed ||
+      issueStates.changed,
+  });
+  let ranking: ReturnType<Rank>;
+  try {
+    ranking = rank(
+      views.map((view) => view.plan),
+      at.iso,
+      // Python ranks over the stored file, which a failed write leaves as it was.
+      Buffer.from(pyDumps(cache.writable ? merged : pre)),
+      read.lagIdsByPlan,
+      read.ledger,
+    );
+  } catch (error) {
+    cache.release();
+    throw error;
+  }
   return {
     notes: [
       ...[...signatures.incomplete].sort(),
@@ -79,12 +103,14 @@ export function prepareReconciliation(
     flowActions: flow.rendered.actions,
     flowLines: [...flow.rendered.lines, ...ranking.lines],
     proposal: ranking.proposal,
-    commitStates,
-    commit: commitBoardCache(
-      path,
-      willLock,
-      (latest) => rf.mergeFlow(mergeRefs(latest), flow.entries, at.micros),
-      signatures.seen.map(([repo]) => repo),
-    ),
+    commitStates: () => {
+      if (observation.lock) cache.commit(observation.merge);
+    },
+    commit: () =>
+      cache.commit(
+        (latest) => rf.mergeFlow(mergeRefs(latest), flow.entries, at.micros),
+        signatures.seen.map(([repo]) => repo),
+      ),
+    release: cache.release,
   };
 }

@@ -381,7 +381,7 @@ function boardPlansReader(
 }
 
 const reconcileHook = (
-  env: BoardEnv,
+  env: BoardRun,
   parsed: ReturnType<typeof parseArgs>,
   assets: ReturnType<typeof requireRealHost> | undefined,
   rank: ReturnType<typeof boardBacklog>,

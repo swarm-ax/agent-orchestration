@@ -59,6 +59,8 @@ export type Fixture = {
   gh?: string;
   mtime?: Date;
   env?: Record<string, string>;
+  /** Last changes to the state directory, before either implementation runs. */
+  prepare?: (home: string) => void;
 };
 
 type Pair = {
@@ -112,6 +114,7 @@ export function runPair(args: string[], fixture: Fixture): Pair {
       const m = fixture.mtime ?? MTIME;
       utimesSync(p, m, m);
     }
+    fixture.prepare?.(home);
     const env = {
       PATH: `${bin}:${process.env.PATH ?? ""}`,
       HOME: home,
@@ -166,6 +169,7 @@ export function runPair(args: string[], fixture: Fixture): Pair {
       pyHome: pyBox.home,
     };
   } finally {
+    for (const { home } of [tsBox, pyBox]) chmodSync(home, 0o700);
     rmSync(tsBox.box, { recursive: true, force: true });
     rmSync(pyBox.box, { recursive: true, force: true });
   }

@@ -59,7 +59,7 @@ function fetchFlow(ctx: ForgeContext, ms: number, repo: string, since: string, n
 }
 
 /** The flow section over the admitted snapshot `pre`, live fetches included. It writes nothing, so
- * every defer it can raise comes before the first write; `writeFlow` stores what it fetched. */
+ * every defer it can raise comes before the first write; `mergeFlow` adds what it fetched to the cache. */
 export function planFlow(
   ctx: ForgeContext,
   pre: PyObject,

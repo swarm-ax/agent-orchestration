@@ -49,6 +49,8 @@ export type ReconcileResult = {
   proposal?: Proposal | null | undefined;
   commit?: () => void;
   commitStates?: () => void;
+  /** Frees the forge cache lock, which a report that depends on the write holds. */
+  release?: () => void;
 };
 type Reconcile = (
   views: readonly BoardStatus[],
@@ -625,31 +627,35 @@ function reportReconciled(
   }
   if (preference && !ctx.structured && owner !== undefined && ctx.parsed.flags.has("--nudge"))
     preflightClaimDelivery(ctx, pdir, all, views, owner);
-  const early = runReconcileSection(ctx, env, pdir, all, views, reconcile, nudgeOpts);
-  if (early !== undefined) {
-    ctx.rec?.commitStates?.();
-    return early;
+  try {
+    const early = runReconcileSection(ctx, env, pdir, all, views, reconcile, nudgeOpts);
+    if (early !== undefined) {
+      ctx.rec?.commitStates?.();
+      return early;
+    }
+    const result = report(
+      ctx,
+      pdir,
+      vars,
+      all,
+      views,
+      advisory,
+      owner,
+      {
+        lines: [...(ctx.rec?.flowLines ?? []), ...health.lines],
+        action: health.action,
+        proposal: ctx.rec?.proposal,
+      },
+      publish,
+      preVer,
+      alertRead,
+      alertHook,
+    );
+    if (result.kind !== "defer") ctx.rec?.commit?.();
+    return result;
+  } finally {
+    ctx.rec?.release?.();
   }
-  const result = report(
-    ctx,
-    pdir,
-    vars,
-    all,
-    views,
-    advisory,
-    owner,
-    {
-      lines: [...(ctx.rec?.flowLines ?? []), ...health.lines],
-      action: health.action,
-      proposal: ctx.rec?.proposal,
-    },
-    publish,
-    preVer,
-    alertRead,
-    alertHook,
-  );
-  if (result.kind !== "defer") ctx.rec?.commit?.();
-  return result;
 }
 
 function preflightReconcile(ctx: Ctx, all: readonly Plan[], views: readonly BoardStatus[]): void {

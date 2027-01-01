@@ -79,7 +79,12 @@ function boardRefs(
 }
 
 export const makeBoardReconcile = (
-  env: { cwd: string; assetsPath: string; env?: NodeJS.ProcessEnv },
+  env: {
+    cwd: string;
+    assetsPath: string;
+    env?: NodeJS.ProcessEnv;
+    saves: NonNullable<Parameters<typeof rankingRows>[2]>;
+  },
   flags: Flags,
   assetsRaw: Parameters<typeof rf.forgeOpts>[0] | undefined,
   folded: Parameters<typeof collectBoardRows>[2],
@@ -107,7 +112,7 @@ export const makeBoardReconcile = (
       rf.deferNow("board reconciliation of an invalid item row needs Python");
     const pre = admitCache(path, wanted.keys());
     const ledgerPath = join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
-    const ledger = statesOnly ? [] : rankingRows(ledgerPath, vars);
+    const ledger = statesOnly ? [] : rankingRows(ledgerPath, vars, env.saves);
     const observation = prepareForgeStates(fctx, wanted, opts, instant, pre);
     const out = summarizeViews(views, byPlan, observation.states, flags, pending);
     const read: ReconcileRead = {
@@ -124,12 +129,8 @@ export const makeBoardReconcile = (
       assets: assetsRaw,
       ledger,
     };
-    const { notes, flowLines, flowActions, proposal, commit, commitStates } = prepareReconciliation(
-      read,
-      views,
-      rank,
-      statesOnly,
-    );
+    const { notes, flowLines, flowActions, proposal, commit, commitStates, release } =
+      prepareReconciliation(read, views, rank, statesOnly);
     return {
       lagIdsByPlan: out.lagIdsByPlan,
       openDonePlans: out.openDonePlans,
@@ -140,6 +141,7 @@ export const makeBoardReconcile = (
       proposal,
       commit,
       commitStates,
+      release,
     };
   };
 };
