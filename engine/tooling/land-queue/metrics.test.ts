@@ -79,6 +79,12 @@ void test("idle wakes and superseded runs are not batches", () => {
   assert.equal(m.activeQueueHours, 0);
 });
 
+void test("a backoff wake is not a batch", () => {
+  const wake = run("success", [["wake-after-backoff", "success", 5, 6]]);
+  const m = compute([wake]);
+  assert.deepEqual([m.idleRuns, m.batches.total, m.firstTryGreenRate], [1, 0, null]);
+});
+
 void test("a failed plan is a red batch even when every other job was skipped", () => {
   for (const conclusion of ["failure", "cancelled"]) {
     const failed = run(conclusion, [

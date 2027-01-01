@@ -74,7 +74,7 @@ const planFailed = (jobs: readonly WorkflowJobSnapshot[]) =>
 const executed = (jobs: readonly WorkflowJobSnapshot[]) =>
   jobs.filter((job) => job.conclusion !== "skipped" && job.startedAt !== null);
 const validated = (jobs: readonly WorkflowJobSnapshot[]) =>
-  executed(jobs).some((job) => job.name !== "plan");
+  executed(jobs).some((job) => job.name !== "plan" && job.name !== "wake-after-backoff");
 
 function span(run: WorkflowRunSnapshot, jobs: readonly WorkflowJobSnapshot[]) {
   const starts = jobs.map((job) => Date.parse(job.startedAt ?? ""));
