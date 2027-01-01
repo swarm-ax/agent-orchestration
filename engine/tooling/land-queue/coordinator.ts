@@ -9,8 +9,8 @@ import {
   formatFailureSummary,
   judge,
   parseResults,
-  queuedMembers,
   recover,
+  replanAfterFailure,
   type Verdict,
 } from "./judge.ts";
 import * as live from "./live.ts";
@@ -262,8 +262,8 @@ export const sharedSteps = {
   launch,
   planUnjudged,
   pushRef,
-  queuedMembers,
   recover,
+  replanAfterFailure,
   selectPulls,
   treeOf,
 };

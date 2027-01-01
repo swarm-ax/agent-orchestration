@@ -135,16 +135,16 @@ void test("lets a partially withdrawn run finish, then replans the remaining hea
   await f.plan(10);
   f.edit(1, { labels: [] });
   f.store({ infraRetries: 1 });
-  f.runs.set(10, { status: "in_progress", run_attempt: 1 });
+  f.runs.set(10, { status: "in_progress", run_attempt: 2 });
   assert.match((await f.plan(11)).lines.join(), /still runs in 10/u);
   assert.equal(f.events().filter((event) => event.startsWith("cancel ")).length, 0);
-  f.fail(job({ name: "typescript / check" }));
-  assert.match(await f.finalize(10, RED), /^REPLAN/u);
+  f.fail(OOM);
+  assert.match(await f.finalize(10, RED, { runAttempt: 2 }), /^REPLAN/u);
   assert.deepEqual(
     f.dispatches.map(({ batchId }) => batchId),
-    ["n10-1"],
+    ["n10-2"],
   );
-  f.runs.set(10, { ...DONE, conclusion: "cancelled" });
+  f.runs.set(10, { ...DONE, run_attempt: 2, conclusion: "cancelled" });
   assert.equal((await f.plan(12)).outputs["batch_id"], "b12");
   assert.deepEqual(
     f.active().pulls.map(({ number }) => number),

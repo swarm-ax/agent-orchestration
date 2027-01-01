@@ -131,10 +131,20 @@ export function parseResults(
   return { ...(full ? {} : { failedSuite }), results };
 }
 
-export async function queuedMembers(github: Deps["github"], wal: ActiveWal): Promise<boolean[]> {
+async function queuedMembers(github: Deps["github"], wal: ActiveWal): Promise<boolean[]> {
   const open = await github.openPulls();
   const queued = new Set(open.filter((pull) => pull.labels.some(isQueueLabel)).map(keyOf));
   return wal.pulls.filter((pull) => pull.external !== true).map((pull) => queued.has(keyOf(pull)));
+}
+
+export async function replanAfterFailure(
+  github: Deps["github"],
+  wal: ActiveWal,
+  action: FailureDecision["action"],
+): Promise<boolean> {
+  const queued = await queuedMembers(github, wal);
+  const retrying = action === "retry-failed-jobs" || action === "backoff";
+  return !queued.includes(true) || (retrying && queued.includes(false));
 }
 
 async function waitForRun(deps: Deps, wal: ActiveWal, prior: number | undefined, empty: boolean) {
