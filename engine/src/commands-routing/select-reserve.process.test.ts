@@ -278,6 +278,48 @@ await compare(
   ],
 );
 
+const conditionalGrants = (ids: string[]) =>
+  "preferences:\n  approved_emergency:\n" +
+  ids.map((id) => `    - {target: ${id}@max, when: {risk: [high]}}\n`).join("");
+const blocked = [
+  "claude-sonnet-5-5",
+  "gemini-pro-orchestrator-neon",
+  "gpt-6-1-terra",
+  "gemini-4-neon",
+  "gemini-4-hydrogen",
+  "gemini-4-argon",
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
+  "claude-haiku-5-5",
+  "gpt-6-3-astra",
+  "gpt-6-2-astra",
+];
+const grantCase = (name: string, ids: string[], peer: string, role = reviewer) =>
+  row(
+    "reserve grant " + name,
+    assets(pool("codex", "policy: preserve"), peer) + conditionalGrants(ids.toReversed()),
+    role,
+    [sol, ...ids.map((id) => "other:" + id)].join(","),
+    {
+      python: ids.length > 10 ? "… 1 more (rerun with --full)" : `grant for ${ids[0]}@max skipped:`,
+    },
+  );
+const avoided = pool("other", "policy: avoid");
+await compare(
+  [
+    grantCase("other family", ["claude-sonnet-5-5"], out("other", spent(3))),
+    grantCase("avoid", ["claude-sonnet-5-5"], avoided),
+    grantCase("metered", ["claude-sonnet-5-5"], pool("other", "pay_per_use: true")),
+    grantCase("coordinator", ["gemini-pro-orchestrator-neon"], pool("other")),
+    grantCase("same family exhausted", ["gpt-6-1-terra"], out("other", spent(3))),
+    grantCase("implementer", blocked.slice(0, 3), avoided, []),
+    grantCase("at cap", blocked.slice(0, 10), avoided),
+    grantCase("past cap", blocked, avoided),
+    grantCase("implementer past cap", blocked, avoided, []),
+  ],
+  [],
+);
+
 /** Only the idempotency key varies with a fixed run and clock. */
 function answered(box: Box, stdout: string) {
   const written = readFileSync(box.ledger, "utf8").replaceAll(
@@ -288,31 +330,27 @@ function answered(box: Box, stdout: string) {
 }
 
 for (const role of [["--role", "implementer"], reviewer])
-  await test(`tracked reserve pick: ${role.join(" ")}`, () =>
-    fixture((box) => {
-      const args = [
-        "--available",
-        sonnet + "," + sol,
-        "--complexity",
-        "standard",
-        "--risk",
-        "low",
-        ...role,
-      ];
-      args.push(...now, "--ref", "item-7", "--run-id", "test-run");
-      writeFileSync(box.env.assetsPath, reserves);
-      const native = runSelect(args, box.env);
-      assert.equal(native.kind, "handled", JSON.stringify(native));
-      const mine = answered(box, native.stdout);
-      fixture((other) => {
-        writeFileSync(other.env.assetsPath, reserves);
-        const oracle = pythonSelect(other, args);
-        assert.equal(native.stderr, oracle.stderr);
-        assert.equal(native.exitCode, oracle.status, oracle.stdout + oracle.stderr);
-        assert.ok(oracle.stdout.includes("pace unavailable"), oracle.stdout);
-        assert.deepEqual(mine, answered(other, oracle.stdout));
-      });
-    }));
+  for (const capped of [false, true])
+    await test(`tracked reserve pick: ${role.join(" ")} capped=${capped}`, () =>
+      fixture((box) => {
+        const spec = capped
+          ? grantCase("tracked", blocked, avoided, role)
+          : row("tracked", reserves, role, sonnet + "," + sol, { python: "pace unavailable" });
+        const args = [...spec.args, "--ref", "item-7", "--run-id", "test-run"];
+        const config = spec.assets ?? "";
+        writeFileSync(box.env.assetsPath, config);
+        const native = runSelect(args, box.env);
+        assert.equal(native.kind, "handled", JSON.stringify(native));
+        const mine = answered(box, native.stdout);
+        fixture((other) => {
+          writeFileSync(other.env.assetsPath, config);
+          const oracle = pythonSelect(other, args);
+          assert.equal(native.stderr, oracle.stderr);
+          assert.equal(native.exitCode, oracle.status, oracle.stdout + oracle.stderr);
+          assert.ok(oracle.stdout.includes(spec.python ?? ""), oracle.stdout);
+          assert.deepEqual(mine, answered(other, oracle.stdout));
+        });
+      }));
 
 /** The record would hold the routes in Python's order, so nothing is written here. */
 for (const role of [["--role", "implementer"], reviewer])

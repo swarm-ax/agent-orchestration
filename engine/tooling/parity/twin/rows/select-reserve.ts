@@ -36,7 +36,22 @@ function reserve(name: string, flags: string[], available = both, short = false)
   };
 }
 
+function skippedGrant(role: string[], name: string): TwinCase {
+  const pick = reserve(name, role, independent + ",spent:claude-sonnet-5-5");
+  const file = "home/.config/agent-orchestration/assets.yaml";
+  return {
+    ...pick,
+    files: {
+      [file]:
+        pick.files?.[file] +
+        "preferences:\n  approved_emergency: [{target: claude-sonnet-5-5@max, when: {risk: [high]}}]\n",
+    },
+  };
+}
+
 export const cases = [
+  skippedGrant(reviewer, "reserve reviewer reads the other family's grant"),
+  skippedGrant([], "reserve implementer reads the other family's grant"),
   reserve("sole independent reserve", reviewer, independent),
   reserve("same-family reserve", reviewer, sibling),
   reserve("independent reserve with competition", reviewer),

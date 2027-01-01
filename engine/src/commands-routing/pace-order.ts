@@ -178,21 +178,18 @@ export function reserveNotes(
   const family = models.family(pick.model);
   if (meet.every((row) => reserve(row) && models.family(row.model) === family)) {
     const { offers, host, available, tier, floor } = shortReset;
-    // Python's scan of exhausted offers has no author and keeps its grant notes to itself.
-    const scan = { ...offers.scan, granted: new Set<string>() };
-    const unauthored = { ...offers, author: undefined, scan };
+    // The reset scan has no author. It records skipped grants in offer order
+    // before filtering on family, eligibility, cost or exhaustion.
+    const unauthored = { ...offers, author: undefined };
+    const peers = available.filter((pair) => {
+      const [model] = host.resolve(pair.slice(pair.indexOf(":") + 1), true, true);
+      if (model === undefined) return false;
+      for (const note of offers.grants.skipped(model.get("id") as string))
+        offers.scan.granted.add(note);
+      return models.family(model) === family;
+    });
     requireSpentCosts(unauthored, host, available, floor);
-    const spent = exhaustedTier(
-      unauthored,
-      host,
-      // Only a model of the pick's family can be the target.
-      available.filter((pair) => {
-        const [model] = host.resolve(pair.slice(pair.indexOf(":") + 1), true, true);
-        return model !== undefined && models.family(model) === family;
-      }),
-      tier,
-      floor,
-    );
+    const spent = exhaustedTier(unauthored, host, peers, tier, floor);
     if (spent?.reset !== undefined && spent.reset.ms - host.now.ms <= SHORT_RESET_WAIT)
       deferNow("a short reset may queue this step");
   }

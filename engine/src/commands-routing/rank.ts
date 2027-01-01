@@ -333,7 +333,7 @@ export function rank(
   return scan;
 }
 
-function capNotes(items: string[]): string[] {
+export function capNotes(items: string[]): string[] {
   return items.length <= NOTE_CAP
     ? items
     : [...items.slice(0, NOTE_CAP), `… ${items.length - NOTE_CAP} more (rerun with --full)`];

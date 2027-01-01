@@ -15,6 +15,7 @@ import { strip, type YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { cooled } from "./history.ts";
 import {
+  capNotes,
   noteLines,
   catalogSkip,
   COSTS,
@@ -406,7 +407,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
               ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
               ...pickedNotes,
               ...sameFamily(stage, native, rt),
-              ...scan.granted,
+              ...capNotes([...scan.granted]),
               ...(row.serviceTier?.advisory === undefined ? [] : [row.serviceTier.advisory]),
             ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
