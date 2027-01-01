@@ -1,6 +1,4 @@
 // `node src/supervision/entry.ts supervise digest` as a process: an assets path or a read mark that
-// is a FIFO is refused instead of blocking, and a reader that closes stdout (EPIPE) gets one error line, exit 0,
-// no stack trace, and the read mark stays where it was.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -17,6 +15,10 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+// is a FIFO is refused instead of blocking, and a reader that closes stdout (EPIPE) gets one error line, exit 0,
+// no stack trace, and the read mark stays where it was.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
 const NOW = "2026-12-21T10:00:00Z";
@@ -63,7 +65,7 @@ void test("an assets path that is a FIFO is one error line with exit 0, never a 
     const run = spawnSync(
       process.execPath,
       [entry, "supervise", "digest", "--assets", assets, "--now", NOW],
-      { encoding: "utf8", env: env(root), cwd: root, timeout: 20_000 },
+      { encoding: "utf8", env: env(root), cwd: root, timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.equal(run.signal, null, `${assets}: the digest blocked on the FIFO`);
     assert.equal(run.status, 0);
@@ -80,7 +82,7 @@ void test("a read mark that is a FIFO is unreadable and kept, never waited on (c
   const run = spawnSync(
     process.execPath,
     [entry, "supervise", "digest", "--assets", assets, "--now", NOW],
-    { encoding: "utf8", env: env(root), cwd: root, timeout: 20_000 },
+    { encoding: "utf8", env: env(root), cwd: root, timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(run.signal, null, "the digest blocked on the FIFO mark");
   assert.equal(run.status, 0, run.stderr);
@@ -98,7 +100,7 @@ void test("a symlinked assets.yaml that names a regular file still loads", () =>
   const run = spawnSync(
     process.execPath,
     [entry, "supervise", "digest", "--assets", linked, "--now", NOW],
-    { encoding: "utf8", env: env(root), cwd: root, timeout: 20_000 },
+    { encoding: "utf8", env: env(root), cwd: root, timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(run.status, 0, run.stderr);
   assert.equal((JSON.parse(run.stdout) as { items: unknown[] }).items.length, 1);
@@ -111,7 +113,11 @@ void test("a closed stdout (EPIPE) is one error line, exit 0, no stack, and the 
   const argv = [process.execPath, entry, "supervise", "digest", "--assets", assets, "--now", NOW];
   // The reader closes its end before the digest starts, so the digest's write fails with EPIPE.
   const script = `{ "$@" 2>"${err}"; echo $? >"${status}"; } | (exec 0<&-; sleep 1)`;
-  spawnSync("sh", ["-c", script, "sh", ...argv], { env: env(root), cwd: root, timeout: 20_000 });
+  spawnSync("sh", ["-c", script, "sh", ...argv], {
+    env: env(root),
+    cwd: root,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
+  });
   const lines = readFileSync(err, "utf8").split("\n").filter(Boolean);
   assert.equal(readFileSync(status, "utf8").trim(), "0", lines.join("\n"));
   assert.equal(lines.length, 1, lines.join("\n"));

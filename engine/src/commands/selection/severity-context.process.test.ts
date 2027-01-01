@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { dispatchSliceA } from "../../slice-router/entry.ts";
 
 // Differential parity of `severity` and `policy --context-tokens`: the real orch.py and the
@@ -282,7 +283,7 @@ for (const [command, args, name] of [
 console.log(dispatchSliceA(${JSON.stringify(command)}, ${JSON.stringify([...args, "--assets", assets])}, ${JSON.stringify(ctx)}).status);`;
       const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
         encoding: "utf8",
-        timeout: 20_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.equal(run.stdout, "defer\n", run.error?.message ?? run.stderr);
     } finally {
@@ -339,7 +340,7 @@ for (const spec of [...severityCases, ...contextCases, ...reviewCases]) {
           cwd,
           encoding: "utf8",
           env,
-          timeout: 20_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
       if (spec.defers === true) {
         if (actual.status === "defer") return;

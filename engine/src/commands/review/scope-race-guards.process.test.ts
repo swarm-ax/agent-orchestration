@@ -15,6 +15,7 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { reviewsLockBudget, underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
 import { runScopeCommand } from "./scope-cli.ts";
 import { recordScope } from "./scope-store.ts";
@@ -222,7 +223,7 @@ void test("scope exits 1 instead of deferring when the writer lock times out", (
       cwd: import.meta.dirname,
       env,
       encoding: "utf8",
-      timeout: 15000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     }),
   );
   assert.equal(child.status, 0, child.stderr);

@@ -7,6 +7,7 @@ import process from "node:process";
 import test from "node:test";
 
 import { client, isolate } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { socketPath } from "./daemon-checkout.ts";
 
 await test("requests from distinct directories share one daemon with exact os.getcwd() parity", async (t) => {
@@ -46,7 +47,7 @@ await test("requests from distinct directories share one daemon with exact os.ge
   process.chdir(daemonDir);
   t.after(() => process.chdir(prevCwd));
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const rpc = (cwd: string, payload: object, extraEnv: NodeJS.ProcessEnv = {}) => {
     const res = spawnSync(process.execPath, [cli, "--rpc"], {
       cwd,
@@ -278,7 +279,7 @@ await test("durable worker isolates per-request cwd and handles surrogate cwd wi
   process.chdir(daemonDir);
   t.after(() => process.chdir(prevCwd));
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
 
   const rpc = (cwd: string, payload: object) => {
     const res = spawnSync(process.execPath, [cli, "--rpc"], {

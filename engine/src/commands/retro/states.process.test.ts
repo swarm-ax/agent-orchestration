@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runRetroUpstream } from "./entry.ts";
 import {
   BOUND,
@@ -468,7 +469,7 @@ await test("the real clock decides a retro that started an hour ago", () => {
       cwd: real.work,
       env: real.env,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.deepEqual(result, {
       status: "handled",

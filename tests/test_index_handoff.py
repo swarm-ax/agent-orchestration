@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._orch_test_support import orch, REPO_ROOT
 
 setUpModule = isolate_module
@@ -87,7 +87,7 @@ class Handoff(Fixture):
             cwd=engine_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         try:
-            self.assertTrue(select.select([proc.stdout], [], [], 10)[0], "daemon did not start")
+            self.assertTrue(select.select([proc.stdout], [], [], PROCESS_HANG_TIMEOUT)[0], "daemon did not start")
             line = proc.stdout.readline()
             self.assertTrue(line.startswith(b"listening "), line)
             with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NO_DAEMON="0", AO_NATIVE="0"), \
@@ -104,7 +104,7 @@ class Handoff(Fixture):
         finally:
             proc.terminate()
             try:
-                proc.wait(timeout=10)
+                proc.wait(timeout=PROCESS_HANG_TIMEOUT)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
@@ -137,14 +137,14 @@ class Handoff(Fixture):
                     conn.sendall(b"null\n")
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
-        self.assertTrue(ready.wait(timeout=5))
+        self.assertTrue(ready.wait(timeout=PROCESS_HANG_TIMEOUT))
         try:
             with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NO_DAEMON="0", AO_NATIVE="0"), self.session():
                 store = ledger.backend(self.path)
                 self.assertEqual(list(store.query_ref("a")), expected)
                 self.assertEqual(store.projection().hits, 1)
         finally:
-            thread.join(timeout=5)
+            thread.join(timeout=PROCESS_HANG_TIMEOUT)
 
     @unittest.skipUnless(BINARY, "requires native build")
     def test_rollback(self):
@@ -261,7 +261,7 @@ class NativeWrites(Fixture):
                 self.fail(f"mixed-process gate requires base commit {BASE}; fetch it and rerun")
             self.skipTest("requires base history")
         archive = subprocess.check_output(["git", "archive", "--format=zip", BASE, "--", str(SKILL)],
-                                          cwd=REPO_ROOT, timeout=30)
+                                          cwd=REPO_ROOT, timeout=PROCESS_HANG_TIMEOUT)
         with ZipFile(io.BytesIO(archive)) as source:
             source.extractall(self.root)
         alias = self.root / "alias"
@@ -285,7 +285,7 @@ print(s.append_decision(dict(event="select", ref=sys.argv[3], idempotency_key=sy
 
         def old(key):
             result = subprocess.run([*command, key],
-                                    capture_output=True, text=True, check=True, timeout=10)
+                                    capture_output=True, text=True, check=True, timeout=PROCESS_HANG_TIMEOUT)
             return result.stdout.strip()
 
         self.assertEqual(old("old"), "True")
@@ -299,10 +299,10 @@ print(s.append_decision(dict(event="select", ref=sys.argv[3], idempotency_key=sy
             with subprocess.Popen([*command, "race", "wait"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True) as child:
                 try:
-                    self.assertTrue(select.select([child.stdout], [], [], 10)[0])
+                    self.assertTrue(select.select([child.stdout], [], [], PROCESS_HANG_TIMEOUT)[0])
                     self.assertEqual(child.stdout.readline().strip(), "prepared")
                     self.assertTrue(store.append_decision(decision("race")))
-                    result, errors = child.communicate("continue\n", timeout=10)
+                    result, errors = child.communicate("continue\n", timeout=PROCESS_HANG_TIMEOUT)
                     self.assertEqual((child.returncode, result.strip()), (0, "False"), errors)
                 finally:
                     if child.poll() is None:

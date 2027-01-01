@@ -3,7 +3,7 @@
 import json
 import shlex
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 from tests.test_retro_stack import NOW, ORCH, RetroWorkspace
 
 setUpModule = isolate_module
@@ -78,7 +78,7 @@ class HandbackTests(RetroWorkspace):
         payload = {"pull_requests": [first, second], "output": [{"text": final}], "head": "abc1234"}
         result = run_cli(ORCH, "handback", "--ref", "task", "--report", "-",
                          "--assets", str(self.assets), cwd=self.root, input=json.dumps(payload),
-                         capture_output=True, text=True, timeout=5)
+                         capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(result.stdout.splitlines()), 3)
         self.assertIn("receipt action: ask the child for its orch-receipt block", result.stdout)
@@ -154,7 +154,7 @@ class HandbackTests(RetroWorkspace):
         self.report.write_text("http://a/" * 25_000, encoding="utf-8")
         result = run_cli(ORCH, "handback", "--ref", "task", "--report", str(self.report),
                          "--expect-pr", "--assets", str(self.assets), "--now", NOW,
-                         cwd=self.root, capture_output=True, text=True, timeout=5)
+                         cwd=self.root, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("handback: incomplete", result.stdout)
 

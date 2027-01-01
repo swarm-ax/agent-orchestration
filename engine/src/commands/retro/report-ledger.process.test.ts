@@ -1,5 +1,4 @@
 // The plain `retro-check --repo R` report against `orch.py`: the same bytes and exit code; neither
-// writes. Forms the port does not model defer.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -15,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+// writes. Forms the port does not model defer.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runRetroUpstream } from "./entry.ts";
 
 const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
@@ -282,7 +283,7 @@ for (const spec of answered) {
         cwd: box.work,
         env: box.env,
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.deepEqual(
         { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr },
@@ -404,7 +405,7 @@ const oracle = (box: ReturnType<typeof sandbox>, argv: string[]) => {
     cwd: box.work,
     env: box.env,
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
 };

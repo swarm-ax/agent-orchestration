@@ -27,6 +27,7 @@ import {
   LEDGER,
   planCases,
 } from "../../tooling/parity/slice-c-plan-cases.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   SLICE_C_COMMANDS,
@@ -459,7 +460,7 @@ function runOracle(command: string, argv: string[], cwd: string, env: Box["env"]
     cwd,
     encoding: "utf8",
     input: "",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: {
       ...env,
       PYTHONDONTWRITEBYTECODE: "1",

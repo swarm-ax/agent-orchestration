@@ -14,6 +14,7 @@ import { join, relative } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { holdLockDb } from "../commands/shared/lock-db.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
@@ -320,14 +321,14 @@ export function sandbox(spec: Case, base: string): Sandbox {
         cwd,
         encoding: "utf8",
         input: "",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         env,
       },
     );
   const review = () => {
     const found = ["--result", "findings", "--finding-class", "other", "--now", NOW];
     const call = [orch, "review-round", "--ref", ref, "--run-id", "run-0", ...found];
-    spawnSync("python3", call, { cwd: work, env, timeout: 60_000 });
+    spawnSync("python3", call, { cwd: work, env, timeout: PROCESS_HANG_TIMEOUT_MS });
     assert.ok(readFileSync(join(home, "ledger.jsonl"), "utf8").includes('"event":"gate"'));
   };
   const strictState = spec.strictState === true;

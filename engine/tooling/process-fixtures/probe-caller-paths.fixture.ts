@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 
 import { pythonRegex } from "../../src/parity/regex.ts";
 import { dispatchSliceC } from "../../src/slice-router/entry.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 
 const ORCH = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 const CLI = join(import.meta.dirname, "../../src/cli.ts");
@@ -156,7 +157,12 @@ function spawnProbe(
   args: string[],
   env: Record<string, string | undefined>,
 ) {
-  const r = spawnSync(bin, args, { cwd: f.cwd, env, encoding: "utf8", timeout: 30_000 });
+  const r = spawnSync(bin, args, {
+    cwd: f.cwd,
+    env,
+    encoding: "utf8",
+    timeout: PROCESS_HANG_TIMEOUT_MS,
+  });
   assert.ifError(r.error);
   assert.equal(r.signal, null);
   return r;

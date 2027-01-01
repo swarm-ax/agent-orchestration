@@ -9,6 +9,8 @@ import { test, type TestContext } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+
 const scripts = fileURLToPath(
   new URL("../../../../skills/agent-orchestration/scripts", import.meta.url),
 );
@@ -76,7 +78,7 @@ const flavor = native === undefined ? "Node CLI" : "native binary";
 
 await test(
   `${flavor} status waits for Python's assets edit and preserves both writes`,
-  { timeout: 25_000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const { home, file, holder, closed } = await holdPythonLock(t);
     const status = spawn(executable, args(file), {
@@ -110,13 +112,13 @@ await test(
 
 await test(
   `${flavor} status times out under Python's assets lock without writing`,
-  { timeout: 15_000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const { home, file, holder, closed } = await holdPythonLock(t);
     const status = spawnSync(executable, args(file), {
       env: env(home, "0.2"),
       encoding: "utf8",
-      timeout: 8_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(status.error);
     assert.equal(status.status, 1, status.stderr);

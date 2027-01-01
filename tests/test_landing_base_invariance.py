@@ -10,7 +10,7 @@ import sys
 import time
 import unittest
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 from tests._landing_adapter_fixture import LandingAdapterFixture
 from tests._orch_test_support import orch, run_orch_in_process
 from tests import test_landing_adapter_github as _gh_mod
@@ -400,7 +400,7 @@ elif req["operation"] == "queue":
                 "land-check", "--repo", str(self.checkout), "--ref", target_ref, "--risk", "high",
                 "--adapter", str(slow_adapter), "--target", target_ref, "--operation", "merge",
                 "--ledger", str(self.ledger), "--assets", self.env["AGENT_ORCHESTRATION_ASSETS"], "--catalog", str(self.catalog),
-                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15,
+                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT,
             )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -416,7 +416,7 @@ elif req["operation"] == "queue":
             res2 = run_pr(ref2)
             elapsed2 = time.monotonic() - t0
             release.write_text("go")
-            res1 = fut1.result(timeout=15)
+            res1 = fut1.result(timeout=PROCESS_HANG_TIMEOUT)
 
         self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
         self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)

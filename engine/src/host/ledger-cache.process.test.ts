@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   cachePathForArchive,
   ledgerCacheDir,
@@ -243,7 +244,7 @@ try {
       {
         env: { HOME: home, XDG_CACHE_HOME: cache, PATH: process.env.PATH ?? "" },
         encoding: "utf8",
-        timeout: 5000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.equal(res.status, 0, res.stderr);

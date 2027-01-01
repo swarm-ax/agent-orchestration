@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,7 +35,7 @@ class NativePullRequestSelection(unittest.TestCase):
 
             def git(*args):
                 return subprocess.run(["git", "-C", repo, *args], env=env, check=True, capture_output=True,
-                                      text=True, timeout=10).stdout.strip()
+                                      text=True, timeout=PROCESS_HANG_TIMEOUT).stdout.strip()
 
             repo.mkdir()
             git("init", "-q")
@@ -47,7 +48,7 @@ class NativePullRequestSelection(unittest.TestCase):
             env |= {"GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(output), "PRIOR": "",
                     "CANDIDATE_BASE": candidate_base if base else "", "PRIOR_HOST": prior_host}
             checked = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.script], cwd=repo, env=env,
-                                     capture_output=True, text=True, timeout=10)
+                                     capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
             self.assertEqual(checked.returncode, 0, checked.stderr)
             if details:
                 return dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -123,7 +124,7 @@ class NativePullRequestSelection(unittest.TestCase):
         for spec in self.native_build:
             with self.subTest(spec=spec):
                 tracked = subprocess.run(["git", "-C", ROOT, "ls-files", "--", spec], check=True,
-                                         capture_output=True, text=True, timeout=10).stdout.split()
+                                         capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT).stdout.split()
                 self.assertTrue(tracked, spec)
                 self.assertEqual(self.select("pull_request", tracked[0]), ["true"])
                 self.assertEqual(self.select("pull_request", tracked[-1]), ["true"])

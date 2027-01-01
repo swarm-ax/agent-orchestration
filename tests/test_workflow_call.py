@@ -15,7 +15,7 @@ import threading
 import time
 import unittest
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests.test_ci_diff_base import job, step_env
 from tests.test_repo import git, git_fixture, repo, write
 from tools import validation_key as keys
@@ -105,7 +105,7 @@ def expanded_steps(name):
 
 def run(command, cwd, env):
     return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=cwd, env={**os.environ, **env},
-                          capture_output=True, text=True, timeout=30)
+                          capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
 
 
 class Contract(unittest.TestCase):
@@ -572,11 +572,11 @@ class CheckoutStallGuard(unittest.TestCase):
                 env["GIT_CEILING_DIRECTORIES"] = str(Path(directory).resolve().parent)
                 started = time.monotonic()
                 result = subprocess.run(["git", "ls-remote", f"http://127.0.0.1:{port}/repo.git"], cwd=directory,
-                                        env=env, capture_output=True, text=True, timeout=20, check=False)
+                                        env=env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT, check=False)
                 elapsed = time.monotonic() - started
         finally:
             stop.set()
-            server.join(timeout=5)
+            server.join(timeout=PROCESS_HANG_TIMEOUT)
         self.assertFalse(server.is_alive())
         self.assertTrue(accepted)
         self.assertNotEqual(result.returncode, 0, result.stderr)

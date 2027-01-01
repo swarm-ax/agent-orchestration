@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._landing_lock_holder import SCRIPTS, _HOLD
 from unittest import mock
 from tests._landing_adapter_fixture import LandingAdapterFixture
@@ -73,11 +73,11 @@ class MergeChainLock(unittest.TestCase):
         child = subprocess.Popen([sys.executable, "-I", "-B", "-c", _CHAIN, str(SCRIPTS), self.ledger],
                                  stdout=subprocess.PIPE, text=True)
         self.addCleanup(child.kill)
-        ready, _, _ = select.select([child.stdout], [], [], 30)
+        ready, _, _ = select.select([child.stdout], [], [], PROCESS_HANG_TIMEOUT)
         self.assertTrue(ready and child.stdout.readline() == "waiting\n", "the append never found the reviews lock busy")
         self.assertEqual(Path(self.ledger).read_text(encoding="utf-8"), "", "the append wrote while the lock was held")
         holder.release()
-        rest = child.communicate(timeout=30)[0].splitlines()  # the child reports "waiting" on every busy attempt
+        rest = child.communicate(timeout=PROCESS_HANG_TIMEOUT)[0].splitlines()  # the child reports "waiting" on every busy attempt
         self.assertEqual(rest[-1:], ["done"])
         self.assertEqual(set(rest[:-1]) - {"waiting"}, set())
         rows = [json.loads(line) for line in Path(self.ledger).read_text(encoding="utf-8").splitlines()]

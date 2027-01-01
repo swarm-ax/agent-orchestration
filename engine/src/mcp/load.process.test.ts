@@ -6,6 +6,7 @@ import process from "node:process";
 import test from "node:test";
 
 import { isolate, mutation } from "../../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { remote, runtimePath, socketPath } from "../daemon-checkout.ts";
 
 // #624 load profile for the daemon's MCP HTTP route, as redefined for PR 2c:
@@ -306,7 +307,7 @@ await test("1,000 listen streams plus 300 calls stay within the p95 and RssAnon 
     if (previousNodeOptions === undefined) delete process.env.NODE_OPTIONS;
     else process.env.NODE_OPTIONS = previousNodeOptions;
   }
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const data = JSON.parse(readFileSync(runtimePath(socketPath()), "utf8")) as Runtime;
   for (let round = 0; round < warmups; round++) await burst(data, callers);
   const baseline = rssAnonMb(data.pid);

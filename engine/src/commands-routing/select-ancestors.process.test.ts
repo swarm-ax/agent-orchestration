@@ -14,6 +14,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
@@ -274,7 +275,7 @@ async function compare(spec: Case): Promise<void> {
       cwd: oracle.cwd,
       env: { ...oracle.env, _AO_HANDED_OFF: "1" },
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(expected.error);
     assert.equal(expected.status, spec.oracleHold ? 3 : 0, expected.stderr + expected.stdout);

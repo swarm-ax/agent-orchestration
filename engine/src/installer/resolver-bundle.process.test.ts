@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { TARGETS } from "./fields.ts";
 import { skillFingerprint } from "./fingerprint.ts";
 
@@ -39,7 +40,7 @@ await test("the shipped resolver answers from the real attestation without a che
         cwd: root,
         encoding: "utf8",
         env: { ASKED, ANSWER: JSON.stringify({ attestations }) },
-        timeout: 20_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     return { status, stdout, stderr };

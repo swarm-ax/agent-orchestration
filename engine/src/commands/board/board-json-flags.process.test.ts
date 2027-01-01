@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { board, runCases } from "./harness.process.test.ts";
 
 const NOW = "2026-12-01T12:00:00Z";
@@ -156,7 +157,7 @@ void test("engine CLI claims a JSON nudge with AO_ALLOW_PYTHON=0", () => {
     const result = spawnSync(process.execPath, [cli, "board", ...args, "--nudge"], {
       cwd: home,
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: {
         PATH: process.env.PATH,
         HOME: home,
@@ -199,7 +200,7 @@ void test("engine CLI publishes a JSON board with AO_ALLOW_PYTHON=0", () => {
       TZ: process.env.TZ,
       PYTHONDONTWRITEBYTECODE: "1",
     };
-    const opts = { cwd: root, env, encoding: "utf8", timeout: 10_000 } as const;
+    const opts = { cwd: root, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS } as const;
     const expected = spawnSync("python3", [oracle, "board", ...publish], {
       ...opts,
       env: { ...env, _AO_HANDED_OFF: "1" },

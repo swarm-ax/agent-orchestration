@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { after, beforeEach } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { makeRepoFixture } from "../commands/landing/node-compositor-fixture.test.ts";
 import { workerProcess } from "../daemon-worker.ts";
 
@@ -91,7 +92,7 @@ export function child(req: Request, python: boolean): unknown {
     {
       input: (python ? "" : "null\t") + JSON.stringify(req) + "\n",
       encoding: "utf8",
-      timeout: 30000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: python ? { ...env, PATH: fx.env.PATH, AO_ENGINE: "python" } : env,
     },
   );
@@ -112,7 +113,7 @@ export function dispatchArgs(): string[] {
   const pick = spawnSync("python3", ["-IB", bridge, "--cli", "select", ...gates.select], {
     env: { ...env, PATH: fx.env.PATH, AO_ENGINE: "python" },
     encoding: "utf8",
-    timeout: 30000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(pick.status, 0, pick.stdout + pick.stderr);
   const selection = pick.stdout.split("--selection ")[1]?.split(" ")[0] ?? "";
@@ -163,7 +164,7 @@ export function framed(
     {
       cwd: dir,
       env: { ...env, TZ: workerTZ, PATH: fx.env.PATH },
-      timeout: 30000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       encoding: "utf8",
       input: JSON.stringify(caller) + "\t" + JSON.stringify(req) + "\n",
     },

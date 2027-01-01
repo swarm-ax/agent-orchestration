@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { isSealCommit, runEngineMarker } from "../engine-marker.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { candidateSourceHash } from "./engine-publication.ts";
 import { planBatch } from "./planner.ts";
 import { independentSuffix } from "./probes.ts";
@@ -163,7 +164,7 @@ void test("default planning keeps the merge chain even when the seal parser is u
   const output = execFileSync(
     process.execPath,
     ["--input-type=module", "--eval", script, planner, JSON.stringify(input)],
-    { encoding: "utf8", timeout: 10_000 },
+    { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   const { off, on } = JSON.parse(output) as Record<"off" | "on", ReturnType<typeof planBatch>>;
   assert.equal(off.tipSha, off.mergeTipSha);

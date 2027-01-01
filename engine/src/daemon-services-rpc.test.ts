@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 
 import { client, isolate, query } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 
 const etag = {
   cacheKey: "representation",
@@ -44,11 +45,11 @@ type Reply = { id: number | null; jsonrpc: string; result?: unknown; error?: unk
 type Child = ReturnType<ReturnType<typeof isolate>["start"]>;
 
 async function ready(child: Child) {
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
 }
 
 async function stop(child: Child) {
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   child.kill();
   await closed;
   assert.equal(child.exitCode, 0, child.errors);
@@ -110,7 +111,7 @@ void test("service counters and health use the authenticated HTTP endpoint", asy
   ] as const) {
     const body = JSON.stringify(request(method));
     const headers = { "X-Orch-Client-Version": data.engine_version };
-    const signal = AbortSignal.timeout(10_000);
+    const signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
     const unauthorized = await fetch(data.http_url, { method: "POST", headers, body, signal });
     assert.equal(unauthorized.status, 403);
     const authorized = await fetch(data.http_url, {

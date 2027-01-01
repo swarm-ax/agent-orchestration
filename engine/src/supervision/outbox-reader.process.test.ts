@@ -19,6 +19,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { drainOutbox, type DrainOptions } from "./outbox-reader.ts";
 import { underLock } from "./state.ts";
 import { runFleetTick } from "./supervise.ts";
@@ -279,7 +280,7 @@ void test("outbox: a FIFO rejected file never hangs the reader, with or without 
   const run = () =>
     spawnSync(process.execPath, ["--input-type=module", "-e", child], {
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
   const alone = run();
   assert.equal(alone.status, 0, alone.stderr);

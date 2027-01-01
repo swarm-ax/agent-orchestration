@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { appendRow, cleanRow } from "../commands/landing/node-compositor-fixture.test.ts";
 import { LanePool } from "../daemon-pool.ts";
 import { workerProcess } from "../daemon-worker.ts";
@@ -105,7 +106,7 @@ finally:
         ],
         {
           encoding: "utf8",
-          timeout: 40000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
           env: { ...env, PATH: fx.env.PATH, TEST_SWAP: fx.assets },
           input: frames.join(""),
         },
@@ -194,7 +195,7 @@ for (const [flag, value] of [
     assert.equal(existsSync(store), false);
     const result = spawnSync("python3", ["-IB", bridge, "--cli", "select", ...req.params.argv], {
       env: { ...env, PATH: fx.env.PATH, AO_ENGINE: "python" },
-      timeout: 30000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.status, 2);
     assert.equal(existsSync(store), false);
@@ -315,7 +316,7 @@ for (const [index, TZ] of zones.entries())
       env: { ...env, TZ },
       encoding: "utf8",
       input: lines.join("\n") + "\n",
-      timeout: 15000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim().split("\n").length, lines.length);

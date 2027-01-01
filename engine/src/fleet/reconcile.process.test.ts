@@ -7,6 +7,7 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 
 import { client, isolate } from "../../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 
 /**
  * The caller's environment without its AO_FLEET_* settings, then the case's own: every case
@@ -43,7 +44,7 @@ async function reconcileThroughDaemon(
   process.env = caseEnv(env);
   const { remote } = await client(dir);
   const child = start(idle);
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const frame = {
     jsonrpc: "2.0",
     id: 9,
@@ -130,7 +131,7 @@ async function daemonWith(t: TestContext, env: Record<string, string | undefined
   process.env = caseEnv({ GH_TOKEN: "test-token", NODE_OPTIONS: `--import=${preload}`, ...env });
   const { remote } = await client(dir);
   const child = start(idle);
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const seen = () => {
     const lines = existsSync(log) ? readFileSync(log, "utf8").split("\n") : [];
     return {
@@ -164,7 +165,9 @@ void test("a 1-token observer setting never stops the daemon from starting", asy
     { AO_FLEET_OBSERVER: "off", AO_FLEET_OBSERVER_CAPACITY: "1" },
     "1",
   );
-  const [code] = (await once(child, "close", { signal: AbortSignal.timeout(10_000) })) as [number];
+  const [code] = (await once(child, "close", {
+    signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
+  })) as [number];
   assert.equal(code, 0, child.errors);
 });
 
@@ -194,7 +197,7 @@ void test("SIGTERM ends an in-flight reconcile at once", async (t) => {
   const { child, reconcile, seen } = await daemonWith(t, {});
   void reconcile("o/a", 60_000);
   await until(() => seen().sent > 0, 5_000, "no forge read within 5 s: check the daemon's errors");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   child.kill("SIGTERM");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);

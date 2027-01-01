@@ -12,6 +12,7 @@ from pathlib import Path
 from tests import test_skill_launcher as base
 from tests import test_skill_launcher_miss as miss
 from tests import test_skill_launcher_node as node
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROW_PIN = (
     b"note: discover requires the TypeScript engine (disabled by python pin)\n"
@@ -83,7 +84,7 @@ class EngineOnlyDiscover(unittest.TestCase):
         self.assets = self.root / ".config/agent-orchestration/assets.yaml"
         self.assets.parent.mkdir(parents=True)
 
-    def run_sh(self, *args, timeout=20, **env):
+    def run_sh(self, *args, timeout=PROCESS_HANG_TIMEOUT, **env):
         self._dirty = True
         return subprocess.run(
             [*self.shell, self.launcher, *args],
@@ -248,7 +249,7 @@ class EngineOnlyDiscover(unittest.TestCase):
                 self.assertLess(elapsed, 5)
                 self.assertEqual((res.returncode, res.stdout, res.stderr), (1, b"", row_miss(self.scripts, started=True)))
                 self.assert_never_called_python()
-                self.assertTrue(self.mirror.started.wait(15))
+                self.assertTrue(self.mirror.started.wait(PROCESS_HANG_TIMEOUT))
                 self.assertEqual((self.mirror.requests, self.marker.exists()), (1, False))
                 second = self.run_sh("discover", PATH=path)
                 self.assertEqual((second.returncode, second.stdout, second.stderr), (1, b"", row_miss(self.scripts, started=True)))
@@ -279,7 +280,7 @@ class EngineOnlyDiscover(unittest.TestCase):
         res = self.run_sh("discover", PATH=self.with_python, _AO_RELEASED="1")
         self.assertLess(time.monotonic() - start, 5)
         self.assertEqual((res.returncode, res.stdout, res.stderr), (0, self.expected_bundle(reason="absent"), b""))
-        self.assertTrue(self.mirror.started.wait(15))
+        self.assertTrue(self.mirror.started.wait(PROCESS_HANG_TIMEOUT))
         self.mirror.release.set()
         self.settle(self.marker.exists)
         self.assert_never_called_python()
@@ -389,7 +390,7 @@ class EngineOnlyDiscover(unittest.TestCase):
                         env=self.env | {"AO_ENGINE": engine},
                         cwd=self.root,
                         capture_output=True,
-                        timeout=20,
+                        timeout=PROCESS_HANG_TIMEOUT,
                     )
                     self.assertEqual((res.returncode, res.stdout, res.stderr), (0, f"engine|released=|engine={engine}|discover\n".encode(), b""))
             with self.subTest("real orch.py empty AO_ENGINE stays in Python"):
@@ -398,7 +399,7 @@ class EngineOnlyDiscover(unittest.TestCase):
                     env=self.env | {"AO_OFFLINE": "1"},
                     cwd=self.root,
                     capture_output=True,
-                    timeout=20,
+                    timeout=PROCESS_HANG_TIMEOUT,
                 )
                 self.assertEqual(res.returncode, 2)
                 self.assertIn(b"invalid choice: 'discover'", res.stderr)

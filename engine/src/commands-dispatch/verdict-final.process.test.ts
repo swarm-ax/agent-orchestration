@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";
 import {
@@ -501,7 +502,7 @@ await test("canonical PR URL matches Python through the CLI process", () => {
         cwd: engine.cwd,
         env: { ...engine.env, AO_ENGINE: "ts" },
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     const expected = oracle.python(args);
@@ -546,7 +547,7 @@ await test("unmodeled URL processes match Python after deferring", () => {
           cwd: engine.cwd,
           env: { ...engine.env, AO_ENGINE: "ts" },
           encoding: "utf8",
-          timeout: 60_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         },
       );
       const expected = oracle.python(args);

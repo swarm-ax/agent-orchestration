@@ -1,3 +1,4 @@
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -42,7 +43,7 @@ export const nodeArgs = (hook = false): string[] => [
   "--rpc-worker",
 ];
 export const pythonArgs = ["-IB", bridge, "--serve"];
-export const options = { cwd, env, timeout: 10000, killSignal: "SIGKILL" as const };
+export const options = { cwd, env, timeout: PROCESS_HANG_TIMEOUT_MS, killSignal: "SIGKILL" as const };
 export const request = (command: string, argv: string[], k = key, method = "mutate"): Call => ({
   jsonrpc: "2.0",
   id: 1,

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { executeRpc } from "../rpc-executor.ts";
 import { executeBatch, executePipe } from "./executor.ts";
 import { cliEntry, pipeFixture as fixture } from "./pipe-parity-fixture.fixture.ts";
@@ -437,7 +438,7 @@ void test("F1/R2-F1: known option after --idempotency-key returns exit 2; ambigu
       env,
       input,
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(batch.error);
     assert.equal(batch.status, 2, batch.stderr);
@@ -487,7 +488,7 @@ void test("F1/R2-F1: known option after --idempotency-key returns exit 2; ambigu
       env,
       input,
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(guarded.error);
     assert.equal(guarded.status, 1, JSON.stringify(argv));

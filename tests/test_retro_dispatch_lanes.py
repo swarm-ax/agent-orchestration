@@ -5,7 +5,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 from tests._orch_test_support import CLI_NOW, ORCH, REPO_ROOT, _hours_ago, _OrchCliFixture, orch
 
 from tests.test_orch_retro import filing
@@ -274,7 +274,7 @@ class TestRetroDispatchLanes(_OrchCliFixture):
         body.write_text("## Files\n- `docs/a.md` —" + " " * 65_536 + "extra `code`\n", encoding="utf-8")
         result = run_cli(ORCH, *args, "--issue-body", str(body), "--assets", str(self.assets),
                          "--ledger", str(self.ledger), "--now", CLI_NOW,
-                         cwd=self.root, capture_output=True, text=True, timeout=5)
+                         cwd=self.root, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("error: ambiguous Files", result.stdout)
 
@@ -284,7 +284,7 @@ class TestRetroDispatchLanes(_OrchCliFixture):
         body.write_text("## Summary" + " " * 4096 + "x\n## Files\n- tools/pinned-rules.json\n", encoding="utf-8")
         result = run_cli(ORCH, *args, "--issue-body", str(body), "--assets", str(self.assets),
                          "--ledger", str(self.ledger), "--now", CLI_NOW,
-                         cwd=self.root, capture_output=True, text=True, timeout=5)
+                         cwd=self.root, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("lane owner-decision", result.stdout)
 
@@ -353,7 +353,7 @@ class TestRetroDispatchLanes(_OrchCliFixture):
     def stage_raw_path(self, path):
         blob = self.git("hash-object", "-w", "AGENTS.md").encode("ascii")
         subprocess.run(["git", "update-index", "-z", "--index-info"], cwd=self.root,
-                       input=b"100644 " + blob + b"\t" + path + b"\0", capture_output=True, check=True, timeout=10)
+                       input=b"100644 " + blob + b"\t" + path + b"\0", capture_output=True, check=True, timeout=PROCESS_HANG_TIMEOUT)
 
     @unittest.skipUnless(os.name == "posix", "requires UTF-8 Git output decoding")
     def test_directory_with_a_non_utf8_index_name_preserves_the_entry_lane(self):
@@ -631,7 +631,7 @@ class TestRetroDispatchLanes(_OrchCliFixture):
     def git(self, *args):
         return subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
-            cwd=self.root, capture_output=True, text=True, check=True, timeout=10,
+            cwd=self.root, capture_output=True, text=True, check=True, timeout=PROCESS_HANG_TIMEOUT,
         ).stdout.strip()
 
     def commit_policy(self):

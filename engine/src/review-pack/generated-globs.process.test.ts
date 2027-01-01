@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { isGeneratedOrLockfile } from "./sieve-heuristics.ts";
 
@@ -101,7 +102,7 @@ console.log(JSON.stringify(runs));`;
   const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
     encoding: "utf8",
     env: { ...process.env, GLOB_CASES: JSON.stringify(cases) },
-    timeout: 20_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(result.status, 0, `${String(result.signal)} ${result.stderr}`);
   const runs = JSON.parse(result.stdout) as { matched: boolean; ms: number }[];
@@ -138,7 +139,7 @@ void test("review-pack --generated-globs finishes on a backtracking worst case",
       "--sieve-only",
       "--json",
     ],
-    { encoding: "utf8", timeout: 20_000 },
+    { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(result.status, 1, `${String(result.signal)} ${result.stderr}`);
   const sieve = JSON.parse(result.stdout) as { blockers: { file?: string }[] };

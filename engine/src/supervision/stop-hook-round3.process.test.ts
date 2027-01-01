@@ -1,9 +1,4 @@
 // Round 3 regression tests for `orch hook stop`:
-// - Verbatim docs wrapper script (rc-2, missing, spaces + double quote, mid-run rotation, off switch)
-// - Same-slug plans across two dirs (never leak unrelated plan)
-// - Multiple linked plans (check every linked plan, not only the first classifier row)
-// - Dispatch receipts (`reserved` launch and unreadable receipt suppress readiness)
-// - Concurrent counter updates (8 batches x 20 processes at <= 6 parallel, exact 20/20 per batch)
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -19,6 +14,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
+
+// - Verbatim docs wrapper script (rc-2, missing, spaces + double quote, mid-run rotation, off switch)
+// - Same-slug plans across two dirs (never leak unrelated plan)
+// - Multiple linked plans (check every linked plan, not only the first classifier row)
+// - Dispatch receipts (`reserved` launch and unreadable receipt suppress readiness)
+// - Concurrent counter updates (8 batches x 20 processes at <= 6 parallel, exact 20/20 per batch)
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 
 const NATIVE_ENTRY = join(import.meta.dirname, "..", "native.ts");
 const DOCS_PATH = join(
@@ -116,7 +118,7 @@ function runHook(env: NodeJS.ProcessEnv, input: string, args: string[] = []) {
     input,
     encoding: "utf8",
     env,
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 
@@ -248,7 +250,7 @@ void test("verbatim docs wrapper handles ambiguous/padded AO_HOOK_STOP_TIMEOUT_S
       input: '{"stop_hook_active":false}',
       encoding: "utf8",
       env: { ...process.env, AO_HOOK_STOP_BIN: okBin, AO_HOOK_STOP_TIMEOUT_S: val },
-      timeout: 5_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(r.status, 0, `AO_HOOK_STOP_TIMEOUT_S=${JSON.stringify(val)}: ${r.stderr}`);
     assert.deepEqual(
@@ -269,7 +271,7 @@ void test("verbatim docs wrapper handles ambiguous/padded AO_HOOK_STOP_TIMEOUT_S
     input: '{"stop_hook_active":false}',
     encoding: "utf8",
     env: { ...process.env, AO_HOOK_STOP_BIN: bgChild, AO_HOOK_STOP_TIMEOUT_S: "2" },
-    timeout: 4_000,
+    timeout: 4_000, // timeout-contract: require the wrapper to return before the background sleeper exits
   });
   assert.equal(rBg.status, 0, String(rBg.error ?? rBg.stderr));
   assert.deepEqual(JSON.parse(rBg.stdout), { decision: "block", reason: "ok" });
@@ -292,7 +294,7 @@ void test("verbatim docs wrapper bounds joint timeout on 12 s sleepers", (t) => 
     input: '{"stop_hook_active":false}',
     encoding: "utf8",
     env: { ...process.env, AO_HOOK_STOP_BIN: slowHook },
-    timeout: 15_000,
+    timeout: 15_000, // timeout-contract: require the wrapper to exit before the unbounded fixture
   });
   assert.equal(r1.status, 0, String(r1.error ?? r1.stderr));
   assert.equal(r1.stdout, "{}\n");
@@ -304,7 +306,7 @@ void test("verbatim docs wrapper bounds joint timeout on 12 s sleepers", (t) => 
     input: '{"stop_hook_active":false}',
     encoding: "utf8",
     env: { ...process.env, AO_HOOK_STOP_BIN: slowBoth, AO_HOOK_STOP_TIMEOUT_S: "2" },
-    timeout: 8_000,
+    timeout: 8_000, // timeout-contract: require the wrapper to exit before the unbounded fixture
   });
   assert.equal(r2.status, 0, String(r2.error ?? r2.stderr));
   assert.equal(r2.stdout, "{}\n");

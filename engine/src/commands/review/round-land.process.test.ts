@@ -1,5 +1,4 @@
 // End-to-end & differential tests for review-round --land (O18-3, Part of #618).
-// Verifies autonomous AO_ALLOW_PYTHON=0 execution (0 Python calls) and parity with AO_ENGINE=python.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -15,6 +14,8 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+// Verifies autonomous AO_ALLOW_PYTHON=0 execution (0 Python calls) and parity with AO_ENGINE=python.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../../tooling/test-cli-entry.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
@@ -364,7 +365,7 @@ function seedSelection(fx: Fixture, model: string) {
       cwd: fx.repo,
       env: fx.pyEnv,
       encoding: "utf8",
-      timeout: 15000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -405,7 +406,7 @@ for (const model of ["engine-a", "vendor/engine-a", "engine.a", "first-engine", 
           cwd: fx.repo,
           env,
           encoding: "utf8",
-          timeout: 15000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
         assert.ifError(result.error);
         return { rc: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -547,7 +548,7 @@ const engine = (fx: Fixture, command: string, args: readonly string[], node: str
     cwd: fx.repo,
     env: fx.tsEnv,
     encoding: "utf8",
-    timeout: 15000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 const files = (fx: Fixture) => ["--ledger", fx.tsLedger, "--catalog", fx.catalog];
 

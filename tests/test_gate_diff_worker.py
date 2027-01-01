@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 from tools import gate_diff_worker as worker, suite_weights
 
 setUpModule = isolate_module
@@ -80,7 +80,7 @@ class ReplayCLI(unittest.TestCase):
             workers = {side: worker.ReplayCLI(root / side) for side in ("base", "branch")}
             for script, value, cwd in calls:
                 with self.subTest(side=script.parent.name, value=value):
-                    kwargs = dict(cwd=cwd, env={"HOME": value}, capture_output=True, text=True, timeout=10)
+                    kwargs = dict(cwd=cwd, env={"HOME": value}, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                     expected = run_cli(script, value, **kwargs)
                     actual = workers[script.parent.name](script, value, **kwargs)
                     self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
@@ -102,11 +102,11 @@ class ReplayCLI(unittest.TestCase):
             kwargs = dict(cwd=root, env={"TMPDIR": str(command_tmp)}, capture_output=True, text=True)
             with patch.dict(os.environ, TMPDIR=str(capture)):
                 with self.assertRaises(subprocess.TimeoutExpired):
-                    replay(script, "ready", timeout=0, **kwargs)
+                    replay(script, "ready", timeout=0, **kwargs)  # timeout-contract: exercise immediate expiration
                 with self.assertRaises(subprocess.TimeoutExpired):
-                    replay(script, "wait", timeout=0.02, **kwargs)
+                    replay(script, "wait", timeout=0.02, **kwargs)  # timeout-contract: exercise expiration while the runner is waiting
                 with patch.object(tempfile, "TemporaryFile", wraps=tempfile.TemporaryFile) as temporary_file:
-                    result = replay(script, "ready", timeout=5, **kwargs)
+                    result = replay(script, "ready", timeout=PROCESS_HANG_TIMEOUT, **kwargs)
             self.assertEqual((result.returncode, result.stdout.strip()), (0, str(command_tmp.resolve())))
             self.assertEqual([call.kwargs.get("dir") for call in temporary_file.call_args_list],
                              [str(capture), str(capture)])
@@ -124,4 +124,4 @@ class ReplayCLI(unittest.TestCase):
 
             with patch.object(worker.signal, "setitimer", side_effect=expire_when_armed):
                 with self.assertRaises(subprocess.TimeoutExpired):
-                    replay(script, cwd=root, env={}, capture_output=True, text=True, timeout=1)
+                    replay(script, cwd=root, env={}, capture_output=True, text=True, timeout=1)  # timeout-contract: exercise expiration while arming the runner timer

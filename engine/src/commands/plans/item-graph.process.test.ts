@@ -394,6 +394,7 @@ const cases: Case[] = [
 await runCases(cases);
 
 await test("item ready on thousands of independent rows stays linear", { timeout: 20000 }, () => {
+  // timeout-contract: assert the ready scan completes within this scaling bound
   const dir = mkdtempSync(join(tmpdir(), "item-ready-big-"));
   try {
     writeFileSync(
@@ -418,6 +419,7 @@ await test("item ready on thousands of independent rows stays linear", { timeout
 });
 
 await test("item ready on 2400 rows with 1 item pause stays linear", { timeout: 10000 }, () => {
+  // timeout-contract: assert the ready scan completes within this scaling bound
   const dir = mkdtempSync(join(tmpdir(), "item-ready-paused-big-"));
   try {
     writeFileSync(

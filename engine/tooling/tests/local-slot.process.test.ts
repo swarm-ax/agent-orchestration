@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { sandbox, slotWorkers } from "./local-slot-workers.fixture.ts";
 
 const repository = resolve(import.meta.dirname, "../../..");
@@ -15,7 +16,7 @@ const cli = resolve(import.meta.dirname, "../local-priority.ts");
 
 const workers = slotWorkers(cli);
 // A lost slot shows as a wait that never ends.
-const limit = { timeout: 60_000 };
+const limit = { timeout: PROCESS_HANG_TIMEOUT_MS };
 type Language = keyof typeof workers;
 const languages = ["node", "python"] as const;
 
@@ -146,7 +147,7 @@ os.close(reader)
         env: { ...env, TEST_FULL_STDERR: "1" },
         cwd: repository,
         encoding: "utf8",
-        timeout: 25_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.equal(result.status, 0, result.stderr || String(result.error));

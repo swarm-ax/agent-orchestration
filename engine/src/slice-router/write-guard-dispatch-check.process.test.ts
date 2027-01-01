@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runDispatchCheck } from "../commands-dispatch/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { due } from "./shadow.ts";
@@ -235,7 +236,7 @@ function runWithHook(box: Box, args: string[], extra: Record<string, string | un
   return spawnSync(process.execPath, ["--import", box.hook, cli, ...args], {
     cwd: box.cwd,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: cleanEnv(box, extra),
   });
 }

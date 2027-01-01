@@ -13,6 +13,7 @@ import {
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { appendRow, cleanRow, git, makeRepoFixture } from "./node-compositor-fixture.test.ts";
 
@@ -78,7 +79,7 @@ function fixture(t: TestContext, policyMd: string | undefined = POLICY) {
       cwd: repo,
       encoding: "utf8",
       input: "",
-      timeout: 40_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: { ...env, AO_ENGINE: mode, PATH: `${bin}:${fx.env["PATH"] ?? ""}` },
     });
     return { exitCode: status, stdout, stderr, handedOff: existsSync(seen) };

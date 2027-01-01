@@ -1,3 +1,4 @@
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -50,7 +51,7 @@ function makeRepo(name: string) {
   const cwd = join(ROOT, `repo-${name}`);
   mkdirSync(cwd, { recursive: true });
   const git = (...args: string[]) => {
-    const res = spawnSync("git", args, { cwd, timeout: 10000, env: COMMIT_ENV, encoding: "utf8" });
+    const res = spawnSync("git", args, { cwd, timeout: PROCESS_HANG_TIMEOUT_MS, env: COMMIT_ENV, encoding: "utf8" });
     assert.equal(res.status, 0, res.stderr);
     return res.stdout.trim();
   };
@@ -155,11 +156,11 @@ function runPack(cwd: string, env: Record<string, string | undefined>, ...args: 
     cwd,
     encoding: "utf8",
     env: cleanEnv,
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 
-void test("T7: cold readers and deferred rounds create nothing", { timeout: 60000 }, () => {
+void test("T7: cold readers and deferred rounds create nothing", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
   const repo = makeRepo("t7");
   const sb = makeSandbox("t7");
   const freshProfile = join(ROOT, "t7-fresh-profile");
@@ -258,7 +259,7 @@ void test("T7: cold readers and deferred rounds create nothing", { timeout: 6000
   assert.equal(existsSync(join(sb.cfg, "lineage.db")), false);
 });
 
-void test("C12: a real redesign passes depth one to v2 r1", { timeout: 60000 }, () => {
+void test("C12: a real redesign passes depth one to v2 r1", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
   const repo = makeRepo("t14-t19");
   const sb = makeSandbox("t14-t19");
   const dbPath = join(sb.cfg, "lineage.db");
@@ -384,7 +385,7 @@ void test("C12: a real redesign passes depth one to v2 r1", { timeout: 60000 }, 
   assert.equal(readRows(sb.ledger).find((r) => r.ref === "v3")?.lineage_depth, 1);
 });
 
-void test("C10: corrupt lineage warns once and preserves bytes", { timeout: 60000 }, () => {
+void test("C10: corrupt lineage warns once and preserves bytes", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
   const repo = makeRepo("t11-t15");
   const sb = makeSandbox("t11-t15");
   const dbPath = join(sb.cfg, "lineage.db");
@@ -437,7 +438,7 @@ void test("C10: corrupt lineage warns once and preserves bytes", { timeout: 6000
   assert.equal(lstatSync(join(sb15.cfg, "lineage.db")).mode & 0o777, 0o600);
 });
 
-void test("C12: Python and TS writes respect the review lock", { timeout: 60000 }, () => {
+void test("C12: Python and TS writes respect the review lock", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
   const repo = makeRepo("t13");
   const sb = makeSandbox("t13");
   const dbPath = join(sb.cfg, "lineage.db");
@@ -451,7 +452,7 @@ void test("C12: Python and TS writes respect the review lock", { timeout: 60000 
         cwd: repo.cwd,
         env: { ...cleanEnv, AO_ENGINE: "python" },
         encoding: "utf8",
-        timeout: 30_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
   const pyRes = pythonTurn("py-v1");
@@ -536,7 +537,7 @@ void test("C12: Python and TS writes respect the review lock", { timeout: 60000 
   assert.ok(readdirSync(sb.cfg).includes("lineage.db"));
 });
 
-void test("T5/T6: isolated ledger and unsafe directory", { timeout: 60000 }, () => {
+void test("T5/T6: isolated ledger and unsafe directory", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
   const repo = makeRepo("t5-t6");
   const sb = makeSandbox("t5-t6");
   const hostDb = join(sb.cfg, "lineage.db");

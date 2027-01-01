@@ -1,5 +1,4 @@
 // Differential parity of the two host reads that decide `check`: the policy's path globs and the
-// checkout whose engine sources Python looks for.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -7,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+// checkout whose engine sources Python looks for.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runOpsCommand } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -19,7 +20,7 @@ function both(dir: string, args: string[], env: Record<string, string>, script =
     cwd: dir,
     env: { ...full, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   const python = {
     status: "handled",

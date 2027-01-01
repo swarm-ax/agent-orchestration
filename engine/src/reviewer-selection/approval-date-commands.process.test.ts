@@ -1,6 +1,4 @@
 // The commands that act on a dated approval, on an engine where Python cannot answer: exit 97 is a
-// call left to Python. AO_TEST_NATIVE_BIN names the executable (CI passes the compiled binary);
-// without it, src/native.ts runs on Node.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,6 +7,9 @@ import process from "node:process";
 import test from "node:test";
 
 import { createBox } from "../../tooling/parity/select-journal-fixture.ts";
+// call left to Python. AO_TEST_NATIVE_BIN names the executable (CI passes the compiled binary);
+// without it, src/native.ts runs on Node.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runOrchPython } from "../../tooling/python-oracle-worker.ts";
 import { skillFile } from "../skill-dir.ts";
 import { DOUBLE_SIGN, SHORT_FRACTION_SPACE, UNREADABLE } from "./approval-dates.fixture.ts";
@@ -87,7 +88,7 @@ ${[until]
             AO_PYTHON_CLI: skillFile("scripts/orch.py"),
           },
           encoding: "utf8",
-          timeout: 60_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         })
       : runOrchPython(args, { cwd: box.work, env: { ...env, _AO_HANDED_OFF: "1" } });
     assert.ifError(run.error);

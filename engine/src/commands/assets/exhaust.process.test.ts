@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust, type ExhaustEnv } from "./entry-k5.ts";
 import { nodeAssetsFileOps } from "./transaction.ts";
@@ -84,7 +85,7 @@ function runPython(sb: Sandbox, argv: readonly string[], harness?: string) {
     {
       cwd: sb.root,
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: {
         HOME: sb.home,
         AO_ENGINE: "python",

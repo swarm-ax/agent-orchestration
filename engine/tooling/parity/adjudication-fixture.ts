@@ -1,4 +1,5 @@
 // Adjudicated review ledgers, each identified by `orch.py`, for the differential tests.
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
@@ -16,7 +17,7 @@ export function python(code: string, input: unknown, env?: NodeJS.ProcessEnv): u
     input: JSON.stringify(input),
     encoding: "utf8",
     env: env ?? { PATH: process.env.PATH },
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(done.status, 0, done.stderr);
   return JSON.parse(done.stdout) as unknown;

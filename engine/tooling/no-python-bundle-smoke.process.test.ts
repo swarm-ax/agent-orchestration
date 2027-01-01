@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { fakeZig } from "./engine-inputs.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
 const script = join(repoRoot, "engine/tooling/no-python-bundle-smoke.ts");
@@ -21,7 +22,7 @@ const build = spawnSync(process.execPath, ["tooling/build-node-bundle.ts", defau
   env: { ...process.env, PATH: fakeZig(buildRoot) },
   cwd: join(repoRoot, "engine"),
   encoding: "utf8",
-  timeout: 60_000,
+  timeout: PROCESS_HANG_TIMEOUT_MS,
 });
 assert.equal(build.status, 0, build.stderr);
 
@@ -412,7 +413,7 @@ void test("contract: kills TERM-ignoring hung launcher promptly with SIGKILL", (
     `if [ "$1" = "item" ]; then trap '' TERM; exec sleep 60; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
   const env = { AO_SMOKE_TIMEOUT_MS: "500", AO_SMOKE_TIMEOUT_TARGET: "row:item" };
-  const ctx = runSmoke({ launcher, env, timeout: 10_000 });
+  const ctx = runSmoke({ launcher, env, timeout: PROCESS_HANG_TIMEOUT_MS });
   t.after(() => (cleanup(ctx.root), cleanup(dir)));
   assert.equal(ctx.res.status, 1, ctx.out);
   assert.match(ctx.out, /^FAIL item:.*process terminated by signal or timeout/mu);
@@ -468,7 +469,7 @@ if (process.env.AO_ENGINE === "hybrid" && process.argv[2] === "log") {
 }`,
   );
   const env = { AO_SMOKE_TIMEOUT_MS: "1000", AO_SMOKE_TIMEOUT_TARGET: "hybrid:log" };
-  const ctx = runSmoke({ bundle, env, timeout: 15_000 });
+  const ctx = runSmoke({ bundle, env, timeout: 15_000 }); // timeout-contract: expire the smoke command on purpose
   t.after(() => (cleanup(ctx.root), cleanup(dir)));
   assert.equal(ctx.res.status, 1, ctx.out);
   assert.match(ctx.out, /^FAIL log:.*hybrid (?:spawn error:.*ETIMEDOUT|process terminated)/mu);
@@ -482,7 +483,7 @@ void test("F4: self-check kills TERM-ignoring hung find with SIGKILL", (t) => {
     AO_SMOKE_TIMEOUT_MS: "500",
     AO_SMOKE_TIMEOUT_TARGET: "self-check",
   };
-  const ctx = runSmoke({ env, timeout: 10_000 });
+  const ctx = runSmoke({ env, timeout: 10_000 }); // timeout-contract: expire the smoke self-check on purpose
   t.after(() => (cleanup(ctx.root), cleanup(bin)));
   assert.equal(ctx.res.status, 1, ctx.out);
   assert.match(ctx.out, /FAIL self-check:.*find failed:.*ETIMEDOUT/u);

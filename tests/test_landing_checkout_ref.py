@@ -6,7 +6,7 @@ import shlex
 import subprocess
 import unittest
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._orch_test_support import run_orch_in_process
 from tests.test_land_receipts import ReceiptFixture
 
@@ -37,7 +37,7 @@ class LandingCheckoutRef(ReceiptFixture, unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/main", new_base)
         self.git("checkout", "-q", "--detach", self.head)
         merge = subprocess.run(["git", "merge", "--no-ff", new_base], cwd=self.checkout,
-                               env=self.env, capture_output=True, text=True, timeout=10)
+                               env=self.env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(merge.returncode, 1, merge.stderr)
         self.assertIn("CONFLICT", merge.stdout)
         (self.checkout / "index.txt").write_text("feature and upstream\n")

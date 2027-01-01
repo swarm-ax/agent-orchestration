@@ -13,6 +13,7 @@ import {
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { runDispatchCheck } from "./entry.ts";
 
@@ -121,7 +122,7 @@ function assertMatchesPython(
       cwd: pyBox.work,
       encoding: "utf8",
       input: "",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: { ...pyBox.env, AO_ENGINE: "python", AO_ALLOW_PYTHON: "1" },
     });
     const tsRaw = runDispatchCheck(args(tsBox.work), {
@@ -275,7 +276,7 @@ function assertCliDefersWithoutHold(
       cwd: noPyBox.work,
       encoding: "utf8",
       input: "",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: { ...noPyBox.env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
     });
     assert.equal(noPy.status, 1, `expected clean defer exit 1, got ${noPy.status}: ${noPy.stdout}`);
@@ -287,14 +288,14 @@ function assertCliDefersWithoutHold(
       cwd: hybridBox.work,
       encoding: "utf8",
       input: "",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: { ...hybridBox.env, AO_ENGINE: "hybrid" },
     });
     const py = spawnSync("python3", [orch, "dispatch-check", ...args(pyBox.work)], {
       cwd: pyBox.work,
       encoding: "utf8",
       input: "",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: { ...pyBox.env, AO_ENGINE: "python", AO_ALLOW_PYTHON: "1" },
     });
     assert.equal(hybrid.status, py.status, "hybrid exit code mismatch");

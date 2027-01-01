@@ -14,6 +14,7 @@ import {
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   assets,
@@ -294,7 +295,7 @@ function run(spec: Spec, base: string, native: boolean) {
       encoding: "utf8",
       env: { ...env, ...more },
       stdio: [fd, "pipe", "pipe"],
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     const plain = (text: string) => text.replaceAll(base, "<BASE>").replaceAll(VOLATILE, "<KEY>");
     const files = readdirSync(home, { recursive: true, withFileTypes: true })

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { PORTED_COMMANDS } from "./router.ts";
@@ -77,7 +78,7 @@ function run(home: string, args: string[], policy = "", assets = "") {
   const result = spawnSync(process.execPath, [cli, ...args], {
     cwd: home,
     encoding: "utf8",
-    timeout: 30000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: {
       HOME: home,
       PATH: process.env.PATH,

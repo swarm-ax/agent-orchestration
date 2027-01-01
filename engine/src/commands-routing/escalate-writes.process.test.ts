@@ -12,6 +12,7 @@ import {
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { argsOf, root } from "./escalate-harness.process.test.ts";
 
@@ -94,7 +95,7 @@ for (const shape of [
             ? { ...env, PATH: bin, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" }
             : { ...env, PATH: path, _AO_HANDED_OFF: "1" },
           encoding: "utf8",
-          timeout: 15_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         },
       );
       assert.ifError(result.error);
@@ -143,7 +144,7 @@ for (const flag of ["--assets", "--catalog", "--ledger"]) {
         cwd: home,
         env: { HOME: home, PATH: process.env.PATH, AO_ENGINE: "hybrid" },
         encoding: "utf8",
-        timeout: 15_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(result.error);
       assert.equal(result.status, 1, result.stdout + result.stderr);

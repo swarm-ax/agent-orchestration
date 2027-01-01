@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   assets,
   cwd,
@@ -500,12 +501,12 @@ void test("HTTP MCP runs unkeyed mutations without Python by default", async (t)
     );
     const stop = async () => {
       if (child.exitCode !== null || child.signalCode !== null) return;
-      const done = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+      const done = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
       child.kill();
       await done;
     };
     t.after(stop);
-    await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+    await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
     const runtime = json(JSON.parse(readFileSync(join(home, "ao", "orchd.runtime.json"), "utf8")));
     return {
       pid: String(child.pid),

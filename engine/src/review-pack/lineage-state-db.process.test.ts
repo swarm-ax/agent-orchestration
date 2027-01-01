@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { openStateStore, recordPrLineage } from "../state-store/entry.ts";
@@ -81,7 +82,7 @@ function pack(cwd: string, ...args: string[]) {
     cwd,
     encoding: "utf8",
     env: env(),
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { ...result, json: () => JSON.parse(result.stdout) as { lineage?: Section } };
 }
@@ -204,7 +205,7 @@ void test("review-pack lineage refuses a --state-db path that is not valid UTF-8
       ...flags,
       "--sieve-only",
     ],
-    { cwd, encoding: "utf8", env: env(), timeout: 30_000 },
+    { cwd, encoding: "utf8", env: env(), timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   for (const [label, result] of [
     ["symlink", link],
@@ -439,7 +440,7 @@ void test("review-pack lineage refuses a store that changes between its checks a
         cwd,
         encoding: "utf8",
         env: { ...env(), AO_RACE: race, AO_RACE_DB: db, AO_RACE_OTHER: other },
-        timeout: 30_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.equal(result.status, 0, `${race}: ${result.stderr}`);

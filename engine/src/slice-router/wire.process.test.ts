@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 
 // The real entry point (`node src/cli.ts`) next to the real orch.py (`ORCH_BIN` when set). The
@@ -66,7 +67,7 @@ function run(
     cwd: dir.cwd,
     encoding: "utf8",
     input,
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: { HOME: dir.home, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", ...env },
   });
 }
@@ -412,7 +413,7 @@ await test("an assets path that is a pipe is left for Python to read", () => {
       spawnSync("sh", ["-c", 'printf "%s" "$TIERS" | exec "$@"', "sh", file, ...args], {
         cwd: dir.cwd,
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         env: {
           HOME: dir.home,
           LANG: "C.UTF-8",
@@ -464,7 +465,7 @@ await test("a FIFO with a writer waiting is left for Python, which still reads i
       spawnSync("sh", ["-c", script, "sh", file, ...args], {
         cwd: dir.cwd,
         encoding: "utf8",
-        timeout: 20_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         env: {
           HOME: dir.home,
           LANG: "C.UTF-8",

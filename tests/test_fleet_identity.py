@@ -7,18 +7,19 @@ import unittest
 from unittest.mock import patch
 
 from tests._orch_test_support import orch
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 
 def append_key(path, barrier):
     store = orch._ledger.backend(path)
-    barrier.wait(30)
+    barrier.wait(PROCESS_HANG_TIMEOUT)
     store.append_decision({'event': 'sample', 'idempotency_key': 'shared'})
 
 
 def append_cross_stream(path, barrier, telemetry):
     with orch._ledger.ledger_settings(layout='split'):
         store = orch._ledger.backend(path)
-        barrier.wait(30)
+        barrier.wait(PROCESS_HANG_TIMEOUT)
         row = {'event': 'usage' if telemetry else 'sample', 'idempotency_key': 'shared'}
         if telemetry:
             store.append_usage([({**row, 'run_key': 'run', 'role': 'test'}, False)], 5, '2026-01-01')
@@ -31,7 +32,7 @@ def append_distinct_key(path, barrier, index, telemetry):
     revision = iter(range(100))
     with orch._ledger.ledger_settings(layout='split', optimistic_attempts=1), \
          patch.object(store, 'revision', side_effect=lambda *args, **kwargs: next(revision)):
-        barrier.wait(30)
+        barrier.wait(PROCESS_HANG_TIMEOUT)
         row = {'event': 'usage' if telemetry else 'sample', 'idempotency_key': f'key-{index}'}
         if telemetry:
             store.append_usage([({**row, 'run_key': f'run-{index}', 'role': 'test'}, False)], 100, '2026-01-01')
@@ -71,7 +72,7 @@ class FleetIdentity(unittest.TestCase):
             for worker in workers:
                 worker.start()
             for worker in workers:
-                worker.join(30)
+                worker.join(PROCESS_HANG_TIMEOUT)
                 self.assertEqual(worker.exitcode, 0)
             rows = [row for _, row in orch._ledger.backend(path).iter_entries()]
             self.assertEqual(rows[0], {'event': 'legacy'})
@@ -87,7 +88,7 @@ class FleetIdentity(unittest.TestCase):
             for worker in workers:
                 worker.start()
             for worker in workers:
-                worker.join(30)
+                worker.join(PROCESS_HANG_TIMEOUT)
                 self.assertEqual(worker.exitcode, 0)
             self.assertEqual(len(list(orch._ledger.backend(path).iter_entries())), 1)
 
@@ -180,7 +181,7 @@ class FleetIdentity(unittest.TestCase):
                 for worker in workers:
                     worker.start()
                 for worker in workers:
-                    worker.join(30)
+                    worker.join(PROCESS_HANG_TIMEOUT)
                     self.assertEqual(worker.exitcode, 0)
                 rows = [row for _, row in orch._ledger.backend(path).iter_entries(strict=True)]
                 self.assertEqual({row['idempotency_key'] for row in rows}, {f'key-{i}' for i in range(8)})

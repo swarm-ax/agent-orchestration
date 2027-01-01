@@ -15,6 +15,7 @@ import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runDigest } from "./digest.ts";
 
 const root = join(new URL("./", import.meta.url).pathname, "../../..");
@@ -50,7 +51,7 @@ function oracle(argv: string[], cwd: string, home: string) {
   return spawnSync("python3", [orchPy, ...argv], {
     cwd,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: {
       PATH: process.env.PATH ?? "",
       HOME: home,

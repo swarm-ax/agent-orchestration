@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { executePipe } from "./executor.ts";
 
 void test("defaultRunner enforces spawnSync timeout on a locked receipt and skips downstream steps", async (t) => {
@@ -41,7 +42,7 @@ void test("defaultRunner enforces spawnSync timeout on a locked receipt and skip
         { id: "step2", operation: "check", after: ["step1"] },
       ],
     },
-    { idempotencyKey: "pipe-timeout-key", timeoutMs: 250, env: process.env },
+    { idempotencyKey: "pipe-timeout-key", timeoutMs: 250, env: process.env }, // timeout-contract: exercise command expiration
   );
   assert.equal(result.ok, false);
   assert.equal(result.exitCode, 124);
@@ -59,7 +60,7 @@ void test("defaultRunner enforces spawnSync timeout on a locked receipt and skip
 void test("defaultRunner invokes real bridge.py --cli cleanly", () => {
   const result = executePipe(
     { steps: [{ id: "help", operation: "check", args: { help: true } }] },
-    { env: process.env, timeoutMs: 10_000 },
+    { env: process.env, timeoutMs: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(result.ok, true);
   assert.equal(result.exitCode, 0);

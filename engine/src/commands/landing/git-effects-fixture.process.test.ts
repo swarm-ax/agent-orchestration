@@ -17,6 +17,7 @@ import {
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { capFixture } from "./cap-landing-fixture.test.ts";
 export { findings, ref } from "./full-range-fixture.process.test.ts";
@@ -42,7 +43,7 @@ function installScript(path: string, body: string): void {
 function addPromisor(fx: ReturnType<typeof capFixture>, remote: string, reachable: boolean) {
   execFileSync("git", ["clone", "-q", "--bare", "--no-hardlinks", fx.repo, remote], {
     env: fx.env,
-    timeout: 5000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   for (const key of ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"])
     fx.git("--git-dir", remote, "config", key, "true");
@@ -301,7 +302,7 @@ export async function withWriter<T>(
     cwd: box.repo,
     env: box.env,
     stdio: ["pipe", "pipe", "inherit"],
-    timeout: 40000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   const closed = once(child, "close");
   try {
@@ -327,7 +328,7 @@ if (import.meta.main) {
         cwd: box.repo,
         env: box.env,
         encoding: "utf8",
-        timeout: 6000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       }).trim(),
     );
     assert.deepEqual(values, ["README.md: merge: unspecified", "README.md: merge: fixture"]);
@@ -339,7 +340,7 @@ if (import.meta.main) {
       const result = spawnSync("git", ["merge-tree", "--write-tree", box.newBase, box.oldHead], {
         cwd: box.repo,
         env: box.env,
-        timeout: 6000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         encoding: "utf8",
       });
       assert.ifError(result.error);

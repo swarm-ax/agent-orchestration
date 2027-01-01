@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import collision from "../backlog/fixtures/collision.json" with { type: "json" };
 import { pythonRegex } from "../parity/regex.ts";
 import { RETRO_COMMANDS, runRetroCommand } from "./entry.ts";
@@ -650,7 +651,12 @@ function checkoutFixture(
 ) {
   let work = main;
   const git = (...args: string[]) => {
-    const result = spawnSync("git", args, { cwd: work, env, encoding: "utf8", timeout: 5000 });
+    const result = spawnSync("git", args, {
+      cwd: work,
+      env,
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    });
     assert.equal(result.status, 0, result.stderr);
   };
   git("init", "-q");
@@ -769,7 +775,7 @@ for (const spec of cases) {
         cwd: box.work,
         env: { ...box.env, AO_LEDGER_CACHE: "0", _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.equal(real.error, undefined);
       assert.deepEqual(snapshot(box.top), before, "the oracle wrote to the sandbox");

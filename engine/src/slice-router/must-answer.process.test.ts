@@ -13,6 +13,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { after } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runOrchPython } from "../../tooling/python-oracle-worker.ts";
 import {
   SLICE_A_COMMANDS,
@@ -173,7 +174,7 @@ function python(
       cwd: work,
       input: "",
       env: { ...runEnv, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
-      timeoutMs: 60_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
       isolated: false,
       oracle,
     });

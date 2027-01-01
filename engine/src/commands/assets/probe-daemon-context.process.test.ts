@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { client, isolate } from "../../../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { lines } from "../../daemon-frames.ts";
 
 const NOW = "2026-12-31T10:00:00+00:00";
@@ -138,7 +139,7 @@ async function startDaemon(
   const dirs = setup(dir);
   process.chdir(dirs.daemonCwd);
   const child = start("60", "0");
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(30_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const meta = await client(dir);
   const runtime = JSON.parse(readFileSync(meta.runtimePath(meta.socketPath()), "utf8")) as Runtime;
   assert.equal(runtime.pid, child.pid);
@@ -153,7 +154,7 @@ function postJsonRpc(runtime: Runtime, payload: unknown) {
         method: "POST",
         path: "/mcp",
         agent: false,
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
         headers: {
           Authorization: "Bearer " + runtime.token,
           "X-Orch-Client-Version": runtime.engine_version,
@@ -174,7 +175,7 @@ function postJsonRpc(runtime: Runtime, payload: unknown) {
 }
 
 async function sendUds(udsPath: string, frames: unknown[]) {
-  const signal = AbortSignal.timeout(15_000);
+  const signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
   const socket = createConnection(udsPath);
   const onAbort = () => socket.destroy(new Error("UDS timeout"));
   signal.addEventListener("abort", onAbort, { once: true });
@@ -252,7 +253,7 @@ function runPythonOracle(
     env: daemonEnv,
     encoding: "utf8",
     input,
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(py.error);
   assert.equal(py.signal, null);
@@ -490,7 +491,7 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
     env: daemonEnv,
     encoding: "utf8",
     input: encodeInput(baseCases),
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(py.error);
   assert.equal(py.signal, null);
@@ -520,7 +521,7 @@ await test("rpc-worker resolves valid dirs and HTTP/UDS/worker reject invalid di
       env: workerEnv,
       encoding: "utf8",
       input: encodeInput(cases),
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(worker.error);
     assert.equal(worker.signal, null);

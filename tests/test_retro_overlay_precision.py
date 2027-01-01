@@ -6,7 +6,7 @@ from unittest.mock import patch
 import sys
 
 from tests import test_retro_cap_config as cap_config
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._orch_test_support import _OrchCliFixture, run_orch_in_process, smoke_each_command
 from tests.test_orch_retro import filing, friction, start
 
@@ -31,7 +31,7 @@ class TestRetroOverlayPrecision(_OrchCliFixture):
             "for _ in range(600): value = value[0]\n"
             "assert value == 0\n"
         )
-        subprocess.run([sys.executable, "-c", program, str(parser)], check=True, timeout=30)
+        subprocess.run([sys.executable, "-c", program, str(parser)], check=True, timeout=PROCESS_HANG_TIMEOUT)
 
     def test_continued_flow_key_properties_aliases_and_dotted_keys_hold(self):
         setting = "{preferences: {retro: {cap_exempt_severity: off}}}"

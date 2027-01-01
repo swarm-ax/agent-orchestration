@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runProdCheck } from "./entry.ts";
 import { targetMatches } from "./host.ts";
 import { timestamp } from "./time.ts";
@@ -49,7 +50,7 @@ function capture(
       AO_ALLOW_PYTHON: "0",
     },
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(result.error);
   return {
@@ -338,7 +339,7 @@ print(json.dumps([fnmatch.fnmatchcase(host.rstrip(".").lower(), pat.rstrip(".").
                   for host, pat in json.load(sys.stdin)]))
 `,
     ],
-    { input: JSON.stringify(pairs), encoding: "utf8", timeout: 10_000 },
+    { input: JSON.stringify(pairs), encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { runReviewRoundCommand } from "../review/review-round-cli.ts";
 import { parseLandCheck, parseReviewRound, parseScope } from "./namespace.ts";
@@ -30,7 +31,7 @@ function run(file: string, script: string, argv: string[], engine: string) {
     cwd,
     env: { ...env, AO_ENGINE: engine },
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(error);
   return { status, stdout, stderr };

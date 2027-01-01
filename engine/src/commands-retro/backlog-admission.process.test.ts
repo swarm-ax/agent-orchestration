@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runRetroCommand } from "./entry.ts";
 
 const now = "2026-12-26T12:00:00Z";
@@ -65,7 +66,7 @@ void test("realistic assets using providers and harnesses match Python", (t) => 
     cwd: box.cwd,
     env: { ...box.env, AO_LEDGER_CACHE: "0", _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 10000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(expected.status, 0, expected.stderr);
   assert.ok(expected.stdout.includes("4 occurrence(s)"), expected.stdout);

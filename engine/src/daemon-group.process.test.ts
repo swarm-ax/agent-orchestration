@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 
 import { client, direct, isolate, mutation, query } from "../tooling/daemon-fixture.ts";
 import { burst, overheadLimitMs, hostFsyncPairMs } from "../tooling/daemon-perf-bench.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { runtimePath, socketPath } from "./daemon-client.ts";
 
 function write(dir: string, index: number, name = "ledger") {
@@ -35,7 +36,7 @@ function rows(dir: string) {
     .map((line) => (JSON.parse(line) as { ref: string }).ref);
 }
 
-const timeout = () => ({ signal: AbortSignal.timeout(20000) });
+const timeout = () => ({ signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
 
 function barrier(dir: string) {
   const path = dir + "/skills/agent-orchestration/scripts/orch_group.py";
@@ -127,7 +128,7 @@ await test("the bench rejects a missing or invalid round count before measuring"
       ["tooling/daemon-perf-bench.ts", ...args, "--check"],
       {
         encoding: "utf8",
-        timeout: 20000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.notEqual(result.status, 0, args.join(" "));
@@ -195,7 +196,7 @@ os.fsync = count
       const result = spawnSync(
         "python3",
         ["-I", bridge, "--serve", ...(durable ? ["--durable"] : [])],
-        { input, encoding: "utf8", timeout: 10000 },
+        { input, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
       );
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(

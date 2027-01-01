@@ -6,6 +6,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
 import { bwrapWorks } from "./box.ts";
 import { runCases, type TwinCase } from "./case-runner.ts";
 
@@ -166,7 +167,7 @@ void test("setup git ignores inherited settings and hooks", () => {
     const out = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
       env,
       encoding: "utf8",
-      timeout: 25_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(out.status, 0, String(out.stderr || out.error));
   } finally {

@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparable, putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
@@ -304,7 +305,7 @@ const python = (dir: string, spec: Scenario, args: string[]): OpsCommandResult =
     cwd: join(dir, spec.cwd ?? "work"),
     env: { ...envFor(dir, spec), PYTHONDONTWRITEBYTECODE: "1" },
     encoding: "utf8",
-    timeout: 20000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { status: "handled", exitCode: out.status ?? -1, stdout: out.stdout, stderr: out.stderr };
 };

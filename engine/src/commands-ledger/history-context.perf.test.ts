@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runLedgerCommand } from "./entry.ts";
 import { readEvidence } from "./history-context-evidence.ts";
 
@@ -117,7 +118,7 @@ function checkParity(
       cwd: home,
       env,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(py.error, undefined);
     assert.deepEqual(tree(home), before, "oracle must not write");
@@ -214,7 +215,7 @@ void test("red-3: 50k usage+complete pairs join non-quadratically and match Pyth
       cwd: home,
       env,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(res.exitCode, py.status);
     assert.equal(res.stdout, py.stdout);

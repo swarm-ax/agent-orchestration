@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { buildHost, tree } from "../../slice-router/host-shape/tree.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
@@ -41,7 +42,7 @@ function assertBriefParity(f: ReturnType<typeof fixture>, args: string[], code: 
     cwd: f.cwd,
     env: f.env,
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(expected.status, code, expected.stderr);
   assert.deepEqual(tree(f.box), before);

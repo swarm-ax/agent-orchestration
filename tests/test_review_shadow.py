@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from tests._isolation import isolate_module, run_orch
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_orch
 from tests._orch_test_support import ORCH, orch
 from tests.test_land_receipts import ReceiptFixture
 from tests._merge_fixture import MergeFixture
@@ -163,7 +163,7 @@ class Shadow(TestCase):
             ) as child:
                 if status < 0:
                     child.terminate()
-                self.assertEqual(child.wait(timeout=5), status)
+                self.assertEqual(child.wait(timeout=PROCESS_HANG_TIMEOUT), status)
                 with self.assertRaises(subprocess.CalledProcessError) as failed:
                     adapter.run_child(child, [{"run_id": "r" * size}])
                 self.assertEqual(failed.exception.returncode, 7 if status == 7 else 143)
@@ -181,7 +181,7 @@ class Shadow(TestCase):
                 with self.assertRaises(type(error)) as raised, subprocess.Popen(
                     [sys.executable, "-I", "-c", "pass"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
                 ) as child:
-                    child.wait(timeout=5)
+                    child.wait(timeout=PROCESS_HANG_TIMEOUT)
                     adapter.run_child(child, interrupted(error))
                 self.assertIs(raised.exception, error)
 

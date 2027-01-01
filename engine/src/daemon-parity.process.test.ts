@@ -16,6 +16,7 @@ import test from "node:test";
 import fc from "fast-check";
 
 import { client, direct, isolate, query } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { grouped } from "./daemon-group.ts";
 import { daemonSend } from "./mcp/daemon.ts";
 
@@ -69,7 +70,7 @@ def main():`,
     const child = spawnSync("python3", ["-I", bridge, "--serve", "--durable"], {
       input: lines.join("\n") + "\n",
       encoding: "utf8",
-      timeout: 15000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(child.status, 0, child.stderr);
     assert.equal(child.stdout.split('"status":0').length - 1, lines.length);
@@ -126,7 +127,7 @@ await test("daemon CLI selects its backend at startup, independently of the call
     else process.env.AO_DAEMON_BACKEND = backend;
     process.env.AO_ENGINE = backend === "ts" ? "python" : "ts";
     const child = start();
-    await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+    await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
     process.env.AO_DAEMON_BACKEND = backend === "ts" ? "python" : "ts";
     const reply = await copy.remote(
       JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }),
@@ -137,7 +138,7 @@ await test("daemon CLI selects its backend at startup, independently of the call
     assert.equal(result.pid, child.pid);
     assert.equal(result.ts_backend, backend === "TS" ? undefined : true);
     assert.equal(result.worker_pid === child.pid, backend !== "TS");
-    const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+    const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
     child.kill();
     await closed;
   }
@@ -150,7 +151,7 @@ await test("fast and slow deferred mutations report missing Python before caller
   process.env.PATH = dir;
   process.env.AO_DAEMON_BACKEND = "ts";
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
   const requests = [
     deferred(1),
@@ -204,7 +205,7 @@ await test("Node daemon without Python matches a keyed log and replay where floc
   process.env.PATH = dir;
   process.env.AO_DAEMON_BACKEND = "ts";
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
   assert.deepEqual(JSON.parse((await remote(query(2))) ?? "null"), JSON.parse(expected));
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -264,7 +265,7 @@ for line in sys.stdin:
   });
   cleanup = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    const done = once(child, "close", { signal: AbortSignal.timeout(15000) });
+    const done = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
     child.kill();
     await done;
   };
@@ -460,7 +461,7 @@ await test("invalid headers match Python through the daemon and direct Node exec
   const oracle = spawnSync("python3", ["-I", "bridge.py", "--serve"], {
     input: inputs.map((raw) => "null\t" + raw + "\n").join(""),
     encoding: "utf8",
-    timeout: 10000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(oracle.status, 0, oracle.stderr);
   const expected = oracle.stdout

@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { deferralReason } from "../shared/result.ts";
 import {
   matchSampleGroups,
@@ -204,7 +205,7 @@ void test("differential: merge functions match orch_probe.py on generated cases"
     input: JSON.stringify(all),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(res.status, 0, res.stderr);
   const expected = JSON.parse(res.stdout) as (Json & { emits?: Json[] })[];

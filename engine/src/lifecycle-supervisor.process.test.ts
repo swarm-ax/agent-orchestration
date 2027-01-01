@@ -9,10 +9,11 @@ import type { Readable } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { exitStatus, superviseCommand } from "./lifecycle-supervisor.ts";
 
 const cliPath = join(import.meta.dirname, "lifecycle-hook-cli.ts");
-const testTimeout = { timeout: 20_000 };
+const testTimeout = { timeout: PROCESS_HANG_TIMEOUT_MS };
 
 function alive(pid: number): boolean {
   try {

@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from tools import behaviour, test_scratch
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 
 class RepoScratchTests(unittest.TestCase):
@@ -68,13 +69,13 @@ except SystemExit:
             with subprocess.Popen([sys.executable, "-c", script, root], env=env, cwd=Path(__file__).resolve().parents[1],
                                   stdout=subprocess.PIPE, text=True) as child:
                 try:
-                    ready, _, _ = select.select([child.stdout], [], [], 10)
+                    ready, _, _ = select.select([child.stdout], [], [], PROCESS_HANG_TIMEOUT)
                     self.assertTrue(ready, "scratch subprocess never signaled readiness")
                     path = Path(child.stdout.readline().strip())
                     self.assertEqual(path.parent, Path(root) / self.user)
                     self.assertTrue((path / "fixture").is_file())
                     child.terminate()
-                    self.assertEqual(child.wait(timeout=10), 128 + signal.SIGTERM)
+                    self.assertEqual(child.wait(timeout=PROCESS_HANG_TIMEOUT), 128 + signal.SIGTERM)
                     self.assert_empty(root)
                 finally:
                     if child.poll() is None:

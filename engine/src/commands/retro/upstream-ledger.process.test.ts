@@ -1,12 +1,4 @@
 // Case table for upstream routing across numbered archives.
-// Active or archived start + current filing: approval hold or first recorded issue, no writes.
-// A matching close clears the current start. A filing with the same ref replaces it even when
-// issue is empty. Empty released values keep a filing active. Empty recorded issues are skipped.
-// Rotation, removal or replacement before the lock: decide from the resulting segments.
-// Missing/empty lock + a local answer: initialize the same lock as Python and decide under it.
-// Unsupported JSON/layout/config or a forge call detected during preflight: defer without writes.
-// Unsupported input that arrives at the lock: return the retry refusal after lock creation.
-// Flags can refuse before touching the ledger. No native route invokes gh.
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
@@ -22,6 +14,15 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 
+// Active or archived start + current filing: approval hold or first recorded issue, no writes.
+// A matching close clears the current start. A filing with the same ref replaces it even when
+// issue is empty. Empty released values keep a filing active. Empty recorded issues are skipped.
+// Rotation, removal or replacement before the lock: decide from the resulting segments.
+// Missing/empty lock + a local answer: initialize the same lock as Python and decide under it.
+// Unsupported JSON/layout/config or a forge call detected during preflight: defer without writes.
+// Unsupported input that arrives at the lock: return the retry refusal after lock creation.
+// Flags can refuse before touching the ledger. No native route invokes gh.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import {
   BOUND,
@@ -300,12 +301,12 @@ async function againstWriter(node: boolean, edit: (active: string) => void) {
       ? spawn(process.execPath, ["--input-type=module", "-e", RUN, "--", ...argv], {
           cwd: box.work,
           env: box.env,
-          timeout: 15_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         })
       : spawn("python3", [ORACLE, ...spec.args], {
           cwd: box.work,
           env: { ...box.env, _AO_HANDED_OFF: "1" },
-          timeout: 15_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
     const finished = completion(child);
     try {

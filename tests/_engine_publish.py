@@ -7,6 +7,7 @@ import re
 import subprocess
 import textwrap
 import unittest
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 try:
     import yaml
@@ -69,7 +70,7 @@ class EnginePublishCase(unittest.TestCase):
         return subprocess.run(
             ["bash", "-euo", "pipefail", "-c", script],
             env=merged,
-            cwd=ROOT, capture_output=True, text=True, timeout=30,
+            cwd=ROOT, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT,
         )
 
     def evaluate(self, expression, context):

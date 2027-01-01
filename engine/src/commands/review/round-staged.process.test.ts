@@ -4,6 +4,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { makeBox, makeRepo, NOW, runPython } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 import { ReviewsLockBudget } from "./reviews-lock.ts";
@@ -82,7 +83,7 @@ for (const [name, flags, rc] of [
         env: { ...env, AO_ALLOW_PYTHON: "0", AO_ENGINE: "ts" },
         cwd,
         encoding: "utf8",
-        timeout: 30000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       return {
         status: "handled" as const,
@@ -256,7 +257,7 @@ void test("dirty selection delegates alternate spellings of the dispatched PR be
         cwd: repo.cwd,
         env: { ...env, _AO_HANDED_OFF: "1", AO_OFFLINE: "1" },
         encoding: "utf8",
-        timeout: 30000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.equal(done.status, 0, done.stdout + done.stderr);

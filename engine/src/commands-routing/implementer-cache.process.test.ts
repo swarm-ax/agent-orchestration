@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { fixture, jsonLine, taken } from "../../tooling/parity/select-journal-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";
 import { prepareBridgeArgv } from "../slice-router/bridge-discovery.ts";
@@ -74,7 +75,7 @@ for (const { name, harness, signals } of sources)
           env: { ...env, _AO_HANDED_OFF: "1" },
           cwd: b.work,
           encoding: "utf8",
-          timeout: 60000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
         assert.equal(p.status, 0);
         assert.ok(p.stdout.includes(harness + "/codex effort quarantined"));

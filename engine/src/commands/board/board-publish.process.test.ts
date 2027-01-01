@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runOrchPython } from "../../../tooling/python-oracle-worker.ts";
 import { runBoard } from "./entry.ts";
 import { plan, row } from "./owner-harness.process.test.ts";
@@ -63,7 +64,7 @@ for (const base of LOCK_BASES) {
           cwd: box,
           input: "",
           env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
-          timeoutMs: 30_000,
+          timeoutMs: PROCESS_HANG_TIMEOUT_MS,
           isolated: false,
         });
         assert.equal(ts.status, "handled", JSON.stringify(ts));
@@ -115,7 +116,7 @@ void test("board --publish writes indented JSON matching Python", () => {
       cwd: box,
       input: "",
       env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
       isolated: false,
     });
     assert.equal(ts.status, "handled", JSON.stringify(ts));
@@ -134,7 +135,7 @@ function runPy(args: string[], box: string, env: Record<string, string>) {
     cwd: box,
     input: "",
     env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
-    timeoutMs: 30_000,
+    timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     isolated: false,
   });
 }

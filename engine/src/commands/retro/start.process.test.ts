@@ -1,6 +1,4 @@
 // `log --event retro --phase start` against the real orch.py: the same exit code, stdout, stderr and
-// tree (the retro lock file and the ledger bytes included). The random claim and idempotency keys are
-// masked. A `d` case defers and writes nothing. The last test races both writers on one ledger.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -8,6 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+// tree (the retro lock file and the ledger bytes included). The random claim and idempotency keys are
+// masked. A `d` case defers and writes nothing. The last test races both writers on one ledger.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   build,
@@ -363,7 +364,7 @@ void test("engine and Python starts race beside Python friction writers: one ret
       process.stdout.write(r.stdout);`;
     const run = (file: string, args: string[]) =>
       new Promise<string>((resolve, reject) => {
-        const child = spawn(file, args, { cwd: box.work, env, timeout: 60_000 });
+        const child = spawn(file, args, { cwd: box.work, env, timeout: PROCESS_HANG_TIMEOUT_MS });
         let out = "";
         child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
         child.stderr.on("data", (chunk: Buffer) => (out += chunk.toString()));

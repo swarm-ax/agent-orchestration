@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import { runCliInProcess } from "../../../tooling/in-process-cli.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason, deferNow } from "../shared/result.ts";
 import { nodeCapDecideHooks, nodeRecordPorts, runNodeRecord } from "./entry.ts";
@@ -97,7 +98,12 @@ function runPy(cwd: string, ledger: string, env: Record<string, string>, args: r
       "--now",
       "2026-12-25T10:00:00Z",
     ],
-    { cwd, env: { ...env, AO_ENGINE: "python" }, encoding: "utf8", timeout: 60_000 },
+    {
+      cwd,
+      env: { ...env, AO_ENGINE: "python" },
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    },
   );
 }
 
@@ -113,7 +119,7 @@ function runTs(cwd: string, ledger: string, env: Record<string, string>, args: r
       "--now",
       "2026-12-25T10:00:00Z",
     ],
-    { cwd, env: { ...env, AO_ENGINE: "ts" }, timeout: 60_000 },
+    { cwd, env: { ...env, AO_ENGINE: "ts" }, timeout: PROCESS_HANG_TIMEOUT_MS },
   );
 }
 

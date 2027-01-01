@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlanCheck } from "../../commands-plans/entry.ts";
 import {
@@ -255,7 +256,7 @@ const envOf = (box: Box, extra?: Record<string, string>): PlansEnv => ({
 });
 
 for (const c of cases) {
-  await test(c.name, { timeout: 20000 }, () => {
+  await test(c.name, { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
     const [mine, theirs] = [build(c), build(c)];
     try {
       const run = RUN[c.command];
@@ -287,7 +288,7 @@ for (const c of cases) {
 
 await test(
   "Python and engine writers of a UTF-8 plan lose nothing",
-  { timeout: 60000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async () => {
     const ids = Array.from({ length: 16 }, (_, i) => `r${i}`);
     // With an assets file the engine takes the host route (`itemHost`), under the same lock.

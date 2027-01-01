@@ -8,6 +8,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { after } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
 const home = mkdtempSync(join(tmpdir(), "orch-main-home-"));
@@ -248,7 +249,9 @@ await test("native RPC identifies the launcher checkout to the daemon", async (t
     stderr += chunk.toString();
   });
   child.stdin.end('{"jsonrpc":"2.0","id":1,"method":"query"}');
-  const code: unknown = (await once(child, "close", { signal: AbortSignal.timeout(10000) }))[0];
+  const code: unknown = (
+    await once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) })
+  )[0];
   assert.equal(code, 0, stderr);
   assert.equal(root, engine);
   assert.ok(stdout.includes("daemon"), stdout);

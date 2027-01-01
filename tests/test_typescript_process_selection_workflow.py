@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,7 +37,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "PROCESS_FULL": full,
             "RESULTS": json.dumps(results),
         }
-        return subprocess.run(["bash", "-e", "-c", self.check_script], env=env, capture_output=True, timeout=5)
+        return subprocess.run(["bash", "-e", "-c", self.check_script], env=env, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
 
     def test_green_land_weights_are_best_effort_and_shared_by_queue_shards(self):
         unit = self.jobs["ts-unit-and-gates"]
@@ -169,7 +170,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
                 with self.subTest(event=event, full=full):
                     log.unlink(missing_ok=True)
                     env = {**base_env, "AO_PROCESS_EVENT": event, "AO_PROCESS_FULL": full}
-                    checked = subprocess.run(["bash", "-e", "-c", self.process_script], env=env, capture_output=True, text=True, timeout=5)
+                    checked = subprocess.run(["bash", "-e", "-c", self.process_script], env=env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                     self.assertEqual(checked.returncode, 0, checked.stderr)
                     calls = log.read_text().splitlines()
                     if selective:
@@ -395,7 +396,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
 
             def git(*args):
                 return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True,
-                                      text=True, timeout=10).stdout.strip()
+                                      text=True, timeout=PROCESS_HANG_TIMEOUT).stdout.strip()
 
             git("init", "-q")
             git("commit", "-q", "--allow-empty", "-m", "base")
@@ -409,7 +410,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
                     git("commit", "-qm", changed)
                     output.unlink(missing_ok=True)
                     checked = subprocess.run(
-                        ["bash", "-e", "-c", script], cwd=repo, capture_output=True, text=True, timeout=10,
+                        ["bash", "-e", "-c", script], cwd=repo, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT,
                         env={**env, "PRIOR": "", "CANDIDATE_BASE": base, "GITHUB_OUTPUT": str(output),
                              "GITHUB_EVENT_NAME": "pull_request"},
                     )

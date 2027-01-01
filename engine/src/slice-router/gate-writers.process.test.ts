@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { dispatchSliceA } from "./slice-a.ts";
 import { dispatchSliceC } from "./slice-c.ts";
 
@@ -255,7 +256,12 @@ function fixtureCheckout(
     return root;
   }
   const git = (...args: string[]) => {
-    const result = spawnSync("git", args, { cwd: root, env, encoding: "utf8", timeout: 5_000 });
+    const result = spawnSync("git", args, {
+      cwd: root,
+      env,
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    });
     assert.equal(result.status, 0, result.stderr);
   };
   if (checkout === "escaped-origin") {
@@ -422,7 +428,7 @@ for (const entry of cases) {
         cwd,
         env,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(expected.error);
       assertOracleFixture(entry, expected.status, expected.stderr, snapshot(), before);

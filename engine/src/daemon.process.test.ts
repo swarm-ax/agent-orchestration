@@ -19,6 +19,7 @@ import test from "node:test";
 import fc from "fast-check";
 
 import { client, direct, isolate, mutation, query } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import {
   remote as localRemote,
   runtimePath,
@@ -709,7 +710,7 @@ await test("daemon startup errors give a single actionable line", (t) => {
   writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    idle_exit_seconds: abc\n");
   const background = spawnSync(process.execPath, [cli, "daemon"], {
     encoding: "utf8",
-    timeout: 5000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(background.status, 1);
   assert.equal(
@@ -718,7 +719,7 @@ await test("daemon startup errors give a single actionable line", (t) => {
   );
   const invalid = spawnSync(process.execPath, [cli, "daemon", "--foreground"], {
     encoding: "utf8",
-    timeout: 5000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stderr.trim().split("\n").length, 1);
@@ -770,7 +771,7 @@ await test("source shutdown drains a keyed write despite SIGTERM", async (t) => 
     ),
   );
   const child = start();
-  const signal = AbortSignal.timeout(15000);
+  const signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
   await once(child.stdout, "data", { signal });
   const health = await remote(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }));
   assert.ok(health !== undefined);
@@ -797,7 +798,7 @@ await test("source shutdown drains a keyed write despite SIGTERM", async (t) => 
 await test("rejected hellos cannot keep the daemon alive", async (t) => {
   const { start } = isolate(t);
   const child = start("1");
-  const signal = AbortSignal.timeout(6000);
+  const signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
   await once(child.stdout, "data", { signal });
   const closed = once(child, "close", { signal });
   const send = () => {

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._orch_test_support import orch
 
 import orch_store
@@ -73,7 +73,7 @@ class TestProjection(unittest.TestCase):
         self.store = ledger.backend(self.path)
 
     def test_long_internal_runs(self):
-        result = subprocess.run([*oracle(self.binary), "--long-refs"], text=True, capture_output=True, check=True, timeout=10)
+        result = subprocess.run([*oracle(self.binary), "--long-refs"], text=True, capture_output=True, check=True, timeout=PROCESS_HANG_TIMEOUT)
         timings = json.loads(result.stdout)
         self.assertEqual(len(timings), 4)
         self.assertLess(max(timings), 1000)

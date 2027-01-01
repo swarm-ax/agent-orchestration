@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { spawnExec } from "../../core/entry.ts";
 import { replayObjects } from "./admission-io.ts";
 import { nodeTempTree } from "./forge/entry.ts";
@@ -30,7 +31,7 @@ for (const mode of ["nonGit", "otherRepo", "alternate"]) {
         cwd: from,
         args,
         input: new Uint8Array(),
-        timeoutMs: 10000,
+        timeoutMs: PROCESS_HANG_TIMEOUT_MS,
         env: alternate
           ? { ...env, GIT_ALTERNATE_OBJECT_DIRECTORIES: join(repo, ".git/objects") }
           : env,
@@ -201,7 +202,7 @@ for (const foreign of [false, true])
           env,
           args: ["merge-tree", "--write-tree", head, side],
           input: new Uint8Array(),
-          timeoutMs: 10000,
+          timeoutMs: PROCESS_HANG_TIMEOUT_MS,
         });
         assert.equal(result.kind, "exit");
         assert.equal(result.status, 0);

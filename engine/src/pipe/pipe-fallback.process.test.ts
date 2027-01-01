@@ -5,6 +5,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runKeyed } from "../slice-router/keyed-cli.ts";
 import { executePipe } from "./executor.ts";
 import { cliEntry, pipeFixture } from "./pipe-parity-fixture.fixture.ts";
@@ -127,7 +128,7 @@ void test("F4: absent --state-db is not created when a step is refused", (t) => 
       cwd: fx.home,
       env: { ...fx.env, AO_ENGINE: "python" },
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     },
   );
   assert.ifError(res.error);
@@ -193,7 +194,7 @@ void test("F4: absent --state-db is not created when a step is refused", (t) => 
         "--state-db",
         badDb,
       ],
-      { cwd: fxMut.home, env: fxMut.env, encoding: "utf8", timeout: 15_000 },
+      { cwd: fxMut.home, env: fxMut.env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.ifError(invalid.error);
     assert.equal(invalid.status, 2, badDb);

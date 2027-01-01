@@ -5,6 +5,7 @@ import { createConnection, createServer, type Socket } from "node:net";
 import test, { type TestContext } from "node:test";
 
 import { client, isolate, mutation, query } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { runtimePath, socketPath } from "./daemon-client.ts";
 
 function events(wait_ms = 0) {
@@ -24,13 +25,14 @@ async function launch(t: TestContext, prepare?: (dir: string) => void, idle = "6
   const { dir, start } = isolate(t);
   prepare?.(dir);
   const child = start(idle, "0");
-  const data = () => once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const data = () =>
+    once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   await data();
   const { http_url, token, engine_version } = JSON.parse(
     readFileSync(runtimePath(socketPath()), "utf8"),
   ) as { http_url: string; token: string; engine_version: string };
   const { remote } = await client(dir);
-  async function post(body: string, signal = AbortSignal.timeout(10000)) {
+  async function post(body: string, signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS)) {
     const res = await fetch(http_url, {
       method: "POST",
       body,
@@ -126,7 +128,9 @@ await test("queued writes survive HTTP disconnect and late UDS delivery", async 
   t.after(() => {
     gate.close();
   });
-  const connection = once(gate, "connection", { signal: AbortSignal.timeout(10000) });
+  const connection = once(gate, "connection", {
+    signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
+  });
   const { dir, remote, post, data } = await launch(t, (root) => {
     process.env.AO_DAEMON_BACKEND = "python";
     gate.listen(root + "/gate");
@@ -204,7 +208,7 @@ for (const transport of ["UDS", "HTTP"]) {
 
 await test("repeated event reads allow idle exit", async (t) => {
   const { child, post } = await launch(t, undefined, "1");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   let reads = 0;
   for (; reads < 12; reads++) {
     try {

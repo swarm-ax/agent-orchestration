@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { dispatchSliceA } from "../slice-router/entry.ts";
 import { buildHost, guardDefer, observe, type Run } from "../slice-router/host-shape/tree.ts";
 
@@ -93,7 +94,7 @@ export function fixture(t: TestContext): {
         cwd,
         env,
         encoding: "utf8",
-        timeout: 15_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       if (result.error) throw result.error;
       return { code: result.status, stdout: result.stdout, stderr: result.stderr };

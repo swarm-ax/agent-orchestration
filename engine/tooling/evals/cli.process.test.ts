@@ -7,6 +7,8 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+
 const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
 
 await test("a named pipe as --baseline is refused instead of blocking the CLI", () => {
@@ -14,7 +16,7 @@ await test("a named pipe as --baseline is refused instead of blocking the CLI", 
   execFileSync("mkfifo", [fifo]);
   const run = spawnSync(process.execPath, [cli, "--baseline", fifo, "--timeout-ms", "1"], {
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(run.status, 2);
   assert.ok(run.stderr.includes("action: "));

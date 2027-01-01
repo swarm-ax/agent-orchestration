@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runOpsCommand } from "./entry.ts";
 
 const oracle = fileURLToPath(
@@ -264,7 +265,7 @@ function snapshot(dir: string): unknown {
 await test("approval report routes match Python for the same assets replacements", () => {
   const interpreter = spawnSync("python3", ["-I", "-c", "import sys; print(sys.executable)"], {
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(interpreter.error);
   assert.equal(interpreter.status, 0, interpreter.stderr);
@@ -306,7 +307,7 @@ await test("approval report routes match Python for the same assets replacements
             cwd: pyDir,
             env: env(pyDir),
             encoding: "utf8",
-            timeout: 10_000,
+            timeout: PROCESS_HANG_TIMEOUT_MS,
           },
         );
         assert.ifError(python.error);

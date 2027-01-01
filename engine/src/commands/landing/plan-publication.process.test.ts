@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { tryLockDb } from "../shared/lock-db.ts";
 import {
@@ -36,7 +37,7 @@ sys.argv = [os.path.join(scripts, "orch.py"), "land-check", *sys.argv[6:]]
 sys.exit(orch.main())
 `;
   const argv = ["-c", code, SCRIPTS, fx.lock, fx.next, fx.ledger, fx.done, ...fx.args];
-  const options = { cwd: fx.repo, encoding: "utf8", timeout: 40_000 } as const;
+  const options = { cwd: fx.repo, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS } as const;
   const res = spawnSync("python3", argv, { ...options, env: { ...fx.env, AO_ENGINE: "python" } });
   return { exitCode: res.status, stdout: res.stdout, stderr: res.stderr };
 }

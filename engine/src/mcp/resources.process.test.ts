@@ -6,6 +6,7 @@ import test from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 import { isolate, mutation } from "../../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { record } from "../contracts.ts";
 import { remote, runtimePath, socketPath } from "../daemon-checkout.ts";
 
@@ -41,7 +42,7 @@ await test("an invalidated listen URI re-reads as its orch_query result over HTT
   mkdirSync(dir + "/plans");
   writeFileSync(dir + "/plans/queue.md", planText);
   const child = start("60", "0");
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const data = JSON.parse(readFileSync(runtimePath(socketPath()), "utf8")) as Runtime;
   const sdk = new Client(
     { name: "resources", version: "1" },

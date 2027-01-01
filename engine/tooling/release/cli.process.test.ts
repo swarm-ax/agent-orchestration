@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { releaseCommit } from "./commit.ts";
 import { Busy, githubActions } from "./forge.ts";
 import { planRelease } from "./plan.ts";
@@ -61,7 +62,7 @@ function fakeGh(t: TestContext, w: World, answers: Record<string, Answer[]>) {
       cwd: w.run(w.C2).options.repo,
       env: { ...env, FAKE_REMOTE: w.repo },
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
   const calls = () =>
     readFileSync(join(dir, "calls.jsonl"), "utf8")

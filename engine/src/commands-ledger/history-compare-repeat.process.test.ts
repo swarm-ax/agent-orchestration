@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { of, write } from "../outcomes/synthetic.test.ts";
 import { runLedgerCommand } from "./entry.ts";
 
@@ -45,7 +46,12 @@ function both(args: string[]) {
     const python = spawnSync(
       "python3",
       ["-I", decodeURIComponent(ORCH.pathname), "history", ...args],
-      { cwd, env: { ...env, _AO_HANDED_OFF: "1" }, encoding: "utf8", timeout: 10_000 },
+      {
+        cwd,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+        encoding: "utf8",
+        timeout: PROCESS_HANG_TIMEOUT_MS,
+      },
     );
     const engine = runLedgerCommand("history", Object.freeze(args.slice()), {
       cwd,

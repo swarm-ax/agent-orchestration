@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../../tooling/process-timeout.fixture.ts";
 import { spawnExec } from "../../../core/entry.ts";
 import { landCheckCmd } from "../entry-p9b.ts";
 import { runPy } from "../node-compositor-fixture.test.ts";
@@ -33,7 +34,7 @@ function landingFixture(dir: string, queue: boolean) {
       file: "git",
       args,
       cwd: repo,
-      timeoutMs: 10_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
       input: new Uint8Array(),
       env: {
         ...env,

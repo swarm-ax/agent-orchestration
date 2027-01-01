@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparableFile, guardDefer, tree } from "../../slice-router/host-shape/tree.ts";
 import { runStatusCommand } from "./status.ts";
 
@@ -89,7 +90,7 @@ for (const [label, aliases, otherAliases, provider, harnessEnv, handled, key] of
     const python = spawnSync("python3", [oracle, "status", ...args], {
       env: { ...env, HOME: pythonHome, AGENT_ORCHESTRATION_ASSETS: pythonFile },
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(python.error);
     if (!handled) {
@@ -143,7 +144,7 @@ for (const TZ of ["America/New_York", "Etc/GMT+7", "EST5EDT", "", "Invalid/Zone"
         const python = spawnSync("python3", [oracle, "status", ...args], {
           env,
           encoding: "utf8",
-          timeout: 10_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
         assert.ifError(python.error);
         const { stdout, stderr } = python;

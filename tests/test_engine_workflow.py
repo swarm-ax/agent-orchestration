@@ -14,6 +14,7 @@ import textwrap
 import unittest
 
 from tools import unit_shards, validation_key
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path("skills/agent-orchestration/scripts")
@@ -488,7 +489,7 @@ class ValidationReuseWiring(unittest.TestCase):
                     outcomes.append((complete | {name: bad}, False))
             for env, allowed in outcomes:
                 with self.subTest(env=env):
-                    checked = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=5)
+                    checked = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
                     self.assertEqual(checked.returncode == 0, allowed, checked.stderr)
 
     def test_engine_probes_read_only_and_keep_full_checkout_on_miss(self):
@@ -608,7 +609,7 @@ class ValidationReuseWiring(unittest.TestCase):
             with self.subTest(path=path, prior=prior), tempfile.TemporaryDirectory() as root:
                 def git(*args):
                     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root,
-                                   check=True, capture_output=True, timeout=30)
+                                   check=True, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
                 git("init", "-q")
                 Path(root, "tools").mkdir()
                 shutil.copy(ROOT / "tools/batch_merges.py", Path(root, "tools"))
@@ -623,7 +624,7 @@ class ValidationReuseWiring(unittest.TestCase):
                 git("commit", "-qm", "candidate")
                 output = Path(root, "output.txt")
                 env = {**os.environ, "PRIOR": prior, "CANDIDATE_BASE": base, "GITHUB_OUTPUT": str(output)}
-                checked = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, capture_output=True, timeout=30)
+                checked = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
                 self.assertEqual(checked.returncode, 0, checked.stderr)
                 self.assertEqual(output.read_text().split(), [f"run_suite={suite}", f"run_references={references}"])
 

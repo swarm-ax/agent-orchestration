@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runGit, spawnExec, type Exec, type ExecOutcome } from "../../core/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { landCheckCmd, nodeCompositorPorts, type NodeLandingEnv } from "./entry-p9b.ts";
@@ -388,7 +389,7 @@ void test("GIT_NAMESPACE preserves the same gate identity and hold as Python", (
       args: [orch, "land-check", ...args],
       cwd: dir,
       env: { ...env, AO_ENGINE: "python" },
-      timeoutMs: 30000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
       input: new Uint8Array(),
     });
     assert.equal(py.kind, "exit");
@@ -624,7 +625,7 @@ for (const [branch, tip, expected, dual = false] of [
           args: [orch, "land-check", ...args],
           cwd,
           env: { ...env, AO_ENGINE: "python" },
-          timeoutMs: 30000,
+          timeoutMs: PROCESS_HANG_TIMEOUT_MS,
           input: new Uint8Array(),
         });
         assert.equal(py.kind, "exit");

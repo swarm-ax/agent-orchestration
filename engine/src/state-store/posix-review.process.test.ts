@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   openStateStore,
   openStateReader,
@@ -16,7 +17,7 @@ import {
   STATE_STORE_SCHEMA_DDL,
 } from "./entry.ts";
 
-const limit = { timeout: 15000 };
+const limit = { timeout: PROCESS_HANG_TIMEOUT_MS };
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "posix-review-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -89,7 +90,7 @@ for (const reader of [false, true])
  `,
           path,
         ],
-        { stdio: ["ignore", "ignore", "inherit", "ipc"], timeout: 10000 },
+        { stdio: ["ignore", "ignore", "inherit", "ipc"], timeout: PROCESS_HANG_TIMEOUT_MS },
       );
       t.after(() => {
         if (child.exitCode === null) child.kill();
@@ -131,7 +132,7 @@ void test("a WAL header reset with unchanged timestamps retries the snapshot", l
  `,
       path,
     ],
-    { timeout: 10000 },
+    { timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(result.signal, "SIGKILL");
   let reset = false;

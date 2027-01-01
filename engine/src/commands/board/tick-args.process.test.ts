@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runCases, tick } from "./harness.process.test.ts";
 
 await runCases(
@@ -94,7 +95,7 @@ await test("the CLI reads the selected assets with Python disabled", () => {
           AO_ALLOW_PYTHON: "0",
         },
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.equal(result.status, 0, result.stderr);

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runSurface } from "./surface.ts";
 
@@ -44,7 +45,7 @@ function fixture(name = "checkout") {
       cwd,
       env: { ...env, AGENT_ORCHESTRATION_ASSETS: pythonAssets },
       encoding: "utf8",
-      timeout: 5000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(expected.error);
     assert.deepEqual(
@@ -107,7 +108,11 @@ await test("surface derives its repository from origin, then from the checkout",
   const box = fixture("orchard");
   try {
     const git = (...args: string[]) => {
-      const result = spawnSync("git", args, { cwd: box.cwd, env: box.env, timeout: 5000 });
+      const result = spawnSync("git", args, {
+        cwd: box.cwd,
+        env: box.env,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
+      });
       assert.equal(result.status, 0, result.stderr.toString());
     };
     git("init", "-q");
@@ -269,7 +274,7 @@ for (const zone of callerZones)
       cwd: box.cwd,
       env: { ...env, AGENT_ORCHESTRATION_ASSETS: join(env.HOME, "oracle", "assets.yaml") },
       encoding: "utf8",
-      timeout: 5000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(expected.error);
     assert.equal(expected.status, 3, expected.stderr);

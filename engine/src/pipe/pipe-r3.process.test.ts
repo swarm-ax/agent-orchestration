@@ -14,6 +14,7 @@ import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { openStateStore } from "../state-store/entry.ts";
 import { cliEntry, pipeFixture } from "./pipe-parity-fixture.fixture.ts";
 
@@ -61,7 +62,7 @@ void test("R3-F1: busy --state-db fails before any mutation and leaves HOME byte
         env: fx.env,
         input: JSON.stringify(LOG_STEP) + "\n",
         encoding: "utf8",
-        timeout: 15_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.ifError(res.error);
@@ -100,7 +101,7 @@ void test("R3-F2: pre-exec refusal leaves existing WAL --state-db without -wal/-
       env: { ...fx.env, AO_ENGINE: "python" },
       input: JSON.stringify({ id: "s", operation: "severity", args: {} }) + "\n",
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(res.error);
     assert.equal(res.status, 1, String(key));
@@ -126,7 +127,7 @@ void test("R3-F2: pre-exec refusal leaves existing WAL --state-db without -wal/-
       env: { ...fxYaml.env, AO_ENGINE: undefined },
       input: JSON.stringify({ id: "s", operation: "severity", args: {} }) + "\n",
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     },
   );
   assert.ifError(res.error);
@@ -148,7 +149,7 @@ void test("R3-F2: pre-exec refusal leaves existing WAL --state-db without -wal/-
         env: { ...fxYaml.env, AO_ENGINE: undefined },
         input: JSON.stringify({ id: "s", operation: "severity", args: {} }) + "\n",
         encoding: "utf8",
-        timeout: 15_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.ifError(roRes.error);
@@ -188,7 +189,7 @@ void test("R3-F3: state-db accepts base SQLite formats and creates absent DB on 
         env: fx.env,
         input: JSON.stringify(LOG_STEP) + "\n",
         encoding: "utf8",
-        timeout: 15_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.ifError(res.error);
@@ -239,7 +240,7 @@ void test("R3-F3: state-db accepts base SQLite formats and creates absent DB on 
       env: fx.env,
       input: JSON.stringify(step) + "\n",
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(res.error);
     assert.equal(res.status, 0, `${label}: ${res.stderr}`);
@@ -262,7 +263,7 @@ void test("R3-F4: preferences.runtime.engine: hybrid in assets runs TS with AO_A
       env: { ...baseEnv, AO_ALLOW_PYTHON: allow },
       input: JSON.stringify({ id: "s", operation: "severity", args: {} }) + "\n",
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(res.error);
     assert.equal(res.status, 0, `${String(allow)}: ${res.stderr}`);
@@ -278,7 +279,7 @@ void test("R3-F4: preferences.runtime.engine: hybrid in assets runs TS with AO_A
     env: baseEnv,
     input: JSON.stringify({ id: "h", operation: "history", args: { json: true } }) + "\n",
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(deferredBlocked.error);
   assert.equal(deferredBlocked.status, 1);
@@ -298,7 +299,7 @@ void test("R3-F4: preferences.runtime.engine: hybrid in assets runs TS with AO_A
     input:
       JSON.stringify({ id: "s", operation: "severity", args: { assets: hybridStepAssets } }) + "\n",
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(stepHybrid.error);
   assert.equal(stepHybrid.status, 0);
@@ -311,7 +312,7 @@ void test("R3-F4: preferences.runtime.engine: hybrid in assets runs TS with AO_A
     input:
       JSON.stringify({ id: "s", operation: "severity", args: { assets: pythonStepAssets } }) + "\n",
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(stepPython.error);
   assert.equal(stepPython.status, 1);
@@ -329,7 +330,7 @@ void test("R3-F4: preferences.runtime.engine: hybrid in assets runs TS with AO_A
       env: { ...fxPin.env, AO_ENGINE: "hybrid" },
       input: JSON.stringify({ id: "s", operation: "severity", args: {} }) + "\n",
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(pinRes.error);
     assert.equal(pinRes.status, 1, yaml);
@@ -359,7 +360,7 @@ void test("R3-F5: non-pipe --rpc-worker preserves base lock behavior while --pip
     env: fxRpc.env,
     input: payload,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(rpcRes.error);
   assert.equal(rpcRes.status, 0);
@@ -378,7 +379,7 @@ void test("R3-F5: non-pipe --rpc-worker preserves base lock behavior while --pip
     env: fxPipe.env,
     input: payload,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(pipeRes.error);
   assert.equal(pipeRes.status, 0);

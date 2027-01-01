@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { buildNativeProbe } from "../../tooling/parity/native-probe.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 
 const engine = fileURLToPath(new URL("../..", import.meta.url));
 const probe = join(engine, "tooling", "parity", "record-reason-native-probe.ts");
@@ -21,7 +22,10 @@ void test("the native build records an interpolated defer reason as other", (t) 
     const binary = join(root, "record-probe");
     const build = buildNativeProbe(engine, root, probe, binary);
     assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-    const native = spawnSync(binary, [root], { encoding: "utf8", timeout: 20_000 });
+    const native = spawnSync(binary, [root], {
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    });
     assert.equal(native.stdout, "true\n", native.stderr);
     assert.equal(native.status, 0, native.stderr);
   } finally {

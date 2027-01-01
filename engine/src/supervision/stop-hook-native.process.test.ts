@@ -1,5 +1,4 @@
 // The positive case of `orch hook stop` on the executable named by AO_TEST_NATIVE_BIN (CI passes the
-// compiled binary; without it, src/native.ts on Node), and the count of unexpected exceptions.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -8,6 +7,8 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 
+// compiled binary; without it, src/native.ts on Node), and the count of unexpected exceptions.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   contractJson,
   makeEnv,
@@ -37,7 +38,7 @@ function readyHost(t: TestContext) {
       input: JSON.stringify({ stop_hook_active: false }),
       encoding: "utf8",
       env,
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
   return { env, counters, hook };
 }

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { CAP, more } from "../../supervision/text.ts";
 import { runBoardCommand } from "./board.ts";
 import {
@@ -49,7 +50,7 @@ function pyEval(code: string, payload: unknown): unknown {
     input: JSON.stringify(payload),
     env: { ...process.env, PYTHONPATH: SCRIPTS, PYTHONDONTWRITEBYTECODE: "1" },
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(res.status, 0, `python3 failed: ${res.stderr}`);
   return JSON.parse(res.stdout);

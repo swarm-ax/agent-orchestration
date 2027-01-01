@@ -1,15 +1,16 @@
 // Real-Python differential tests for B7a P9a land-check ports (Part of #617):
-// verifies parity against skills/agent-orchestration/scripts/orch*.py for:
-// - orch_review_range_evidence._review_fix_command (landingReviewFix)
-// - F3: queue_with_github post-queue atomicText Defer vs Python save_queued_receipt OSError
-// - F1: github_landing gh process failure -> LandingRetry vs Python CalledProcessError
-// - P8b: append_merge_chain_checked with createRevalidatedChainState + nodeMergeChainPorts
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
+// verifies parity against skills/agent-orchestration/scripts/orch*.py for:
+// - orch_review_range_evidence._review_fix_command (landingReviewFix)
+// - F3: queue_with_github post-queue atomicText Defer vs Python save_queued_receipt OSError
+// - F1: github_landing gh process failure -> LandingRetry vs Python CalledProcessError
+// - P8b: append_merge_chain_checked with createRevalidatedChainState + nodeMergeChainPorts
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { Defer } from "../review/report-text.ts";
 import { appendMergeChainChecked } from "./entry-p8b.ts";
 import {
@@ -123,7 +124,7 @@ function runOracle(ops: readonly Record<string, unknown>[], env: NodeJS.ProcessE
     env: { ...env, PYTHONDONTWRITEBYTECODE: "1" },
     input: JSON.stringify(ops),
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(res.status, 0, `python oracle failed: ${res.stderr}`);
   return JSON.parse(res.stdout) as unknown[];

@@ -8,6 +8,7 @@ import { appendQuotaSamples } from "../../src/commands/assets/probe-sample-sink.
 import { importAntigravity } from "../../src/commands/ops/usage-antigravity.ts";
 import { runUsage } from "../../src/commands/ops/usage.ts";
 import { resetWrite } from "../../src/slice-router/wrote.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { now, stamp, version, type Box } from "./host-id-ledger-writers.fixture.ts";
 
 export const usageWriters = {
@@ -101,7 +102,7 @@ export function compare(lines: string, box: Box): void {
   const expected = execFileSync("python3", ["-B", "-c", oracle, scripts, box.ledger], {
     env: box.env,
     input: lines,
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(lines, expected.toString("utf8"));
 }

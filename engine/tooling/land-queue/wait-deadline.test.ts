@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { runCli } from "./cli.ts";
 import { createGitHub, WaitDeadlineError } from "./github.ts";
 import {
@@ -29,7 +30,7 @@ void test("the CLI process distinguishes closed pulls from argument and API fail
       ["--import", `data:text/javascript,${encodeURIComponent(source)}`, cli, "wait", ...args],
       {
         encoding: "utf8",
-        timeout: 5000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         env: { ...process.env, GH_TOKEN: "fixture", GITHUB_REPOSITORY: "o/r" },
       },
     );

@@ -6,6 +6,7 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 
 import { client, direct, isolate } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { record } from "./contracts.ts";
 import { describe } from "./mcp/describe.ts";
 
@@ -35,9 +36,9 @@ async function setup(t: TestContext) {
     JSON.parse((await remote(JSON.stringify(request), undefined, 30_000)) ?? "null") as unknown;
   const boot = async () => {
     const child = start();
-    await once(child.stdout, "data", { signal: AbortSignal.timeout(20_000) });
+    await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
     return async () => {
-      const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+      const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
       child.kill();
       await closed;
     };
@@ -196,7 +197,7 @@ sys.exit(max(kid.wait() for kid in kids))`;
     cwd: dir,
     stdio: "ignore",
   });
-  const done = once(racers, "close", { signal: AbortSignal.timeout(30_000) });
+  const done = once(racers, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const raced = await ask(log("race"));
   assert.deepEqual(await done, [0, null]);
   ok(raced);

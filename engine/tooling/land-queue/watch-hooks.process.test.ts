@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { merged, pull } from "./wait-fixture.ts";
 import { watchHome } from "./watch-fixture.ts";
 
@@ -47,7 +48,7 @@ for (const service of ["absent", "enabled"] as const) {
         },
         cwd: env.HOME,
         encoding: "utf8",
-        timeout: 5000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.equal(error, undefined);

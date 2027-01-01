@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { executeRpc } from "../../rpc-executor.ts";
 import { tree } from "../../slice-router/host-shape/tree.ts";
 import { isCleanScopeRefUrl, isFlatRef, refUrlNeedsArgparse } from "../shared/scope-url.ts";
@@ -100,7 +101,7 @@ function runPythonBatch(
     cwd: box,
     env: { ...env, AO_ENGINE: "python" },
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(res.status, 0, res.stderr);
   return JSON.parse(res.stdout) as RunOut[];
@@ -111,7 +112,7 @@ function runCli(args: readonly string[], allowPython: boolean): RunOut {
     cwd: repo,
     env: { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: allowPython ? "1" : "0" },
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(res.error);
   return { exitCode: res.status, stdout: res.stdout, stderr: res.stderr };

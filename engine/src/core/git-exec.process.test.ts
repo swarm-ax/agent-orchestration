@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { gitEnv, runGit, spawnExec, spawnUtf8Exec } from "./entry.ts";
 
 const root = new URL("../../../", import.meta.url);
@@ -124,7 +125,7 @@ void test("UTF-8 stdin preserves a BOM and non-ASCII text and rejects malformed 
       args: ["-e", "process.stdin.pipe(process.stdout)"],
       cwd: process.cwd(),
       env: {},
-      timeoutMs: 10000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
       input,
     });
   const input = Buffer.from("\ufeffcafé ☕\n");

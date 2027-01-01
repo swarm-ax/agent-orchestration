@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { withLedgerLock } from "../commands/ledger/store.ts";
 import { ReadJournal } from "../commands/review/read-journal.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -248,7 +249,7 @@ for (const [label, extra] of [
     const py = spawnSync(
       "python3",
       [join(root, "skills/agent-orchestration/scripts/orch.py"), "escalate", ...argv],
-      { cwd, env, encoding: "utf8", timeout: 15_000 },
+      { cwd, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.ifError(py.error);
     assert.equal(py.status, 1, py.stdout);

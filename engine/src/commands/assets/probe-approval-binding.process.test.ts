@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runProbeCommand } from "./probe.ts";
 import { nodeAssetsFileOps } from "./transaction.ts";
@@ -47,7 +48,7 @@ function oracle(f: ReturnType<typeof fixture>, flags: string[]) {
   const out = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...argv(f.cwd, flags)], {
     ...f,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(out.error);
   assert.equal(out.status, 0, out.stdout + out.stderr);

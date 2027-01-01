@@ -7,6 +7,7 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { record } from "../contracts.ts";
 import { ops } from "./ops.ts";
 
@@ -25,7 +26,7 @@ function session(messages: unknown[], env: NodeJS.ProcessEnv = {}) {
   const run = spawnSync(process.execPath, [entry], {
     input,
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     killSignal: "SIGKILL",
     cwd: repository,
     env: { ...process.env, ...env },

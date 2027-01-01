@@ -274,7 +274,7 @@ class PlansByRefSlice1Tests(unittest.TestCase):
     SCAN_RATIO_LIMIT = 36
     SCAN_MIN_CPU = 0.02
     # Catches a constant-factor slowdown; the ratio check catches growth. Loaded runners have needed just over 1 s.
-    SCAN_CAP_CPU = 1.5
+    SCAN_CAP_CPU = 1.5  # timeout-contract: cap measured CPU use of the plan ref scan
 
     @staticmethod
     def _scan_cpu(qmod, sample):

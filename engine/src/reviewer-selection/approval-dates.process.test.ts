@@ -1,9 +1,10 @@
 // Every reader of an approval date against `_timestamp`, `parse_time` and `_ts` of each Python on
-// this host.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
+// this host.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { followupApprovalAccess } from "../commands/assets/followups-approvals.ts";
 import { probeTime } from "../commands/assets/probe-clock.ts";
 import { approvalStamp } from "../commands/ops/check-approval-scopes.ts";
@@ -261,7 +262,7 @@ await test("a long date is read in linear time", () => {
   const run = spawnSync(process.execPath, ["--input-type=module", "-e", LONG_DATES], {
     cwd: import.meta.dirname,
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(run.signal, null, "the readers did not finish");
   assert.equal(run.stdout, "done\n", run.stderr);

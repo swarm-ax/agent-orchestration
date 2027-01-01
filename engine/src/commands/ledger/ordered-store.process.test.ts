@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import test, { type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { Deferral } from "../shared/result.ts";
 import { appendStream } from "./ordered-store.ts";
@@ -309,7 +310,11 @@ await test("usage replaced by a FIFO at lock acquisition leaves the order untouc
       const held = holdLockDb(name);
       try {
         if (name === path + ".usage.jsonl" + LEDGER_LOCK)
-          assert.equal(spawnSync("mkfifo", [path + ".usage.jsonl"], { timeout: 5000 }).status, 0);
+          assert.equal(
+            spawnSync("mkfifo", [path + ".usage.jsonl"], { timeout: PROCESS_HANG_TIMEOUT_MS })
+              .status,
+            0,
+          );
         return work();
       } finally {
         held.release();

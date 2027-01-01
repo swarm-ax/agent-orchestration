@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import {
   deadlines,
   deleteRemoteBranch,
@@ -415,7 +416,7 @@ void test("calls no API for a lookalike origin", (t) => {
     const result = spawnSync(
       process.execPath,
       ["--import", `data:text/javascript,${stub}`, cli, "withdraw", "1"],
-      { cwd: repo, env, encoding: "utf8", timeout: 30_000 },
+      { cwd: repo, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.ok(!result.stderr.includes("API CALL"), result.stderr);
     assert.match(result.stderr, /set GITHUB_REPOSITORY/u);

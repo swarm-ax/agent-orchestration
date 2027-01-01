@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import {
   detectDiffEffects,
   detectMergeCommitEffects,
@@ -30,7 +31,11 @@ function makeRepo(t: TestContext) {
     GIT_TERMINAL_PROMPT: "0",
   };
   const git = (...args: string[]) =>
-    execFileSync("git", ["-C", repo, ...args], { env, encoding: "utf8", timeout: 10000 }).trim();
+    execFileSync("git", ["-C", repo, ...args], {
+      env,
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    }).trim();
   git("init", "-q", "-b", "main");
   git("config", "user.email", "test@example.invalid");
   git("config", "user.name", "Test");
@@ -76,7 +81,7 @@ void test("R2-1: empty partialclonefilter and multi-valued promisor=true then fa
     const remote = join(fx.dir, "remote.git");
     execFileSync("git", ["clone", "-q", "--bare", "--no-hardlinks", fx.repo, remote], {
       env: fx.env,
-      timeout: 5000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     const blob = fx.git("rev-parse", `${base}:README.md`);
     rmSync(join(fx.repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)));

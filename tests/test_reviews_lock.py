@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._landing_adapter_fixture import LandingAdapterFixture
 from tests._landing_lock_holder import run_while_held
 from tests._orch_test_support import orch, run_cli
@@ -223,7 +223,7 @@ class ReviewsLockCeiling(ReviewsLockWaits):
         for command, rc, _, args in self.commands()[1:]:
             with self.subTest(command=command), orch._sqlite_lock(lock):
                 result = run_cli(SCRIPTS / "orch.py", command, *args, "--catalog", str(self.catalog),
-                                 cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+                                 cwd=self.root, env=env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                 self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
                 actions = [line for line in result.stdout.splitlines() if "stayed busy" in line]
                 self.assertEqual(len(actions), 1, result.stdout)
@@ -237,7 +237,7 @@ class ReviewsLockCeiling(ReviewsLockWaits):
         argv = [list(args), [("r2" if arg == "r1" else arg) for arg in args]]
         with ThreadPoolExecutor(max_workers=2) as pool, orch._sqlite_lock(lock):
             runs = [pool.submit(run_cli, SCRIPTS / "orch.py", "review-round", *each, "--catalog", str(self.catalog),
-                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=60)
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                     for each in argv]
             time.sleep(1)
             self.assertFalse(any(run.done() for run in runs))
@@ -260,7 +260,7 @@ class ReviewsLockWaitChecks(LandingAdapterFixture, unittest.TestCase):
         with orch._sqlite_lock(lock):
             start = time.monotonic()
             result = run_cli(SCRIPTS / "orch.py", "land-check", *args, cwd=self.root, env=env, capture_output=True,
-                             text=True, timeout=60)
+                             text=True, timeout=PROCESS_HANG_TIMEOUT)
             elapsed = time.monotonic() - start
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("held: wait-checks budget expired", result.stdout)

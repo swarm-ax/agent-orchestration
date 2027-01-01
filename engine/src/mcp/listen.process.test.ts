@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 import { client as udsClient, isolate, mutation } from "../../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { record } from "../contracts.ts";
 import { runtimePath, socketPath } from "../daemon-checkout.ts";
 
@@ -25,7 +26,7 @@ async function launch(t: TestContext, patch?: (dir: string) => void) {
   const { dir, start } = isolate(t);
   patch?.(dir);
   const child = start("60", "0");
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const data = JSON.parse(readFileSync(runtimePath(socketPath()), "utf8")) as Runtime;
   return { dir, data };
 }

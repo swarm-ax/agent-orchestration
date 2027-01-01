@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 
 import { fakeZig, ENGINE_INPUT_FILES, resolveBuildStamp } from "./engine-inputs.fixture.ts";
 import { computeSourceHash, snapshotAtCommit } from "./engine-source-hash.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
 const engineRoot = join(repoRoot, "engine");
@@ -247,7 +248,7 @@ await test("bundled engine with AO_ENGINE_DIR reuses checkout daemon identity an
   t.after(async () => {
     if (daemon.exitCode === null && daemon.signalCode === null) {
       daemon.kill("SIGTERM");
-      await once(daemon, "close", { signal: AbortSignal.timeout(5_000) });
+      await once(daemon, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
     }
   });
   const sockPath = join(xdg, "ao", "d.sock");

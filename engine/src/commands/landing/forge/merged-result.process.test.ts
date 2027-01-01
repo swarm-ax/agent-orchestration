@@ -1,5 +1,4 @@
 // `_merged_result_check` (cases.md F17) against Python on real git and real checks, and node's
-// check runner, leftover scan and temporary tree on their own.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -19,6 +18,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
+// check runner, leftover scan and temporary tree on their own.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { lsofHolders, nodeRunCheck, nodeTempTree, PUMP, pumped } from "./entry.ts";
 import type { CheckRequest, CheckRun } from "./entry.ts";
@@ -248,7 +249,7 @@ void test("node's check runner keeps the output's tail, kills at the timeout and
   const dir = mkdtempSync(join(tmpdir(), "b6k-run-"));
   try {
     let runs = 0;
-    const request = (file: string, args: string[], timeoutMs = 30_000) => ({
+    const request = (file: string, args: string[], timeoutMs = PROCESS_HANG_TIMEOUT_MS) => ({
       file,
       args,
       cwd: dir,
@@ -270,7 +271,7 @@ void test("node's check runner keeps the output's tail, kills at the timeout and
     assert.equal(Buffer.from(long.output).toString("latin1"), `${"x".repeat(8189)}end`);
     // SIGKILL: a check that ignores SIGTERM still dies at the timeout.
     const slow = nodeRunCheck(
-      request("sh", ["-c", "trap '' TERM; echo before; exec sleep infinity"], 300),
+      request("sh", ["-c", "trap '' TERM; echo before; exec sleep infinity"], 300), // timeout-contract: exercise forced termination
     );
     assert.deepEqual(slow.outcome, { kind: "timeout" });
     assert.equal(Buffer.from(slow.output).toString(), "before\n");
@@ -310,7 +311,7 @@ void test("node's pump bounds a writer that outlives the check, as `_pump_check`
     args: ["-c", script, "sh", join(dir, "other"), ready, writer],
     cwd: dir,
     env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-    timeoutMs: 30_000,
+    timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     output: join(dir, output),
   });
   const pids: number[] = [];
@@ -412,7 +413,7 @@ void test("a pump that dies is an error outcome, which defers without a path, an
     // Node dies by SIGKILL during a check: its pump exits soon after, and the check stays.
     const ids = join(root, "ids");
     const script = `import { nodeRunCheck } from ${JSON.stringify(import.meta.resolve("./entry.ts"))};
-nodeRunCheck({ file: "sh", args: ["-c", 'echo $PPID $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 30', "sh", ${JSON.stringify(ids)}], cwd: ${JSON.stringify(root)}, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, timeoutMs: 30000, output: ${JSON.stringify(join(root, "fifo"))} });`;
+nodeRunCheck({ file: "sh", args: ["-c", 'echo $PPID $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 30', "sh", ${JSON.stringify(ids)}], cwd: ${JSON.stringify(root)}, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, timeoutMs: ${PROCESS_HANG_TIMEOUT_MS}, output: ${JSON.stringify(join(root, "fifo"))} });`;
     const engine = spawn(process.execPath, ["--input-type=module", "-e", script], {
       stdio: "ignore",
     });
@@ -466,7 +467,7 @@ void test("an open or close of node's own that fails is an error outcome that ke
     args: [],
     cwd: dir,
     env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-    timeoutMs: 5000,
+    timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     output: join(dir, output),
   });
   try {
@@ -520,7 +521,10 @@ void test("a pump whose node dies while it starts never starts the check (F3)", 
       const marker = join(root, `started-${run}`);
       const check = { file: "sh", args: ["-c", 'echo $$ > "$1"; exec sleep 30', "sh", marker] };
       const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin" };
-      writeFileSync(request, JSON.stringify({ ...check, cwd: root, env, timeoutMs: 30_000 }));
+      writeFileSync(
+        request,
+        JSON.stringify({ ...check, cwd: root, env, timeoutMs: PROCESS_HANG_TIMEOUT_MS }),
+      );
       // The parent starts the pump with its own PID, as nodeRunCheck does, and dies at once.
       const parent = '"$1" -e "$2" "$$" < "$3" 3<>"$4" 4>"$4" & echo $! > "$5"; kill -9 $$';
       const pid = join(root, `pump-${run}`);

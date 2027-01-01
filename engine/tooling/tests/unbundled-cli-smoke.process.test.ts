@@ -8,6 +8,7 @@ import process from "node:process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { testCliEntry, UNBUNDLED_CLI_ENTRY } from "../test-cli-entry.ts";
 
 function runUnbundled(
@@ -31,7 +32,7 @@ function runUnbundled(
     env,
     input: options.input,
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 
@@ -216,7 +217,7 @@ register(${JSON.stringify(pathToFileURL(hookPath).href)});
       const done = spawnSync(
         process.execPath,
         [`--import=${pathToFileURL(loaderPath).href}`, UNBUNDLED_CLI_ENTRY, ...item.args],
-        { cwd: home, env, encoding: "utf8", timeout: 60_000 },
+        { cwd: home, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
       );
       assert.equal(done.signal, null, item.label);
       assert.equal(done.status, 0, `${item.label} failed (${done.status}): ${done.stderr}`);

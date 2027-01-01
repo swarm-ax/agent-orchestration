@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { callerIso, callerOffset } from "./caller-zone.ts";
 import { deferralReason } from "./result.ts";
 
@@ -37,7 +38,7 @@ function python(zones: (string | null)[] | null, instants: number[], env = {}): 
     env: { PATH, ...env },
     encoding: "utf8",
     maxBuffer: 64 << 20,
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
@@ -208,7 +209,7 @@ function recorded(t: TestContext, TZ: string, side: "ts" | "python"): string[] {
       cwd: home,
       env,
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stdout + result.stderr);
@@ -236,7 +237,7 @@ for (const zone of ["CET-1CEST,M3.5.0,M10.5.0/3", "NZST-12NZDT,M9.5.0,M4.1.0/3",
     const child = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
       env: { PATH, TZ: zone },
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(child.status, 0, child.stderr);
     assert.deepEqual([[zone, JSON.parse(child.stdout)]], python([zone], instants));

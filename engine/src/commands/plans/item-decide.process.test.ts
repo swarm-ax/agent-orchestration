@@ -1,3 +1,4 @@
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs, {
@@ -609,7 +610,7 @@ const invoke = (cmd: Cmd, args: string[], env: PlansEnv) =>
 const openFds = (): number => readdirSync("/proc/self/fd").length;
 
 for (const c of cases) {
-  await test(c.name, { timeout: 10000 }, () => {
+  await test(c.name, { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
     const box = build(c);
     const refBox = c.defers === true ? undefined : build(c);
     try {
@@ -650,7 +651,7 @@ for (const c of cases) {
   });
 }
 
-await test("umask 022, 077 and 000 match orch.py lockfile modes", { timeout: 10000 }, () => {
+await test("umask 022, 077 and 000 match orch.py lockfile modes", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
   for (const mask of [0o022, 0o077, 0o000]) {
     const old = process.umask(mask);
     const [box, refBox] = [build(item("m", [])), build(item("m", []))];
@@ -677,7 +678,7 @@ await test("umask 022, 077 and 000 match orch.py lockfile modes", { timeout: 100
   }
 });
 
-await test("item and decide lock without python3 on PATH", { timeout: 10000 }, () => {
+await test("item and decide lock without python3 on PATH", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
   for (const path of [undefined, "bin", "/nonexistent"]) {
     const box = build(item("path", []));
     try {
@@ -691,7 +692,7 @@ await test("item and decide lock without python3 on PATH", { timeout: 10000 }, (
   }
 });
 
-await test("post-write failure returns loud handled(1), never defer", { timeout: 10000 }, (t) => {
+await test("post-write failure returns loud handled(1), never defer", { timeout: PROCESS_HANG_TIMEOUT_MS }, (t) => {
   for (const [cmd, args] of [
     ["item", ["p.md", "a", "--note", "after", ...NOW]],
     ["decide", ["p.md", "b", "after", "--source", "t-9", ...NOW]],

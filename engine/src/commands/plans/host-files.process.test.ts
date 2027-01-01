@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import type { CommandResult } from "../shared/result.ts";
 import {
@@ -480,7 +481,7 @@ const runners: Record<string, (args: readonly string[], env: PlansEnv) => Comman
 };
 
 for (const spec of cases) {
-  await test(spec.name, { timeout: 20000 }, () => {
+  await test(spec.name, { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
     const [mine, theirs] = [build(spec), build(spec)];
     try {
       const env: PlansEnv = {

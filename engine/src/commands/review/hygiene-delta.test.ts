@@ -1,12 +1,13 @@
 // Autonomous unit & git-integration tests for `hygiene-delta.ts` and `nodeCapHooks.hygieneDelta`
-// (D-L5-hygiene-carb, 0 python3 calls). Covers all 12 HygieneDeltaTests contracts from
-// `tests/test_slice3b1_carb_hygiene.py`, including `test_policy_schema_validates_hygiene_paths`.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 
+// (D-L5-hygiene-carb, 0 python3 calls). Covers all 12 HygieneDeltaTests contracts from
+// `tests/test_slice3b1_carb_hygiene.py`, including `test_policy_schema_validates_hygiene_paths`.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { scratchRoot } from "../../../tooling/scratch-root.ts";
 import { spawnUtf8Exec } from "../../core/entry.ts";
 import {
@@ -52,7 +53,7 @@ function makeRepo(name: string) {
     cwd: root,
     env: BASE_ENV,
     keepEnv: Object.keys(BASE_ENV),
-    timeoutMs: 5_000,
+    timeoutMs: PROCESS_HANG_TIMEOUT_MS,
   });
   const commit = (relPath: string, content = "x\n") => {
     const target = join(root, relPath);
@@ -134,7 +135,7 @@ void test("remains active when degraded environment flags are set", () => {
       cwd: repo.root,
       env,
       keepEnv: Object.keys(env),
-      timeoutMs: 5_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(isHygieneDelta(git, repo.base, head, policy), true);
   }

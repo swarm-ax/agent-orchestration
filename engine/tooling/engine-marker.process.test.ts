@@ -17,6 +17,7 @@ import test from "node:test";
 
 import { evaluateMarker, readGitBlobs, runEngineMarker } from "./engine-marker.ts";
 import { runGates } from "./fast-gates.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 
 const MARKER_CLI = resolve(import.meta.dirname, "engine-marker.ts");
 
@@ -782,7 +783,7 @@ void test("default fast gates require an engine marker only when the source hash
         PATH: [join(root, "bin"), process.env["PATH"] ?? ""].join(delimiter),
       },
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
   git(root, "add", "README.md", "engine/src/main.test.ts");
   git(root, "commit", "-qm", "change docs and tests");

@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from tests import test_skill_launcher as base
 from tests import test_skill_launcher_miss as miss
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 RUNTIME = "version: 1\npreferences:\n  runtime:\n"
 
@@ -97,7 +98,7 @@ class NodeBundleRoute(unittest.TestCase):
         self.assertEqual(stderr, b"bundle err\n")
         self.assertIn(b"fd3=closed\n", stdout)
         self.assertIn(self.expected_bundle("a b c", reason="absent"), stdout)
-        self.assertTrue(self.mirror.started.wait(15))
+        self.assertTrue(self.mirror.started.wait(PROCESS_HANG_TIMEOUT))
         self.assertEqual((self.mirror.requests, self.marker.exists()), (1, False))
         results = self.calls(8, "p")
         self.assertEqual(results, [(self.expected_bundle("p", reason="absent"), b"", 0)] * 8)
@@ -168,12 +169,12 @@ class NodeBundleRoute(unittest.TestCase):
                 self.assertIn(b"references/no-python.md", stderr)
         self.mirror.mode = "hold"
         with ThreadPoolExecutor(1) as pool:
-            future = pool.submit(self.call, "x", FAKE_NODE_VERSION="v25.9.0", NODE_LOG=str(node_log), timeout=20)
-            self.assertTrue(self.mirror.started.wait(15))
+            future = pool.submit(self.call, "x", FAKE_NODE_VERSION="v25.9.0", NODE_LOG=str(node_log), timeout=PROCESS_HANG_TIMEOUT)
+            self.assertTrue(self.mirror.started.wait(PROCESS_HANG_TIMEOUT))
             time.sleep(0.15)
             self.assertFalse(future.done())
             self.mirror.release.set()
-            outcome = future.result(timeout=20)
+            outcome = future.result(timeout=PROCESS_HANG_TIMEOUT)
         self.settle(self.marker.exists)
         self.assertEqual(outcome, self.hit())
         self.assertFalse(node_log.exists())

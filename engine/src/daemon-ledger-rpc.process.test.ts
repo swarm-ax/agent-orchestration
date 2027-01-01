@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { client, isolate } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { boot } from "./index-store/boot.ts";
 import { build } from "./index-store/generation.ts";
 
@@ -108,7 +109,7 @@ await test("daemon serves persistent ledger RPC routes and cleans up on SIGTERM"
   process.env.XDG_CACHE_HOME = cacheHome;
   delete process.env.AO_LEDGER_INDEX;
   const child = start("60");
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
 
   const refReply = await udsCall(copy, {
     jsonrpc: "2.0",
@@ -151,7 +152,7 @@ await test("daemon serves persistent ledger RPC routes and cleans up on SIGTERM"
     method: "daemon.ledger.close",
   });
   assert.deepEqual(closeReply.result, { ok: true, closed: 1 });
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   child.kill("SIGTERM");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);
@@ -162,7 +163,7 @@ await test("daemon returns disabled when started with AO_LEDGER_INDEX=0", async 
   const copy = await client(dir);
   process.env.AO_LEDGER_INDEX = "0";
   const child = start("60");
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const reply = await udsCall(copy, {
     jsonrpc: "2.0",
     id: 14,

@@ -6,6 +6,7 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 
 import { client, isolate } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { DaemonRuntimeServices } from "./daemon-runtime-services.ts";
 import { openStateStore } from "./state-store/entry.ts";
 import type { WakeupEvent } from "./wakeup/entry.ts";
@@ -276,7 +277,7 @@ await test("daemon health preserves legacy fields and exposes only aggregate ser
     services.close();
   }
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
   const raw = await remote('{"jsonrpc":"2.0","id":7,"method":"daemon.health"}');
   assert.ok(raw !== undefined && raw !== "");

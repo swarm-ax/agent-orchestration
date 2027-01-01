@@ -18,6 +18,7 @@ if os.name == "posix":
     import fcntl
 
 from tests._orch_test_support import orch
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = ROOT / "engine"
@@ -427,7 +428,7 @@ def workers(binary):
                 pass
             pipe.close()
         for process in children:
-            process.join(10)
+            process.join(PROCESS_HANG_TIMEOUT)
             if process.is_alive():
                 process.kill()
                 process.join()

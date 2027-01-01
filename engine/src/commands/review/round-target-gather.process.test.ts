@@ -1,5 +1,4 @@
 // `review-round` reads the target tip natively (Wave 6 RR-2): its answer and ledger rows equal
-// Python's, and a case the engine cannot answer leaves the host untouched.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,6 +6,8 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+// Python's, and a case the engine cannot answer leaves the host untouched.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { makeBox, makeRepo, NOW, pinUuid } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 import { REVIEW_OPTION_CHECKS } from "./round-options.ts";
@@ -25,7 +26,12 @@ sys.exit(orch.main(sys.argv[2:]))
 
 function runPython(cwd: string, args: readonly string[], env: Record<string, string>) {
   const argv = ["-B", "-c", ORACLE, SCRIPTS, "review-round", ...args];
-  const done = spawnSync("python3", argv, { cwd, env, encoding: "utf8", timeout: 30_000 });
+  const done = spawnSync("python3", argv, {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: PROCESS_HANG_TIMEOUT_MS,
+  });
   return { rc: done.status, stdout: done.stdout, stderr: done.stderr };
 }
 
@@ -262,7 +268,7 @@ print(json.dumps([orch_policy_schema._auto_activating_exclusions(orch, [v]) for 
     env,
     input: JSON.stringify(values),
     encoding: "utf8",
-    timeout: 30000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(py.status, 0, py.stderr);
   const check = REVIEW_OPTION_CHECKS.auto_activating_exclude;

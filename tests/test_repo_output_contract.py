@@ -49,6 +49,39 @@ class RepoContract(unittest.TestCase):
             mutate(tmp)
         return tmp
 
+    def test_short_process_timeouts_are_advisory_unless_marked_as_contracts(self):
+        root = Path(self.fixture())
+        (root / "tests").mkdir(exist_ok=True)
+        (root / "engine" / "src").mkdir(parents=True, exist_ok=True)
+        (root / "tests" / "test_child.py").write_text(
+            'import subprocess\n'
+            'subprocess.run([], timeout=5)\n'
+            'subprocess.run([], timeout=0.01)  # timeout-contract: exercise expiration\n'
+            'subprocess.run([], timeout=PROCESS_HANG_TIMEOUT)\n'
+            'connect(timeout=2)\n',
+            encoding="utf-8",
+        )
+        (root / "engine" / "src" / "child.process.test.ts").write_text(
+            'spawnSync("node", [], {\n'
+            '  timeout: 10_000,\n'
+            '});\n'
+            'spawnSync("node", [], { timeout: 5 }); // timeout-contract: exercise expiration\n'
+            'execFileSync("node", [], { timeout: PROCESS_HANG_TIMEOUT_MS });\n'
+            'once(child, "close", { signal: AbortSignal.timeout(5_000) });\n'
+            'const fixture = { timeout: 1_000, min: 100, max: 500 };\n',
+            encoding="utf-8",
+        )
+        report = self.repo.run_checks(root)
+        findings = [line for kind, line in report.lines
+                    if kind == "warning" and line.startswith("test-process-timeout:")]
+        self.assertEqual([line.split(": ")[1] for line in findings], [
+            "tests/test_child.py:2",
+            "engine/src/child.process.test.ts:2",
+            "engine/src/child.process.test.ts:6",
+        ])
+        self.assertTrue(all("timeout-contract:" in line and "PROCESS_HANG_TIMEOUT" in line
+                            for line in findings))
+
     def broken(self, root):
         links = "".join("[x](docs/missing%03d.md)\n" % i for i in range(100))
         leaks = "".join("See /home/alice%02d/notes.\n" % i for i in range(30))

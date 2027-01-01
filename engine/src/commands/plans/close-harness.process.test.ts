@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparable, putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runPlansReopen, type PlansEnv } from "./entry.ts";
@@ -100,7 +101,7 @@ const envOf = (box: { work: string; home: string }, path: string | undefined = P
 const openFds = (): number => readdirSync("/proc/self/fd").length;
 const SECOND = pythonRegex(String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00`);
 const stamps = (text: string): string => text.split(SECOND).join("<stamp>");
-const SPAWN = { encoding: "utf8", timeout: 20000 } as const;
+const SPAWN = { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS } as const;
 
 type Variant = { umask?: number; tz?: string };
 function runOracle(box: { work: string; home: string }, args: string[], variant: Variant = {}) {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runLedgerCommand } from "./entry.ts";
 
 const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
@@ -189,7 +190,7 @@ for (const [name, args, setup] of cases) {
         cwd,
         env,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.equal(python.status, setup.invalidModels ? 1 : 0, python.stderr);
       if (setup.invalidModels)

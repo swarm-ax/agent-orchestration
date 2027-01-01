@@ -1,11 +1,13 @@
 // #617 twin replay T3a: reading a Codex cell takes time in line with its length, so a long object
-// before a call cannot stall the extraction.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+
+// before a call cannot stall the extraction.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
 
 const CALLS = join(import.meta.dirname, "calls.ts");
 
@@ -31,7 +33,7 @@ const { calls } = extract([${JSON.stringify(top)}], Date.parse("2026-12-24T00:00
 process.stdout.write(JSON.stringify(calls.map(({ argv, cwd }) => [argv, cwd])));`;
     const done = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(done.status, 0, "the extraction ends within its time limit");
     assert.deepEqual(JSON.parse(done.stdout), [[["a"], "/t"]]);

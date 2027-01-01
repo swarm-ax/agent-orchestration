@@ -1,8 +1,4 @@
 // L3 of #617 (CRA #1329 P2-1): `followRound`, what the Node router runs for `review-round` under an
-// opted-in engine. It reads the ledger, repository, ref and run the way Python's argparse and
-// `_log_repo` do, marks the ledger, lets Python run, and bridges what Python appended. Anything it
-// could read otherwise returns `undefined` before Python starts, so `main` runs Python alone as it
-// does today. A stand-in for Python appends the rows Python would.
 import assert from "node:assert/strict";
 import {
   appendFileSync,
@@ -17,6 +13,11 @@ import {
 import { join, relative } from "node:path";
 import { test } from "node:test";
 
+// opted-in engine. It reads the ledger, repository, ref and run the way Python's argparse and
+// `_log_repo` do, marks the ledger, lets Python run, and bridges what Python appended. Anything it
+// could read otherwise returns `undefined` before Python starts, so `main` runs Python alone as it
+// does today. A stand-in for Python appends the rows Python would.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import {
   listRecentPrLineage,
   openSafeLineageReader,
@@ -325,7 +326,7 @@ for (const flag of ["--ledger", "--assets"]) {
   for (const name of ["lineage.db", "state.db"]) {
     void test(
       `F1: Python bridge isolates ${flag} from inherited host ${name}`,
-      { timeout: 15000 },
+      { timeout: PROCESS_HANG_TIMEOUT_MS },
       async () => {
         const f = fixture("l3-" + flag.slice(2) + "-" + name);
         const cfg = join(f.home, ".config", "agent-orchestration");
@@ -370,7 +371,7 @@ for (const flag of ["--ledger", "--assets"]) {
 }
 void test(
   "F2: disabled lineage bypasses the Python bridge before taking the reviews lock",
-  { timeout: 15000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async () => {
     const f = fixture("l3-disabled");
     const ledger = join(f.home, "ledger.jsonl");
@@ -396,7 +397,7 @@ void test(
 
 void test(
   "F1: a relative store belongs to the invocation directory even with --repo-dir",
-  { timeout: 15000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async () => {
     const f = fixture("l3-relative");
     const ledger = join(f.home, "ledger.jsonl");

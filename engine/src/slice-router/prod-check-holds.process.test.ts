@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { afterEach, mock } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { tryLockDb } from "../commands/shared/lock-db.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { dispatchSliceC } from "./slice-c.ts";
@@ -273,7 +274,12 @@ function landedFixture(policy: string, ahead: boolean) {
   const at = fixture(policy);
   const git = (...args: string[]) => {
     const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
-    const options = { cwd: at.root, env: at.env, encoding: "utf8", timeout: 5_000 } as const;
+    const options = {
+      cwd: at.root,
+      env: at.env,
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    } as const;
     const result = spawnSync("git", [...identity, ...args], options);
     assert.equal(result.status, 0, result.stderr);
   };

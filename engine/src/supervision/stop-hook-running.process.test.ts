@@ -5,6 +5,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   assetsYaml,
   contractJson,
@@ -116,7 +117,7 @@ void test("same item and plan content stay quiet until 30 minutes after the noti
       process.exitCode = await runStopHookCli([], process.env, undefined, () => ${now});
     `,
       ],
-      { input: "{}", encoding: "utf8", env, timeout: 15_000 },
+      { input: "{}", encoding: "utf8", env, timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.equal(res.status, 0, res.stderr);
     assert.deepEqual(

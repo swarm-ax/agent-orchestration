@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { guarded } from "../shared/result.ts";
@@ -149,7 +150,7 @@ function oracle(f: ReturnType<typeof fixture>) {
   const out = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...args], {
     env: f.env,
     encoding: "utf8",
-    timeout: 5000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(out.error);
   assert.equal(out.status, 0, out.stdout + out.stderr);
@@ -219,7 +220,7 @@ void test("a partial append keeps the assets decision and no engine replays it",
       {
         env: { ...f.env, AO_ENGINE: python ? "python" : "ts", AO_ALLOW_PYTHON: python ? "1" : "0" },
         encoding: "utf8",
-        timeout: 10000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.ifError(result.error);
@@ -259,7 +260,7 @@ void test("another writer replaces the ledger while Python and TS enter the lock
     const child = spawn(
       "/usr/bin/strace",
       ["-yy", "-e", "trace=fcntl", "python3", "-I", "-B", ORCH, "probe", ...seed(py)],
-      { env: py.env, timeout: 10000 },
+      { env: py.env, timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     let trace = "";
     let output = "";

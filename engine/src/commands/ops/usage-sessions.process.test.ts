@@ -12,6 +12,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test, { mock } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import {
   BASE,
   CFG,
@@ -470,7 +471,7 @@ process.stdout.write(runOpsCommand("usage", args, { cwd, env }).status);`;
   try {
     const out = spawnSync(process.execPath, ["--input-type=module", "-e", script, ...values], {
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(out.stdout, "defer", out.stderr);
     assert.ok(!readdirSync(join(dir, CFG)).includes("ledger.jsonl"));

@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runWithoutPython } from "../shared/standalone.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import {
@@ -81,7 +82,7 @@ function fixture(t: TestContext, external = false) {
   };
   const python = (update: string) => {
     const argv = ["-c", PYTHON, SCRIPTS, repo, update, ...args];
-    const options = { cwd: repo, encoding: "utf8", timeout: 40_000 } as const;
+    const options = { cwd: repo, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS } as const;
     const res = spawnSync("python3", argv, { ...options, env: { ...env, AO_ENGINE: "python" } });
     return { exitCode: res.status, stdout: res.stdout, stderr: res.stderr };
   };

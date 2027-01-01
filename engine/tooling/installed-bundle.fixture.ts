@@ -10,6 +10,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { bundleSource } from "./build-node-bundle.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const engineRoot = join(repoRoot, "engine");
@@ -31,7 +32,11 @@ export async function run(
   env: NodeJS.ProcessEnv,
   input = "",
 ): Promise<Run> {
-  const child = spawn("sh", [script, ...args], { env, cwd: env.HOME, timeout: 60_000 });
+  const child = spawn("sh", [script, ...args], {
+    env,
+    cwd: env.HOME,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
+  });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (text: string) => (stdout += text));

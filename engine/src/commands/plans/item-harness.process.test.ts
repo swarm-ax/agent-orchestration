@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlansItem, type PlansEnv } from "./entry.ts";
 
@@ -147,7 +148,7 @@ const oracleRun = (c: Case, refBox: Box): import("node:child_process").SpawnSync
 
 export async function runCases(cases: readonly Case[]): Promise<void> {
   for (const c of cases) {
-    await test(c.name, { timeout: 10000 }, () => {
+    await test(c.name, { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
       const [box, refBox] = [build(c), build(c)];
       try {
         if (c.defers === true) {

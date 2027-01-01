@@ -1,21 +1,4 @@
 // #617 twin replay: the ids a call finds reach past what an answer shows. A process sees its cwd
-// and its real folders past the links on the way. A run cut, crashed or handed over still printed
-// what it printed. Each side's TMPDIR lasts from call to call, under a scratch folder that may hold
-// an id. A file too big to scan leaves no call equal from then on. Each id a later call shows here
-// is kept where no scan finds it, without its dashes, so only the rule under test can find it. A
-// path is walked as a process walks it: a link is read before a later `..`, on any ancestor too.
-// What the engine leaves before it hands a call over on a chain counts though Python then undoes it.
-// An entry unread from the start leaves no call equal, though the first call removes it, in a copy
-// or in a TMPDIR. A relative path is walked from the cwd as walked, as Python's `realpath` walks it:
-// past 40 links, each link once, past a loop. A name not in UTF-8 is never read. Bytes stay bytes:
-// a link's target, a name on a walked path and what a run prints are compared or walked as they are.
-// A path is walked as each side's box sees it, in the copy a folder is bound from. A walk that fails
-// other than for no link there, or an entry unread, leaves every verdict unknown, a deferred one
-// too; a name over 255 bytes, or any name below one that is not there, is no link and no failure,
-// and `..` past such a name leads back to where names are read.
-// A link whose whole path the kernel refuses, though the shorter path a process is given reaches
-// it, a file read short wherever its ids are scanned, an entry Python's second run leaves unread
-// and a run cut at the cap on all it prints leave every verdict unknown too.
 import assert from "node:assert/strict";
 import {
   chmodSync,
@@ -33,6 +16,24 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+// and its real folders past the links on the way. A run cut, crashed or handed over still printed
+// what it printed. Each side's TMPDIR lasts from call to call, under a scratch folder that may hold
+// an id. A file too big to scan leaves no call equal from then on. Each id a later call shows here
+// is kept where no scan finds it, without its dashes, so only the rule under test can find it. A
+// path is walked as a process walks it: a link is read before a later `..`, on any ancestor too.
+// What the engine leaves before it hands a call over on a chain counts though Python then undoes it.
+// An entry unread from the start leaves no call equal, though the first call removes it, in a copy
+// or in a TMPDIR. A relative path is walked from the cwd as walked, as Python's `realpath` walks it:
+// past 40 links, each link once, past a loop. A name not in UTF-8 is never read. Bytes stay bytes:
+// a link's target, a name on a walked path and what a run prints are compared or walked as they are.
+// A path is walked as each side's box sees it, in the copy a folder is bound from. A walk that fails
+// other than for no link there, or an entry unread, leaves every verdict unknown, a deferred one
+// too; a name over 255 bytes, or any name below one that is not there, is no link and no failure,
+// and `..` past such a name leads back to where names are read.
+// A link whose whole path the kernel refuses, though the shorter path a process is given reaches
+// it, a file read short wherever its ids are scanned, an entry Python's second run leaves unread
+// and a run cut at the cap on all it prints leave every verdict unknown too.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
 import { bwrapWorks } from "./box.ts";
 import { replay, type ReplayOptions } from "./replay.ts";
 
@@ -332,7 +333,11 @@ function inFakeHome(check: (options: ReplayOptions, top: string, work: string) =
     const now = "2026-12-24T12:00:00+00:00";
     const engineSide = [process.execPath, engine];
     // Wide enough that a loaded runner does not turn a call into a divergence; `slow` hangs 30 s.
-    check({ real, env, now, scratch, orch, engine: engineSide, timeoutMs: 10_000 }, top, work);
+    check(
+      { real, env, now, scratch, orch, engine: engineSide, timeoutMs: PROCESS_HANG_TIMEOUT_MS },
+      top,
+      work,
+    );
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
@@ -993,7 +998,12 @@ void test("a run cut at the cap on all it prints leaves every later call unknown
     for (const flood of ["flood", "flood err", "flood both"])
       for (const chain of [false, true])
         assert.deepEqual(
-          verdicts({ ...options, timeoutMs: 60_000 }, work, [flood, "same"], chain),
+          verdicts(
+            { ...options, timeoutMs: PROCESS_HANG_TIMEOUT_MS },
+            work,
+            [flood, "same"],
+            chain,
+          ),
           ["flood diverged", "same diverged"],
         );
   }));

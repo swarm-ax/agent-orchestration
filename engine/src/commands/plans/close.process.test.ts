@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, symlinkSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { compare, type Case } from "./close-harness.process.test.ts";
 
 const NOW = ["--now", "2026-02-03T04:05:06+02:00"];
@@ -507,12 +508,15 @@ cases.push(
   at("a current-directory segment", "./p.md", { "p.md": base }, true),
 );
 
-for (const spec of cases) await test(spec.name, { timeout: 20000 }, () => compare(spec));
+for (const spec of cases)
+  await test(spec.name, { timeout: PROCESS_HANG_TIMEOUT_MS }, () => compare(spec));
 
 // A new file takes its mode from the process umask in both implementations: the lock file here.
 for (const umask of [0o000, 0o027, 0o077])
-  await test(`umask ${umask.toString(8).padStart(3, "0")}`, { timeout: 20000 }, () =>
-    compare(close("a plan", []), { umask }),
+  await test(
+    `umask ${umask.toString(8).padStart(3, "0")}`,
+    { timeout: PROCESS_HANG_TIMEOUT_MS },
+    () => compare(close("a plan", []), { umask }),
   );
 // The stamp is UTC whatever the zone: the oracle under other zones writes the same bytes.
 for (const tz of ["Asia/Kolkata", "America/Los_Angeles", "UTC"])
@@ -520,6 +524,8 @@ for (const tz of ["Asia/Kolkata", "America/Los_Angeles", "UTC"])
     ["close", "p.md", "--note", "x"],
     ["close", "p.md", "--note", "x", ...NOW],
   ])
-    await test(`TZ ${tz} ${args.length > 4 ? "with" : "without"} --now`, { timeout: 20000 }, () =>
-      compare(close("tz", [], { args }), { tz }),
+    await test(
+      `TZ ${tz} ${args.length > 4 ? "with" : "without"} --now`,
+      { timeout: PROCESS_HANG_TIMEOUT_MS },
+      () => compare(close("tz", [], { args }), { tz }),
     );

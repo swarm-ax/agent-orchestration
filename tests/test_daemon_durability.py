@@ -14,7 +14,7 @@ import time
 import unittest
 from unittest import mock
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 
 setUpModule = isolate_module
 BRIDGE = Path(__file__).resolve().parents[1] / "engine/bridge.py"
@@ -119,7 +119,7 @@ sys.setprofile(rotate)""")
         params = json.loads(request)["params"]
         cli = BRIDGE.parents[1] / "skills/agent-orchestration/scripts/orch.py"
         return run_cli(self.home / "tracer.py", str(cli), params["command"], *params["argv"],
-                       cwd=self.home, env=self.env, capture_output=True, text=True, timeout=30)
+                       cwd=self.home, env=self.env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
 
     def test_off_replay_with_unreadable_assets(self):
         request = self.log("a", "K1")
@@ -284,7 +284,7 @@ sys.setprofile(rotate)""")
             cli = BRIDGE.parents[1] / "skills/agent-orchestration/scripts/orch.py"
             proc = run_cli(self.home / "tracer.py", str(cli), "log",
                                    *json.loads(request)["params"]["argv"], cwd=self.home, env=self.env,
-                                  capture_output=True, text=True, timeout=30)
+                                  capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(proc.stdout, first["result"]["stdout"])
         self.assertEqual((self.home / "fsync.log").read_text(), "")
@@ -310,7 +310,7 @@ sys.setprofile(rotate)""")
             with self.subTest(no_daemon=flag):
                 request = self.log("node" + flag, "node" + flag)
                 result = subprocess.run([*cli, "--rpc"], input=request, cwd=self.home, env=dict(self.env, AO_NO_DAEMON=flag),
-                                        capture_output=True, text=True, timeout=30)
+                                        capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                 self.assertIn(SYNC_ERROR, json.loads(result.stdout)["error"]["message"])
         self.assertEqual(len(self.ledger.read_text().splitlines()), 2)
 
@@ -324,7 +324,7 @@ sys.setprofile(rotate)""")
         for args in (["--rpc"], ["log", *json.loads(request)["params"]["argv"]]):
             with self.subTest(route=args[0]):
                 result = subprocess.run([*cli, *args], cwd=self.home, env=self.env,
-                                        input=request, capture_output=True, text=True, timeout=30)
+                                        input=request, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 if args[0] == "--rpc":
                     self.assertEqual(json.loads(result.stdout), first)
@@ -531,7 +531,7 @@ os.replace = record
             self.fail_sync(self.ledger)
             proc = subprocess.run([sys.executable, "-I", str(tracer), str(BRIDGE), "--serve", "--durable"],
                                   input=f"1\tnull\t{request}\n", cwd=self.home, env=self.env,
-                                  capture_output=True, text=True, timeout=30)
+                                  capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
             self.assertEqual((proc.returncode, proc.stdout), (-9, ""))
             tracer.write_text(TRACER)
         else:
@@ -577,7 +577,7 @@ sys.setprofile(migrate)"""))
         self.synced()
         proc = subprocess.run([sys.executable, "-I", str(tracer), str(BRIDGE), "--serve", "--durable"],
                               input=f"1\tnull\t{self.log('a', 'KA')}\n", cwd=self.home, env=self.env,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["result"]["status"], 0)
         self.assertNotEqual(old, self.inode(self.ledger))

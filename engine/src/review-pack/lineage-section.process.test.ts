@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { openStateStore, recordPrLineage } from "../state-store/entry.ts";
@@ -112,7 +113,7 @@ function pack(cwd: string, extra: Record<string, string>, ...args: string[]) {
     cwd,
     encoding: "utf8",
     env: env(extra),
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { ...result, json: () => JSON.parse(result.stdout) as { lineage?: Section } };
 }
@@ -432,7 +433,7 @@ void test("review-pack lineage refuses non-UTF-8 paths instead of merging their 
 
 void test(
   "review-pack lineage fails open with a visible reason and an unchanged exit code",
-  { timeout: 90000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   (t) => {
     const { cwd, write, commit, stateDb } = repository(t);
     const base = commit("base");

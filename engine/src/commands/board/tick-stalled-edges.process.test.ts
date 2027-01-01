@@ -1,7 +1,4 @@
 // Edge differential tests for stalled-claim quality-ledger rows: F1 (refusal before --mine defer),
-// F2 (RLIMIT_FSIZE zero-byte and partial writes warn and exit 0 like Python), F3 (mid-batch
-// rotation across multiple stalled rows), F4 (float rotate_bytes defers via oddStorageText), and
-// F5 (trimNoBom in itemLabel/cleanRef).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -17,6 +14,10 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+// F2 (RLIMIT_FSIZE zero-byte and partial writes warn and exit 0 like Python), F3 (mid-batch
+// rotation across multiple stalled rows), F4 (float rotate_bytes defers via oddStorageText), and
+// F5 (trimNoBom in itemLabel/cleanRef).
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runTick } from "./entry.ts";
 
 const root = new URL("../../../..", import.meta.url).pathname;
@@ -121,7 +122,7 @@ function runWithFsize(
     cwd,
     env,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 
@@ -136,7 +137,7 @@ await test("F1: refusal beats early --mine defer even when plans exist", () => {
       cwd: box.cwd,
       env: { ...box.env, _AO_HANDED_OFF: "1" },
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     const nat = runTick(argv, {
       cwd: box.cwd,
@@ -181,7 +182,7 @@ await test("F1b: missing input with --mine and a plan still answers natively", (
         cwd: box.cwd,
         env: { ...box.env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 30_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       const nat = runTick(form.argv, {
         cwd: box.cwd,
@@ -286,7 +287,7 @@ await test("F3: multi-row stalled batch rotates mid-batch like Python", () => {
       cwd: py.cwd,
       env: { ...py.env, _AO_HANDED_OFF: "1" },
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     const natRes = runTick(argv, {
       cwd: nat.cwd,
@@ -351,7 +352,7 @@ await test("F5: BOM-prefixed ref in itemLabel matches Python", () => {
       cwd: py.cwd,
       env: { ...py.env, _AO_HANDED_OFF: "1" },
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     const natRes = runTick(argv, {
       cwd: nat.cwd,

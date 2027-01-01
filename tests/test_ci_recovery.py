@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME = ROOT / ".github/swarmready/ci-recovery"
@@ -18,7 +19,7 @@ class CIRecoveryTests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("Node.js is required for the upstream CI recovery contract")
-        result = subprocess.run([node, str(RUNTIME / "contract.test.mjs")], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([node, str(RUNTIME / "contract.test.mjs")], capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_runtime_matches_the_pinned_installed_package(self):

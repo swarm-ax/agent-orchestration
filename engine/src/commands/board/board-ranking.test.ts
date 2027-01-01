@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { backlogRows } from "../../backlog/host-files.ts";
 import { Deferral } from "../shared/result.ts";
 import { readBoardPlan } from "./board-plans.ts";
@@ -133,7 +134,7 @@ function parity(
       cwd: new URL("../../../../", import.meta.url),
       encoding: "utf8",
       input: JSON.stringify({ flags, now: nowText, snapshot }),
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(python.status, 0, python.error?.message ?? python.stderr);
     const expected = JSON.parse(python.stdout) as BoardRankingResult;

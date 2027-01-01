@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust, type ExhaustEnv } from "./entry-k5.ts";
 import { assetsLockPath } from "./lock.ts";
@@ -76,7 +77,7 @@ function runPython(sb: Sandbox, argv: readonly string[], now = NOW) {
     {
       cwd: sb.root,
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: {
         HOME: sb.home,
         XDG_STATE_HOME: join(sb.home, ".local", "state"),

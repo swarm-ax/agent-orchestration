@@ -1,5 +1,4 @@
 // #617 B7a P10a: review-round activation under `ts` only, wire-node fallback to followRound,
-// and explicit proof that a `hybrid` call NEVER writes with both engines.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -16,6 +15,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
+// and explicit proof that a `hybrid` call NEVER writes with both engines.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   NODE_SLICES,
   PORTED_COMMANDS,
@@ -299,7 +300,7 @@ await test("hybrid call NEVER writes review-round with both engines", async () =
   const done = spawnSync(process.execPath, [cli, ...argv], {
     cwd: repo.dir,
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: { ...sb.env, AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "1" },
   });
   assert.equal(done.status, 0, done.stderr);
@@ -400,7 +401,7 @@ if (mode === "post-gates") {
     const done = spawnSync(process.execPath, ["--import", hook, cli, ...argv], {
       cwd: repo.dir,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: {
         ...sb.env,
         PATH: `${bin}:${sb.env.PATH ?? ""}`,

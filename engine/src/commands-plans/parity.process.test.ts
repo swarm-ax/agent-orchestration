@@ -577,6 +577,7 @@ const specials: Array<[string, (dir: string) => string]> = [
 ];
 for (const [what, make] of specials) {
   await test(`plan-check defers at once for ${what}`, { timeout: 5000 }, () => {
+    // timeout-contract: assert the plan check defers promptly for stream inputs
     const dir = mkdtempSync(join(tmpdir(), "plans-special-"));
     try {
       writeFileSync(join(dir, "big.md"), "");

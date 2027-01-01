@@ -17,6 +17,7 @@ from unittest.mock import patch
 from urllib.parse import unquote
 
 from tools import npm_bootstrap as bootstrap, npm_publish as publish
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 FIXTURE = Path(__file__).parent / "fixtures/npm_aliases/packages.json"
 ALIASES = ("alpha", "beta", "gamma")
@@ -407,7 +408,7 @@ class RealPackageManagerTests(unittest.TestCase):
                 self.assertTrue(list((project / "node_modules").rglob("aliases-*/bin/alpha")), "no platform package")
                 for alias in ALIASES:
                     for command in ([str(project / "node_modules/.bin" / alias)], [*execute, alias]):
-                        done = run(command, cwd=project, env=env, capture_output=True, text=True, timeout=60)
+                        done = run(command, cwd=project, env=env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                         self.assertEqual((done.returncode, done.stdout.strip()), (0, alias),
                                          f"{command}: {done.stdout}{done.stderr}")
 

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runOpsCommand } from "./entry.ts";
 
 await test("check reports escalation and phase errors in Python order", () => {
@@ -123,7 +124,7 @@ await test("handled escalation preferences match Python", () => {
         cwd: home,
         env,
         encoding: "utf8",
-        timeout: 20000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.deepEqual(
         runOpsCommand("check", ["--assets", path], { cwd: home, env }),

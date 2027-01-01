@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust } from "./exhaust.ts";
@@ -306,7 +307,7 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
               cwd: py.cwd,
               env: py.env,
               encoding: "utf8",
-              timeout: 15_000,
+              timeout: PROCESS_HANG_TIMEOUT_MS,
             },
           );
           assert.equal(oracle.error, undefined);
@@ -575,7 +576,7 @@ for (const [note, ledger, self] of [
       const oracle = spawnSync(
         "python3",
         ["-I", "-B", skillFile("scripts/orch.py"), "exhaust", ...argv, "--assets", py.assetsPath],
-        { cwd: py.cwd, env: py.env, encoding: "utf8", timeout: 15000 },
+        { cwd: py.cwd, env: py.env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
       );
       assert.equal(oracle.status, 0, oracle.stderr);
       assert.ok(oracle.stdout.includes(note), oracle.stdout);

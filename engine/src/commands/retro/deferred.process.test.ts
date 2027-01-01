@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { waitForClose } from "../../../tooling/test-child.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream } from "./entry.ts";
@@ -51,7 +52,7 @@ function py(cwd: string, argv: string[], env: Record<string, string>) {
     cwd,
     env,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { exitCode: done.status, stdout: done.stdout, stderr: done.stderr };
 }
@@ -61,7 +62,7 @@ function runCli(cwd: string, argv: string[], env: Record<string, string>) {
     cwd,
     env,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { exitCode: done.status, stdout: done.stdout, stderr: done.stderr };
 }

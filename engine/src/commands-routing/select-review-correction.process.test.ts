@@ -13,6 +13,7 @@ import {
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
@@ -36,7 +37,7 @@ function pythonSelect(b: Box, args: string[]) {
     cwd: b.work,
     env: { ...b.env.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(result.error);
   return result;

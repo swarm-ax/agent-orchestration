@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { grade } from "./grade.ts";
 import { processAgent, type Mode } from "./run.ts";
 import { loadScenarios } from "./scenarios.ts";
@@ -317,7 +318,7 @@ process.exit(0);
   );
   process.env.AO_EVALS_HARNESS = `${process.execPath} ${script}`;
   const child = adapterGroup();
-  const exited = once(child, "exit", { signal: AbortSignal.timeout(10_000) });
+  const exited = once(child, "exit", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const pid = await waitFor(ready);
   t.after(() => {
     if (alive(pid)) process.kill(Number(pid));

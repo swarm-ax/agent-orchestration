@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 const ORCH = fileURLToPath(
   new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
@@ -84,7 +85,12 @@ export function python(
   const child = spawnSync(
     "python3",
     ["-I", "-B", "-c", oracle, dirname(ORCH), ORCH, JSON.stringify(reading), ...args],
-    { cwd, env: { ...envFor(cwd), ...overrides }, encoding: "utf8", timeout: 10_000 },
+    {
+      cwd,
+      env: { ...envFor(cwd), ...overrides },
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    },
   );
   assert.ifError(child.error);
   assert.equal(child.signal, null);
@@ -101,7 +107,7 @@ export function probeWithoutPython(
     cwd,
     env: { ...env, AO_ALLOW_PYTHON: "0" },
     encoding: "utf8",
-    timeout: 5000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(child.error);
   return { exitCode: child.status, stdout: child.stdout, stderr: child.stderr };

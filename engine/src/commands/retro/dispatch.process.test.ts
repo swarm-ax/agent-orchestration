@@ -1,5 +1,4 @@
 // `retro-check --dispatch` against `orch.py`: the same ledger, `--now` pinned, and the answer and
-// every ledger row must agree; a deferred form may not create a lock or touch the ledger.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -19,6 +18,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
+// every ledger row must agree; a deferred form may not create a lock or touch the ledger.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream } from "./entry.ts";
@@ -112,7 +113,7 @@ function same(box: Box, rows: readonly Row[], ...flags: string[]) {
     cwd: box.work,
     env: box.env,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   const expected = masked(text(box.ledger));
   seed(box, rows);
@@ -274,7 +275,7 @@ async function whileLocked(box: Box, argv: string[], meanwhile: () => void): Pro
     console.log(JSON.stringify(runRetroUpstream("retro-check", ${JSON.stringify(argv)}, ${JSON.stringify(call)})));`;
   const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
     env: box.env,
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   let out = "";
   child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));

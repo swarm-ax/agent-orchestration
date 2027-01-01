@@ -1,8 +1,4 @@
 // Differential parity for shared reader `plans/records.ts` (PR 5c-2):
-// - readReceipts / pendingRequests / openRequests accept every receipt shape Python accepts
-//   (milestone dicts with non-string values / integer keys; launch/complete carrying milestone keys)
-// - defer-plan, tick-single-plan, and pause-scan handle `ref ` pauses and foreign Ref cells
-//   natively via pauseMatcher / pauseScope / matchingPauseScope instead of deferring.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -19,6 +15,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
+// - readReceipts / pendingRequests / openRequests accept every receipt shape Python accepts
+//   (milestone dicts with non-string values / integer keys; launch/complete carrying milestone keys)
+// - defer-plan, tick-single-plan, and pause-scan handle `ref ` pauses and foreign Ref cells
+//   natively via pauseMatcher / pauseScope / matchingPauseScope instead of deferring.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { loadSelectedPlan } from "../../commands-routing/defer-plan.ts";
 import { requireNoPause } from "../../commands-routing/pause-scan.ts";
 import { runTickCommand } from "../board/tick.ts";
@@ -78,7 +79,7 @@ function runPy(box: ReturnType<typeof makeBox>, args: string[]) {
     cwd: box.work,
     env: { ...box.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 
@@ -87,7 +88,7 @@ function runCliNoPy(box: ReturnType<typeof makeBox>, args: string[]) {
     cwd: box.work,
     env: { ...box.env, AO_ALLOW_PYTHON: "0", AO_ENGINE: "ts" },
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 

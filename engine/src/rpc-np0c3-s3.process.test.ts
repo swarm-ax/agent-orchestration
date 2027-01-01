@@ -17,6 +17,8 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+
 const cli = new URL("./cli.ts", import.meta.url).pathname;
 const mainUrl = new URL("./main.ts", import.meta.url).href;
 
@@ -90,7 +92,7 @@ function runCliRpc(
     env: { ...box.env, ...extraEnv },
     input,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(res.error);
   return res;
@@ -107,7 +109,7 @@ function runMainNativeRpc(
     env: { ...box.env, ...extraEnv },
     input,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(res.error);
   return res;
@@ -351,7 +353,7 @@ void test("native daemon-rpc keeps UDS fast path to running orchd when AO_ALLOW_
   });
   child.stdin.end(JSON.stringify(severityReq(42)));
   const exitCode: unknown = (
-    await once(child, "close", { signal: AbortSignal.timeout(10_000) })
+    await once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) })
   )[0];
   assert.equal(exitCode, 0, `${stdout}\n${stderr}`);
   assert.equal(box.pySpawns(), "");

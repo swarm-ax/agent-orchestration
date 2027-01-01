@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { client, isolate } from "../../../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { snapshot } from "../../host/probe-argv.fixture.ts";
 import { json, node } from "../../slice-router/probe-harness.fixture.ts";
 import { runDiscover } from "../ops/discover.ts";
@@ -140,7 +141,7 @@ void test("daemon mutate resolves Claude's relative config and cache on the call
     AGENT_ORCHESTRATION_ASSETS: f.assets,
   };
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(15_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
   process.env = {
     ...f.env,

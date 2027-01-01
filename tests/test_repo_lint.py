@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 from tests._ruff import requires_ruff
 from tools import repo, repo_lint
 
@@ -51,7 +51,7 @@ class RepoLintTests(unittest.TestCase):
     def invoke(self, *args, root=None, env=None):
         return run_cli(
             REPO, *args, "--root", str(root or self.root),
-            capture_output=True, text=True, env=env, timeout=10,
+            capture_output=True, text=True, env=env, timeout=PROCESS_HANG_TIMEOUT,
         )
 
     def lint(self, expected, *args, **kwargs):

@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+
 const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const oracle = fileURLToPath(
   new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
@@ -39,7 +41,7 @@ for (const state of ["ok", "low"]) {
         {
           cwd: dir,
           encoding: "utf8",
-          timeout: 60_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
           env: {
             HOME: home,
             PATH: python ? process.env.PATH : "",

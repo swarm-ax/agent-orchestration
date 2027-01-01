@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { reportFocusedSummaries } from "../run-test-files.ts";
 import { EXCLUSIVE_TESTS, focusedConcurrency } from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
@@ -39,7 +40,7 @@ function runIsolatedProbe(
   const result = spawnSync(process.execPath, [probePath], {
     cwd: dir,
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: { ...env, ...extraEnv },
   });
   assert.ifError(result.error);
@@ -144,7 +145,7 @@ writeFileSync(${JSON.stringify(summaryPath)}, JSON.stringify(results));
 
 await test(
   "TestFiles direct mode terminates timed-out process groups including SIGTERM-ignoring grandchildren",
-  { skip: process.platform === "win32", timeout: 15_000 },
+  { skip: process.platform === "win32", timeout: PROCESS_HANG_TIMEOUT_MS },
   (t) => {
     const dir = mkdtempSync(join(scratchRoot(), "ao-direct-timeout-"));
     const scratch = join(dir, "scratch");

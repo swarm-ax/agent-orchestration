@@ -7,10 +7,11 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { withScratchDir } from "../scratch-dir.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
-const limit = { timeout: 60_000 };
+const limit = { timeout: PROCESS_HANG_TIMEOUT_MS };
 const shared = scratchRoot();
 
 /** The shells of this process that wait to remove a scratch folder. */
@@ -99,7 +100,7 @@ await test("node: a shell does not keep a process alive", limit, (t) => {
   const end = (work: string) => {
     const code = `import { withScratchDir } from ${url}; await withScratchDir("t-", 0, ${work});`;
     const args = ["--input-type=module", "--eval", code];
-    return spawnSync(process.execPath, args, { timeout: 9_000 }).status;
+    return spawnSync(process.execPath, args, { timeout: PROCESS_HANG_TIMEOUT_MS }).status;
   };
   // 13 is Node's code for a promise that nothing can settle.
   assert.equal(end("() => new Promise(() => undefined)"), 13);

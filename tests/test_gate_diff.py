@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 from tools import gate_diff as gates, gate_fuzz, repo_checks, unit_shards
 from tools import gate_diff_worker as worker
 
@@ -50,7 +50,7 @@ class GateDiff(unittest.TestCase):
                       "commit", "-qm", "Base")
 
             result = run_cli(ROOT / "tools/repo.py", "gate-diff", "--root", str(root),
-                             "--base", "HEAD", "--full", capture_output=True, text=True, timeout=30)
+                             "--base", "HEAD", "--full", capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
             self.assertEqual(result.stderr, "")
             self.assertEqual(result.returncode, 1, result.stdout)
             lines = result.stdout.splitlines()
@@ -103,11 +103,11 @@ class GateDiff(unittest.TestCase):
             gates.git(root, "add", ".")
             gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "Base")
             args = ["gate-diff", "--root", str(root), "--base", "HEAD"]
-            result = run_cli(ROOT / "tools/repo.py", *args, capture_output=True, text=True, timeout=30)
+            result = run_cli(ROOT / "tools/repo.py", *args, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             script.write_text('print("action: ok")\nraise SystemExit(8)\n')
             self.assertTrue(gates.replay_needed(root, "HEAD"))
-            result = run_cli(ROOT / "tools/repo.py", *args, capture_output=True, text=True, timeout=30)
+            result = run_cli(ROOT / "tools/repo.py", *args, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn("scope.json: branch prefix 1: scope exited 8", result.stdout)
 

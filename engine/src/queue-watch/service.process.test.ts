@@ -1,3 +1,4 @@
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -46,7 +47,7 @@ void test("enabled is read without treating the state lock as a running service"
 for (const entry of ENTRIES) {
   void test(
     `${entry.split("/").at(-1)} stops despite a descendant holding gh stdout`,
-    { timeout: 5000 },
+    { timeout: PROCESS_HANG_TIMEOUT_MS },
     async (t) => {
       const f = fixture(t, 'sleep 60 &\necho "$$ $!">"$HOME/descendant"\nexit 0');
       addWatch(f.dir, WATCH, Date.now());
@@ -117,7 +118,7 @@ for (const [cut, expected] of [
 
 void test(
   "an idle service holds a separate lock, then wakes on a registered watch",
-  { timeout: 8000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const f = fixture(t, GH_CLOSED);
     const child = f.start(CLI);
@@ -325,7 +326,7 @@ void test("opted-in delivery with no T3 leaves the notice untouched and stays qu
   assert.equal(existsSync(f.sent), false);
 });
 
-void test("the installed version changes during a send", { timeout: 8000 }, async (t) => {
+void test("the installed version changes during a send", { timeout: PROCESS_HANG_TIMEOUT_MS }, async (t) => {
   const f = deliveryFixture(
     t,
     'cat >"$HOME/sending"\nwhile [ ! -e "$HOME/finish" ]; do sleep 0.05; done\nmv "$HOME/sending" "$HOME/sent"',
@@ -373,7 +374,7 @@ void test("idle delivery health requires a real compatible T3 snapshot", (t) => 
 
 void test(
   "a new process clears the last service's delivery health before its first forge read",
-  { timeout: 8000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const f = fixture(
       t,
@@ -395,7 +396,7 @@ void test(
 for (const mode of ["off", "no T3"]) {
   void test(
     `a skill update keeps watching when delivery is ${mode}`,
-    { timeout: 8000 },
+    { timeout: PROCESS_HANG_TIMEOUT_MS },
     async (t) => {
       const f = deliveryFixture(t);
       if (mode === "no T3") {
@@ -425,7 +426,7 @@ for (const mode of ["off", "no T3"]) {
 
 void test(
   "enabling delivery reloads a skill update observed while delivery was off",
-  { timeout: 8000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const f = deliveryFixture(t);
     f.createDatabase(false);

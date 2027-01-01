@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { skillFile } from "../skill-dir.ts";
 import { beforeEffects, withBeforeWrite } from "../slice-router/wrote.ts";
 import { resolveGateTarget } from "./launch-gate.ts";
@@ -401,7 +402,7 @@ sys.exit(orch.main())
     cwd: ctx.cwd,
     env: ctx.env,
     encoding: "utf8",
-    timeout: 25_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 
@@ -478,7 +479,7 @@ sys.exit(child.returncode)
       cwd: ctx.cwd,
       env: { ...ctx.env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
       encoding: "utf8",
-      timeout: 25_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     },
   );
   assert.ifError(cli.error);

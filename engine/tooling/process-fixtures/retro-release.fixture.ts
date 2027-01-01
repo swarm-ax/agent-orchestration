@@ -7,6 +7,7 @@ import { runRetroUpstream, type RetroCommandResult } from "../../src/commands/re
 import { holdLockDb } from "../../src/commands/shared/lock-db.ts";
 import { pythonRegex } from "../../src/parity/regex.ts";
 import { comparableFile, tree as hostTree } from "../../src/slice-router/host-shape/tree.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 
 const SKILL = join(import.meta.dirname, "../../../skills/agent-orchestration");
 const ORACLE = join(SKILL, "scripts/orch.py");
@@ -101,7 +102,7 @@ export function python(
     cwd: box.work,
     env: box.env,
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
 }

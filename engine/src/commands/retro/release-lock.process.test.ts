@@ -29,6 +29,7 @@ import {
   type Box,
   type Segments,
 } from "../../../tooling/process-fixtures/retro-release.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { safeEndStdin, waitForClose } from "../../../tooling/test-child.ts";
 import { busy } from "../../index-store/locks.ts";
 
@@ -233,7 +234,7 @@ const lockSql = `PRAGMA busy_timeout=0;\n${begin};\n`;
 
 void test(
   "release retries an actual SQLite contention with a Python holder",
-  { timeout: 40_000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     assert.equal(sqliteShell.status, 0, sqliteShellAction);
     const [mine, real] = boxes(t, { [LEDGER]: "" });
@@ -302,7 +303,7 @@ void test("Python cannot acquire the lock the release just initialized", (t) => 
         env: mine.env,
         encoding: "utf8",
         input: lockSql,
-        timeout: 5_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
     return list(...args);
   });

@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 try:
     import yaml
@@ -94,7 +95,7 @@ class EngineRelease(unittest.TestCase):
             "GITHUB_RUN_ID": "42", "GITHUB_SERVER_URL": "https://github.com", "ASSETS": str(self.temp / "engine-assets"),
         }
         return subprocess.run(["bash", "-eo", "pipefail", "-c", self.step(job, name)["run"]], env={**base, **env},
-                              cwd=self.root, capture_output=True, text=True, timeout=30)
+                              cwd=self.root, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
 
     def outputs(self):
         return dict(line.split("=", 1) for line in self.output.read_text().splitlines())

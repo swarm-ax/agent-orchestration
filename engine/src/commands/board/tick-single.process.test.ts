@@ -1,5 +1,4 @@
 // The single snapshot tick (`tick-single.ts`) against `orch.py` on the must-answer synthetic host:
-// the answered shapes byte for byte, every other shape deferred before any lock or write.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -19,6 +18,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
 
+// the answered shapes byte for byte, every other shape deferred before any lock or write.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import {
   buildHost,
   comparable,
@@ -83,7 +84,7 @@ const python = (args: string[]): Run =>
     const done = spawnSync("python3", [orch, "tick", ...args], {
       cwd: work,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
     });
     return { code: done.status, stdout: done.stdout, stderr: done.stderr };
@@ -383,7 +384,7 @@ for (const [label, root, stem, over] of [
         const done = spawnSync("python3", [orch, "tick", "--managed", snapName], {
           cwd: dir,
           encoding: "utf8",
-          timeout: 60_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
           env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
         });
         return { code: done.status, stdout: done.stdout, stderr: done.stderr };

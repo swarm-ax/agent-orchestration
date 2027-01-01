@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
@@ -156,7 +157,7 @@ export function runCli(
   return spawnSync(process.execPath, nodeArgs, {
     cwd: box.cwd,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: cleanEnv(box, env),
   });
 }
@@ -169,7 +170,7 @@ export function runOracle(
   return spawnSync("python3", [orch, ...args], {
     cwd: box.cwd,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: cleanEnv(box, {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       _AO_HANDED_OFF: "1",
@@ -211,7 +212,11 @@ export function runActionCheck(
 ): void {
   const cmd = ACTION_CMD.exec(actLine)?.[1] ?? "";
   assert.notEqual(cmd, "", `could not extract runnable command from: ${actLine}`);
-  const check = spawnSync("sh", ["-c", cmd], { encoding: "utf8", env, timeout: 15_000 });
+  const check = spawnSync("sh", ["-c", cmd], {
+    encoding: "utf8",
+    env,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
+  });
   assert.equal(check.status, 0, `action command failed (${cmd}): ${check.stderr}`);
   assert.equal(
     check.stdout.includes(expectedContent),

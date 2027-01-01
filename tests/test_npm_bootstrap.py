@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from tools import npm_bootstrap as bootstrap
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "engine/npm/packages.json"
@@ -76,7 +77,7 @@ npm_bootstrap.monotonic = lambda: now
 """
             program += "sys.exit(npm_bootstrap.main(sys.argv[1:]))"
             result = subprocess.run([sys.executable, "-c", program, *args], env=env, cwd=cwd,
-                                    stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=15)
+                                    stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
         else:
             stdout, stderr = io.StringIO(), io.StringIO()
             old_cwd = os.getcwd()
@@ -101,9 +102,9 @@ npm_bootstrap.monotonic = lambda: now
                         prev_timer = (0.0, 0.0)
                         if hasattr(signal, "SIGALRM"):
                             def _timeout(_signum, _frame):
-                                raise subprocess.TimeoutExpired(cmd, 15)
+                                raise subprocess.TimeoutExpired(cmd, PROCESS_HANG_TIMEOUT)
                             prev_handler = signal.signal(signal.SIGALRM, _timeout)
-                            prev_timer = signal.setitimer(signal.ITIMER_REAL, 15)
+                            prev_timer = signal.setitimer(signal.ITIMER_REAL, PROCESS_HANG_TIMEOUT)
                         try:
                             rc = bootstrap.main(list(args))
                         finally:

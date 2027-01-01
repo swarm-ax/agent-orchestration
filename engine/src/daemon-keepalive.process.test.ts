@@ -6,13 +6,14 @@ import process from "node:process";
 import test from "node:test";
 
 import { isolate, mutation, query } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { runtimePath, socketPath } from "./daemon-checkout.ts";
 
 type Start = ReturnType<typeof isolate>["start"];
 type Runtime = { pid: number; engine_version: string; http_url: string; token: string };
 
 async function ready(child: ReturnType<Start>) {
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const data = JSON.parse(readFileSync(runtimePath(socketPath()), "utf8")) as Runtime;
   assert.equal(data.pid, child.pid);
   return data;
@@ -22,7 +23,7 @@ await test("invalid AO_EVENT_MAX_WAITERS gives one repair", async (t) => {
   const { start } = isolate(t);
   process.env.AO_EVENT_MAX_WAITERS = "0";
   const child = start();
-  await once(child, "close", { signal: AbortSignal.timeout(10000) });
+  await once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   assert.equal(child.exitCode, 1);
   assert.equal(child.errors.trim().split("\n").length, 1);
   assert.ok(child.errors.includes("action: set AO_EVENT_MAX_WAITERS"));
@@ -59,7 +60,7 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
             "X-Orch-Client-Version": data.engine_version,
             ...extra,
           },
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
         },
         (res) => {
           const localPort = res.socket.localPort;
@@ -204,7 +205,7 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
   assert.equal(idle.status, 200);
   assert.equal(idle.connection, "keep-alive");
   assert.equal(idle.keepAlive, "timeout=5");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(4000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(4000) }); // timeout-contract: require shutdown before the 5 s idle keep-alive expires
   child.kill("SIGTERM");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);
@@ -228,7 +229,7 @@ await test("HTTP cwd validation rejects surrogates and malformed RPC without 502
             Authorization: "Bearer " + data.token,
             "X-Orch-Client-Version": data.engine_version,
           },
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
         },
         (res) => {
           let body = "";
@@ -371,7 +372,7 @@ await test("HTTP rejects malformed reply containing both result and error missin
           Authorization: "Bearer " + data.token,
           "X-Orch-Client-Version": data.engine_version,
         },
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
       },
       (res) => {
         res.resume();

@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { runLedgerCommand } from "./entry.ts";
 
@@ -498,7 +499,7 @@ await test("a completed latest dispatch leaves older runs unselected on replay",
       cwd: box.work,
       env: box.env,
       encoding: "utf8",
-      timeout: 5000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(actual.status, "handled", JSON.stringify(actual));
     assert.deepEqual(
@@ -527,13 +528,13 @@ await test("native CLI reads JSON adapter output on stdin", () => {
       ...options,
       env: box.env,
       input: payload,
-      timeout: 5000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     const actual = spawnSync(process.execPath, [join(root, "engine/src/cli.ts"), ...args], {
       ...options,
       env: { ...box.env, AO_ALLOW_PYTHON: "0" },
       stdio: [input, "pipe", "pipe"],
-      timeout: 5000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.deepEqual(
       [actual.status, actual.stdout, actual.stderr],

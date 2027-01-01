@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparable, putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlansPause, runPlansReopen, runPlansResume, type PlansEnv } from "./entry.ts";
 
@@ -571,7 +572,7 @@ const runners = { pause: runPlansPause, resume: runPlansResume, plan: runPlansRe
 const openFds = (): number => readdirSync("/proc/self/fd").length;
 
 for (const spec of cases) {
-  await test(spec.name, { timeout: 20000 }, () => {
+  await test(spec.name, { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
     const mine = build(spec);
     const theirs = build(spec);
     try {
@@ -628,6 +629,7 @@ for (const spec of cases) {
 
 // /dev/zero and a FIFO must never block the caller.
 await test("the port never blocks on a FIFO or /dev/zero", { timeout: 5000 }, () => {
+  // timeout-contract: assert the port does not block on stream inputs
   const box = build({
     name: "fifo",
     command: "pause",
@@ -651,21 +653,25 @@ await test("the port never blocks on a FIFO or /dev/zero", { timeout: 5000 }, ()
 });
 
 // The lock is SQLite in this process: no helper runs, whatever PATH the caller has.
-await test("pause, resume and plan reopen lock without python3", { timeout: 10000 }, () => {
-  const { dir, home, work } = build({ ...pause("path", []), files: { "p.md": plain } });
-  try {
-    const assetsPath = join(home, "assets.yaml");
-    for (const PATH of [undefined, "", "/nonexistent"]) {
-      const env = { cwd: work, assetsPath, home, repoRoot: work, env: { PATH } };
-      const fds = openFds();
-      const held = runPlansPause(["--plan", "p.md", "--reason", "r"], env);
-      const resumed = runPlansResume(["--plan", "p.md"], env);
-      const reopened = runPlansReopen(["reopen", "p.md"], env);
-      for (const result of [held, resumed, reopened])
-        assert.equal(result.status, "handled", `${String(PATH)}: ${JSON.stringify(result)}`);
-      assert.equal(openFds(), fds);
+await test(
+  "pause, resume and plan reopen lock without python3",
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
+  () => {
+    const { dir, home, work } = build({ ...pause("path", []), files: { "p.md": plain } });
+    try {
+      const assetsPath = join(home, "assets.yaml");
+      for (const PATH of [undefined, "", "/nonexistent"]) {
+        const env = { cwd: work, assetsPath, home, repoRoot: work, env: { PATH } };
+        const fds = openFds();
+        const held = runPlansPause(["--plan", "p.md", "--reason", "r"], env);
+        const resumed = runPlansResume(["--plan", "p.md"], env);
+        const reopened = runPlansReopen(["reopen", "p.md"], env);
+        for (const result of [held, resumed, reopened])
+          assert.equal(result.status, "handled", `${String(PATH)}: ${JSON.stringify(result)}`);
+        assert.equal(openFds(), fds);
+      }
+    } finally {
+      release(dir);
     }
-  } finally {
-    release(dir);
-  }
-});
+  },
+);

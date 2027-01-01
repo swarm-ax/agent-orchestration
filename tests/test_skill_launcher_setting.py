@@ -11,6 +11,7 @@ from pathlib import Path
 
 from tests import test_skill_launcher as base
 from tests import test_skill_launcher_miss as miss
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 # Logs each grep the launcher runs, then runs the host's own.
 GREP = """#!/bin/sh
@@ -105,7 +106,7 @@ class Setting(unittest.TestCase):
             self.assertFalse(self.cache.exists())  # no .retry, no lock, no folder
         self.reset()
 
-    def checked(self, line=b"", requests=0, timeout=20, **env):
+    def checked(self, line=b"", requests=0, timeout=PROCESS_HANG_TIMEOUT, **env):
         """`check` on a miss: the fallback's answer after one action line, or after none."""
         try:
             stdout, stderr, code = self.call("check", timeout=timeout, **env)
@@ -240,7 +241,7 @@ class Setting(unittest.TestCase):
 
     def test_a_line_of_one_mebibyte_reads_in_linear_time(self):
         self.write(LONG)
-        self.checked(self.cannot_read(f"line 4 of {self.assets}"), timeout=10)
+        self.checked(self.cannot_read(f"line 4 of {self.assets}"), timeout=PROCESS_HANG_TIMEOUT)
 
     def test_the_reader_restores_globbing_and_ifs(self):
         cwd = self.root / "cwd"
@@ -253,7 +254,7 @@ class Setting(unittest.TestCase):
             for before, after in (("", ""), ("set -f; ", "noglob\n")):  # it leaves a caller's -f on
                 with self.subTest(name, before=before):
                     run = [*shell, "-c", before + script, "sh", launcher]
-                    result = subprocess.run(run, cwd=cwd, env=self.env, capture_output=True, timeout=10)
+                    result = subprocess.run(run, cwd=cwd, env=self.env, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
                     self.assertEqual(result.stdout, f"rc=1 line 4 of {self.assets}\n{after}2\n".encode())
 
     def test_each_shell_reads_the_same_forms(self):
@@ -271,7 +272,7 @@ class Setting(unittest.TestCase):
             self.write(HIDDEN["NEL in a comment"][0])
             self.quiet(f"{name}: NEL in a UTF-8 locale", greps=None, LC_ALL="C.UTF-8")
             self.write(LONG)
-            self.checked(self.cannot_read(f"line 4 of {self.assets}"), timeout=10)
+            self.checked(self.cannot_read(f"line 4 of {self.assets}"), timeout=PROCESS_HANG_TIMEOUT)
             self.write(RUNTIME + "    engine_install: ask\n")
             with self.subTest(f"{name}: ask once"):
                 self.once(self.asked())

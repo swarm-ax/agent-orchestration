@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { PyInt } from "../landing/forge/py-json.ts";
 import { runProdCheck } from "./entry.ts";
 import { productionAssetsSnapshot } from "./host.ts";
@@ -40,7 +41,7 @@ function git(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]): string {
       "user.email=test@example.invalid",
       ...args,
     ],
-    { cwd, env, encoding: "utf8", timeout: 10_000 },
+    { cwd, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
   return result.stdout.trim();
@@ -116,7 +117,7 @@ function withPair(
       cwd: pyDir,
       env: pyEnv,
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(oracle.error);
     assert.equal(oracle.status, check.exitCode, oracle.stdout + oracle.stderr);
@@ -149,7 +150,7 @@ function withPair(
         cwd: cliDir,
         env: { ...makeEnv(cliDir), AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.ifError(cli.error);
@@ -425,7 +426,7 @@ exec ${JSON.stringify(realGit)} "$@"
           cwd: dir,
           env: shimEnv,
           encoding: "utf8",
-          timeout: 10_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
         assert.ifError(oracle.error);
         assert.equal(oracle.status, 3, oracle.stderr);

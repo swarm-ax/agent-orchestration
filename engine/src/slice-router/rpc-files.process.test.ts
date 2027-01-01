@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { makeRepoFixture } from "../commands/landing/node-compositor-fixture.test.ts";
 import { executeRpc } from "../rpc-executor.ts";
 
@@ -45,7 +46,7 @@ for (const [cwd, note] of [
         ["-IB", join(import.meta.dirname, "../../bridge.py"), "--serve"],
         {
           encoding: "utf8",
-          timeout: 20000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
           input:
             JSON.stringify({
               cwd,
@@ -139,7 +140,7 @@ finally:
       {
         cwd: fx.repo,
         encoding: "utf8",
-        timeout: 25000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         input: [0, 1, 2]
           .map(
             (id) =>

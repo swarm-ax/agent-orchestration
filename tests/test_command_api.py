@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 from tests._orch_test_support import CLI_NOW, ORCH, _OrchCliFixture, orch
 
 setUpModule = isolate_module
@@ -163,7 +163,7 @@ class TestCommandApi(_OrchCliFixture):
         receipts = orch._sibling_module("orch_idempotency")
         with orch._file_lock(receipts._receipt_lock(root, old.name)):
             result = run_cli(ORCH, *command, "new", "--assets", str(self.assets), "--ledger", str(self.ledger),
-                             "--now", CLI_NOW, cwd=self.root, capture_output=True, text=True, timeout=5)
+                             "--now", CLI_NOW, cwd=self.root, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(old.exists())
         os.utime(root / ".sweep", (past, past))

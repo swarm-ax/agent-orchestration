@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";
@@ -233,7 +234,7 @@ void test("a second writer claims the explicit turn before the native lock", () 
         cwd: oracle.cwd,
         env: oracle.env,
         encoding: "utf8",
-        timeout: 30_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.deepEqual(

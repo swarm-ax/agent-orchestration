@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { cachePathForArchive, ledgerCacheDir } from "../host/ledger-cache.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
@@ -163,7 +164,7 @@ function runPy(box: Sandbox, args: readonly string[]) {
     cwd: box.work,
     env: { ...box.env.env, AO_LEDGER_CACHE: "0", _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return {
     code: done.status,

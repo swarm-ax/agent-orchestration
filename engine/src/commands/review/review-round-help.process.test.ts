@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../../tooling/test-cli-entry.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
@@ -21,7 +22,11 @@ const cap = ["--cap", "--help"];
 const replays = [cap, plain, cap, plain, plain, plain];
 
 function run(file: string, argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
-  const { error, status, stdout, stderr } = spawnSync(file, argv, { cwd, env, timeout: 10_000 });
+  const { error, status, stdout, stderr } = spawnSync(file, argv, {
+    cwd,
+    env,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
+  });
   assert.ifError(error);
   return { status, stdout, stderr };
 }

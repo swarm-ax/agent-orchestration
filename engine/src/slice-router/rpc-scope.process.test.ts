@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { direct, send, transports } from "../../tooling/tests/rpc-gate-transports.ts";
 import {
   makeRepoFixture,
@@ -102,7 +103,7 @@ function call(command: string, args: string[], TZ: string | undefined, ap = fx.a
         cwd: fx.repo,
         env: { ...env, AO_ENGINE: "python" },
         encoding: "utf8",
-        timeout: 30000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.equal(run.status, 0, run.stderr);
       return (JSON.parse(run.stdout) as { result: unknown }).result;

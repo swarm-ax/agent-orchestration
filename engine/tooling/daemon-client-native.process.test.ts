@@ -18,6 +18,7 @@ import { after, before, test } from "node:test";
 
 import { frames } from "../src/daemon-frames.ts";
 import { direct, query } from "./daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 import { socketTempPrefix } from "./socket-temp.ts";
 
 const dir = realpathSync(mkdtempSync(socketTempPrefix("ao-native-client-")));
@@ -115,7 +116,7 @@ if (built !== undefined) {
     t.after(() => {
       if (child.exitCode === null && child.signalCode === null) child.kill();
     });
-    await once(child, "close", { signal: AbortSignal.timeout(10000) });
+    await once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
     assert.equal(child.exitCode, 0, Buffer.concat(stderr).toString());
     assert.equal(Buffer.concat(stderr).toString(), "");
     assert.equal(Buffer.concat(stdout).toString(), reply);

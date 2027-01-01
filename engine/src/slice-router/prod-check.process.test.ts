@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { dispatchSliceC } from "./slice-c.ts";
 
 // The wall clock stays native only when the caller's zone is the process's.
@@ -88,7 +89,7 @@ function scenario(
           cwd,
           env,
           encoding: "utf8",
-          timeout: 5_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
         assert.equal(result.status, 0, result.stderr);
       };
@@ -155,7 +156,7 @@ function scenario(
       cwd,
       env,
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(oracle.error);
     assert.notEqual(oracle.status, null);

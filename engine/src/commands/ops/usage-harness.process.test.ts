@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
@@ -91,7 +92,7 @@ export const python = (dir: string, spec: Scenario, args: string[]): OpsCommandR
     cwd: join(dir, "work"),
     env: envFor(dir, spec),
     encoding: "utf8",
-    timeout: 20_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { status: "handled", exitCode: out.status ?? -1, stdout: out.stdout, stderr: out.stderr };
 };

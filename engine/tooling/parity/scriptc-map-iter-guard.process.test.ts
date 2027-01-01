@@ -1,6 +1,4 @@
 // The scriptc#5798 guard on scriptc's real IR: it rejects every Map entries-iterator loop form,
-// allows the safe ones, fails closed on IR it cannot read, and the safe rewrites print Node's values
-// in --optimization release and speed builds. Delete with the guard once #5798 is fixed upstream.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +8,9 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+// allows the safe ones, fails closed on IR it cannot read, and the safe rewrites print Node's values
+// in --optimization release and speed builds. Delete with the guard once #5798 is fixed upstream.
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { emitIr, guardNativeIr, MAP_ITER_ACTION, mapIterLoops } from "./scriptc-map-iter-guard.ts";
 
 const engine = fileURLToPath(new URL("../..", import.meta.url));
@@ -307,7 +308,7 @@ await test("the safe rewrites of both scriptc#5798 repros print Node's values in
       timeout: 300_000,
     });
     assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-    const run = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
+    const run = spawnSync(binary, [], { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS });
     assert.deepEqual([level, run.status, run.stdout], [level, 0, node.stdout], run.stderr);
   }
 });

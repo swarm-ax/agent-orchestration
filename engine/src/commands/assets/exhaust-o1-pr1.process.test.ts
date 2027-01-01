@@ -1,5 +1,4 @@
 // O1 PR 1: `--available @file`, existing resume follow-ups, due follow-ups on a worker dispatch and
-// the selection-flag refusals, each against the Python oracle.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -7,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+// the selection-flag refusals, each against the Python oracle.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust } from "./exhaust.ts";
@@ -243,7 +244,7 @@ await test("exhaust O1 PR 1 matches the Python oracle", async (t) => {
             "--assets",
             py.assetsPath,
           ],
-          { cwd: py.cwd, env: py.env, encoding: "utf8", timeout: 15_000 },
+          { cwd: py.cwd, env: py.env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
         );
         assert.equal(oracle.error, undefined);
         if (entry.says !== undefined)

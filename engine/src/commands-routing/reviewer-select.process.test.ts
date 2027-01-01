@@ -1,5 +1,4 @@
 // Differential of the whole reviewer `select` of an item: stdout, exit code and the ledger rows of
-// orch.py and `runSelect` on copies of one sandbox. A deferred call writes nothing.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -17,6 +16,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+// orch.py and `runSelect` on copies of one sandbox. A deferred call writes nothing.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { runSelect, type RoutingEnv } from "./entry.ts";
@@ -250,7 +251,7 @@ function both(spec: Case) {
     const done = runOrchPython(["select", ...args], {
       cwd: box.env.cwd,
       env: { ...box.env.env, _AO_HANDED_OFF: "1" },
-      timeoutMs: 60_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     const before = ledger(port);
     resetWrite();

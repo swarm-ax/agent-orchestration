@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { runProbeCapabilities } from "../../src/commands/assets/entry.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 
 const ORCH = fileURLToPath(
   new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
@@ -83,7 +84,7 @@ export function python(
     cwd,
     env,
     encoding: "utf8",
-    timeout: 5000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(result.error);
   assert.equal(result.signal, null);

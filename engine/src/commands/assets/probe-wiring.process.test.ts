@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import {
   runLiveProbeCommand,
   prepareAntigravity,
@@ -93,7 +94,7 @@ function oracle({ args, env }: ReturnType<typeof fixture>) {
   const py = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...args], {
     env,
     encoding: "utf8",
-    timeout: 5000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(py.error);
   assert.equal(py.signal, null);

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from tools import no_python_green as green
 from tools import no_python_green_shim as green_shim
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -136,7 +137,7 @@ class NoPythonGreenManifestTests(unittest.TestCase):
                 rc = green.run_green_suite(
                     manifest,
                     jobs=1,
-                    timeout=30,
+                    timeout=PROCESS_HANG_TIMEOUT,
                     repo_root=repo,
                     engine_exec=engine_exec,
                     discover_files=["tests/test_synthetic.py"] if discover else None,

@@ -15,6 +15,7 @@ import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 
 import { runMutateCheck, type MutateResult } from "../mutate-check.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { defaultScratchRoot } from "../scratch-dir.ts";
 
 const cliPath = resolve(import.meta.dirname, "../mutate-check.ts");
@@ -43,7 +44,7 @@ function runCli(args: string[], env: NodeJS.ProcessEnv = process.env) {
   return spawnSync(process.execPath, [cliPath, ...args], {
     encoding: "utf8",
     env,
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 
@@ -85,7 +86,7 @@ test("should not run", () => writeFileSync(${JSON.stringify(phase2Marker)}, "ran
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/fast.test.ts"],
       slow: ["engine/src/slow.test.ts"],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
 
     assert.equal(result.verdict, "killed");
@@ -141,7 +142,7 @@ test("second file must not run", () => writeFileSync(${JSON.stringify(secondTest
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/fast.test.ts"],
       slow: ["engine/src/slow.test.ts", "engine/src/slow-second.test.ts"],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
 
     assert.equal(result.verdict, "killed");
@@ -182,7 +183,7 @@ test("slow pass", () => assert.equal(add(2, 0), 2));
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/fast.test.ts"],
       slow: ["engine/src/slow.test.ts"],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
 
     assert.equal(result.verdict, "survived");
@@ -247,7 +248,7 @@ test("hangs", async () => { await new Promise((r) => setTimeout(r, 10_000)); });
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/fast.test.ts"],
       slow: [],
-      timeoutMs: 3_000,
+      timeoutMs: 3_000, // timeout-contract: keep the mutation budget shorter than the slot wait
       slotHost: fakeSlotHost,
     });
     assert.equal(ok.verdict, "survived");
@@ -258,7 +259,7 @@ test("hangs", async () => { await new Promise((r) => setTimeout(r, 10_000)); });
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/hang.test.ts"],
       slow: [],
-      timeoutMs: 300,
+      timeoutMs: 300, // timeout-contract: expect mutation evaluation to time out
     });
     assert.equal(timedOut.verdict, "timeout");
     assert.equal(timedOut.exitCode, 124);
@@ -287,7 +288,7 @@ test("pass", () => assert.equal(add(1, 2), 0));
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/fast.test.ts"],
       slow: [],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.verdict, "survived");
     assert.equal(readFileSync(join(repo, "engine/src/math.ts"), "utf8"), original);
@@ -301,7 +302,7 @@ test("pass", () => assert.equal(add(1, 2), 0));
           mutations: [{ dest: "../escape.ts", src: mutant }],
           fast: ["engine/src/fast.test.ts"],
           slow: [],
-          timeoutMs: 30_000,
+          timeoutMs: PROCESS_HANG_TIMEOUT_MS,
         }),
       /error:.*escapes the repo root/u,
     );
@@ -312,7 +313,7 @@ test("pass", () => assert.equal(add(1, 2), 0));
           mutations: [{ dest: "engine/src/link.ts", src: mutant }],
           fast: ["engine/src/fast.test.ts"],
           slow: [],
-          timeoutMs: 30_000,
+          timeoutMs: PROCESS_HANG_TIMEOUT_MS,
         }),
       /error:.*not a symlink/u,
     );
@@ -323,7 +324,7 @@ test("pass", () => assert.equal(add(1, 2), 0));
           mutations: [{ dest: "engine/src/missing.ts", src: mutant }],
           fast: ["engine/src/fast.test.ts"],
           slow: [],
-          timeoutMs: 30_000,
+          timeoutMs: PROCESS_HANG_TIMEOUT_MS,
         }),
       /error:.*does not exist/u,
     );
@@ -363,7 +364,7 @@ test("only test", () => assert.equal(1, 1));
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/syntax.test.ts"],
       slow: [],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(syntaxErr.verdict, "error");
     assert.equal(syntaxErr.exitCode, 3);
@@ -373,7 +374,7 @@ test("only test", () => assert.equal(1, 1));
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/does-not-exist.test.ts"],
       slow: [],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(missingErr.verdict, "error");
     assert.equal(missingErr.exitCode, 3);
@@ -384,7 +385,7 @@ test("only test", () => assert.equal(1, 1));
       fast: ["engine/src/fast.test.ts"],
       slow: [],
       pattern: "no-such-pattern",
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(noMatch.verdict, "error");
     assert.equal(noMatch.exitCode, 3);
@@ -420,7 +421,7 @@ test("spawns detached grandchild ignoring sigterm", async () => {
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/ignore-term.test.ts"],
       slow: [],
-      timeoutMs: 3_000,
+      timeoutMs: 3_000, // timeout-contract: exercise process-tree termination
     });
     assert.equal(result.verdict, "timeout");
     assert.equal(result.exitCode, 124);
@@ -473,7 +474,7 @@ test("spawns subprocess with stdio ignore", () => {
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/ignore-stdio.test.ts"],
       slow: [],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.verdict, "survived");
     assert.equal(result.exitCode, 1);
@@ -505,7 +506,7 @@ test("cannot mutate original repo", () => {
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/writer.test.ts"],
       slow: [],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.verdict, "survived");
     assert.equal(readFileSync(untouched, "utf8"), "original\n");
@@ -533,7 +534,7 @@ test("query import catches mutant", () => assert.equal(add(1, 2), 3));
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/query.test.ts"],
       slow: [],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.verdict, "killed");
     assert.equal(result.exitCode, 0);
@@ -606,7 +607,7 @@ test("never runs", () => {});
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/fast.test.ts"],
       slow: ["engine/src/hook-fail.test.ts"],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.verdict, "error");
     assert.equal(result.phase, "slow");
@@ -636,7 +637,7 @@ describe("suite", () => {
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/nested-hook.test.ts"],
       slow: [],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.verdict, "error");
     assert.equal(result.exitCode, 3);
@@ -667,7 +668,7 @@ test("fails with EROFS", () => {
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/erofs.test.ts"],
       slow: [],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.verdict, "error");
     assert.equal(result.exitCode, 3);
@@ -700,7 +701,7 @@ test("passing test", () => {
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/todo.test.ts"],
       slow: [],
-      timeoutMs: 30_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.verdict, "survived");
     assert.equal(result.exitCode, 1);

@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { buildNativeProbe } from "../../../tooling/parity/native-probe.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 
 const engine = fileURLToPath(new URL("../../..", import.meta.url));
 const probe = join(engine, "tooling", "parity", "git-watch-native-probe.ts");
@@ -28,7 +29,7 @@ void test("the native build runs watchPlainGit with no Git calls during verifica
     const native = spawnSync(binary, [root], {
       encoding: "utf8",
       env: { ...process.env, AO_PYTHON_CLI: stub },
-      timeout: 20_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(native.stdout, "true\n", native.stderr);
     assert.equal(native.status, 0, native.stderr);

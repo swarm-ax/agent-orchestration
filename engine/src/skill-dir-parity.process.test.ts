@@ -7,6 +7,8 @@ import process from "node:process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+
 const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
 const repoSkill = fileURLToPath(new URL("../../skills/agent-orchestration", import.meta.url));
 const box = mkdtempSync(join(tmpdir(), "ao-skill-dir-parity-"));
@@ -60,7 +62,7 @@ function runCli(cwd: string, argv: string[], env: Record<string, string>, input?
     cwd,
     input,
     encoding: "utf8",
-    timeout: 20_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: { HOME: cwd, PATH: process.env.PATH ?? "", AO_ENGINE: "ts", ...env },
   });
   assert.ifError(res.error);

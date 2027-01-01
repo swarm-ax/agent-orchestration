@@ -1,5 +1,4 @@
 // Differential parity of the ported `check` against `python3 -I orch.py check`: what the port
-// handles must match byte for byte apart from TS retirement warnings.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -18,6 +17,8 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+// handles must match byte for byte apart from TS retirement warnings.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { parseYaml, type YamlMap } from "../../core/entry.ts";
 import { plainAssets } from "./check-data.ts";
 import { runOpsCommand } from "./entry.ts";
@@ -357,7 +358,7 @@ for (const spec of cases) {
         cwd,
         env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 30_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.deepEqual(port, {
         status: "handled",
@@ -447,7 +448,7 @@ for (const mode of ["changed", "missing", "unreadable", "directory"] as const) {
           cwd: dir,
           env: { ...env, _AO_HANDED_OFF: "1" },
           encoding: "utf8",
-          timeout: 30_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
         assert.deepEqual(
           port,
@@ -491,7 +492,12 @@ await test("NP-0a modified valid catalog.yaml is handled natively without SHA pi
     const run = spawnSync(
       "python3",
       ["-I", join(dir, "skills/agent-orchestration/scripts/orch.py"), "check", "--assets", example],
-      { cwd: dir, env: { ...env, _AO_HANDED_OFF: "1" }, encoding: "utf8", timeout: 30_000 },
+      {
+        cwd: dir,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+        encoding: "utf8",
+        timeout: PROCESS_HANG_TIMEOUT_MS,
+      },
     );
     assert.deepEqual(port, {
       status: "handled",
@@ -528,7 +534,7 @@ await test("NP-0a --catalog custom valid, missing, unreadable, malformed, and in
         cwd: dir,
         env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 30_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       return { port, run };
     };
@@ -608,7 +614,7 @@ await test("NP-0a --now handles fresh ISO, date-only, naive, and invalid timesta
         cwd: dir,
         env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 30_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.deepEqual(
         port,
@@ -647,7 +653,7 @@ await test("catalog index age uses the date in --now and the configured threshol
         cwd: dir,
         env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.deepEqual(port, {
         status: "handled",
@@ -670,7 +676,7 @@ await test("NP-0a r1 unsafe refusal regexes, dup base+local, non-iterable models
       cwd: dir,
       env: { ...env, _AO_HANDED_OFF: "1" },
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
   try {
     const bad = [
@@ -761,7 +767,11 @@ for (const row of [
       if (row !== undefined) files["work/a.yaml"] = `providers:\n  - ${row}\n`;
       lay(dir, { name: "cli", files });
       const args = ["check", "--assets", row === undefined ? example : "a.yaml"];
-      const options = { cwd: join(dir, "work"), encoding: "utf8", timeout: 60_000 } as const;
+      const options = {
+        cwd: join(dir, "work"),
+        encoding: "utf8",
+        timeout: PROCESS_HANG_TIMEOUT_MS,
+      } as const;
       const home = join(dir, "home");
       const path = process.env.PATH ?? "";
       const python = spawnSync("python3", ["-I", orch, ...args], {

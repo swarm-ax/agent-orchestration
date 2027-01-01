@@ -7,7 +7,7 @@ import tempfile
 import textwrap
 import unittest
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 
 setUpModule = isolate_module
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
@@ -385,7 +385,7 @@ class LandQueuePreflight(unittest.TestCase):
                 output = Path(temp) / "output"
                 output.touch()
                 env = dict(HEAD_SHA=head, BASE_SHA=base, RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output), CHANGED=path)
-                subprocess.run(["bash", "-ec", fake_git + guard], env=env, check=True, timeout=5)
+                subprocess.run(["bash", "-ec", fake_git + guard], env=env, check=True, timeout=PROCESS_HANG_TIMEOUT)
                 return output.read_text() == "check=true\n"
 
         for name in (

@@ -1,5 +1,4 @@
 // Differential parity of the ported `check` against `python3 -I orch.py check`: what the port
-// handles must match byte for byte apart from TS retirement warnings.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,6 +7,8 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+// handles must match byte for byte apart from TS retirement warnings.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runOpsCommand } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -219,7 +220,7 @@ for (const spec of cases) {
         cwd,
         env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 30_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.deepEqual(port, {
         status: "handled",
@@ -251,7 +252,7 @@ for (const backend of ["claude", "codex"]) {
       });
       const cwd = join(dir, "work");
       const args = ["check", "--assets", "a.yaml"];
-      const options = { cwd, encoding: "utf8", timeout: 30000 } as const;
+      const options = { cwd, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS } as const;
       const python = spawnSync("python3", ["-I", orch, ...args], {
         ...options,
         env: { ...env, _AO_HANDED_OFF: "1" },

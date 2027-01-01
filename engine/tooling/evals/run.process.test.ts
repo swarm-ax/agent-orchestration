@@ -5,6 +5,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { processAgent } from "./run.ts";
 
 function script(body: string): string[] {
@@ -128,7 +129,7 @@ await test("an interrupt stops the agent command instead of leaving it running",
 
 await test(
   "a descendant that keeps stdout open after the adapter exits cannot hang the trial",
-  { timeout: 10_000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const command = script(`
 import { spawn } from "node:child_process";

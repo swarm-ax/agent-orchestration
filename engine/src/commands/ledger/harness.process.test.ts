@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparable, putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runLedgerMutation, type LedgerMutationEnv } from "./entry.ts";
@@ -360,7 +361,7 @@ export async function checkCli(spec: Case, { mode, pythonExit }: CliCase = {}): 
         const result = spawnSync(file, [...lead, ...argv], {
           cwd: box.work,
           encoding: "utf8",
-          timeout: 30_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
           env: {
             ...environment(spec, box),
             PATH: useStub ? `${bin}:${process.env.PATH ?? ""}` : process.env.PATH,

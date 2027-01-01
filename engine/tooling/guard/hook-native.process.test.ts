@@ -1,5 +1,4 @@
 // Differential: every fixture through the Node shim (run.sh) and through `orch hook pre-tool-use`
-// via the real src/native.ts entry, plus the compiled executable when ORCH_BIN names one.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
@@ -8,6 +7,8 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+// via the real src/native.ts entry, plus the compiled executable when ORCH_BIN names one.
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { polls, processCases, safe } from "./fixtures.ts";
 
 type Run = { status: number | null; stderr: string };
@@ -129,7 +130,7 @@ for (const [file, args] of targets) {
     const result = spawnSync("sh", ["-c", script, "sh", file, ...args], {
       env: base,
       stdio: ["ignore", "ignore", "pipe"],
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.signal, null, "hook did not exit");
     assert.equal(result.status, 0);
@@ -141,7 +142,7 @@ for (const [file, args] of targets) {
       env: base,
       input: event("pkill node"),
       stdio: ["pipe", "ignore", full],
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.status, 2);
   });

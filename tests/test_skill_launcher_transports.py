@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from tests import test_skill_launcher_node as node_base
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMMANDS = ("daemon", "mcp", "pipe", "--rpc", "--rpc-worker")
@@ -88,7 +89,7 @@ class NodeOnlyTransports(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=PROCESS_HANG_TIMEOUT,
         )
 
     def test_node26_bundle_serves_all_transports_without_python(self):
@@ -256,7 +257,7 @@ class NodeOnlyTransports(unittest.TestCase):
             },
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=PROCESS_HANG_TIMEOUT,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("bundle:pipe --dry-run|reason=node_only|", res.stdout)

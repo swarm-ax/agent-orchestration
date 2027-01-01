@@ -6,6 +6,7 @@ import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { parseYaml } from "../../core/yaml.ts";
 import { assetsLockPath, AssetsContentionError, withAssetsLock } from "./lock.ts";
 import { resolveAssetsTarget } from "./transaction.ts";
@@ -139,7 +140,7 @@ for target in sys.argv[2:]:
       scripts,
       ...targets,
     ],
-    { env, encoding: "utf8", timeout: 5_000 },
+    { env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(result.status, 0, result.stderr);
   const paths = targets.map((target) => assetsLockPath(resolveAssetsTarget(target)));
@@ -161,7 +162,7 @@ for (const [holderLanguage, writerLanguage] of [
 ] as const) {
   await test(
     `${holderLanguage} holds lock K while ${writerLanguage} waits, preserving both writes`,
-    { timeout: 10_000 },
+    { timeout: PROCESS_HANG_TIMEOUT_MS },
     async (t) => {
       const { path, alias, env } = fixture(t);
       const holder = worker(t, env, holderLanguage, alias, "hold");
@@ -189,7 +190,7 @@ for (const [holderLanguage, writerLanguage] of [
 
   await test(
     `SIGKILL of a ${holderLanguage} holder lets ${writerLanguage} edit within 1 s`,
-    { timeout: 5_000 },
+    { timeout: PROCESS_HANG_TIMEOUT_MS },
     async (t) => {
       const { path, alias, env } = fixture(t);
       const holder = worker(t, env, holderLanguage, alias, "hold");
@@ -207,7 +208,7 @@ for (const [holderLanguage, writerLanguage] of [
 
 await test(
   "mixed Node and Python batches preserve every provider in valid YAML",
-  { timeout: 15_000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const { path, env } = fixture(t);
     const ids = Array.from({ length: 4 }, (_, group) =>

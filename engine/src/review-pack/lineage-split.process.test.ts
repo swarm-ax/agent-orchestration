@@ -1,6 +1,4 @@
 // Split suggestions when the v3+ monolith guard blocks (#617 B3c-1, review round 1 B1): every path
-// Git can check out lands in a group, whatever its shape; the rest are counted with a reason, and
-// at most MAX_SPLIT_GROUPS groups are listed, with the others counted, in text and JSON alike.
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
@@ -10,6 +8,9 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+// Git can check out lands in a group, whatever its shape; the rest are counted with a reason, and
+// at most MAX_SPLIT_GROUPS groups are listed, with the others counted, in text and JSON alike.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { openStateStore, recordInferredLineage } from "../state-store/entry.ts";
 import { printable } from "./lineage-section.ts";
 
@@ -65,7 +66,7 @@ function pack(cwd: string, stateDb: string, base: string, head: string) {
       cwd,
       encoding: "utf8",
       env,
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;

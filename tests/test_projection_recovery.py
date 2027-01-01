@@ -17,7 +17,7 @@ import unittest
 
 from unittest.mock import patch
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._projection_process import Driver, ENGINE, NODE, ROOT, compile_helper, lease, pointer
 
 setUpModule = isolate_module
@@ -213,7 +213,7 @@ class TestRecovery(unittest.TestCase):
                 self.driver.settings["timeout"] = 1000
                 self.assertEqual(self.driver.run("one")["backend"], "scanner")
             finally:
-                proc.communicate(b"x", timeout=10)
+                proc.communicate(b"x", timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(self.driver.failures, 0)
         self.assertEqual(self.current(), original)
         lock.write_bytes(b"damaged"*200)
@@ -271,7 +271,7 @@ class TestRecovery(unittest.TestCase):
 
         def enter(index):
             driver = Driver(self.path, self.cmd)
-            barrier.wait(timeout=30)
+            barrier.wait(timeout=PROCESS_HANG_TIMEOUT)
             if index % 3 == 0:
                 result = driver.run("seed")
                 self.assertTrue(result["found"])
@@ -402,7 +402,7 @@ class TestRecovery(unittest.TestCase):
         process.kill(process.pid,"SIGKILL")
         """
         lock = Path(str(self.path)+".rebuild.lock.sqlite")
-        crash = subprocess.run([NODE, "-e", script, lock], cwd=ROOT, timeout=10)
+        crash = subprocess.run([NODE, "-e", script, lock], cwd=ROOT, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(crash.returncode, -signal.SIGKILL)
         inode = lock.stat().st_ino
         self.assertGreater(lock.stat().st_size, 0)
@@ -434,7 +434,7 @@ class TestRecovery(unittest.TestCase):
           writer.close()`, {eval: true, workerData: process.argv[1]})
         child.once("message", () => setTimeout(() => db.close(), 50))
         """
-        subprocess.run([NODE, "-e", script, self.path], cwd=ROOT, check=True, timeout=10)
+        subprocess.run([NODE, "-e", script, self.path], cwd=ROOT, check=True, timeout=PROCESS_HANG_TIMEOUT)
 
     def test_order_replaced_after_build(self):
         self.driver.mode = b"S"
@@ -486,7 +486,7 @@ class TestRecovery(unittest.TestCase):
                     command = [sys.executable, "-c", CRASH, self.path, phase, target, json.dumps(list(map(str, self.fixture)))]
                     with subprocess.Popen(command, start_new_session=True, cwd=ROOT) as result:
                         try:
-                            result.wait(timeout=20)
+                            result.wait(timeout=PROCESS_HANG_TIMEOUT)
                         except subprocess.TimeoutExpired:
                             os.killpg(result.pid, signal.SIGKILL)
                             raise
@@ -508,7 +508,7 @@ class TestRecovery(unittest.TestCase):
         barrier = Barrier(count)
         def enter(i):
             driver = Driver(self.path, self.fixture, TEST_BOOT="changed")
-            barrier.wait(timeout=30)
+            barrier.wait(timeout=PROCESS_HANG_TIMEOUT)
             driver.run(str(i % 32), True)
             return driver.publications
         with ThreadPoolExecutor(count) as pool:

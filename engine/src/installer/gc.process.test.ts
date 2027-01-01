@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { superviseCommand } from "../lifecycle-supervisor.ts";
 import { detectTarget, hostInfo } from "./host-info.ts";
 import { install } from "./install.ts";
@@ -58,7 +59,7 @@ function sandbox(t: TestContext) {
     const run = spawnSync(launcher, ["gc", "--cache-dir", cache], {
       encoding: "utf8",
       env,
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(run.status, 0, run.stderr);
     return JSON.parse(run.stdout) as { kept: string[]; removed: string[]; ignored: string[] };

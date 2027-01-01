@@ -1,5 +1,4 @@
 // Differential test for `review-round --selection` under each spelling of
-// `preferences.selection.receipt_ttl_hours` (#617): the engine and Python over must-answer's host.
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +6,8 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { after } from "node:test";
 
+// `preferences.selection.receipt_ttl_hours` (#617): the engine and Python over must-answer's host.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runOrchPython } from "../../tooling/python-oracle-worker.ts";
 import { dispatchSliceB, type SliceCResult } from "./entry.ts";
 import { buildHost, comparable, guardDefer, observe } from "./host-shape/tree.ts";
@@ -102,7 +103,7 @@ for (const [ttl, says] of CASES)
         cwd: work,
         input: "",
         env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
-        timeoutMs: 60_000,
+        timeoutMs: PROCESS_HANG_TIMEOUT_MS,
         isolated: false,
         oracle: "",
       });

@@ -10,6 +10,7 @@ import {
   pythonSelect,
   taken,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runOrchPython } from "../../tooling/python-oracle-worker.ts";
 import { tryLoadAssetsMap } from "../host/discovery-guard.ts";
 import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "../host/discovery.ts";
@@ -141,7 +142,7 @@ for (const harness of Object.keys(signals))
           const p = runOrchPython(bridge.argv, {
             cwd: b.work,
             env: { ...env, _AO_HANDED_OFF: "1" },
-            timeoutMs: 60_000,
+            timeoutMs: PROCESS_HANG_TIMEOUT_MS,
           });
           assert.equal(p.status, spec.code);
           if (spec.reason !== undefined) return;

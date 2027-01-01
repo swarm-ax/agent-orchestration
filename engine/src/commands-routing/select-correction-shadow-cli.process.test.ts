@@ -10,6 +10,7 @@ import {
   provenRound,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 const CLI = join(import.meta.dirname, "../cli.ts");
@@ -105,7 +106,12 @@ function runMode(b: Box, mode: "python" | "ts" | "hybrid", args: string[]) {
       : mode === "ts"
         ? { ...baseEnv, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" }
         : { ...baseEnv, AO_ENGINE: "hybrid" };
-  const res = spawnSync(cmd, argv, { cwd: b.work, env, encoding: "utf8", timeout: 60_000 });
+  const res = spawnSync(cmd, argv, {
+    cwd: b.work,
+    env,
+    encoding: "utf8",
+    timeout: PROCESS_HANG_TIMEOUT_MS,
+  });
   assert.ifError(res.error);
   return { exit: res.status, stdout: res.stdout, stderr: res.stderr };
 }

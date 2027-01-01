@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runDispatchCheck } from "./entry.ts";
 import { requireNoPause } from "./pause-check.ts";
 
@@ -208,7 +209,7 @@ for (const spec of cases) {
         env,
         encoding: "utf8",
         input: "",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       if (spec.handled === true || (spec.oracle !== undefined && spec.defers !== true)) {
         assert.equal(actual.status, "handled");
@@ -289,7 +290,7 @@ await test("ref-only pause matches Python work_hold for repository-scoped refs a
       assets,
       JSON.stringify(refs.map(([ref]) => ref)),
     ],
-    { cwd: home, env, encoding: "utf8", timeout: 60_000 },
+    { cwd: home, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(python.status, 0, python.stderr);
   const holds = JSON.parse(python.stdout) as (string | null)[];

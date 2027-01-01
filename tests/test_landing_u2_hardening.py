@@ -10,7 +10,7 @@ import sys
 import time
 import unittest
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._landing_adapter_fixture import LandingAdapterFixture
 from tests._orch_test_support import orch, run_cli
 from tests.test_landing_adapter_github import GitHubDoubleMixin
@@ -341,13 +341,13 @@ elif req["operation"] == "queue":
                 "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
                 "--adapter", str(lag_adapter), "--target", self.ref, "--operation", "merge",
                 "--ledger", str(self.ledger), "--assets", self.env["AGENT_ORCHESTRATION_ASSETS"], "--catalog", str(self.catalog),
-                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15,
+                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT,
             )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             f1 = pool.submit(run_same)
             f2 = pool.submit(run_same)
-            r1, r2 = f1.result(timeout=15), f2.result(timeout=15)
+            r1, r2 = f1.result(timeout=PROCESS_HANG_TIMEOUT), f2.result(timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         queue_count = len((self.root / "lag-queues.txt").read_text().splitlines())

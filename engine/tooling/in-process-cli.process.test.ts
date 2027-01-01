@@ -18,6 +18,7 @@ import { pathToFileURL } from "node:url";
 
 import { ledgerLines, withLedgerSnapshot } from "../src/commands/ledger/reader.ts";
 import { CLI_ENTRY, runCliInProcess, runPortedInProcess, runsInProcess } from "./in-process-cli.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 
 const killSwitch = [process.env.TEST_CLI_SUBPROCESS, process.env.AO_CLI_SUBPROCESS].includes("1");
 const TEMP = mkdtempSync(join(tmpdir(), "ao-in-process-"));
@@ -329,7 +330,7 @@ void test("a ported subprocess killed by a signal is not a deferral", async () =
 
 void test(
   "a timeout ends a call after one Python run, in process and in a subprocess",
-  { timeout: 60_000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async () => {
     const sleeper = shim("sleeper", "exec sleep 120");
     for (const kill of ["0", "1"]) {
@@ -339,12 +340,12 @@ void test(
         TEST_CLI_SUBPROCESS: kill,
       });
       sleeper.reset();
-      const done = await runCliInProcess(HISTORY, { cwd: one, env, timeout: 8000 });
+      const done = await runCliInProcess(HISTORY, { cwd: one, env, timeout: 8000 }); // timeout-contract: expect one Python run before expiration
       assert.equal(done.status, null, kill);
       assert.equal(sleeper.runs(), "x\n", kill);
 
       sleeper.reset();
-      const early = await runCliInProcess(HISTORY, { cwd: one, env, timeout: 200 });
+      const early = await runCliInProcess(HISTORY, { cwd: one, env, timeout: 200 }); // timeout-contract: exercise expiration in the bundled CLI
       assert.equal(early.status, null, kill);
       assert.ok(["", "x\n"].includes(sleeper.runs()), sleeper.runs());
     }
@@ -487,7 +488,7 @@ console.log(String(held), h.stdinTaken(), reused === free, readFileSync(reused, 
         script,
         file,
       ],
-      { encoding: "utf8", timeout: 30_000 },
+      { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.equal(done.stdout, "undefined false true still open\n", done.stderr);
   },

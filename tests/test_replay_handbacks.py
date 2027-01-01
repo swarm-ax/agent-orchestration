@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +24,7 @@ class ReplayHandbacksTests(unittest.TestCase):
         env = os.environ.copy()
         env.pop("NODE_OPTIONS", None)
         result = subprocess.run(
-            [node, "-p", "process.features.typescript"], env=env, capture_output=True, text=True, timeout=5,
+            [node, "-p", "process.features.typescript"], env=env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT,
         )
         if result.stdout.strip() not in {"strip", "transform"}:
             raise unittest.SkipTest("needs Node with TypeScript stripping")
@@ -59,7 +60,7 @@ class ReplayHandbacksTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, self.cli, self.reports, "--repo", "o/r"],
             cwd=self.root, env={**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]},
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT,
         )
         self.assertEqual(result.stderr, "")
         return result.returncode, json.loads(result.stdout)

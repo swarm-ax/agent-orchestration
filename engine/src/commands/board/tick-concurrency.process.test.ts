@@ -16,6 +16,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { LEDGER_LOCK } from "../ledger/store.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 
@@ -430,7 +431,7 @@ await test("4. supervise honors tick claims without local state, and concurrent 
       cwd: seqBox.cwd,
       env: { ...seqBox.env, AO_FLEET_SUPERVISOR: "on" },
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(sup.status, 0, sup.stderr);
     assert.equal(sup.stderr.includes("error:"), false, sup.stderr);
@@ -477,7 +478,7 @@ await test("5. claim lock releases before ledger append, and RLIMIT_FSIZE / unwr
       const tickB = spawnSync(
         process.execPath,
         nativeArgs(box, ["--snapshot", "s.json", "--mine", "owner-b", "--now", NOW]),
-        { cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 5_000 },
+        { cwd: box.cwd, env: box.env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
       );
       assert.equal(tickB.status, 0, `sibling blocked: ${tickB.error?.message}`);
       assertHandled0(JSON.parse(tickB.stdout) as NativeProcResult);
@@ -506,7 +507,7 @@ await test("5. claim lock releases before ledger append, and RLIMIT_FSIZE / unwr
         process.execPath,
         ...nativeArgs(fsizeBox, ["--snapshot", "s.json", "--now", NOW]),
       ],
-      { cwd: fsizeBox.cwd, env: fsizeBox.env, encoding: "utf8", timeout: 15_000 },
+      { cwd: fsizeBox.cwd, env: fsizeBox.env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.equal(raw.status, 0, raw.stderr);
     const res = JSON.parse(raw.stdout) as NativeProcResult;

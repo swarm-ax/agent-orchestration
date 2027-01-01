@@ -1,5 +1,4 @@
 // Autonomous TS unit tests for D-L5-locks (zero Python dependency).
-// Covers all 8 cases from tests/test_gates_lock.py and 5 cases from tests/test_landing_lock_paths.py.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -19,6 +18,8 @@ import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
+// Covers all 8 cases from tests/test_gates_lock.py and 5 cases from tests/test_landing_lock_paths.py.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../../tooling/process-timeout.fixture.ts";
 import { recordGate, type Gate, type GatePorts } from "../../ledger/gate-state.ts";
 import { tryLockDb } from "../../shared/lock-db.ts";
 import {
@@ -253,7 +254,7 @@ void test("GatesLockExcludes: a gate pass waits while another process holds the 
   `;
   const holder = spawn(process.execPath, ["--input-type=module", "-e", holderScript, lock], {
     stdio: ["pipe", "pipe", "pipe"],
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   let closed = false;
   const releaseHolder = async () => {
@@ -376,7 +377,7 @@ void test("GatesLockExcludes: rewrites under contention lose nothing", async (t)
   const workers = ["a", "b", "c", "d"].map((who) =>
     spawn(process.execPath, ["--input-type=module", "-e", workerScript, root, ledger, who, "25"], {
       stdio: ["ignore", "pipe", "pipe"],
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     }),
   );
   const exits = await Promise.all(

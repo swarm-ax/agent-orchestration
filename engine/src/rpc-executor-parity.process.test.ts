@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { comparableFile, tree } from "./slice-router/host-shape/tree.ts";
 
@@ -45,7 +46,7 @@ function run(python: boolean, input: Buffer, host: boolean | "indexed" = false) 
   const { status, stdout, stderr, error } = spawnSync(
     python ? "python3" : process.execPath,
     python ? ["-I", bridge, "--serve"] : [cli, "--rpc-worker"],
-    { input, env, cwd: root, timeout: 15000 },
+    { input, env, cwd: root, timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.ifError(error);
   const ran = { start, end: Date.now(), input: input.toString(), previous };

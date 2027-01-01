@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   collapseCertifiedBlobs,
   lineageAccess,
@@ -123,7 +124,7 @@ function tempDb(t: TestContext): string {
 
 void test(
   "a worker that exits before ready fails the barrier instead of hanging it",
-  { timeout: 30_000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const db = tempDb(t);
     openStateStore(db).close();

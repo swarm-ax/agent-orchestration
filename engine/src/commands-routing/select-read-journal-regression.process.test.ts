@@ -13,6 +13,7 @@ import {
   provenRound,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { loadSelectHost, selectHold, runSelect } from "./entry.ts";
 
@@ -217,7 +218,7 @@ function pythonHolds(b: Box) {
     cwd: b.work,
     env: { ...b.env.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(result.status, 3, `Python: ${result.stdout} ${result.stderr}`);
   assert.ok(result.stdout.includes("review-round --cap"));

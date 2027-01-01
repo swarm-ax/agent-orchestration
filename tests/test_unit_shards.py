@@ -13,7 +13,7 @@ from textwrap import dedent
 import unittest
 from unittest.mock import patch
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._ruff import requires_ruff
 from tools import performance, unit_shards
 
@@ -166,7 +166,7 @@ class ValidateMatrix(unittest.TestCase):
 
         def git(root, *args):
             return subprocess.run(["git", "-C", root, *args], env=git_env, check=True,
-                                  capture_output=True, text=True, timeout=10).stdout.strip()
+                                  capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT).stdout.strip()
 
         for label, paths, expected_mode, expected_floor in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
@@ -466,7 +466,7 @@ class UnitShards(unittest.TestCase):
                     check=check,
                     capture_output=True,
                     text=True,
-                    timeout=10,
+                    timeout=PROCESS_HANG_TIMEOUT,
                 )
 
             git("init", "-q", "-b", "main")

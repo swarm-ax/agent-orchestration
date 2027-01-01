@@ -20,6 +20,7 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 
 import { client, direct, isolate, query } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import {
   remote as localRemote,
   socketPath,
@@ -55,7 +56,7 @@ async function launchCopy(t: TestContext, edit = false, python = false) {
   assert.equal(existsSync(dir + "/skills/agent-orchestration/scripts/__pycache__"), false);
   const child = start(null);
   const message: unknown = (
-    await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) })
+    await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) })
   )[0];
   assert.ok(String(message).startsWith("listening "));
   return { dir, cli, child };
@@ -100,7 +101,7 @@ await test("a matching version in another checkout still falls back locally", as
 for (const file of ["/engine/src/cli.ts", "/skills/agent-orchestration/scripts/orch.py"]) {
   await test("editing a loaded source stops the daemon: " + file, async (t) => {
     const { dir, child } = await startCopy(t, file.endsWith(".py"));
-    const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+    const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
     appendFileSync(dir + file, "\n");
     await closed;
     assert.ok(
@@ -119,7 +120,7 @@ await test("metadata-only changes keep the daemon alive, but edits stop it", asy
   chmodSync(file, mode);
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal(child.exitCode, null, child.errors);
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   appendFileSync(file, "\n");
   await closed;
   assert.ok(child.errors.includes("Source changed at " + JSON.stringify(file)), child.errors);
@@ -128,7 +129,7 @@ await test("metadata-only changes keep the daemon alive, but edits stop it", asy
 await test("a source modified during startup stops the listener", async (t) => {
   const { child } = await launchCopy(t, true);
   if (child.exitCode === null && child.signalCode === null)
-    await once(child, "close", { signal: AbortSignal.timeout(10_000) });
+    await once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   assert.equal(child.exitCode, 0);
   assert.equal(existsSync(socketPath()), false);
 });
@@ -165,7 +166,7 @@ done.touch()
 `,
   );
   const child = start();
-  const signal = AbortSignal.timeout(10000);
+  const signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
   const pid = Number((await once(child.stdout, "data", { signal }))[0]);
   assert.ok(Number.isSafeInteger(pid) && pid > 0);
   const closed = once(child, "close", { signal });
@@ -183,7 +184,7 @@ for (const folder of ["engine", "skills"]) {
     const { dir, cli, input, child } = await startCopy(t);
     const copy = await client(dir);
     assert.ok((await copy.remote(query(1))) !== undefined);
-    const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+    const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
     renameSync(dir + "/" + folder, dir + "/previous");
     cpSync(dir + "/previous", dir + "/" + folder, { recursive: true });
     const result = spawnSync(process.execPath, [cli, "--rpc"], { input, encoding: "utf8" });
@@ -277,7 +278,7 @@ await test("watch exhaustion inside a recursive callback shuts down with one rep
   );
   const child = start();
   await once(child.stdout, "data");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   writeFileSync(dir + "/engine/src/watch-limit", "");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);
@@ -303,7 +304,7 @@ fs.watch = function (file, ...rest) {
   process.env.NODE_OPTIONS = "--require=" + dir + "/watch-denied.cjs";
   const child = start();
   await once(child.stdout, "data");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   mkdirSync(denied);
   await closed;
   assert.equal(child.exitCode, 1, child.errors);
@@ -472,7 +473,7 @@ function startWithBackend(
   });
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) {
-      const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+      const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
       child.kill();
       await closed;
     }
@@ -489,7 +490,7 @@ await test("F2/F3: TS-only daemon starts and answers without Python files or pyt
   process.env.PATH = dir;
   const child = startWithBackend(t, dir, "ts");
   const banner = String(
-    (await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) }))[0],
+    (await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) }))[0],
   );
   assert.ok(banner.startsWith("listening "), banner);
   const copy = await client(dir);
@@ -510,7 +511,7 @@ await test("F2/F3: durable TS-selected daemon runs in-process without a separate
     "preferences:\n  daemon:\n    mode: on\n    durability: on\n",
   );
   const child = startWithBackend(t, dir, "ts");
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const copy = await client(dir);
   const health = JSON.parse(
     (await copy.remote(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }))) ?? "{}",
@@ -535,7 +536,7 @@ for line in sys.stdin.buffer:
 `,
   );
   const child = startWithBackend(t, dir, "ts");
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const copy = await client(dir);
 
   const preSocket = createConnection(socketPath());
@@ -563,7 +564,7 @@ for line in sys.stdin.buffer:
   let preBuf = "";
   const preLines: string[] = [];
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timeout reading preSocket: " + preBuf)), 8000);
+    const timer = setTimeout(() => reject(new Error("timeout reading preSocket: " + preBuf)), PROCESS_HANG_TIMEOUT_MS);
     preSocket.on("data", (chunk) => {
       preBuf += String(chunk);
       let nl = preBuf.indexOf("\n");
@@ -594,10 +595,12 @@ for line in sys.stdin.buffer:
   const postSocket = createConnection(socketPath());
   t.after(() => postSocket.destroy());
   postSocket.write(JSON.stringify(mismatchedHello) + "\n");
-  const skew = String((await once(postSocket, "data", { signal: AbortSignal.timeout(5000) }))[0]);
+  const skew = String(
+    (await once(postSocket, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) }))[0],
+  );
   assert.ok(skew.includes("-32001") && skew.includes("VERSION_SKEW"), skew);
 
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const bridgeFile = dir + "/engine/bridge.py";
   appendFileSync(bridgeFile, "\n");
   await closed;
@@ -647,7 +650,7 @@ fs.watch = function (file, ...rest) {
       }
     }
   });
-  await once(child, "exit", { signal: AbortSignal.timeout(10000) });
+  await once(child, "exit", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   assert.equal(child.exitCode, 1, child.errors);
   assert.ok(child.errors.includes("action: raise fs.inotify.max_user_watches"), child.errors);
   assert.equal(existsSync(pidFile), true, "expected synthetic worker to start before ENOSPC");
@@ -696,7 +699,7 @@ fs.watch = function (file, ...rest) {
     assert.equal(child.errors.includes("UnhandledPromiseRejection"), false, child.errors);
     assert.equal(child.errors.includes("Daemon failed:"), false, child.errors);
   });
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const copy = await client(dir);
   const remote = (req: string) => copy.remote(req, undefined, 25_000);
   const probe = (id: number) =>

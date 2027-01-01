@@ -16,6 +16,8 @@ import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
 
 const PLAN = [
@@ -40,7 +42,7 @@ function run(root: string, args: string[], env: Record<string, string> = {}, lim
     env: { PATH: process.env.PATH ?? "", HOME: root, ...env },
     cwd: root,
     // A run that hangs (on a FIFO, say) fails its test instead of stalling the suite.
-    timeout: 20_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 

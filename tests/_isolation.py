@@ -6,6 +6,10 @@ import os
 import sys
 
 
+# Last-resort ceiling for child processes in tests.
+PROCESS_HANG_TIMEOUT = 120
+
+
 _CHILD_STATE = "AO_TEST_PROTECTED_STATE"
 _BOOTSTRAP = os.path.realpath(__file__)
 _BLOCKED = 125

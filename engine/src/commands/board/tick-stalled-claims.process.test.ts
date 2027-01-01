@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runTick } from "./entry.ts";
@@ -149,7 +150,7 @@ function runPython(box: Box, argv: readonly string[]) {
     cwd: box.cwd,
     env: { ...box.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 
@@ -577,7 +578,7 @@ await test("nothing defers after claim state is written even if ledger write fai
         AO_PYTHON_CLI: join(dirname(orch), "missing.py"),
       },
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.stderr, "");

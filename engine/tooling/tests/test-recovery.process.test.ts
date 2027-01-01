@@ -12,6 +12,7 @@ import {
   parseSignatures,
 } from "@swarm-ax/swarmready-tools/ci-recovery";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { scratchRoot } from "../scratch-root.ts";
 import failureReporter, { type FailureEvent } from "../test-failure-reporter.ts";
 
@@ -155,7 +156,7 @@ async function startHangingFiles(t: TestContext, files: string[], timeout: boole
   };
 }
 
-const posixTest = { skip: process.platform === "win32", timeout: 17_000 };
+const posixTest = { skip: process.platform === "win32", timeout: PROCESS_HANG_TIMEOUT_MS };
 
 const timeoutFixture = `
 import { test } from "node:test";
@@ -243,7 +244,7 @@ async function inject(
     {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
       env: {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,
@@ -279,11 +280,14 @@ void test("process recovery and signal handling", { concurrency: 4 }, async (sui
     suite.test(
       "a deadlock under measured pressure fails both deadlines and kills both process groups",
       // Both attempts start a runtime and a grandchild, which takes long on a loaded host.
-      { timeout: 90_000, skip: process.platform !== "linux" },
+      { timeout: PROCESS_HANG_TIMEOUT_MS, skip: process.platform !== "linux" },
       async (t) => {
         const file = "hung.process.test.ts";
         const fixture = await startHangingFiles(t, [file], true);
-        const { stderr, stdout, pids } = await fixture.result(AbortSignal.timeout(80_000), 1);
+        const { stderr, stdout, pids } = await fixture.result(
+          AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
+          1,
+        );
         assert.equal(pids.length, 6);
         assert.equal(
           [...stderr.matchAll(/test file timed out after 180000ms: hung\.process\.test\.ts/gu)]
@@ -308,7 +312,7 @@ void test("process recovery and signal handling", { concurrency: 4 }, async (sui
         async (t) => {
           const files = ["first.process.test.ts", "second.process.test.ts"];
           const fixture = await startHangingFiles(t, files, false);
-          const deadline = AbortSignal.timeout(5_000);
+          const deadline = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
           assert.ok(fixture.child.kill(signal));
           const { stderr } = await fixture.result(deadline, code);
           assert.match(

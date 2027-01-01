@@ -9,7 +9,7 @@ import sys
 import time
 from unittest import mock
 
-from tests._isolation import run_in_process
+from tests._isolation import PROCESS_HANG_TIMEOUT, run_in_process
 from tests._orch_test_support import orch
 
 SCRIPTS = Path(orch.__file__).parent
@@ -56,5 +56,5 @@ def run_while_held(test, lock, *args, held=lambda: None, command="land-check"):
             held()
         finally:
             holder.stdin.close()
-        result = run.result(timeout=60)
+        result = run.result(timeout=PROCESS_HANG_TIMEOUT)
     return result.returncode, result.stdout + result.stderr

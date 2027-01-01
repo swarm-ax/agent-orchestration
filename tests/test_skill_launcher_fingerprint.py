@@ -10,6 +10,7 @@ import time
 import unittest
 
 from tests import test_skill_launcher as base
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 SOURCE_HASH = "5" * 64
 MARKERS = ("b" * 16, "0a" * 8)
@@ -80,7 +81,7 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
             cwd=self.root,
             capture_output=True,
             text=True,
-            timeout=20,
+            timeout=PROCESS_HANG_TIMEOUT,
         )
 
     def lines(self, name):

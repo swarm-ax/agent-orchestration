@@ -1,3 +1,4 @@
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { once } from "node:events";
@@ -63,7 +64,7 @@ export function isolate(
   t.after(async () => {
     for (const child of children) {
       if (child.exitCode !== null || child.signalCode !== null) continue;
-      const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+      const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
       child.kill();
       await closed;
     }

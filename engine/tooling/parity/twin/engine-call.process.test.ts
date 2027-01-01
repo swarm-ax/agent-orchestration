@@ -1,9 +1,4 @@
 // #617 twin replay T2: the engine side of the twin decides as the CLI does. For each listed form,
-// `engine-call.ts` (what the replay runs in the engine's box) and `src/cli.ts` run with the same
-// home, folder and environment, and a `python3` on PATH that only leaves a mark. The engine defers
-// exactly where the CLI runs Python, it never runs Python itself (not even on a `review-round` the
-// CLI follows with Python), and where it answers, the CLI prints the same output with the same exit
-// code.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,6 +15,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+// `engine-call.ts` (what the replay runs in the engine's box) and `src/cli.ts` run with the same
+// home, folder and environment, and a `python3` on PATH that only leaves a mark. The engine defers
+// exactly where the CLI runs Python, it never runs Python itself (not even on a `review-round` the
+// CLI follows with Python), and where it answers, the CLI prints the same output with the same exit
+// code.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
 import { testCliEntry } from "../../test-cli-entry.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
 import { Normalizer } from "./normalize.ts";
@@ -69,7 +70,7 @@ function runner(
       cwd: work,
       env,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(done.signal, null, "the run finished");
     return { done, python: existsSync(mark) };

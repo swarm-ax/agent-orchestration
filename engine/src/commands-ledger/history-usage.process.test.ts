@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runLedgerCommand } from "./entry.ts";
 
 const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
@@ -167,7 +168,7 @@ for (const [name, flags, records] of matching) {
         cwd,
         env,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(python.error);
       assert.deepEqual(
@@ -221,7 +222,7 @@ function runInCappedHeap(
   const node = spawnSync(
     process.execPath,
     ["--max-old-space-size=64", "--input-type=module", "-e", script],
-    { cwd, env, encoding: "utf8", timeout: 30_000 },
+    { cwd, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.ifError(node.error);
   assert.equal(node.status, 0, `stderr:\n${node.stderr}`);
@@ -247,7 +248,7 @@ void test("history --usage --last 175 drops large invalid metric strings under a
       cwd,
       env,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(python.error);
     assert.deepEqual(
@@ -267,7 +268,7 @@ void test("history --usage --last 125000 handles 125000 tiny usage rows under a 
       cwd,
       env,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(python.error);
     assert.deepEqual(

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runDispatchCheck } from "./entry.ts";
 import { requireNoPause } from "./pause-check.ts";
 
@@ -175,7 +176,7 @@ for (const spec of dispatchCases) {
         env,
         encoding: "utf8",
         input: "",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
 
       // A hold with a known action is answered natively; an unreadable sidecar stays with Python.

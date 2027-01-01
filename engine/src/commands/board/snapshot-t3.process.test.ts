@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { dispatchSliceC } from "../../slice-router/slice-c.ts";
 import { runSnapshot } from "./entry.ts";
 import { board, runCases, snap, tick } from "./harness.process.test.ts";
@@ -50,7 +51,7 @@ const oracleSnapshot = (cwd: string, env: NodeJS.ProcessEnv, args: readonly stri
     {
       cwd,
       env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
-      timeout: 20_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     },
   );
 const dispatch = (cwd: string, env: NodeJS.ProcessEnv, args: readonly string[]) =>

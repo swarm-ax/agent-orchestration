@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { openCatalog } from "../plan-catalog/database.ts";
 import { openStateStore } from "./store.ts";
 
@@ -45,7 +46,7 @@ async function openConcurrently(kind: string, path: string, root: string): Promi
   const workers = Array.from({ length: 4 }, () => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", worker, kind, path, root], {
       stdio: ["pipe", "pipe", "pipe"],
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       killSignal: "SIGKILL",
     });
     let stderr = "";

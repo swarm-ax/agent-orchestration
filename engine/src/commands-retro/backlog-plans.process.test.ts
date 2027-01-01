@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { runRetroCommand } from "./entry.ts";
 
@@ -57,7 +58,7 @@ function parity(box: ReturnType<typeof fixture>, extra: string[], status = 0): s
     cwd: box.cwd,
     env: { ...box.env, AO_LEDGER_CACHE: "0", _AO_HANDED_OFF: "1", PYTHONDONTWRITEBYTECODE: "1" },
     encoding: "utf8",
-    timeout: 20000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(expected.error);
   assert.equal(expected.status, status, expected.stderr);
@@ -209,7 +210,7 @@ function noPython(box: ReturnType<typeof fixture>, extra: string[] = []) {
     cwd: box.cwd,
     env: { ...box.env, AO_ALLOW_PYTHON: "0" },
     encoding: "utf8",
-    timeout: 20000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(result.error);
   return result;

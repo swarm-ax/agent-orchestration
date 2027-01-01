@@ -17,6 +17,7 @@ import {
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { stateTree } from "../../slice-router/host-shape/tree.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import {
@@ -218,7 +219,13 @@ for (const effort of ["high", "low"])
         "--now",
         now,
       ],
-      { cwd: repo, env: { ...env, AO_ENGINE: "python" }, input, encoding: "utf8", timeout: 15000 },
+      {
+        cwd: repo,
+        env: { ...env, AO_ENGINE: "python" },
+        input,
+        encoding: "utf8",
+        timeout: PROCESS_HANG_TIMEOUT_MS,
+      },
     );
     assert.equal(py.status, effort === "high" ? 0 : 1, py.stderr);
     assert.equal(py.stderr, "");
@@ -384,7 +391,10 @@ void test("a second process waits for the locked read and appends after scope", 
   let done: Promise<number | null> | undefined;
   const run = raced("item 1", append(usage), (path, mine) => {
     onRead(mine, () => {
-      const child = spawn("python3", ["-c", waitingWriter, path, usage], { env, timeout: 30000 });
+      const child = spawn("python3", ["-c", waitingWriter, path, usage], {
+        env,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
+      });
       done = new Promise((resolveExit) => child.once("exit", resolveExit));
       const deadline = Date.now() + 15000;
       const pause = new Int32Array(new SharedArrayBuffer(4));
@@ -418,7 +428,7 @@ void test("scope bounds a busy reviews lock by default", () => {
       cwd: import.meta.dirname,
       env,
       encoding: "utf8",
-      timeout: 15000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     }),
   );
   assert.equal(child.status, 0, child.stderr);
@@ -486,7 +496,7 @@ for (const [change, file, replacement] of [
       env: { ...env, AO_ENGINE: "python" },
       input: replacement,
       encoding: "utf8",
-      timeout: 15000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     const allowed = change === "metadata";
     assert.equal(py.status, allowed ? 0 : 1, py.stderr + py.stdout);

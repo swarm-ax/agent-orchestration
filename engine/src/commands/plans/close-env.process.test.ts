@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runPlansPause, runPlansReopen, runPlansResume, type PlansEnv } from "./entry.ts";
@@ -97,7 +98,7 @@ const stub = (path: string, ran: string): void =>
   writeFileSync(path, `#!/bin/sh\ntouch ${ran}\n`, { mode: 0o755 });
 
 // The lock is SQLite in this process: no python3 is needed and a stub never runs.
-await test("plan close locks without python3", { timeout: 10000 }, () => {
+await test("plan close locks without python3", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
   for (const path of ["/nonexistent", "stub"]) {
     const box = build();
     try {
@@ -120,7 +121,7 @@ await test("plan close locks without python3", { timeout: 10000 }, () => {
 // Non-executable entries cannot be launched by `shutil.which`, so they run natively.
 await test(
   "swarmready on PATH as an executable defers",
-  { timeout: 10000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   withBox({ "p.md": PLAN }, (box) => {
     const tools = join(box.dir, "tools");
     mkdirSync(tools);
@@ -139,7 +140,7 @@ for (const [what, make] of [
 ] as const)
   await test(
     `swarmready on PATH as ${what} handles natively`,
-    { timeout: 10000 },
+    { timeout: PROCESS_HANG_TIMEOUT_MS },
     withBox({ "p.md": PLAN }, (box) => {
       const tools = join(box.dir, "tools");
       mkdirSync(tools);
@@ -156,7 +157,7 @@ for (const [what, make] of [
 // store under cwd must send the command to Python.
 await test(
   "a missing PATH or a relative or empty entry defers",
-  { timeout: 10000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   withBox({ "p.md": PLAN }, (box) => {
     mkdirSync(join(box.work, "bin"));
     stub(join(box.work, "bin", "swarmready"), join(box.dir, "ran"));
@@ -186,7 +187,7 @@ await test(
 
 await test(
   "the caller's PATH decides, never the process's",
-  { timeout: 10000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   withBox({ "p.md": PLAN }, (box) => {
     const tools = join(box.dir, "tools");
     mkdirSync(tools);
@@ -206,7 +207,7 @@ await test(
 // an edit that landed, so the port answers exit 1 and leaves the new plan, never a defer.
 await test(
   "a failure after the plan was replaced is a loud exit 1",
-  { timeout: 10000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   withBox({ "p.md": PLAN }, (box) => {
     chmodSync(box.work, 0o300);
     const fds = openFds();
@@ -245,7 +246,7 @@ for (const [name, plan, run] of [
 ] as const)
   await test(
     `${name} after the plan was replaced is a loud exit 1`,
-    { timeout: 10000 },
+    { timeout: PROCESS_HANG_TIMEOUT_MS },
     withBox({ "p.md": plan }, (box) => {
       chmodSync(box.work, 0o300);
       try {
@@ -262,7 +263,7 @@ for (const [name, plan, run] of [
 
 await test(
   "the clock stamp is the current UTC second",
-  { timeout: 10000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   withBox({ "p.md": PLAN }, (box) => {
     const firstSecond = Math.floor(Date.now() / 1000) * 1000;
     const result = runPlansReopen(["close", "p.md", "--note", "done"], envOf(box, PATH));
@@ -276,7 +277,7 @@ await test(
 );
 
 // The stamp is UTC: the process zone never reaches the file.
-await test("the process zone never reaches the plan", { timeout: 10000 }, () => {
+await test("the process zone never reaches the plan", { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
   const zone = process.env.TZ;
   const files = new Set<string>();
   try {
@@ -309,7 +310,7 @@ await test("the process zone never reaches the plan", { timeout: 10000 }, () => 
 // pass (the refusals of `commands-plans` defer an existing plan) and creates nothing.
 await test(
   "a table that needs new columns hands over as before without a lock file",
-  { timeout: 10000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   withBox(
     {
       "p.md":

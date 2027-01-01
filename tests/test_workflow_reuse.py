@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from textwrap import dedent
 import unittest
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[1] / ".github/workflows"
 SHA = "a" * 40
@@ -49,7 +50,7 @@ class ValidateRouting(unittest.TestCase):
                 output.touch()
                 run = subprocess.run(["bash", "-e", "-c", command],
                                      env={**os.environ, "BEHAVIOUR_RESULT": result, "GITHUB_OUTPUT": str(output)},
-                                     text=True, capture_output=True, timeout=10)
+                                     text=True, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
                 self.assertEqual(run.returncode == 0, result == "success", run.stdout + run.stderr)
                 self.assertEqual(output.read_text(), "verified=true\n" if result == "success" else "")
 
@@ -69,7 +70,7 @@ class ValidateRouting(unittest.TestCase):
                 fake = 'python3() { echo invoked; return "$REPLAY_RC"; }\n'
                 run = subprocess.run(["bash", "-e", "-c", fake + command],
                                      env={**os.environ, "SELECTION": selection, "REPLAY_RC": str(replay_rc)},
-                                     text=True, capture_output=True, timeout=10)
+                                     text=True, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
                 self.assertEqual(run.returncode == 0, succeeds, run.stdout + run.stderr)
                 self.assertEqual(run.stdout.splitlines().count("invoked"), calls)
 

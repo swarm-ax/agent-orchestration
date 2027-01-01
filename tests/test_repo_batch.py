@@ -8,7 +8,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests.test_repo import git, git_fixture, repo, write
 from tools.repo_common import SKILL_PATH
 from tools.repo_versions import release_plan
@@ -122,7 +122,7 @@ class Batch(unittest.TestCase):
                         "merge-group: malformed batch tail: 2 one-parent commits follow the merges and they change "
                         "markers, where only one seal may: rebuild the batch"])
                     result = subprocess.run(["python3", "-I", str(ROOT / HELPER), self.base], cwd=self.root,
-                                            capture_output=True, text=True, timeout=60)
+                                            capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn("cannot inspect the batch", result.stderr)
 
@@ -266,7 +266,7 @@ class Batch(unittest.TestCase):
         env = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(output), "PRIOR": "",
                "CANDIDATE_BASE": base or self.base}
         result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=self.root,
-                                env=env, capture_output=True, text=True, timeout=60)
+                                env=env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(result.returncode, 0, result.stderr)
         return output.read_text().split()
 
@@ -325,7 +325,7 @@ class Batch(unittest.TestCase):
         for args in (["missing-ref"], []):
             with self.subTest(args=args):
                 result = subprocess.run(["python3", "-I", str(ROOT / HELPER), *args], cwd=self.root,
-                                        capture_output=True, text=True, timeout=60)
+                                        capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("cannot inspect the batch", result.stderr)
 

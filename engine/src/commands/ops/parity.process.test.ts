@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -473,7 +474,7 @@ function runBoth(spec: Case, dir: string): { port: OpsCommandResult; python?: Op
     cwd,
     env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 20000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   const python = {
     status: "handled" as const,

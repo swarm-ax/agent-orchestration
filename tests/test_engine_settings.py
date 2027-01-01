@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from tests._isolation import isolate_module, run_orch
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_orch
 from tests._orch_test_support import ORCH, orch
 
 setUpModule = isolate_module
@@ -293,7 +293,7 @@ class EngineSettings(TestCase):
             shutil.copyfile(engine / "src" / name, target)
         result = subprocess.run(
             [str(node), str(checkout / "src/cli.ts"), "hook", "--help"],
-            capture_output=True, text=True, timeout=10, check=False,
+            capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 

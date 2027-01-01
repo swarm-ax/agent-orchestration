@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runLiveProbeCommand } from "./probe-live.ts";
 
@@ -68,7 +69,7 @@ function fixture(
       AGENT_ORCHESTRATION_HARNESS: "t3",
     },
     encoding: "utf8" as const,
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   };
 }
 

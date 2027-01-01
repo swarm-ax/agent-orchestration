@@ -6,6 +6,7 @@ import time
 import unittest
 
 from tests import test_skill_launcher_fingerprint as fingerprint
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 recorded = fingerprint.recorded
 row = fingerprint.row
@@ -84,11 +85,11 @@ class BackgroundSignedEngine(unittest.TestCase):
                         self.assertFalse(self.record.exists())
                     finally:
                         release.touch()
-                    self.assertEqual(waiter.communicate(timeout=10), ("signed probe a b\n", ""))
+                    self.assertEqual(waiter.communicate(timeout=PROCESS_HANG_TIMEOUT), ("signed probe a b\n", ""))
                     self.assertEqual(waiter.returncode, 0)
             finally:
                 release.touch()
-            self.assertEqual(installer.communicate(timeout=5), ("", ""))
+            self.assertEqual(installer.communicate(timeout=PROCESS_HANG_TIMEOUT), ("", ""))
             self.assertEqual((len(self.lines("asked")), len(self.lines("log"))), (1, 1))
 
     def without_node(self):

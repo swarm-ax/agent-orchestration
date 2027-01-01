@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { compare, type Case } from "./close-harness.process.test.ts";
 import { runPlansReopen } from "./entry.ts";
 
@@ -192,7 +193,8 @@ const cases: Case[] = [
   }),
 ];
 
-for (const spec of cases) await test(spec.name, { timeout: 20000 }, () => compare(spec));
+for (const spec of cases)
+  await test(spec.name, { timeout: PROCESS_HANG_TIMEOUT_MS }, () => compare(spec));
 
 await test("disabled evidence_store handles natively even with swarmready on PATH", () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "close-ev-")));

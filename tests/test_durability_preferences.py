@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from tests import test_daemon_durability as worker
-from tests._isolation import isolate_module, run_cli, run_orch
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli, run_orch
 from tests._orch_test_support import ORCH, orch
 
 setUpModule = isolate_module
@@ -129,7 +129,7 @@ sys.setprofile(snapshot)
                 self.assertEqual(expected[2], 6 if mode == "on" else 0)
                 self.reset(mode)
                 cli = run_cli(self.home / "tracer.py", str(ORCH), "--harness", "codex", "log",
-                              *item["params"]["argv"], cwd=self.home, env=self.env, capture_output=True, text=True, timeout=30)
+                              *item["params"]["argv"], cwd=self.home, env=self.env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
                 self.assertEqual((cli.returncode, cli.stdout, self.count()), expected, cli.stderr)
 
     def test_random_batches_match_individual_requests(self):

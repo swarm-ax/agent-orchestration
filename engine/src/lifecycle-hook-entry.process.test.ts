@@ -1,5 +1,4 @@
 // `orch hook lifecycle` through the real src/native.ts entry (and the compiled executable when
-// ORCH_BIN names one): same output as the direct receiver, one appended row, always exit 0.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -9,6 +8,9 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import type { TestContext } from "node:test";
+
+// ORCH_BIN names one): same output as the direct receiver, one appended row, always exit 0.
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 
 const entry = join(import.meta.dirname, "native.ts");
 const receiver = join(import.meta.dirname, "lifecycle-hook-cli.ts");
@@ -147,7 +149,7 @@ function suite(name: string, command: () => [string, ...string[]]) {
         env,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.equal(result.signal, null, "hook did not exit");

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import type { Outcome } from "./host-shape/tree.ts";
 
 type KeyedHost = {
@@ -35,7 +36,7 @@ export function createKeyedHost(): KeyedHost {
       cwd,
       env: { ...env, AO_ENGINE: "python" },
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     if (run.error !== undefined) throw run.error;
     return { code: run.status, stdout: run.stdout, stderr: run.stderr };

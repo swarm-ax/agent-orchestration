@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { appendLocked, ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { runPlansItem } from "../commands/plans/item.ts";
 import { ledgerEntries } from "../commands/review/ledger-read.ts";
@@ -139,7 +140,7 @@ await test("first append after torn tail is visible across rotation and deduplic
 
 await test(
   "child killed with SIGKILL before plan replace preserves previous document and allows recovery",
-  { timeout: 15_000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const root = sandbox(t);
     const plansDir = join(root, "plans");

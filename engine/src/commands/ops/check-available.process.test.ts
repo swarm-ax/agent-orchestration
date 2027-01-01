@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { guardDefer, tree } from "../../slice-router/host-shape/tree.ts";
 import { runOpsCommand } from "./entry.ts";
 
@@ -123,7 +124,7 @@ for (const spec of cases) {
         cwd,
         env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(python.error);
       assert.equal(python.status, 0, python.stdout + python.stderr);
@@ -372,7 +373,7 @@ for (const spec of discoveryCases) {
         cwd,
         env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(python.error);
       assert.equal(python.status, spec.exitCode ?? 0, python.stdout + python.stderr);

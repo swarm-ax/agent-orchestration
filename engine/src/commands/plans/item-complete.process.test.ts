@@ -16,6 +16,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { runPlansItem } from "./entry.ts";
 import { type Case, NOW, plan, row, runCases } from "./item-harness.process.test.ts";
 
@@ -196,11 +197,15 @@ void test("Python and TypeScript completions preserve both rows and both receipt
   try {
     writeFileSync(path, plan([active, active.replace("| a |", "| b |")]));
     const results = await Promise.allSettled([
-      promisify(execFile)("python3", [oracle, "item", ...args("a")], { cwd, env, timeout: 15000 }),
+      promisify(execFile)("python3", [oracle, "item", ...args("a")], {
+        cwd,
+        env,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
+      }),
       promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, ...args("b")], {
         cwd,
         env,
-        timeout: 15000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       }),
     ]);
     for (const result of results) if (result.status === "rejected") throw result.reason;

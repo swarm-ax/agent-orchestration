@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import test, { type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { Defer } from "../review/report-text.ts";
 import { reviewWriter } from "../review/review-append.ts";
 import { appendStream } from "./ordered-store.ts";
@@ -41,7 +42,7 @@ else:
     {
       cwd: new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url),
       encoding: "utf8",
-      timeout: 10000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: {
         PATH: process.env.PATH,
         HOME: dir,

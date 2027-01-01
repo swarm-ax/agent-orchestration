@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { recentPathAntibodies } from "./brief-ledger.ts";
 import { briefStream } from "./brief.ts";
 import { pythonRegex } from "./parity/regex.ts";
@@ -127,7 +128,7 @@ void test("authorized launch source matches the Python path and active-ledger pr
           GIT_CONFIG_NOSYSTEM: "1",
         },
         encoding: "utf8",
-        timeout: 30_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         input: JSON.stringify({
           request,
           cases,

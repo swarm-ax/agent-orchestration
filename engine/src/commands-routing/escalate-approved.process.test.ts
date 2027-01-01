@@ -1,11 +1,12 @@
 // `--approved --to`, reviewer independence and pool restrictions of `escalate`, each against
-// Python on the same host. A `quiet` case and a `reason` case both prove that no file changed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
+// Python on the same host. A `quiet` case and a `reason` case both prove that no file changed.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { dispatchSliceA } from "../slice-router/entry.ts";
 import {
   argsOf,
@@ -539,7 +540,7 @@ for (const [label, extra] of [
     const oracle = spawnSync(
       "python3",
       [join(root, "skills/agent-orchestration/scripts/orch.py"), "escalate", ...argv],
-      { cwd, env, encoding: "utf8", timeout: 15_000 },
+      { cwd, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.ifError(oracle.error);
     assert.ok(oracle.stdout.includes(together), oracle.stdout);

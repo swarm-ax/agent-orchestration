@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { fileFlock } from "./idempotency-store.ts";
 
 // Every receipt store below is built twice: `orch_idempotency.py` runs one keyed call on the first
@@ -359,7 +360,7 @@ print(json.dumps(seen))`;
   const done = spawnSync("python3", ["-IB", "-c", code, scripts], {
     input: JSON.stringify(dirs),
     encoding: "utf8",
-    timeout: 60000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(done.status, 0, done.stderr);
   return JSON.parse(done.stdout) as Seen[];

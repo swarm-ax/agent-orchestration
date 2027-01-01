@@ -15,6 +15,8 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { after } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const SCRIPTS = join(ROOT, "skills/agent-orchestration/scripts");
 export const NOW = "2026-12-26T10:00:00Z";
@@ -159,7 +161,7 @@ export function runPython(
   const py = spawnSync("python3", ["-B", "-c", PY_ORACLE], {
     input: JSON.stringify({ cwd, argv: ["review-round", ...argv], env }),
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: { ...env, PATH: BASE_PATH },
   });
   assert.equal(py.status, 0, py.stderr);

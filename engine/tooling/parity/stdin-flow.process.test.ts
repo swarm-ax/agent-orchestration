@@ -4,6 +4,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { checkStdinFlow } from "./stdin-flow-cases.ts";
 
 const handover = new URL("../../src/stdin-handover.ts", import.meta.url).href;
@@ -70,7 +71,7 @@ void test(
         process.execPath,
         ORDERS,
       ],
-      { encoding: "utf8", timeout: 60_000 },
+      { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.deepEqual([done.status, done.stdout, done.stderr], [0, "48\n", ""]);
   },

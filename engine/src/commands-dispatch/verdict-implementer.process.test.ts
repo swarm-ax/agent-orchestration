@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { nodeLocks } from "../commands/landing/forge/node-locks.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";
@@ -336,7 +337,7 @@ for (const [label, targetRef] of [
           cwd: side.cwd,
           env: side.env,
           encoding: "utf8",
-          timeout: 60_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
         assert.equal(picked.status, 0, picked.stderr + picked.stdout);
       }

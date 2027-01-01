@@ -1,12 +1,4 @@
 // #617 twin replay T3a: the report over synthetic transcripts whose calls carry sentinel values.
-// The report names the engine and prints only counts and fixed words: no sentinel reaches stdout or
-// stderr, no path outside the private work folder changes, and the work folder is gone afterwards.
-// Without a working bwrap it prints the refusal instead, under the same guarantees. Transcripts it
-// cannot read are counted, not printed, and a report with no form but `other` passing on real
-// calls, or without the commands orch.py takes, exits 1, and so does one whose calls were all
-// deferred. Given a native binary, or `--chain`, its report says so. A call of exactly
-// `--self-check` is counted as excluded, not replayed. Its only stderr line, at the end of so few
-// calls, is its progress: counts and seconds by phase.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -23,6 +15,15 @@ import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+// The report names the engine and prints only counts and fixed words: no sentinel reaches stdout or
+// stderr, no path outside the private work folder changes, and the work folder is gone afterwards.
+// Without a working bwrap it prints the refusal instead, under the same guarantees. Transcripts it
+// cannot read are counted, not printed, and a report with no form but `other` passing on real
+// calls, or without the commands orch.py takes, exits 1, and so does one whose calls were all
+// deferred. Given a native binary, or `--chain`, its report says so. A call of exactly
+// `--self-check` is counted as excluded, not replayed. Its only stderr line, at the end of so few
+// calls, is its progress: counts and seconds by phase.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../process-timeout.fixture.ts";
 import { bwrapWorks, REFUSAL } from "./box.ts";
 import { snapshot, touched } from "./tree.ts";
 import { run } from "./twin.ts";
@@ -116,7 +117,7 @@ void test("the report holds no value of the calls it replayed, and writes only i
           AO_VERIFY_SLOT_DIR: slots,
         },
         encoding: "utf8",
-        timeout: 100_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.equal(done.signal, null, "the report finished");
       assert.equal(`${done.stdout}${done.stderr}`.includes(SENTINEL), false, "no sentinel printed");
@@ -166,7 +167,7 @@ void test("the report holds no value of the calls it replayed, and writes only i
             AO_VERIFY_SLOT_DIR: slots,
           },
           encoding: "utf8",
-          timeout: 100_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         },
       );
       assert.equal(
@@ -209,7 +210,7 @@ void test("the report holds no value of the calls it replayed, and writes only i
           AO_VERIFY_SLOT_DIR: slots,
         },
         encoding: "utf8",
-        timeout: 100_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.deepEqual(
         [lost.status, lost.stdout, lost.stderr],
@@ -240,7 +241,7 @@ void test("unreadable transcripts are counted, and no real call compared exits 1
     const done = spawnSync(process.execPath, [TWIN, "--scratch", scratch], {
       env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
       encoding: "utf8",
-      timeout: 100_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(`${done.stdout}${done.stderr}`.includes(SENTINEL), false, "no sentinel printed");
     assert.equal(done.status, 1);
@@ -281,7 +282,7 @@ void test("calls of no command orch.py takes never pass the report alone", () =>
     const done = spawnSync(process.execPath, [TWIN, "--scratch", scratch], {
       env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
       encoding: "utf8",
-      timeout: 100_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(done.status, 1);
     if (!bwrapWorks()) return;
@@ -421,7 +422,7 @@ void test("repeatable --command filters replayed calls and rejects empty or unkn
       {
         env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
         encoding: "utf8",
-        timeout: 100_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.equal(done.status, 0, done.stderr);
@@ -441,7 +442,7 @@ void test("repeatable --command filters replayed calls and rejects empty or unkn
         AO_TEST_TMPDIR: defaultTmp,
       },
       encoding: "utf8",
-      timeout: 100_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(withDefault.status, 0, withDefault.stderr);
     assert.deepEqual(readdirSync(defaultTmp), [`ao-scratch-${String(process.getuid?.())}`]);

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { ledger, of, write } from "../outcomes/synthetic.test.ts";
 import { runLedgerCommand } from "./entry.ts";
@@ -167,7 +168,7 @@ function oracle(folder: string, env: Record<string, string>, args: string[]) {
     cwd: folder,
     env: { ...env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
 }
 

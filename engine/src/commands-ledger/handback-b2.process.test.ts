@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   binding,
   done,
@@ -60,7 +61,7 @@ function compare(
     cwd: py.work,
     env: py.env,
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(expected.error);
   assert.equal(expected.status, 0, expected.stdout + expected.stderr);

@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { SLICE_A_COMMANDS, dispatchSliceA, type SliceACommand } from "./entry.ts";
 
 // Rolling Slice A soak: every command goes through `dispatchSliceA` with engine `ts` in a
@@ -242,7 +243,7 @@ for (const spec of cases) {
         cwd,
         encoding: "utf8",
         input: "",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         env: { ...env, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
       });
       const after = [listing(home), listing(work)];

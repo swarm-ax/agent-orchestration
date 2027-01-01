@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { openStateStore } from "../state-store/entry.ts";
 
@@ -104,7 +105,7 @@ function fixture(t: TestContext) {
     return spawnSync(
       process.execPath,
       [cli, "review-pack", "--base", base, "--head", sha, ...flags, "--sieve-only", "--json"],
-      { cwd: dir, encoding: "utf8", env: { ...rest, ...env }, timeout: 30_000 },
+      { cwd: dir, encoding: "utf8", env: { ...rest, ...env }, timeout: PROCESS_HANG_TIMEOUT_MS },
     );
   };
   const outcome = (result: ReturnType<typeof review>): Outcome => {

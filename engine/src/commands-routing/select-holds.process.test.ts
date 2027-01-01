@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { loadSelectHost, type HeldCall, selectHold } from "./entry.ts";
 import { guarded, handled, type RoutingEnv } from "./types.ts";
 
@@ -157,7 +158,7 @@ function python(box: Sandbox, call: HeldCall): { said: string[]; held: boolean }
     cwd: box.env.cwd,
     env: { ...box.env.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   const lines = done.stdout.split("\n").filter((line) => line !== "");
   // The cap exits 3; a paused plan's hold exits 0.

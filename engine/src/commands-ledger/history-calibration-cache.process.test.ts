@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { loadGovernanceArchives, persistGovernanceSummaries } from "../host/ledger-cache.ts";
 import { of, write } from "../outcomes/synthetic.test.ts";
 import { runLedgerCommand } from "./entry.ts";
@@ -72,7 +73,7 @@ for (const mode of [
       cwd,
       env: uncached,
       encoding: "utf8",
-      timeout: 10000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(expected.status, 0, expected.stderr);
     const result = {

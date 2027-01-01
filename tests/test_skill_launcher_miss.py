@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from tests import test_skill_launcher as base
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 
 class Mirror(ThreadingHTTPServer):
@@ -133,7 +134,7 @@ class MissPath(unittest.TestCase):
         self.marker = self.final.with_name("orch.verified")
         self.addCleanup(self.stop_background)
 
-    def call(self, *args, wrapper=(), timeout=20, pass_fds=(), stdin=None, **env):
+    def call(self, *args, wrapper=(), timeout=PROCESS_HANG_TIMEOUT, pass_fds=(), stdin=None, **env):
         # its own session, as a harness that kills the call's group would start it
         child = subprocess.Popen(
             [*wrapper, *self.shell, self.launcher, *args],
@@ -228,7 +229,7 @@ class MissPath(unittest.TestCase):
     def test_forty_parallel_misses_answer_at_once_and_download_once(self):
         self.mirror.mode = "hold"
         self.assertEqual(self.calls(40, "--help"), [self.expected] * 40)
-        self.assertTrue(self.mirror.started.wait(20))
+        self.assertTrue(self.mirror.started.wait(PROCESS_HANG_TIMEOUT))
         # every call returned, and every other background install left, while the download was held
         deadline = time.monotonic() + 15
         while len(self.running()) > 1 or not self.pids("bg.start"):
@@ -247,7 +248,7 @@ class MissPath(unittest.TestCase):
     def test_a_download_killed_with_its_group_leaves_nothing_broken(self):
         self.mirror.mode = "hold"
         self.assertEqual(self.call("--help"), self.expected)
-        self.assertTrue(self.mirror.started.wait(20))
+        self.assertTrue(self.mirror.started.wait(PROCESS_HANG_TIMEOUT))
         (pid,) = self.pids("bg.start")
         group = os.getpgid(pid)
         self.assertNotIn(group, (os.getpgrp(), self.caller))  # detached from the caller's group
@@ -299,7 +300,7 @@ class MissPath(unittest.TestCase):
             for fd in (stdin, *(fd for _, fd in pipes)):
                 os.close(fd)
         self.assertEqual(outcome, self.expected)
-        self.assertTrue(self.mirror.started.wait(20))
+        self.assertTrue(self.mirror.started.wait(PROCESS_HANG_TIMEOUT))
         with self.assertRaises(BrokenPipeError):  # nobody reads the caller's input any more
             os.write(feed, b"x")
         for read, fd in pipes:
@@ -352,7 +353,7 @@ class MissPath(unittest.TestCase):
                 with self.subTest(shell=name, cache=env.get("AO_BIN_CACHE_DIR", "xdg")):
                     self.env, saved = env if "PATH" in env else self.env | env, self.env
                     try:
-                        self.assertEqual(self.call("--help", timeout=5), self.expected)
+                        self.assertEqual(self.call("--help", timeout=PROCESS_HANG_TIMEOUT), self.expected)
                     finally:
                         self.env = saved
         self.settle()

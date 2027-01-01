@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { appendRow, cleanRow } from "../commands/landing/node-compositor-fixture.test.ts";
 import {
   fx,
@@ -59,7 +60,7 @@ async function compare(req: Request, TZ = "Pacific/Auckland", extra = {}, cwd = 
   const direct = spawnSync(process.execPath, [cli, req.params.command, ...req.params.argv], {
     cwd,
     env: { ...vars, PATH: fx.env.PATH, AO_ENGINE: "ts" },
-    timeout: 30000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     encoding: "utf8",
   });
   assert.deepEqual(
@@ -81,7 +82,7 @@ async function compare(req: Request, TZ = "Pacific/Auckland", extra = {}, cwd = 
       env: { ...vars, PATH: fx.env.PATH },
       input: JSON.stringify(req),
       encoding: "utf8",
-      timeout: 30000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout) as unknown, oracle);

@@ -15,6 +15,7 @@ import warnings
 import zipfile
 
 from tests._engine_publish import HASH, PREDICATE, ROOT, TARGETS, EnginePublishCase, yaml
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 
 class EnginePublish(EnginePublishCase):
@@ -141,7 +142,7 @@ gh() {
 
     @unittest.skipUnless(shutil.which("node"), "requires Node")
     def test_skill_identity_matches_the_launcher(self):
-        if int(subprocess.check_output(["node", "-p", "process.versions.node.split('.')[0]"], timeout=5)) < 24:
+        if int(subprocess.check_output(["node", "-p", "process.versions.node.split('.')[0]"], timeout=PROCESS_HANG_TIMEOUT)) < 24:
             self.skipTest("requires Node 24+")
         step = self.verify.split("- name: Compute the skill identity\n")[1].split("\n      - ")[0]
         self.assertIn("if: steps.release.outputs.source_hash != ''\n", step)
@@ -149,7 +150,7 @@ gh() {
         function = "skill_identity() {" + launcher.split("skill_identity() {")[1].split("\n}\n")[0]
         shell = subprocess.check_output(
             ["sh", "-c", function + '\n}\nskill=$1; skill_identity && echo "$id"', "sh",
-             str(ROOT / "skills/agent-orchestration")], text=True, timeout=30,
+             str(ROOT / "skills/agent-orchestration")], text=True, timeout=PROCESS_HANG_TIMEOUT,
         ).strip()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -339,7 +340,7 @@ node() {
     @unittest.skipUnless(shutil.which("node") and shutil.which("unzip") and shutil.which("jq"),
                          "requires Node, unzip, and jq")
     def test_manifest_and_verified_transfer(self):
-        if int(subprocess.check_output(["node", "-p", "process.versions.node.split('.')[0]"], timeout=5)) < 24:
+        if int(subprocess.check_output(["node", "-p", "process.versions.node.split('.')[0]"], timeout=PROCESS_HANG_TIMEOUT)) < 24:
             self.skipTest("requires Node 24+")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

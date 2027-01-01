@@ -17,6 +17,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import {
   lines,
@@ -156,7 +157,7 @@ function call(
     cwd: side.cwd,
     env: { ...side.env, IN: input, ...more },
     encoding: "utf8",
-    timeout: 25_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { code: done.status, stdout: done.stdout, stderr: done.stderr };
 }

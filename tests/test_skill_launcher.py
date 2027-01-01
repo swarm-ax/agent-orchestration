@@ -11,6 +11,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/agent-orchestration"
@@ -75,7 +76,7 @@ exit "${{FAIL:-0}}"
             env=self.env | env,
             cwd=self.root,
             capture_output=True,
-            timeout=20,
+            timeout=PROCESS_HANG_TIMEOUT,
         )
 
     def refused(self, **env):
@@ -119,7 +120,7 @@ exit "${{FAIL:-0}}"
             seen = []
             for command in (["python3", self.scripts / "orch.py"], [*self.shell, self.launcher]):
                 runs.unlink(missing_ok=True)
-                done = subprocess.run([*command, "py"], env=env, cwd=self.root, capture_output=True, timeout=20)
+                done = subprocess.run([*command, "py"], env=env, cwd=self.root, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
                 seen.append((done.stdout, done.stderr, done.returncode,
                              len(runs.read_text().splitlines()) if runs.exists() else 0))
             with self.subTest(engine=engine, native=native):
@@ -432,7 +433,7 @@ exec /bin/mv "$@"
             # Start the waiter only after the owner has entered curl.
             owner = pool.submit(self.traced_install, 1, 2)
             while not owner.done() and not (self.root / "downloading").exists():
-                wait([owner], timeout=0.01)
+                wait([owner], timeout=0.01)  # timeout-contract: sample installers without waiting for them to finish
             contender = pool.submit(self.traced_install, 2, 1)
             results = [owner.result(), contender.result()]
         reports = [f"HOME/waiting exists={(self.root / 'waiting').exists()}"]
@@ -599,7 +600,7 @@ exec /bin/mv "$@"
                         env=self.env | {"AO_ENGINE_DIR": "/stale"} | env,
                         cwd=self.root,
                         capture_output=True,
-                        timeout=20,
+                        timeout=PROCESS_HANG_TIMEOUT,
                     )
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
             if marker is not None:
@@ -728,7 +729,7 @@ exec /bin/mv "$@"
             env=self.env,
             cwd=self.root,
             capture_output=True,
-            timeout=20,
+            timeout=PROCESS_HANG_TIMEOUT,
         )
         self.assertEqual(via_link.returncode, 0, via_link.stderr)
         self.assertEqual(via_link.stdout.decode().strip(), direct.stdout.decode().strip())
@@ -773,7 +774,7 @@ exec /bin/mv "$@"
                 env=env,
                 cwd=self.root,
                 capture_output=True,
-                timeout=20,
+                timeout=PROCESS_HANG_TIMEOUT,
             )
             self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
 

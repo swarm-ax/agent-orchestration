@@ -7,6 +7,8 @@ import process from "node:process";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+
 const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
 
 function fixture(t: TestContext) {
@@ -49,7 +51,7 @@ function fixture(t: TestContext) {
         env: { ...env, ...options },
         encoding: "utf8",
         input: JSON.stringify(step) + "\n",
-        timeout: 15000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       },
     );
     assert.ifError(error);

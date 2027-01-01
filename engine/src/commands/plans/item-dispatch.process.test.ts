@@ -6,6 +6,7 @@ import test from "node:test";
 import { promisify } from "node:util";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runPlansItem } from "./entry.ts";
 import {
@@ -141,7 +142,7 @@ await runCases([
 
 // Request and gate digests include the absolute path. Replay both writers in the same sandbox.
 async function compare(c: Case, retry = false) {
-  await test(c.name, { timeout: 15000 }, () => {
+  await test(c.name, { timeout: PROCESS_HANG_TIMEOUT_MS }, () => {
     const box = build(c);
     try {
       const run = () => {
@@ -223,11 +224,15 @@ void test("mixed writers issue one reservation for competing steps", async () =>
  process.stdout.write(result.stdout);`;
   try {
     const results = await Promise.allSettled([
-      promisify(execFile)("python3", [oracle, "item", ...args], { cwd, env, timeout: 15000 }),
+      promisify(execFile)("python3", [oracle, "item", ...args], {
+        cwd,
+        env,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
+      }),
       promisify(execFile)(
         process.execPath,
         ["--input-type=module", "-e", script, ...args.map((a) => (a === "review:1" ? "next" : a))],
-        { cwd, env, timeout: 15000 },
+        { cwd, env, timeout: PROCESS_HANG_TIMEOUT_MS },
       ),
     ]);
     const output = results

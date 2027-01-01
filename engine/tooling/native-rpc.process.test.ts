@@ -17,6 +17,7 @@ import { test, type TestContext } from "node:test";
 import { remote, checkoutIdentity, singleLine, socketPath } from "../src/daemon-client.ts";
 import { frames } from "../src/daemon-frames.ts";
 import { helloMismatch, direct, isolate, mutation, query } from "./daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 
 const binary = process.argv[2];
 const raw = query(1);
@@ -57,7 +58,10 @@ exec python3 "$@"
     args = ["--rpc"],
   ) {
     assert.ok(binary !== undefined);
-    const child = spawn(binary, args, { env: { ...env, ...extra }, timeout: 10000 });
+    const child = spawn(binary, args, {
+      env: { ...env, ...extra },
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     child.stdout.on("data", (b: Buffer) => out.push(b));
@@ -320,7 +324,7 @@ void test("A11 native query matches a live foreground daemon", async (t) => {
     return t.skip("run pnpm test:daemon-native to build the native RPC executable");
   const f = fixture(t);
   const child = f.start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const health = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" });
   const env = { PATH: process.env.PATH };
   const result = await f.run(health, env);
@@ -343,7 +347,7 @@ void test("A11 PATH lookup checks the actual parent of a symlink target", async 
     return t.skip("run pnpm test:daemon-native to build the native RPC executable");
   const f = fixture(t);
   const child = f.start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const health = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" });
   const local = success(direct(health));
   mkdirSync(f.dir + "/target/leaf", { recursive: true });

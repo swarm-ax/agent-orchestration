@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { parseArgsWith, parseFlagsWith, type ArgsSpec, type Rules } from "./argv.ts";
 import { deferralReason, guarded, handled } from "./result.ts";
 
@@ -59,7 +60,7 @@ await test("every argv the reader decides matches argparse", () => {
     input: JSON.stringify(cases),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(python.status, 0, python.stderr);
   const expected = JSON.parse(python.stdout) as unknown[];
@@ -111,7 +112,7 @@ json.dump([[v for v in vars(p.parse_args(a)).values() if v is not None] for a in
   const python = spawnSync("python3", ["-I", "-c", oracle], {
     input: JSON.stringify(cases),
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(python.status, 0, python.stderr);
   const expected = JSON.parse(python.stdout) as string[][];

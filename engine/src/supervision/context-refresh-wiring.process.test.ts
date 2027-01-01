@@ -5,6 +5,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   assetsYaml,
   contractJson,
@@ -53,7 +54,7 @@ function fixture(t: TestContext, optOut = false) {
       env,
       input: payload === undefined ? "" : JSON.stringify(payload),
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(result.status, 0, result.stderr);
     assert.equal((result.stdout + result.stderr).includes("synthetic-private-"), false);

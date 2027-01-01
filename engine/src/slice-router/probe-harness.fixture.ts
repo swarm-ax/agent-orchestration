@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { record } from "../contracts.ts";
 import { envFor, NOW } from "../host/probe-argv.fixture.ts";
 
@@ -57,7 +58,13 @@ export function run(
   vars = env(cwd),
   input?: string,
 ): ProbeResult {
-  const result = spawnSync(bin, argv, { cwd, env: vars, input, encoding: "utf8", timeout: 20_000 });
+  const result = spawnSync(bin, argv, {
+    cwd,
+    env: vars,
+    input,
+    encoding: "utf8",
+    timeout: PROCESS_HANG_TIMEOUT_MS,
+  });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };

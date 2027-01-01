@@ -16,6 +16,7 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 import {
   closeOrchPythonWorker,
   orchPythonWorkerPid,
@@ -52,14 +53,14 @@ function cold(argv: string[], options: Omit<OrchOptions, "timeoutMs">) {
     env: options.env,
     input: options.input,
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   return { status, signal, stdout, stderr };
 }
 
 function same(argv: string[], options: Omit<OrchOptions, "timeoutMs">, warm = true) {
   const expected = cold(argv, options);
-  const got = runOrchPython(argv, { ...options, timeoutMs: 60_000 });
+  const got = runOrchPython(argv, { ...options, timeoutMs: PROCESS_HANG_TIMEOUT_MS });
   const { status, signal, stdout, stderr } = got;
   assert.deepEqual({ status, signal, stdout, stderr }, expected, argv.join(" "));
   assert.equal(got.warm, warm && warmHost, argv.join(" "));
@@ -111,7 +112,12 @@ await test("the non-isolated form answers as `python3 orch.py`", () => {
   const shared = box("shared");
   const at = { ...shared, env: { ...shared.env, PYTHONDONTWRITEBYTECODE: "1" } };
   const done = spawnSync("python3", [orch, ...check], { ...at, encoding: "utf8" });
-  const got = runOrchPython(check, { ...at, timeoutMs: 60_000, isolated: false, input: "" });
+  const got = runOrchPython(check, {
+    ...at,
+    timeoutMs: PROCESS_HANG_TIMEOUT_MS,
+    isolated: false,
+    input: "",
+  });
   assert.deepEqual(
     [got.status, got.stdout, got.stderr, got.warm],
     [done.status, done.stdout, done.stderr, warmHost],
@@ -127,8 +133,11 @@ await test("kill switches, stdin, daemon-like arguments and `cold` stay cold", (
     same([...check, extra], at, false);
   for (const name of ["ORCH_BIN", "AO_PYTHON_CLI"])
     same(check, { cwd: at.cwd, env: { ...at.env, [name]: orch } }, false);
-  assert.equal(runOrchPython(check, { ...at, timeoutMs: 60_000, cold: true }).warm, false);
-  const missing = { cwd: join(base, "gone"), env: at.env, timeoutMs: 60_000 };
+  assert.equal(
+    runOrchPython(check, { ...at, timeoutMs: PROCESS_HANG_TIMEOUT_MS, cold: true }).warm,
+    false,
+  );
+  const missing = { cwd: join(base, "gone"), env: at.env, timeoutMs: PROCESS_HANG_TIMEOUT_MS };
   assert.equal(runOrchPython(check, missing).warm, false);
 });
 
@@ -145,7 +154,7 @@ await test("a failure keeps no state, a timeout recycles and close leaves no pro
   assert.ok(pid !== undefined);
   same(check, at);
   assert.equal(orchPythonWorkerPid(), pid);
-  const late = runOrchPython(check, { ...at, timeoutMs: 1 });
+  const late = runOrchPython(check, { ...at, timeoutMs: 1 }); // timeout-contract: expect the caller budget to expire
   assert.equal(late.status, null);
   assert.equal(late.signal, "SIGTERM");
   assert.equal((late.error as NodeJS.ErrnoException).code, "ETIMEDOUT");
@@ -175,7 +184,7 @@ await test("a test process that just ends leaves no worker behind", async () => 
     cwd: at.cwd,
     env: { ...at.env },
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(done.status, 0, done.stderr);
   assert.ok(Number(done.stdout) > 0, done.stdout);
@@ -241,7 +250,7 @@ await test("git sees the LC_CTYPE a cold interpreter would give it", () => {
       const log = join(at.cwd, `${mode}-${index}.log`);
       const env = { ...at.env, ...locale, LOCALE_LOG: log };
       if (mode === "cold") cold(select, { cwd: at.cwd, env });
-      else runOrchPython(select, { cwd: at.cwd, env, timeoutMs: 60_000 });
+      else runOrchPython(select, { cwd: at.cwd, env, timeoutMs: PROCESS_HANG_TIMEOUT_MS });
       return readFileSync(log, "utf8");
     });
     assert.notEqual(seen[0], "");
@@ -312,7 +321,7 @@ pathlib.Path(sys.argv[2]).write_text("")
       ...at,
       encoding: "utf8",
     });
-    const got = runOrchPython([size, marker], { ...at, timeoutMs: 60_000 });
+    const got = runOrchPython([size, marker], { ...at, timeoutMs: PROCESS_HANG_TIMEOUT_MS });
     assert.equal((expected.error as NodeJS.ErrnoException).code, "ENOBUFS");
     assert.equal((got.error as NodeJS.ErrnoException).code, "ENOBUFS");
     assert.deepEqual(
@@ -487,9 +496,9 @@ time.sleep(20)
     const done = spawnSync("python3", ["-I", at.script, mode], {
       ...options,
       encoding: "utf8",
-      timeout: 1500,
+      timeout: 1500, // timeout-contract: exercise expiration in the direct oracle
     });
-    const got = runOrchPython([mode], { ...at, timeoutMs: 1500 });
+    const got = runOrchPython([mode], { ...at, timeoutMs: 1500 }); // timeout-contract: exercise expiration in the warm oracle
     assert.deepEqual(
       [got.status, got.signal, got.stdout, got.stderr, got.warm],
       [done.status, done.signal, done.stdout, done.stderr, warmHost],
@@ -512,7 +521,7 @@ os.rename("pids.tmp", "pids")
 time.sleep(30)
 `;
   const at = scripted("stubborn", program);
-  const got = runOrchPython([], { ...at, timeoutMs: 1500 });
+  const got = runOrchPython([], { ...at, timeoutMs: 1500 }); // timeout-contract: exercise expiration during stdin transfer
   assert.deepEqual([got.status, got.signal, got.warm], [null, "SIGKILL", true]);
   assert.equal((got.error as NodeJS.ErrnoException).code, "ETIMEDOUT");
   const pids = await written(join(at.cwd, "pids"));

@@ -17,6 +17,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { writeGoldenAtomically } from "./golden-write.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "./process-timeout.fixture.ts";
 import {
   decodeUtf8Strict,
   pythonOracleMode,
@@ -71,7 +72,7 @@ void test("runPythonOracle kills a python3 that ignores SIGTERM at timeout", () 
   const stub = makeStub(`exec "${process.execPath}" "${slow}"`);
   try {
     assert.throws(
-      () => runPythonOracle(["-"], { env: stub.env, timeoutMs: 250 }),
+      () => runPythonOracle(["-"], { env: stub.env, timeoutMs: 250 }), // timeout-contract: expect SIGKILL when the oracle ignores SIGTERM
       (error: NodeJS.ErrnoException & { signal?: string }) =>
         error.code === "ETIMEDOUT" && error.signal === "SIGKILL",
     );
@@ -210,7 +211,7 @@ void test("regen-golden CLI refuses CI=true and CI= without python3", () => {
       cwd: engineRoot,
       env: { CI: ci, PATH: "/nonexistent" },
       encoding: "utf8",
-      timeout: 5_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.notEqual(res.status, 0, `expected non-zero exit for CI=${JSON.stringify(ci)}`);
     assert.match(res.stderr, /forbidden when CI is set/u);

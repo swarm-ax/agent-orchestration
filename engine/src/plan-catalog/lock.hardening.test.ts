@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { holdLockDb, tryLockDb } from "../commands/shared/lock-db.ts";
 import { withPlanLock } from "./lock.ts";
 
@@ -65,7 +66,7 @@ for (const [name, prepare] of Object.entries(unsafe))
     `;
     const run = spawnSync(process.execPath, ["--input-type=module", "--eval", code, plan], {
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(run.signal, null, "the refusal must not block");
     assert.equal(run.status, 1);
@@ -125,7 +126,7 @@ function enter(plan: string, file: string, value: string): string {
   const node = [process.execPath, "--input-type=module", "--eval", code, plan];
   const run = spawnSync("sh", ["-c", script, "sh", file, ...node], {
     encoding: "utf8",
-    timeout: 1000,
+    timeout: 1000, // timeout-contract: expect the waiting child to be stopped
     env: { ...process.env, AO_PLAN_LOCK_FD: value },
   });
   return run.signal === "SIGTERM" ? "waited" : run.stdout.trim() + run.stderr;

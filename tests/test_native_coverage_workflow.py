@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,7 +32,7 @@ class NativeCoverageOnPullRequests(unittest.TestCase):
 
             def git(*args):
                 return subprocess.run(["git", "-C", repo, *args], env=env, check=True, capture_output=True,
-                                      text=True, timeout=10).stdout.strip()
+                                      text=True, timeout=PROCESS_HANG_TIMEOUT).stdout.strip()
 
             bin_dir.mkdir()
             (bin_dir / "pnpm").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nexit {status}\n')
@@ -56,7 +57,7 @@ class NativeCoverageOnPullRequests(unittest.TestCase):
             git("commit", "-q", "-m", "change")
             checked = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.script], cwd=repo / "engine",
                                      env=env | {"CANDIDATE_BASE": candidate_base}, capture_output=True, text=True,
-                                     timeout=10)
+                                     timeout=PROCESS_HANG_TIMEOUT)
             return checked, (log.read_text().splitlines() if log.exists() else [])
 
     def test_step_runs_on_pull_requests_in_an_existing_job(self):

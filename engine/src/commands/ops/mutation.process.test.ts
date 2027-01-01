@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import {
   comparable,
   guardDefer,
@@ -457,7 +458,7 @@ const run = {
       cwd: join(dir, "work"),
       env: { ...env, PYTHONDONTWRITEBYTECODE: "1" },
       encoding: "utf8",
-      timeout: 20000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     return {
       status: "handled",

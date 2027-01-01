@@ -1,5 +1,4 @@
 // Verifies PR-J2a (`ReadJournal`: `readFile`/`readDir` + lstat fast path, `addCheck`, `scanLedger`)
-// in a real scriptc native binary with `AO_PYTHON_CLI` stubbed to exit 97.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +9,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { buildNativeProbe } from "../../../tooling/parity/native-probe.ts";
+// in a real scriptc native binary with `AO_PYTHON_CLI` stubbed to exit 97.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 
 const engine = fileURLToPath(new URL("../../..", import.meta.url));
 const probe = join(engine, "tooling", "parity", "read-journal-native-probe.ts");
@@ -29,7 +30,7 @@ void test("the native build runs ReadJournal readFile/readDir/addCheck/scanLedge
     const native = spawnSync(binary, [root], {
       encoding: "utf8",
       env: { ...process.env, AO_PYTHON_CLI: stub },
-      timeout: 20_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(native.stdout, "true\n", native.stderr);
     assert.equal(native.status, 0, native.stderr);

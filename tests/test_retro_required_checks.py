@@ -1,7 +1,7 @@
 import shlex
 import subprocess
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests._orch_test_support import _OrchCliFixture, orch
 
 setUpModule = isolate_module
@@ -11,7 +11,7 @@ class TestRetroRequiredChecks(_OrchCliFixture):
     def git(self, *args):
         return subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
-            cwd=self.root, capture_output=True, text=True, check=True, timeout=10,
+            cwd=self.root, capture_output=True, text=True, check=True, timeout=PROCESS_HANG_TIMEOUT,
         ).stdout.strip()
 
     def test_dispatch_and_landing_routes(self):

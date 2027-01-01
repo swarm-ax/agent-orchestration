@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 from tools.behaviour import workflow_available
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +36,7 @@ class ReceiptCLI(unittest.TestCase):
         self.report.write_text(text)
         return run_cli(ORCH, "handback", "--ref", ref, "--report", str(self.report),
                        "--repo", "team/project", "--ledger", str(self.ledger), *flags, cwd=self.root,
-                       env=self.env, capture_output=True, text=True, timeout=30)
+                       env=self.env, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
 
     @staticmethod
     def receipt(url=None, head="1" * 40, status="DONE"):

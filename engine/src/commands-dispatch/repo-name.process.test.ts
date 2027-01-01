@@ -6,6 +6,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import {
   lines,
@@ -132,13 +133,13 @@ function runOne(
           cwd: box.work,
           env: { ...box.env, ...envExtra },
           encoding: "utf8",
-          timeout: 20_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         })
       : spawnSync("sh", ["-c", 'printf "%s" "$IN" | "$@"', "sh", cmd, ...args], {
           cwd: box.work,
           env: { ...box.env, ...envExtra, IN: stdin },
           encoding: "utf8",
-          timeout: 20_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
   assert.equal(res.signal, null, `${cmd} timed out or died: ${res.stderr}`);
   return {

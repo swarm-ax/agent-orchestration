@@ -17,6 +17,7 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { testCliEntry, UNBUNDLED_CLI_ENTRY } from "../tooling/test-cli-entry.ts";
 import { assertReviewRoundWithoutPython } from "../tooling/test-review-round.ts";
 
@@ -129,7 +130,7 @@ await test("Node fallback bounds silent stdin without busy-spinning and resets t
       const start = performance.now();
       const child = spawn(process.execPath, [fileURLToPath(cli), "hook", "probe"], {
         stdio: ["pipe", "pipe", "pipe"],
-        timeout: 9_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         killSignal: "SIGKILL",
       });
       let stdout = "";

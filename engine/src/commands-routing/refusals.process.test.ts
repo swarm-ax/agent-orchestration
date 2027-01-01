@@ -1,11 +1,12 @@
 // `defer` and `escalate` refusals over a plain assets.yaml: handled cases match orch.py and write
-// nothing; every verdict, and any state Python reads first, hands over.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
+// nothing; every verdict, and any state Python reads first, hands over.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { skillFile } from "../skill-dir.ts";
 import { dispatchSliceA } from "../slice-router/entry.ts";
 import { assets, compare, plain, pool, type Case } from "./select-sandbox.process.test.ts";
@@ -297,7 +298,7 @@ for (const [command, name] of [
       const child = spawnSync(
         process.execPath,
         ["--input-type=module", "-e", script, command, sandbox, path],
-        { encoding: "utf8", timeout: 10_000 },
+        { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
       );
       assert.equal(child.signal, null, "the read blocked");
       assert.equal(child.stdout, "defer", child.stderr);
@@ -348,7 +349,7 @@ for (const [name, file, kind, withAssets, exit] of [
           cwd: sandbox,
           env: { ...env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
           encoding: "utf8",
-          timeout: 10_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         },
       );
       assert.ifError(oracle.error);

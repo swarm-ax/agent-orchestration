@@ -8,6 +8,7 @@ import test from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 import { isolate } from "../../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { record } from "../contracts.ts";
 import { runtimePath, socketPath } from "../daemon-checkout.ts";
 
@@ -17,7 +18,7 @@ interface Runtime {
 }
 
 async function runtime(child: ReturnType<ReturnType<typeof isolate>["start"]>): Promise<Runtime> {
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   return JSON.parse(readFileSync(runtimePath(socketPath()), "utf8")) as Runtime;
 }
 
@@ -165,7 +166,7 @@ await test("MCP HTTP handles oversized bodies, unknown topics, malformed JSON an
   );
   assert.equal(noAuth.status, 401);
 
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   appendFileSync(dir + "/engine/src/daemon.ts", "\n");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);
@@ -339,7 +340,10 @@ await test("a regular guide edited via shared writable mmap serves the new text 
     writer.kill();
   });
   const lines = createInterface({ input: writer.stdout });
-  assert.equal((await once(lines, "line", { signal: AbortSignal.timeout(3000) }))[0], "ready");
+  assert.equal(
+    (await once(lines, "line", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) }))[0],
+    "ready",
+  );
   const data = await runtime(start("60", "0"));
   const readOnce = () =>
     new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
@@ -380,7 +384,7 @@ await test("a regular guide edited via shared writable mmap serves the new text 
   const first = await readOnce();
   assert.equal(first.status, 200);
   assert.ok(first.body.includes('"text":"first"'), first.body);
-  const changed = once(lines, "line", { signal: AbortSignal.timeout(3000) });
+  const changed = once(lines, "line", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   writer.stdin.write("later\n");
   assert.equal((await changed)[0], "updated");
   const second = await readOnce();

@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import type { Policy } from "../../core/entry.ts";
 import { setRpcNoStdin } from "../../stdin-handover.ts";
 import { compatibilityWarnings } from "./policy-version.ts";
@@ -113,7 +114,7 @@ process.stdout.write(compatibilityWarnings(dir + "/repo", policy, [["Board", "ex
           {
             encoding: "utf8",
             stdio: [held, "pipe", "pipe"],
-            timeout: 10000,
+            timeout: PROCESS_HANG_TIMEOUT_MS,
             killSignal: "SIGKILL",
           },
         );

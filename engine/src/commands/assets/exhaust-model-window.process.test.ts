@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust, type ExhaustEnv } from "./entry-k5.ts";
 import { assetsLockPath } from "./lock.ts";
@@ -79,7 +80,7 @@ function runDiff(name: string, yaml: string, argv: readonly string[], localCatal
       {
         cwd: pySb.root,
         encoding: "utf8",
-        timeout: 15_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         env: { ...pySb.env.env, PATH: process.env.PATH ?? "" },
       },
     );
@@ -113,7 +114,7 @@ const waitLine = (
   child: ChildProcess,
   stream: NodeJS.ReadableStream,
   needle: string,
-  timeoutMs = 10_000,
+  timeoutMs = PROCESS_HANG_TIMEOUT_MS,
 ): Promise<void> =>
   new Promise((resolve, reject) => {
     let buf = "";

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   openOrCreateLineageStore,
   openSafeLineageReader,
@@ -96,7 +97,7 @@ const v4 = STATE_STORE_SCHEMA_DDL + "; INSERT INTO meta VALUES(1,4,1,1)";
 async function concurrent(path: string, phase: string, reader: boolean, timeout = false) {
   const child = spawn("python3", ["-c", holder, path, phase, v4], {
     stdio: ["pipe", "pipe", "inherit"],
-    timeout: 10000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   const closed = once(child, "close");
   try {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { after, beforeEach } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   cleanRow,
   git,
@@ -85,7 +86,7 @@ export function call(
       cwd: fx.repo,
       env: { ...vars, AO_ENGINE: extra.AO_ENGINE ?? (python ? "python" : "ts") },
       encoding: "utf8",
-      timeout: 60000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     },
   );
   assert.ifError(done.error);

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { writeCommandGate } from "./command-gate.ts";
 import { runLedgerMutation } from "./entry.ts";
@@ -86,7 +87,7 @@ await test("a killed writer at the marked create boundary leaves no ledger and r
       cwd: import.meta.dirname,
       env: { HOME: box.dir, PATH: process.env.PATH },
       encoding: "utf8",
-      timeout: 15000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(child.signal, "SIGKILL", child.stderr);
     assert.equal(child.stdout, "[false,false]\n[true,true]\n");

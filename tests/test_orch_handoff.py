@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/agent-orchestration/scripts"
@@ -54,7 +55,7 @@ class DirectCall(unittest.TestCase):
 
     def orch(self, *args, python=(sys.executable,), stdin=subprocess.DEVNULL, **env):
         return subprocess.run([*python, self.scripts / "orch.py", *args], env=self.env | env, stdin=stdin,
-                              capture_output=True, timeout=60)
+                              capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
 
     def launches(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -83,7 +84,7 @@ class DirectCall(unittest.TestCase):
                 self.assert_python(self.orch("--help", **env))
         # The installed hook command names its own route; the hot path stays as it is.
         hook = subprocess.run([sys.executable, "-S", self.scripts / "orch.py", "hook", "probe"], input=b"{}",
-                              env=self.env | {"AO_ENGINE": "hybrid"}, capture_output=True, timeout=60)
+                              env=self.env | {"AO_ENGINE": "hybrid"}, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(hook.returncode, 0, hook.stderr)
         self.assertEqual(self.launches(), [])
 
@@ -116,7 +117,7 @@ class DirectCall(unittest.TestCase):
             with self.subTest(case):
                 run = [sys.executable, self.scripts / "orch.py", "--help", *args]
                 python, hybrid = (subprocess.run(run, env=self.env | extra | {"AO_ENGINE": engine}, capture_output=True,
-                                                 stdin=subprocess.DEVNULL, timeout=60) for engine in ("python", "hybrid"))
+                                                 stdin=subprocess.DEVNULL, timeout=PROCESS_HANG_TIMEOUT) for engine in ("python", "hybrid"))
                 self.assertEqual((hybrid.stdout, hybrid.stderr, hybrid.returncode),
                                  (python.stdout, python.stderr, python.returncode))
                 self.assertEqual(self.launches(), [])
@@ -125,7 +126,7 @@ class DirectCall(unittest.TestCase):
         self.fake(ECHO)
         done = subprocess.run([sys.executable, "-c", RAW_EXECVE, sys.executable, self.scripts / "orch.py", "--help"],
                               env=self.env | {"AO_ENGINE": "hybrid"}, stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=60)
+                              timeout=PROCESS_HANG_TIMEOUT)
         self.assert_python(done)
 
     def test_a_python_child_that_lost_the_markers_ends_in_one_pass(self):
@@ -147,7 +148,7 @@ class DirectCall(unittest.TestCase):
         self.fake("echo $$\nexit 3\n")
         child = subprocess.Popen([sys.executable, self.scripts / "orch.py", "check"], env=self.env | {"AO_ENGINE": "ts"},
                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-        out, _ = child.communicate(timeout=60)
+        out, _ = child.communicate(timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual((out, child.returncode), (f"{child.pid}\n".encode(), 3))
         self.fake("kill -TERM $$\n")
         self.assertEqual(self.orch("check", AO_ENGINE="ts").returncode, -signal.SIGTERM)
@@ -155,10 +156,10 @@ class DirectCall(unittest.TestCase):
     def test_stdin_reaches_the_launcher_unread_and_a_closed_one_stays_closed(self):
         self.fake('IFS= read -r line && echo "read:$line" || echo "nothing to read"\n')
         piped = subprocess.run([sys.executable, self.scripts / "orch.py", "check"], input=b"payload\n",
-                               env=self.env | {"AO_ENGINE": "hybrid"}, capture_output=True, timeout=60)
+                               env=self.env | {"AO_ENGINE": "hybrid"}, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(piped.stdout, b"read:payload\n")
         closed = subprocess.run(["/bin/sh", "-c", 'exec "$0" "$1" check <&-', sys.executable, self.scripts / "orch.py"],
-                                env=self.env | {"AO_ENGINE": "hybrid"}, capture_output=True, timeout=60)
+                                env=self.env | {"AO_ENGINE": "hybrid"}, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual((closed.stdout, closed.returncode), (b"nothing to read\n", 0), closed.stderr)
         self.assertEqual(len(self.launches()), 2)
 
@@ -172,7 +173,7 @@ class DirectCall(unittest.TestCase):
             self.assert_python(self.orch("--help", AO_ENGINE="hybrid"), ["--help"])
             self.log.unlink()
             started = subprocess.run([self.launcher, "--help"], env=self.env | {"AO_ENGINE": "hybrid"},
-                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
             self.assert_python(started, ["--help"] * 2)
 
     def test_the_markers_do_not_reach_the_commands_python_runs(self):
@@ -185,7 +186,7 @@ class DirectCall(unittest.TestCase):
         for engine in ("", "hybrid"):
             with self.subTest(engine=engine):
                 done = subprocess.run([sys.executable, "-c", probe, self.scripts / "orch.py"],
-                                      env=self.env | {"AO_ENGINE": engine}, capture_output=True, timeout=60)
+                                      env=self.env | {"AO_ENGINE": engine}, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
                 self.assertEqual((done.stdout, done.stderr), (self.help.stdout, b"left: []\n"))
         self.assertEqual(self.launches(), [])
         # A nested call inherits only a stale launcher marker, from an engine child that is not Python.
@@ -261,7 +262,7 @@ class DirectCall(unittest.TestCase):
                "AO_OFFLINE": "1", "PYTHONPATH": str(ROOT)}
         # Without the oracle pin, a direct call to a released command reaches the trap binary (exit 97).
         direct = subprocess.run([sys.executable, SCRIPTS / "orch.py", "check", "--assets", assets],
-                                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(direct.returncode, 97, direct.stderr)
         # Through tests._isolation.run_cli, the oracle pin keeps the call in Python.
         probe = (
@@ -272,7 +273,7 @@ class DirectCall(unittest.TestCase):
             "sys.stdout.write(res.stdout); sys.stderr.write(res.stderr); sys.exit(res.returncode)\n"
         )
         oracle = subprocess.run([sys.executable, "-c", probe, str(SCRIPTS / "orch.py"), str(assets)],
-                                env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertEqual(oracle.returncode, 0, oracle.stdout + oracle.stderr)
         self.assertIn("ok: catalog and assets valid", oracle.stdout)
 

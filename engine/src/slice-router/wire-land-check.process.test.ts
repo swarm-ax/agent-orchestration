@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { buildHost } from "./host-shape/tree.ts";
 
 const cli = new URL("../cli.ts", import.meta.url).pathname;
@@ -41,7 +42,7 @@ await test("land-check handles a GitHub hold only in ts before stage approval", 
         cwd: host.cwd,
         encoding: "utf8",
         input: "",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         env: {
           HOME: host.home,
           LANG: "C.UTF-8",

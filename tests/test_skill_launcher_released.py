@@ -8,6 +8,7 @@ import sys
 import unittest
 
 from tests import test_skill_launcher as base
+from tests._isolation import PROCESS_HANG_TIMEOUT
 
 
 class ReleasedCommands(unittest.TestCase):
@@ -32,7 +33,7 @@ class ReleasedCommands(unittest.TestCase):
             env=self.clean_env | env,
             cwd=self.root,
             capture_output=True,
-            timeout=20,
+            timeout=PROCESS_HANG_TIMEOUT,
         )
 
     def test_released_commands_set_signal_without_exporting_ao_engine(self):
@@ -155,7 +156,7 @@ class ReleasedCommands(unittest.TestCase):
             env=self.clean_env | {"AO_OFFLINE": "1", "_AO_HANDED_OFF": "1"},
             cwd=self.root,
             capture_output=True,
-            timeout=20,
+            timeout=PROCESS_HANG_TIMEOUT,
         )
         actual = self.call("check", "--assets", assets, AO_OFFLINE="1")
         self.assertEqual(
@@ -202,7 +203,7 @@ class ReleasedCommands(unittest.TestCase):
                     env=self.clean_env | {"AO_OFFLINE": "1"},
                     cwd=self.root,
                     capture_output=True,
-                    timeout=20,
+                    timeout=PROCESS_HANG_TIMEOUT,
                 )
                 self.assertEqual(direct.returncode, 0, direct.stderr)
                 self.assertEqual(
@@ -216,7 +217,7 @@ class ReleasedCommands(unittest.TestCase):
                     env=self.clean_env | {"AO_OFFLINE": "1"},
                     cwd=self.root,
                     capture_output=True,
-                    timeout=20,
+                    timeout=PROCESS_HANG_TIMEOUT,
                 )
                 self.assertEqual(direct_other.returncode, 0, direct_other.stderr)
                 self.assertEqual(direct_other.stdout, f"py {command} --help\n".encode())
@@ -259,7 +260,7 @@ class ReleasedCommands(unittest.TestCase):
                     env=self.clean_env,
                     cwd=self.root,
                     capture_output=True,
-                    timeout=20,
+                    timeout=PROCESS_HANG_TIMEOUT,
                 )
                 self.assertEqual((via_direct.returncode, via_direct.stdout, via_direct.stderr), (0, b"py check\n", b""))
                 self.assertFalse((self.root / "log").exists())
@@ -283,7 +284,7 @@ class ReleasedCommands(unittest.TestCase):
                     env=self.clean_env,
                     cwd=self.root,
                     capture_output=True,
-                    timeout=20,
+                    timeout=PROCESS_HANG_TIMEOUT,
                 )
                 self.assertEqual((via_direct.returncode, via_direct.stdout, via_direct.stderr), (0, b"py check\n", b""))
                 via_hybrid = self.call("check", AO_ENGINE="hybrid")

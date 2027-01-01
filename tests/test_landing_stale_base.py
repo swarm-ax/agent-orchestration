@@ -16,7 +16,7 @@ from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from tests._landing_adapter_fixture import LandingAdapterFixture
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module, run_cli
 from tests._output_contract import LINE_CHARS
 from tests.test_behaviour import SKILL
 
@@ -485,7 +485,7 @@ else:
         result = run_cli(SKILL / "scripts/orch.py", "land-check", "--repo", str(self.checkout), "--ref", self.ref,
                          "--risk", "high", "--adapter", str(self.adapter), "--target", self.ref, "--write-receipt",
                          str(self.receipt), "--catalog", str(self.catalog), cwd=self.root, env=self.env,
-                         start_new_session=True, capture_output=True, text=True, timeout=10)
+                         start_new_session=True, capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT)
         self.assertTrue((self.root / "continued").exists())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(result.stdout, r"(?m)^action: .*pass the receipt")

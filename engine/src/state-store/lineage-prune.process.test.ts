@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   listRecentPrLineage,
   openStateStore,
@@ -14,7 +15,7 @@ import {
 
 void test(
   "C11: the second process wins between the due check and BEGIN IMMEDIATE",
-  { timeout: 30000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   (t) => {
     const dir = mkdtempSync(join(tmpdir(), "ao-prune-race-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -41,7 +42,7 @@ void test(
                 path,
                 String(now),
               ],
-              { timeout: 15000, encoding: "utf8" },
+              { timeout: PROCESS_HANG_TIMEOUT_MS, encoding: "utf8" },
             );
             assert.equal(child.status, 0, child.stderr);
             assert.equal(child.stdout.trim(), "true");

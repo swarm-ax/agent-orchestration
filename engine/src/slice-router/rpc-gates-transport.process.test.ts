@@ -5,6 +5,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { transportSend } from "../mcp/proxy.ts";
 import { defaultRunner } from "../pipe/step-runner.ts";
 import {
@@ -70,7 +71,7 @@ for (const [command, args] of Object.entries(gates)) {
           env,
           input: JSON.stringify(active),
           encoding: "utf8",
-          timeout: 30000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
         assert.equal(result.status, 0, result.stderr);
         actual = JSON.parse(result.stdout) as unknown;
@@ -96,7 +97,7 @@ for (const [command, args] of Object.entries(gates))
       const preload = new URL("../../tooling/tests/rpc-key-preload.ts", import.meta.url).href;
       const worker = spawn(process.execPath, ["--import", preload, cli, "--rpc-worker"], {
         env: { ...env, TEST_RECEIPT: path, TEST_PHASE: "before" },
-        timeout: 30000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       const closed = once(worker, "close");
       worker.stdin.end("null\t" + JSON.stringify(req) + "\n");

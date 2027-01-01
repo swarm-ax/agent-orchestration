@@ -15,12 +15,13 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../../src/lifecycle-supervisor.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { SCRATCH_ENV_VARS, tryLock } from "../scratch-dir.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
 const runner = resolve(import.meta.dirname, "../run-tests.ts");
 const userFolder = `ao-scratch-${String(process.getuid?.())}`;
-const limit = { timeout: 60_000 };
+const limit = { timeout: PROCESS_HANG_TIMEOUT_MS };
 
 function cleanEnv(root: string, slotDir: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {

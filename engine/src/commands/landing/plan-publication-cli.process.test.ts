@@ -1,11 +1,12 @@
 // The installed command, without a Python fallback, against real writers that finish between the
-// approval and the receipt. Set AO_TEST_LAND_CHECK_BINARY to run the same cases on a native build.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
+// approval and the receipt. Set AO_TEST_LAND_CHECK_BINARY to run the same cases on a native build.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import {
   changeBeforeReceipt,
   fixture,
@@ -44,7 +45,7 @@ function cli(fx: Fixture, command: readonly string[], words: readonly string[], 
   const res = spawnSync(file, [...lead, "land-check", ...words], {
     cwd: fx.repo,
     encoding: "utf8",
-    timeout: 90_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: { ...fx.env, AO_ENGINE: "ts", ...more },
   });
   return { exitCode: res.status, stdout: res.stdout, stderr: res.stderr };

@@ -1,6 +1,4 @@
 // End-to-end and unit tests for `orch hook stop` through src/native.ts.
-// Covers fast exits, harness guards, all three output formats, external-only wait detection
-// via S1 snapshot contract + waiting-external logic, fail-open behavior, counters, and privacy.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -17,6 +15,9 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+// Covers fast exits, harness guards, all three output formats, external-only wait detection
+// via S1 snapshot contract + waiting-external logic, fail-open behavior, counters, and privacy.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   assetsYaml,
   contractJson,
@@ -466,7 +467,7 @@ void test("assets.yaml FIFO or /dev/zero symlink fails open without hanging; reg
     input: "{}",
     encoding: "utf8",
     env,
-    timeout: 5000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(fifo.status, 0, String(fifo.error ?? fifo.stderr));
   assert.equal(fifo.stdout, "{}\n");
@@ -477,7 +478,7 @@ void test("assets.yaml FIFO or /dev/zero symlink fails open without hanging; reg
     input: "{}",
     encoding: "utf8",
     env,
-    timeout: 5000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(zero.status, 0, String(zero.error ?? zero.stderr));
   assert.equal(zero.stdout, "{}\n");

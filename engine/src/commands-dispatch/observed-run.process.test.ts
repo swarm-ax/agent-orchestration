@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   lines,
@@ -255,7 +256,7 @@ for (const spec of cases.filter((item) => item.defers === true)) {
           cwd: native.cwd,
           env: { ...native.env, AO_ENGINE: "ts" },
           encoding: "utf8",
-          timeout: 30000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         },
       );
       const expected = oracle.python(spec.args);
@@ -286,7 +287,7 @@ async function writer(box: ReturnType<typeof sandbox>, argv = args) {
     const { stdout, stderr } = await invoke(
       process.execPath,
       ["--input-type=module", "-e", script, "--", ...argv],
-      { cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 30000 },
+      { cwd: box.cwd, env: box.env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     return { status: 0, stdout, stderr };
   } catch (error) {

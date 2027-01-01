@@ -21,6 +21,7 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../../src/lifecycle-supervisor.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { pruneScratch, tryLock, withScratchDir } from "../scratch-dir.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
@@ -70,7 +71,7 @@ if mode == "hold":
 } as const;
 type Language = keyof typeof workers;
 const languages = ["node", "python"] as const;
-const limit = { timeout: 60_000 };
+const limit = { timeout: PROCESS_HANG_TIMEOUT_MS };
 
 function command(language: Language, ...args: string[]): [string, string[]] {
   const [mode = "", root = "", count = "1", force = "false", now = "0"] = args;

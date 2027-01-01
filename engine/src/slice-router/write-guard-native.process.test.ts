@@ -7,6 +7,8 @@ import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+
 const engine = fileURLToPath(new URL("../..", import.meta.url));
 const probe = join(engine, "tooling", "write-guard-native-probe.ts");
 const scriptc = join(engine, "node_modules", ".bin", "scriptc");
@@ -31,7 +33,10 @@ void test("the native build enforces the write guard across all shared write hel
       { encoding: "utf8", env, cwd: engine, timeout: 300_000 },
     );
     assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-    const native = spawnSync(binary, [root], { encoding: "utf8", timeout: 20_000 });
+    const native = spawnSync(binary, [root], {
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    });
     assert.equal(native.stdout, "true\n", native.stderr);
     assert.equal(native.status, 0, native.stderr);
   } finally {

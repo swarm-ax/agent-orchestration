@@ -19,7 +19,9 @@ import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 
-const limit = { timeout: 30000 };
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+
+const limit = { timeout: PROCESS_HANG_TIMEOUT_MS };
 const fixture = (t: TestContext) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "posix-store-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -33,7 +35,7 @@ const refused = (error: unknown) =>
 function runChild(code: string, path: string) {
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", code, path], {
     encoding: "utf8",
-    timeout: 15000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim();
@@ -269,7 +271,7 @@ void test("C7 uncheckpointed view remains locked and unchanged", limit, async (t
  `,
       path,
     ],
-    { stdio: ["ignore", "ignore", "inherit", "ipc"], timeout: 20000 },
+    { stdio: ["ignore", "ignore", "inherit", "ipc"], timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   t.after(() => {
     if (writer.exitCode === null) writer.kill();
@@ -303,7 +305,7 @@ function crash(path: string, sql: string) {
       path,
       sql,
     ],
-    { timeout: 15000 },
+    { timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(result.signal, "SIGKILL");
 }
@@ -397,7 +399,7 @@ void test(
 
 void test(
   "simultaneous WAL writers increment both versions and record a conflict",
-  { timeout: 30000 },
+  { timeout: PROCESS_HANG_TIMEOUT_MS },
   async (t) => {
     const { store, path, a: apiModule } = await setup(t);
     const input = {
@@ -430,7 +432,7 @@ void test(
       const child = spawn(process.execPath, ["--input-type=module", "-e", code, path], {
         serialization: "advanced",
         stdio: ["ignore", "ignore", "inherit", "ipc"],
-        timeout: 20000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       t.after(() => {
         if (child.exitCode === null) child.kill();

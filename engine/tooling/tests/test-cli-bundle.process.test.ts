@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { selectProcessTests } from "../select-process-tests.ts";
 import { buildTestCliBundle, hasCheckoutPath, rewriteImportMeta } from "../test-cli-bundle.ts";
 import { testCliEntry, UNBUNDLED_CLI_ENTRY } from "../test-cli-entry.ts";
@@ -179,7 +180,7 @@ void test("rolldown test CLI bundle is isolated, leak-free, steering-safe, and m
         TEST_CLI_ENTRY: built.entry,
       },
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(boardRun.status, 0, boardRun.stderr);
     assert.equal(typeof JSON.parse(boardRun.stdout), "object");
@@ -232,13 +233,13 @@ void test("rolldown test CLI bundle is isolated, leak-free, steering-safe, and m
         env: makeEnv("bundled"),
         input: item.input,
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       const raw = spawnSync(process.execPath, [UNBUNDLED_CLI_ENTRY, ...item.args], {
         env: makeEnv("raw"),
         input: item.input,
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.deepEqual(
         [bundled.status, bundled.stdout, bundled.stderr],

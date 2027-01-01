@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { client, isolate } from "../../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { record } from "../contracts.ts";
 import { copies, snapshot } from "../host/probe-argv.fixture.ts";
 import {
@@ -47,7 +48,7 @@ void test("daemon mutation uses the RPC harness over both caller and server sign
   process.env.AGENT_ORCHESTRATION_ASSETS = join(ts, "assets.yaml");
   process.env.NODE_OPTIONS = raceHook;
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(15_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   process.env.AGENT_ORCHESTRATION_HARNESS = "t3";
   process.env.HOME = ts;
   const prior = process.cwd();
@@ -89,7 +90,7 @@ void test("blank probe paths keep the Python error on stdin RPC and the daemon",
   process.env.AO_OFFLINE = "1";
   process.env.NODE_OPTIONS = raceHook;
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(15_000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   process.env.HOME = ts;
   const prior = process.cwd();
   t.after(() => process.chdir(prior));

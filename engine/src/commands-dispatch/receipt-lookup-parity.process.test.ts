@@ -1,5 +1,4 @@
 // Differential parity tests for PR 5c-1 (`receipt-lookup.ts`) against `orch.py`, plus an
-// `AO_ALLOW_PYTHON=0` end-to-end check on the ported paths.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -16,6 +15,8 @@ import {
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+// `AO_ALLOW_PYTHON=0` end-to-end check on the ported paths.
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runDispatchCheck } from "./entry.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
@@ -99,7 +100,7 @@ console.log(JSON.stringify(runDispatchCheck(args, { cwd, assetsPath: env.AGENT_O
   const run = spawnSync(
     process.execPath,
     ["--input-type=module", "-e", code, JSON.stringify([args, env, cwd])],
-    { cwd, encoding: "utf8", env, timeout: 60_000 },
+    { cwd, encoding: "utf8", env, timeout: PROCESS_HANG_TIMEOUT_MS },
   );
   assert.equal(run.status, 0, run.stderr);
   return JSON.parse(run.stdout) as ReturnType<typeof runDispatchCheck>;
@@ -109,7 +110,7 @@ const tzOffsetMin = (tz: string): number => {
   const run = spawnSync(process.execPath, ["-e", "console.log(new Date().getTimezoneOffset())"], {
     encoding: "utf8",
     env: { ...process.env, TZ: tz },
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(run.status, 0, run.stderr);
   return Number(run.stdout.trim());
@@ -564,7 +565,7 @@ for (const spec of cases) {
         cwd: work,
         encoding: "utf8",
         input: "",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         env,
       });
       if (spec.defers === true) {
@@ -584,7 +585,7 @@ for (const spec of cases) {
           cwd: work,
           encoding: "utf8",
           input: "",
-          timeout: 60_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
           env: {
             ...env,
             AO_ENGINE: "ts",

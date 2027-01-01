@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests._isolation import isolate_module
+from tests._isolation import PROCESS_HANG_TIMEOUT, isolate_module
 from tests.test_repo import git, git_fixture, repo, write
 from tools import ci_diff_base, unit_shards
 
@@ -86,7 +86,7 @@ class Workflow:
             env |= {"GITHUB_EVENT_NAME": self.name, "GITHUB_EVENT_PATH": str(event), "GITHUB_OUTPUT": str(output)}
             if self.spawn:
                 checked = subprocess.run([sys.executable, "-I", str(ROOT / "tools/ci_diff_base.py")], cwd=self.root,
-                                         capture_output=True, text=True, timeout=30, env=dict(os.environ, **env))
+                                         capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT, env=dict(os.environ, **env))
                 self.test.assertEqual(checked.returncode, 0, checked.stderr)
             else:
                 with patch("builtins.print"):

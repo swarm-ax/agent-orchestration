@@ -6,6 +6,8 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
+
 const script = fileURLToPath(new URL("./native-coverage.ts", import.meta.url));
 const base = mkdtempSync(join(tmpdir(), "ao-native-coverage-"));
 after(() => rmSync(base, { recursive: true, force: true }));
@@ -20,7 +22,7 @@ function report(name: string, rows: string, args = ["--from", "v0.152.2", "--to"
     cwd: base,
     env: { PATH: process.env.PATH, XDG_STATE_HOME: state },
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");

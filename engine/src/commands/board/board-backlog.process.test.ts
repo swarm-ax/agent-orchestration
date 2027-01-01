@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { openPlans } from "../../host/plans.ts";
 import { boardBacklog } from "./board-backlog.ts";
 import { runBoard } from "./entry.ts";
@@ -284,7 +285,7 @@ void test("a board that refuses a stale cursor saves its cache, as Python does",
       PYTHONDONTWRITEBYTECODE: "1",
       _AO_LAUNCHER_PID: String(process.pid),
     },
-    timeout: 10_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(python.status, 1, python.stderr);
   assert.equal(actual.stdout, python.stdout);

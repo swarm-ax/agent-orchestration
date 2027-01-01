@@ -7,6 +7,7 @@ import process from "node:process";
 import test from "node:test";
 
 import { client, direct, isolate, mutation, query } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { runtimePath, socketPath, engineVersion } from "./daemon-checkout.ts";
 import { maxRequest } from "./daemon-frames.ts";
 
@@ -23,14 +24,14 @@ type Runtime = {
 };
 const file = () => runtimePath(socketPath());
 async function ready(child: ReturnType<Start>) {
-  const signal = AbortSignal.timeout(10000);
+  const signal = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
   await once(child.stdout, "data", { signal });
   const data = JSON.parse(readFileSync(file(), "utf8")) as Runtime;
   assert.equal(data.pid, child.pid);
   return data;
 }
 async function stop(child: ReturnType<Start>, signal: NodeJS.Signals = "SIGTERM") {
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   child.kill(signal);
   await closed;
   if (signal !== "SIGKILL") assert.equal(child.exitCode, 0, child.errors);
@@ -53,7 +54,13 @@ function send(
   return new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
     const req = request(
       data.http_url,
-      { headers: fields, method, path, agent: false, signal: AbortSignal.timeout(10000) },
+      {
+        headers: fields,
+        method,
+        path,
+        agent: false,
+        signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
+      },
       (res) => {
         let body = "";
         res.setEncoding("utf8").on("data", (chunk: string) => {
@@ -247,7 +254,7 @@ await test("HTTP is opt-in, supports preferences and honors the kill switch", as
   await stop(override);
   process.env.AO_NO_DAEMON = "1";
   const disabled = start("60", "0");
-  await once(disabled, "close", { signal: AbortSignal.timeout(10000) });
+  await once(disabled, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   assert.equal(disabled.exitCode, 0);
   assert.ok(!existsSync(file()) && !existsSync(socketPath()));
 });
@@ -275,7 +282,7 @@ await test("an occupied port leaves neither discovery nor a running UDS server",
   const bound = blocker.address();
   assert.ok(bound !== null && typeof bound === "object");
   const child = start("60", String(bound.port));
-  await once(child, "close", { signal: AbortSignal.timeout(10000) });
+  await once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   assert.equal(child.exitCode, 1);
   assert.ok(child.errors.includes("EADDRINUSE"));
   assert.ok(!existsSync(file()) && !existsSync(socketPath()));
@@ -308,7 +315,7 @@ await test("HTTP retires a replaced scripts checkout before dispatch", async (t)
   const { dir, start } = isolate(t);
   const child = start("60", "0");
   const data = await ready(child);
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   assert.equal((await send(data)).status, 200);
   renameSync(dir + "/skills", dir + "/skills.old");
   cpSync(dir + "/skills.old", dir + "/skills", { recursive: true });
@@ -385,7 +392,9 @@ await test("UDS commits wake HTTP readers and restart invalidates the cursor", a
   await remote(query(1));
   const empty = page(await remote(events({ wait_ms: 10 })));
   assert.equal(empty.next_seq, 0);
-  const registered = once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const registered = once(child.stdout, "data", {
+    signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
+  });
   const waiting = send(data, {}, events({ wait_ms: 60000, kinds: ["log"] })).then((response) => ({
     response,
     end: Date.now(),
@@ -416,11 +425,15 @@ for (const exit of ["SIGTERM", "idle", "crash"]) {
     const child = start(exit === "idle" ? "1" : "60", "0");
     const data = await ready(child);
     const { remote } = await client(dir);
-    const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
-    const registered = once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+    const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+    const registered = once(child.stdout, "data", {
+      signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
+    });
     const waiting = remote(events({ wait_ms: 4000 }));
     await registered;
-    const second = once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+    const second = once(child.stdout, "data", {
+      signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
+    });
     const http = send(data, {}, events({ wait_ms: 4000 }));
     await second;
     if (exit === "SIGTERM") child.kill();
@@ -452,7 +465,7 @@ await test("invalid event capacity gives one repair", async (t) => {
   const { dir, start } = isolate(t);
   writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    event_capacity: 0\n");
   const child = start();
-  await once(child, "close", { signal: AbortSignal.timeout(10000) });
+  await once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   assert.equal(child.exitCode, 1);
   assert.equal(child.errors.trim().split("\n").length, 1);
   assert.ok(child.errors.includes("action: set preferences.daemon.event_capacity"));
@@ -474,7 +487,7 @@ await test("an active trickle cannot extend the HTTP response deadline", async (
       Authorization: "Bearer " + data.token,
       "X-Orch-Client-Version": data.engine_version,
     },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
   });
   const response = once(req, "response");
   req.write("{");
@@ -500,7 +513,9 @@ await test("slow HTTP headers expire and the server still accepts requests", asy
   const socket = createConnection(Number(new URL(data.http_url).port), "127.0.0.1");
   try {
     socket.write("POST /mcp HTTP/1.1\r\nHost: ");
-    const raw: unknown = (await once(socket, "data", { signal: AbortSignal.timeout(10000) }))[0];
+    const raw: unknown = (
+      await once(socket, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) })
+    )[0];
     assert.ok(String(raw).includes("408"));
   } finally {
     socket.destroy();
@@ -533,7 +548,9 @@ with socket.socket(socket.AF_UNIX) as s:
         print('{"jsonrpc":"2.0","id":2,"result":{"status":0,"stdout":"","stderr":""}}',flush=True)
 `,
   );
-  const connected = once(gate, "connection", { signal: AbortSignal.timeout(10000) });
+  const connected = once(gate, "connection", {
+    signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
+  });
   const data = await ready(start("60", "0"));
   const socket = (await connected)[0] as import("node:net").Socket;
   t.after(() => {
@@ -557,7 +574,7 @@ async function listenStream(data: Runtime) {
       "Mcp-Method": "subscriptions/listen",
       "MCP-Protocol-Version": version,
     },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
   });
   req.end(
     JSON.stringify({
@@ -611,7 +628,7 @@ await test("a failure after the reply started cuts it and keeps the daemon up", 
   const data = await ready(child);
   const res = await listenStream(data);
   // The cut reply surfaces as "error" too, which events.once would reject on.
-  const signal = AbortSignal.timeout(4_000);
+  const signal = AbortSignal.timeout(4_000); // timeout-contract: require the failure handler to close the open reply promptly
   if (!res.closed)
     await new Promise((resolve, reject) => {
       res.once("close", resolve);

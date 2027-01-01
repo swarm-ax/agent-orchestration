@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+
 const work = mkdtempSync(join(tmpdir(), "manifest-git-"));
 after(() => rmSync(work, { recursive: true, force: true }));
 
@@ -25,7 +27,7 @@ void test(
 try { hashRegularFile(process.argv[1]); } catch (error) { process.stdout.write(error.message); }`,
         path,
       ],
-      { encoding: "utf8", timeout: 10000, killSignal: "SIGKILL" },
+      { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS, killSignal: "SIGKILL" },
     );
     assert.equal(child.signal, null, "the open blocked on the FIFO");
     assert.equal(child.stdout, "working-tree entry changed type during hashing", child.stderr);

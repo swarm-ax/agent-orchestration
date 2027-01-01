@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { executeRpc } from "../../rpc-executor.ts";
 import { dispatchSliceC } from "../../slice-router/slice-c.ts";
@@ -122,7 +123,7 @@ function oracle(f: Box) {
     cwd: f.cwd,
     env: { ...f.env, AO_ENGINE: "python", AO_NATIVE: "0" },
     encoding: "utf8",
-    timeout: 20_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(py.error);
   return { status: py.status, stdout: py.stdout, stderr: py.stderr };
@@ -302,7 +303,7 @@ for (const [name, agy] of [
       env: { ...f.env, AO_ENGINE: "python", AO_NATIVE: "0" },
       input: request,
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.equal(py.status, 0, py.stderr);
     assert.equal(calls(f).length, 1);

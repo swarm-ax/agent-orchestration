@@ -27,6 +27,7 @@ import {
   systemBin,
   tree,
 } from "../../../tooling/process-fixtures/probe-caller-paths.fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { dispatchSliceC, routeCommand } from "../../slice-router/entry.ts";
 import { runProbeCommand } from "./probe.ts";
 
@@ -396,7 +397,7 @@ sys.exit(core.probe(ns))
           cwd: pyBox.cwd,
           env: { ...pyBox.env, AO_ENGINE: "python" },
           encoding: "utf8",
-          timeout: 30_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         },
       );
       assert.ifError(pyRes.error);

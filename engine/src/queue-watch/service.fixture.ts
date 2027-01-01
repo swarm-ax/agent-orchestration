@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { stateDir } from "./state-dir.ts";
 
 export const CLI = fileURLToPath(new URL("../cli.ts", import.meta.url));
@@ -35,7 +36,7 @@ export function fixture(
     spawnSync(process.execPath, [...nodeArgs, ...args(entry, argv)], {
       env,
       encoding: "utf8",
-      timeout: 4000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
   const start = (entry: string, stderr?: string[]) => {
     const child = spawn(process.execPath, args(entry, ["serve"]), {

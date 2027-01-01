@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runExhaust } from "./exhaust.ts";
@@ -189,7 +190,7 @@ await test("exhaust O1 PR 2 matches Python's process output and state bytes", as
           "exhaust",
           ...argv(entry, py.assetsPath),
         ],
-        { ...py, encoding: "utf8", timeout: 15_000 },
+        { ...py, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
       );
       const native = spawnSync(
         process.execPath,
@@ -207,7 +208,7 @@ await test("exhaust O1 PR 2 matches Python's process output and state bytes", as
           "--",
           ...argv(entry, ts.assetsPath),
         ],
-        { ...ts, encoding: "utf8", timeout: 15_000 },
+        { ...ts, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
       );
       assert.equal(oracle.error, undefined);
       assert.equal(native.error, undefined);

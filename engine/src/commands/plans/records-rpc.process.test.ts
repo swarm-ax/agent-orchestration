@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+
 const work = mkdtempSync(join(tmpdir(), "records-rpc-"));
 after(() => rmSync(work, { recursive: true, force: true }));
 
@@ -52,7 +54,12 @@ try { readPauseSnapshot(plan); } catch (error) { process.stdout.write(error.mess
           join(work, "plan.threads.json"),
           plain,
         ],
-        { encoding: "utf8", stdio: [held, "pipe", "pipe"], timeout: 10000, killSignal: "SIGKILL" },
+        {
+          encoding: "utf8",
+          stdio: [held, "pipe", "pipe"],
+          timeout: PROCESS_HANG_TIMEOUT_MS,
+          killSignal: "SIGKILL",
+        },
       );
       assert.equal(child.signal, null, "the snapshot read blocked on the frame pipe");
       assert.equal(child.stdout, "a pause lists child threads", child.stderr);

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { tree } from "../slice-router/host-shape/tree.ts";
@@ -70,7 +71,7 @@ function oracle(box: Box, zone: Zone, step: Step): readonly [number | null, stri
     cwd: box.cwd,
     env: envAt(box, zone, step.unlocated ?? false),
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.ifError(result.error);
   return [result.status, result.stdout, result.stderr];

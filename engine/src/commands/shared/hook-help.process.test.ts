@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+
 const oracle = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
 
@@ -26,12 +28,12 @@ for (const entry of ["cli", "native"]) {
       const actual = spawnSync(process.execPath, [script, "hook", ...args], {
         env,
         encoding: "utf8",
-        timeout: 5000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       const expected = spawnSync("python3", ["-S", oracle, "hook", ...args], {
         env: { ...env, PATH: process.env.PATH },
         encoding: "utf8",
-        timeout: 5000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(actual.error);
       assert.ifError(expected.error);

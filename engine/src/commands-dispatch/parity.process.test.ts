@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { type DispatchEnv, type DispatchResult, runDispatchCheck, runLaunch } from "./entry.ts";
 import { printBriefSpecs } from "./launch-brief-cases.test.ts";
 
@@ -373,7 +374,7 @@ for (const spec of cases) {
         cwd: work,
         encoding: "utf8",
         input: "",
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         env: {
           PATH: process.env.PATH,
           HOME: home,

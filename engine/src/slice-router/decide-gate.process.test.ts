@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { dispatchSliceC } from "./slice-c.ts";
 
 const oracle = new URL("../../../skills/agent-orchestration/scripts/", import.meta.url).pathname;
@@ -218,7 +219,12 @@ for (const entry of cases) {
           ["init", "-q"],
           ["remote", "add", "origin", "https://example.test/acme/widget%20.git"],
         ]) {
-          const git = spawnSync("git", args, { cwd, env, encoding: "utf8", timeout: 10_000 });
+          const git = spawnSync("git", args, {
+            cwd,
+            env,
+            encoding: "utf8",
+            timeout: PROCESS_HANG_TIMEOUT_MS,
+          });
           assert.equal(git.status, 0, git.stderr);
         }
       } else {
@@ -273,7 +279,7 @@ for (const entry of cases) {
           cwd,
           env,
           encoding: "utf8",
-          timeout: 10_000,
+          timeout: PROCESS_HANG_TIMEOUT_MS,
         });
       if (expectsDefer(entry)) {
         verifyDeferred(entry, actual, state, before, lock, planPath);
@@ -346,7 +352,7 @@ for (const missing of ["item-999", "bad"]) {
         cwd,
         env,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(expected.error);
       assert.deepEqual(actual, {
@@ -405,7 +411,7 @@ for (const [label, rows] of [
         cwd,
         env,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(expected.error);
       assert.deepEqual(actual, {
@@ -460,7 +466,7 @@ for (const extra of [
         cwd,
         env,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(expected.error);
       assert.equal(expected.status, 2);
@@ -548,7 +554,7 @@ await test("F3: plan name with spaces defers with zero writes and matches Python
       cwd,
       env,
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(expected.error);
     assert.equal(expected.status, 0, expected.stderr);
@@ -593,7 +599,7 @@ await test("F4: extra positional argument defers with zero writes and matches Py
       cwd,
       env,
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(expected.error);
     assert.equal(expected.status, 2);
@@ -612,7 +618,10 @@ await test("R3 F3: decide --reject skips FIFO plans/worker.log.md without blocki
     writeFileSync(assetsPath, "version: 1\n");
     writeFileSync(join(plansDir, "harvest.md"), plan);
     const fifo = join(plansDir, "worker.log.md");
-    const mkfifo = spawnSync("mkfifo", [fifo], { encoding: "utf8", timeout: 5_000 });
+    const mkfifo = spawnSync("mkfifo", [fifo], {
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    });
     assert.ifError(mkfifo.error);
     assert.equal(mkfifo.status, 0, mkfifo.stderr);
     const env = {
@@ -645,7 +654,7 @@ await test("R3 F3: decide --reject skips FIFO plans/worker.log.md without blocki
           process.stdout.write(JSON.stringify(res));
         `,
       ],
-      { cwd, env, encoding: "utf8", timeout: 10_000 },
+      { cwd, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
     );
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);
@@ -654,7 +663,7 @@ await test("R3 F3: decide --reject skips FIFO plans/worker.log.md without blocki
       cwd,
       env,
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(expected.error);
     assert.equal(expected.status, 0, expected.stderr);
@@ -706,7 +715,7 @@ await test("F6: decide --reject reports invalid Needs owner cell for incomplete 
       cwd,
       env,
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(expected.error);
     assert.equal(expected.status, 1);
@@ -771,7 +780,7 @@ Owner thread: t-1
         cwd,
         env,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(expected.error);
       assert.equal(expected.status, 1);
@@ -835,7 +844,7 @@ Owner thread: t-1
       cwd,
       env,
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(expected.error);
     assert.equal(expected.status, 1);
@@ -885,7 +894,7 @@ for (const [label, argv, content, writes] of [
         cwd,
         env,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(expected.error);
       const expectedPlan = readFileSync(planPath, "utf8");
@@ -961,7 +970,7 @@ Owner thread: t-1
       cwd,
       env,
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.ifError(expected.error);
     assert.equal(expected.status, 0, expected.stderr);

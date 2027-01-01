@@ -7,6 +7,7 @@ import process from "node:process";
 import test from "node:test";
 
 import { client, isolate } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { checkoutIdentity } from "./daemon-client.ts";
 import { LanePool } from "./daemon-lanes.ts";
 
@@ -120,7 +121,7 @@ async function startReadyServer(t: test.TestContext): Promise<{
       const existing = events.shift();
       if (existing !== undefined) return Promise.resolve(existing);
       return new Promise<ReadyEvent>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("timed out waiting for ready")), 5000);
+        const timer = setTimeout(() => reject(new Error("timed out waiting for ready")), PROCESS_HANG_TIMEOUT_MS);
         waiters.push((event) => {
           clearTimeout(timer);
           resolve(event);
@@ -197,7 +198,7 @@ _implementation = type("I", (), {"command_dispatcher": staticmethod(_D)})()
   );
   const event = await ready.next();
   assert.ok(event.child_pid !== null && event.child_pid > 0);
-  const exited = once(bridge, "exit", { signal: AbortSignal.timeout(5000) });
+  const exited = once(bridge, "exit", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   bridge.kill("SIGTERM");
   await exited;
   assert.ok(bridge.pid !== undefined);
@@ -212,7 +213,7 @@ await test("real bridge.py enforces query vs mutate permissions for land-check",
     "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
   );
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
   const denied = await remote(
     JSON.stringify({
@@ -238,7 +239,7 @@ await test("Lane 2 readiness-verified overlap leaves Lane 0/1 unblocked and pres
   const { dir, start } = setupFake(t);
   const ready = await startReadyServer(t);
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
 
   const healthBefore = JSON.parse(
@@ -307,7 +308,7 @@ await test("timed-out Lane 2 worker reaps grandchild and respawns cleanly", asyn
   process.env.AO_LANE2_MAX_WORKERS = "1";
   process.env.AO_LANE2_TIMEOUT_MS = "1000";
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
 
   const timedOutPromise = remote(
@@ -350,7 +351,7 @@ await test("SIGTERM-ignoring Lane 2 worker hits SIGKILL fallback without exceedi
   process.env.AO_LANE2_MAX_WORKERS = "1";
   process.env.AO_LANE2_TIMEOUT_MS = "1000";
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
 
   const firstPromise = remote(
@@ -390,7 +391,7 @@ await test("externally killed idle Lane 2 worker is evicted and replaced when ma
   process.env.AO_LANE2_MAX_WORKERS = "1";
   process.env.AO_LANE2_TIMEOUT_MS = "5000";
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
 
   const first = JSON.parse(
@@ -419,7 +420,7 @@ await test("saturation rejects malformed id, returns Server busy, and SIGTERM st
   process.env.AO_LANE2_MAX_WORKERS = "1";
   process.env.AO_LANE2_TIMEOUT_MS = "10000";
   const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
 
   const firstPromise = remote(
@@ -481,7 +482,7 @@ await test("saturation rejects malformed id, returns Server busy, and SIGTERM st
     '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}',
   );
 
-  const exited = once(child, "exit", { signal: AbortSignal.timeout(10_000) });
+  const exited = once(child, "exit", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   child.kill("SIGTERM");
   await exited;
   const allReplies = await Promise.all([firstPromise, ...queuedAndOverflow]);
@@ -544,12 +545,12 @@ for line in sys.stdin.buffer:
   });
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) {
-      const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+      const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
       child.kill();
       await closed;
     }
   });
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
   const { remote } = await client(dir);
 
   const health0 = JSON.parse(

@@ -14,6 +14,7 @@ import {
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   assertReason,
   ARCHIVE,
@@ -349,7 +350,7 @@ void test("a crashed initializer leaves a recoverable lock inode but a missing g
     process.kill(process.pid, "SIGKILL");
   `;
   const result = spawnSync(process.execPath, [PRIVATE_UMASK, "-e", source, path], {
-    timeout: 10000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     killSignal: "SIGKILL",
     encoding: "utf8",
   });

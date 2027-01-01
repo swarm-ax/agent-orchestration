@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { of, write } from "../outcomes/synthetic.test.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { runNodePorted } from "../slice-router/wire-node.ts";
@@ -722,7 +723,7 @@ for (const item of cases) {
         cwd: folder,
         env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
-        timeout: 10_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.equal(expected.status, item.code ?? 0, expected.stdout + expected.stderr);
       if (item.match !== undefined) assert.match(expected.stdout, item.match);

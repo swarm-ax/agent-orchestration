@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { closeAndWait, guardChildStdin, safeEndStdin, waitForClose } from "../test-child.ts";
 
 async function sleep(ms: number): Promise<void> {
@@ -12,7 +13,7 @@ async function sleep(ms: number): Promise<void> {
 void test(
   "waitForClose resolves immediately when child already exited with code 0 or non-zero",
   {
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   },
   async () => {
     for (const expected of [0, 7]) {
@@ -31,7 +32,7 @@ void test(
 void test(
   "waitForClose resolves immediately when child was already killed by signal",
   {
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   },
   async () => {
     for (const sig of ["SIGTERM", "SIGKILL"] as const) {
@@ -67,7 +68,7 @@ void test("waitForClose resolves with exact code and signal when child exits aft
 void test(
   "waitForClose and closeAndWait do not hang after stdout.once('data') leaves stdout paused",
   {
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   },
   async () => {
     const child = spawn(
@@ -135,7 +136,7 @@ void test("safeEndStdin and closeAndWait suppress EPIPE/closed-pipe errors when 
 void test(
   "closeAndWait suppresses real EPIPE when live child closes stdin before write",
   {
-    timeout: 15_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   },
   async () => {
     const child = spawn(

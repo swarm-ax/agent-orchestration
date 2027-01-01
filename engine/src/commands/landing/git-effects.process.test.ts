@@ -4,6 +4,7 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { refIdentity } from "../ledger/attempt.ts";
 import { runReviewRoundCommand } from "../review/review-round-cli.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
@@ -219,7 +220,7 @@ function prepare(t: TestContext, route: Route, scenario: Scenario) {
         cwd: repo,
         env: { ...request.env, AO_ENGINE: "python" },
         encoding: "utf8",
-        timeout: 35000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
       });
       assert.ifError(result.error);
       assert.ok(result.status !== null, result.stderr);

@@ -8,6 +8,7 @@ import { text } from "node:stream/consumers";
 import { test, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import * as store from "./store.ts";
 import type { Notice, Watch } from "./store.ts";
 
@@ -77,7 +78,7 @@ async function runCut(write: string, dir: string, seed: Seed, cut: number) {
     (${String(WRITES[write])})(store, ${JSON.stringify(dir)}, ${JSON.stringify(seed)});`;
   const run = spawn(process.execPath, ["--input-type=module", "--eval", program], {
     stdio: ["ignore", "ignore", "inherit"],
-    timeout: 20_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     killSignal: "SIGTERM",
   });
   const [code, signal] = (await once(run, "exit")) as [number | null, string | null];
@@ -155,7 +156,7 @@ void test("processes that register and end at once lose no notice", async (t) =>
     ["t1", "t2", "t3"].map(async (thread) => {
       const run = spawn(process.execPath, ["--input-type=module", "--eval", program, dir, thread], {
         stdio: ["ignore", "pipe", "inherit"],
-        timeout: 60_000,
+        timeout: PROCESS_HANG_TIMEOUT_MS,
         killSignal: "SIGKILL",
       });
       const exit = once(run, "exit");
@@ -187,7 +188,7 @@ void test("a pipe in the place of a record or of the lock fails at once", (t) =>
     const run = spawnSync(
       process.execPath,
       ["--input-type=module", "--eval", program, "--", home, ...args],
-      { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" },
+      { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS, killSignal: "SIGKILL" },
     );
     assert.deepEqual([run.status, run.signal], [2, null], args[0]);
     assert.ok(run.stderr.includes("o~r~1.json (not a regular file); action: "), run.stderr);

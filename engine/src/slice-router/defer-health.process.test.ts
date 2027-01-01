@@ -13,6 +13,7 @@ import {
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import {
   assessDeferHealth,
   deferHealthNote,
@@ -342,7 +343,7 @@ await test("a FIFO named as a day file is ignored", async () => {
 process.stdout.write(deferHealthNote({ XDG_STATE_HOME: ${JSON.stringify(join(dir, "state"))} }));`;
     const run = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     assert.deepEqual([run.status, run.stdout], [0, ""]);
   });

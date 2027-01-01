@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream } from "./entry.ts";
 
@@ -226,7 +227,7 @@ function oracleResult(spec: Case, box: Box) {
     cwd: box.work,
     env: { ...box.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
-    timeout: 60_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
   });
   assert.equal(run.error, undefined);
   return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };

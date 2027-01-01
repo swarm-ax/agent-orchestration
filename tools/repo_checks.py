@@ -337,10 +337,93 @@ def check_python_sources(root, report):
     return sources, gate_sources
 
 
+_PROCESS_CALLS = {"spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync"}
+_PYTHON_PROCESS_CALLS = {
+    "run_cli", "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output",
+}
+_TS_TIMEOUT_TOKENS = re.compile(
+    r"""//[^\n]*|/\*[\s\S]*?\*/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'"""
+    r"""|`(?:\\[\s\S]|[^`\\])*`|[\w$]+|[.()[\]{},:]"""
+)
+_TIMEOUT_CONTRACT = re.compile(r"(?:#|//)\s*timeout-contract:\s*\S")
+
+
+def python_process_timeout_lines(source):
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return  # Syntax diagnostics belong to the Python linter.
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not any(kw.arg == "timeout" for kw in node.keywords):
+            continue
+        name = ast.unparse(node.func)
+        if name not in _PYTHON_PROCESS_CALLS and not name.endswith((".wait", ".communicate", ".join")):
+            continue
+        for kw in node.keywords:
+            val = kw.value
+            if (kw.arg == "timeout" and isinstance(val, ast.Constant)
+                    and type(val.value) in (int, float) and 0 <= val.value < 120):
+                yield val.lineno
+
+
+def typescript_process_timeout_lines(source):
+    """Recognize inline options of common child-process APIs without running Node."""
+    tokens = [m for m in _TS_TIMEOUT_TOKENS.finditer(source) if not m[0].startswith(("//", "/*"))]
+    frames = []
+    for i, token in enumerate(tokens):
+        value = token[0]
+        if value in ("(", "[", "{"):
+            parent = frames[-1] if frames else ("", "")
+            callee = tokens[i - 1][0] if i else ""
+            purpose = ""
+            if value == "(" and callee in _PROCESS_CALLS:
+                purpose = "process"
+            if value == "{" and parent == ("(", "process"):
+                purpose = "options"
+            frames.append((value, purpose))
+        elif value in (")", "]", "}") and frames and frames[-1][0] == {")": "(", "]": "[", "}": "{"}[value]:
+            frames.pop()
+        elif value == "timeout" and i + 3 < len(tokens):
+            following = tuple(m[0] for m in tokens[i + 1:i + 4])
+            option = frames and frames[-1] == ("{", "options") and following[0] == ":" and following[2] in (",", "}")
+            signal = (i >= 2 and tokens[i - 2][0] == "AbortSignal" and tokens[i - 1][0] == "."
+                      and following[0] == "(" and following[2] == ")")
+            number = following[1].replace("_", "")
+            if (option or signal) and number.isdecimal() and int(number) < 120_000:
+                yield source.count("\n", 0, tokens[i + 2].start()) + 1
+
+
+def check_process_timeouts(root, report):
+    top = Path(root)
+    groups = (
+        (sorted((top / "tests").rglob("*.py")), python_process_timeout_lines, "PROCESS_HANG_TIMEOUT"),
+        (sorted(path for directory in ("src", "tooling") for path in (top / "engine" / directory).rglob("*.ts")
+                if path.name.endswith((".test.ts", ".fixture.ts", "-fixture.ts"))),
+         typescript_process_timeout_lines, "PROCESS_HANG_TIMEOUT_MS"),
+    )
+    for paths, scan, constant in groups:
+        for path in paths:
+            rel = path.relative_to(top).as_posix()
+            try:
+                source = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as exc:
+                report.warning("test-process-timeout", f"{rel}: {exc}; restore a readable UTF-8 test file")
+                continue
+            if not re.search(r"\btimeout\s*[:=(]\s*[.0-9]", source):
+                continue
+            lines = source.splitlines()
+            for lineno in sorted(set(scan(source))):
+                if not _TIMEOUT_CONTRACT.search(lines[lineno - 1]):
+                    report.warning("test-process-timeout",
+                                   f"{rel}:{lineno}: use {constant} for a hang cutoff "
+                                   "or add an inline timeout-contract: comment explaining the timing assertion")
+
+
 def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     report = Report()
     check_launcher(root, report)
     check_portable_shell(root, report)
+    check_process_timeouts(root, report)
     md_files = list_md(root)
     texts = {}
     for rel in md_files:
