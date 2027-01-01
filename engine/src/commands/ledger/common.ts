@@ -155,5 +155,5 @@ export const sealVersion = ({ skillVersion }: LedgerMutationEnv): string =>
 export function sealParts(env: LedgerMutationEnv): { key: string; version: string } {
   prepareHostId(env.env);
   const version = sealVersion(env);
-  return { key: crypto.randomUUID().replaceAll("-", ""), version };
+  return { key: newRowId(), version };
 }

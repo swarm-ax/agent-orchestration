@@ -56,7 +56,7 @@ export const effectCount = (): number => effects;
 export function countEffect(): void {
   effects++;
 }
-/** The id of a row, taken when nothing but the write itself is left. */
+/** The id of a row. Taking one is an effect, since it cannot be given back. */
 export function newRowId(): string {
   countEffect();
   return randomUUID().replaceAll("-", "");
