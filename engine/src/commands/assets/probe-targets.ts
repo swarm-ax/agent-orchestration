@@ -1,7 +1,7 @@
 import type { YamlMap } from "../../core/yaml.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { pyJoin, pyNormpath } from "../shared/paths.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, deferralReason } from "../shared/result.ts";
 import type { ProbeSample, ProbeTarget } from "./probe-barrier.ts";
 import * as h from "./probe-live-args.ts";
 import type { ProbeNow } from "./probe-sample-helpers.ts";
@@ -31,13 +31,44 @@ function resolveClaudeAccount(cfg: h.ProbeRecord, c: Context): ClaudeAccount {
   return { shown, open, lexical: pyNormpath(open) };
 }
 
+const stepPath = (base: string, name: string): string =>
+  name === ".."
+    ? base.slice(0, base.lastIndexOf("/")) || "/"
+    : base === "/"
+      ? `/${name}`
+      : `${base}/${name}`;
+
+// Resolve symlinks before `..` like POSIX realpath, allowing directory-style trailing `/` targets.
 function realClaudeAccount(open: string, ops: AssetsFileOps): string {
-  let trimmed = open;
-  while (trimmed.endsWith("/")) trimmed = trimmed.slice(0, -1);
-  if (trimmed === "") return "/";
+  const queue = open.split("/").reverse();
+  let current = open.startsWith("/") ? "/" : ops.realpathCwd();
+  let hops = 0;
+  let requireDir = open.endsWith("/");
   try {
-    return resolveAssetsTarget(trimmed, ops);
-  } catch {
+    while (queue.length > 0) {
+      const part = queue.pop();
+      if (part === undefined || part === "" || part === ".") continue;
+      if (part === "..") {
+        current = stepPath(current, "..");
+        continue;
+      }
+      const next = stepPath(current, part);
+      const info = ops.lstat(next);
+      if (info === undefined || !info.isSymbolicLink) {
+        current = next;
+        continue;
+      }
+      if (++hops > 40) deferNow("unknown probe identity");
+      const target = ops.readlink(next);
+      if (queue.length === 0 && target.endsWith("/")) requireDir = true;
+      if (target.startsWith("/")) current = "/";
+      for (const seg of target.split("/").reverse()) queue.push(seg);
+    }
+    if (current.includes("\ufffd") || (requireDir && ops.lstat(current)?.isFile === true))
+      deferNow("unknown probe identity");
+    return current;
+  } catch (error) {
+    if (deferralReason(error) !== undefined) throw error;
     return deferNow("unknown probe identity");
   }
 }
@@ -102,7 +133,12 @@ export function prepareTargets(
   local: h.ProbeSamplers,
 ): ProbeTarget[] {
   const accounts = new Set<string>();
-  const context = { cwd: c.cwd, cacheDir: c.cacheDir, cacheTtl: c.cacheTtl, fresh: c.fresh };
+  const context: h.ProbeSamplerContext = {
+    cwd: c.cwd,
+    cacheDir: c.cacheDir,
+    cacheTtl: c.cacheTtl,
+    fresh: c.fresh,
+  };
   const plans = targets.map((row): (() => ProbeTarget) => {
     const pid = h.strOf(row, "id");
     if (!h.has(pid)) deferNow("missing probe id");

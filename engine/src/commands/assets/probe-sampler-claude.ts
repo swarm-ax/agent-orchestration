@@ -283,6 +283,31 @@ function readCache(path: string | undefined, token: string) {
   return { entry, result, fetched };
 }
 
+function cacheDecision(
+  cached: ReturnType<typeof readCache>,
+  now: s.ProbeNow,
+  context: s.ProbeSamplerContext,
+): s.ProbeSampleOutcome | undefined {
+  const ts = epochSeconds(now);
+  if (
+    cached.result &&
+    !context.fresh &&
+    ts >= cached.fetched &&
+    ts - cached.fetched < context.cacheTtl &&
+    activeCache(cached.result.get("windows"), now)
+  )
+    return { ok: true, result: plainDict(cached.result) };
+  const backoff = toFloat(cached.entry.get("backoff_until")) ?? 0;
+  if (ts < backoff && outsideUtc(backoff))
+    deferNow("Claude usage cache timestamp outside UTC range");
+  if (ts < backoff)
+    return noted(
+      `HTTP 429, backing off until ${clock(backoff)}`,
+      lastKnown(cached.result, cached.fetched),
+    );
+  return undefined;
+}
+
 function cachedUsage(
   path: string | undefined,
   now: s.ProbeNow,
@@ -290,28 +315,25 @@ function cachedUsage(
   token: string,
   prepare: () => () => Decoded | undefined,
 ): ClaudePlan {
-  const { entry, result, fetched } = readCache(path, token);
-  const ts = epochSeconds(now);
-  if (
-    result &&
-    !context.fresh &&
-    ts >= fetched &&
-    ts - fetched < context.cacheTtl &&
-    activeCache(result.get("windows"), now)
-  )
-    return { ok: true, result: plainDict(result) };
-  const backoff = toFloat(entry.get("backoff_until")) ?? 0;
-  if (ts < backoff && outsideUtc(backoff))
-    deferNow("Claude usage cache timestamp outside UTC range");
-  const last = lastKnown(result, fetched);
-  if (ts < backoff) return noted(`HTTP 429, backing off until ${clock(backoff)}`, last);
+  const initial = cacheDecision(readCache(path, token), now, context);
+  if (initial !== undefined) return initial;
   // Admit the largest possible Retry-After before starting a charged request.
-  if (outsideUtc(ts + 86400)) deferNow("Claude usage clock outside UTC range");
+  if (outsideUtc(epochSeconds(now) + 86400)) deferNow("Claude usage clock outside UTC range");
   const request = prepare();
   return () => {
+    // Recheck shared cache state before dispatch so a sibling's 429 cooldown or fresh hit applies.
+    const latest = readCache(path, token);
+    const decided = cacheDecision(latest, now, context);
+    if (decided !== undefined) return decided;
     const reply = request();
     if (reply === undefined) deferNow("Claude usage transport needs Python");
-    return settle(reply, now, path, { entry, last }, token);
+    return settle(
+      reply,
+      now,
+      path,
+      { entry: latest.entry, last: lastKnown(latest.result, latest.fetched) },
+      token,
+    );
   };
 }
 

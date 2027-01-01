@@ -289,8 +289,14 @@ void test("shared lexical cache key stops the second account after a 429 cooldow
   const out = f.probe([...f.argv, "--available=linked:m,other:m", "--fresh"]);
   assert.equal(out.exitCode, 0, out.stdout + out.stderr);
   assert.equal(out.stderr, "");
-  assert.ok(out.stdout.includes("linked: unverified (HTTP 429, backing off until 12:02Z)"), out.stdout);
-  assert.ok(out.stdout.includes("other: unverified (HTTP 429, backing off until 12:02Z)"), out.stdout);
+  assert.ok(
+    out.stdout.includes("linked: unverified (HTTP 429, backing off until 12:02Z)"),
+    out.stdout,
+  );
+  assert.ok(
+    out.stdout.includes("other: unverified (HTTP 429, backing off until 12:02Z)"),
+    out.stdout,
+  );
   assert.equal(f.attempts().length, 1);
 });
 
