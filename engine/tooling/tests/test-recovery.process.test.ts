@@ -316,7 +316,7 @@ void test("process recovery and signal handling", { concurrency: 4 }, async (sui
         async (t) => {
           const files = ["first.process.test.ts", "second.process.test.ts"];
           const fixture = await startHangingFiles(t, files, false);
-          const deadline = AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS);
+          const deadline = AbortSignal.timeout(5_000); // timeout-contract: both process groups must stop within 5 seconds
           assert.ok(fixture.child.kill(signal));
           const { stderr } = await fixture.result(deadline, code);
           assert.match(

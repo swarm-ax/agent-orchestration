@@ -241,7 +241,7 @@ class Setting(unittest.TestCase):
 
     def test_a_line_of_one_mebibyte_reads_in_linear_time(self):
         self.write(LONG)
-        self.checked(self.cannot_read(f"line 4 of {self.assets}"), timeout=PROCESS_HANG_TIMEOUT)
+        self.checked(self.cannot_read(f"line 4 of {self.assets}"), timeout=10)  # timeout-contract: bound the long-line reader
 
     def test_the_reader_restores_globbing_and_ifs(self):
         cwd = self.root / "cwd"
@@ -272,7 +272,7 @@ class Setting(unittest.TestCase):
             self.write(HIDDEN["NEL in a comment"][0])
             self.quiet(f"{name}: NEL in a UTF-8 locale", greps=None, LC_ALL="C.UTF-8")
             self.write(LONG)
-            self.checked(self.cannot_read(f"line 4 of {self.assets}"), timeout=PROCESS_HANG_TIMEOUT)
+            self.checked(self.cannot_read(f"line 4 of {self.assets}"), timeout=10)  # timeout-contract: bound the long-line reader
             self.write(RUNTIME + "    engine_install: ask\n")
             with self.subTest(f"{name}: ask once"):
                 self.once(self.asked())

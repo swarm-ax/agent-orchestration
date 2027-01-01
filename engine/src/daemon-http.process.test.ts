@@ -37,7 +37,7 @@ async function ready(child: ReturnType<Start>) {
   return data;
 }
 async function stop(child: ReturnType<Start>, signal: NodeJS.Signals = "SIGTERM") {
-  const closed = once(child, "close", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) }); // timeout-contract: shutdown must beat the idle exit
   child.kill(signal);
   await closed;
   if (signal !== "SIGKILL") assert.equal(child.exitCode, 0, child.errors);

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../tooling/process-timeout.fixture.ts";
+import { spawnSync } from "../../tooling/process-timeout.fixture.ts";
 import { followupApprovalAccess } from "../commands/assets/followups-approvals.ts";
 import { probeTime } from "../commands/assets/probe-clock.ts";
 import { approvalStamp } from "../commands/ops/check-approval-scopes.ts";
@@ -262,7 +262,7 @@ await test("a long date is read in linear time", () => {
   const run = spawnSync(process.execPath, ["--input-type=module", "-e", LONG_DATES], {
     cwd: import.meta.dirname,
     encoding: "utf8",
-    timeout: PROCESS_HANG_TIMEOUT_MS,
+    timeout: 60_000, // timeout-contract: bound the long-date reader
   });
   assert.equal(run.signal, null, "the readers did not finish");
   assert.equal(run.stdout, "done\n", run.stderr);

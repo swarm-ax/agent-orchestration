@@ -104,7 +104,7 @@ await test("node: a shell does not keep a process alive", limit, (t) => {
   const end = (work: string) => {
     const code = `import { withScratchDir } from ${url}; await withScratchDir("t-", 0, ${work});`;
     const args = ["--input-type=module", "--eval", code];
-    return spawnSync(process.execPath, args, { timeout: PROCESS_HANG_TIMEOUT_MS }).status;
+    return spawnSync(process.execPath, args, { timeout: 9_000 }).status; // timeout-contract: the shell must not keep Node alive until the 10 s watcher limit
   };
   // 13 is Node's code for a promise that nothing can settle.
   assert.equal(end("() => new Promise(() => undefined)"), 13);

@@ -11,8 +11,6 @@ import process from "node:process";
 import test from "node:test";
 import type { TestContext } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
-
 const entry = join(import.meta.dirname, "native.ts");
 const receiver = join(import.meta.dirname, "lifecycle-hook-cli.ts");
 const nativeBin = process.env.ORCH_BIN;
@@ -150,7 +148,7 @@ function suite(name: string, command: () => [string, ...string[]]) {
         env,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
-        timeout: PROCESS_HANG_TIMEOUT_MS,
+        timeout: 10_000, // timeout-contract: closed stdin must return the fallback promptly
       },
     );
     assert.equal(result.signal, null, "hook did not exit");

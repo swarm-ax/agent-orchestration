@@ -268,7 +268,7 @@ class BoundedWait(unittest.TestCase):
         (self.scripts / "orch.py").unlink()
         self.lock_dir()
         self.final.write_text("bad\n")
-        stdout, stderr, code = self.call("x", PATH=f"{self.bin}:/usr/bin:/bin", timeout=PROCESS_HANG_TIMEOUT)
+        stdout, stderr, code = self.call("x", PATH=f"{self.bin}:/usr/bin:/bin", timeout=10)  # timeout-contract: a bad installed marker must fail before the installer wait
         self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
         self.assertIn(b"invalid engine marker", stderr)
         self.assertEqual(self.mirror.requests, 0)

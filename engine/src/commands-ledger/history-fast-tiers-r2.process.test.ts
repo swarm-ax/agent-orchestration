@@ -156,7 +156,12 @@ function dropBox(box: Box): void {
   rmSync(box.root, { recursive: true, force: true });
 }
 
-function invoke(box: Box, args: string[], mode: "py" | "native" | "hybrid") {
+function invoke(
+  box: Box,
+  args: string[],
+  mode: "py" | "native" | "hybrid",
+  timeout = PROCESS_HANG_TIMEOUT_MS,
+) {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "",
     HOME: box.root,
@@ -175,7 +180,7 @@ function invoke(box: Box, args: string[], mode: "py" | "native" | "hybrid") {
   const res = spawnSync(
     mode === "py" ? "python3" : process.execPath,
     mode === "py" ? [orch.pathname, "history", ...args] : [cli.pathname, "history", ...args],
-    { cwd: box.cwd, env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
+    { cwd: box.cwd, env, encoding: "utf8", timeout },
   );
   assert.ifError(res.error);
   return { code: res.status, stdout: res.stdout, stderr: res.stderr };
@@ -375,7 +380,7 @@ void test("history R3: lock busy defers immediately without modifying lock", () 
   const holder = new DatabaseSync(lockPath);
   try {
     holder.exec("BEGIN IMMEDIATE");
-    const na = invoke(box, [], "native");
+    const na = invoke(box, [], "native", 10_000); // timeout-contract: defer before the 30 s write lock wait
     assert.equal(na.code, 1, `expected native defer on busy lock, got stdout=${na.stdout}`);
     assert.ok(na.stderr.includes("not ported to the engine"), na.stderr);
     assert.deepEqual(readFileSync(lockPath), before);

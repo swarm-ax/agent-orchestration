@@ -193,7 +193,7 @@ for (const [holderLanguage, writerLanguage] of [
 
   await test(
     `SIGKILL of a ${holderLanguage} holder lets ${writerLanguage} edit within 1 s`,
-    { timeout: PROCESS_HANG_TIMEOUT_MS },
+    { timeout: 5_000 }, // timeout-contract: keep the recovery bound with startup margin
     async (t) => {
       const { path, alias, env } = fixture(t);
       const holder = worker(t, env, holderLanguage, alias, "hold");

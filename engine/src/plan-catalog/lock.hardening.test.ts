@@ -18,7 +18,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
-import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { holdLockDb, tryLockDb } from "../commands/shared/lock-db.ts";
 import { withPlanLock } from "./lock.ts";
 
@@ -66,7 +65,7 @@ for (const [name, prepare] of Object.entries(unsafe))
     `;
     const run = spawnSync(process.execPath, ["--input-type=module", "--eval", code, plan], {
       encoding: "utf8",
-      timeout: PROCESS_HANG_TIMEOUT_MS,
+      timeout: 10_000, // timeout-contract: refuse an unsafe lock before waiting for contention
     });
     assert.equal(run.signal, null, "the refusal must not block");
     assert.equal(run.status, 1);

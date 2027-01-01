@@ -478,7 +478,7 @@ await test("5. claim lock releases before ledger append, and RLIMIT_FSIZE / unwr
       const tickB = spawnSync(
         process.execPath,
         nativeArgs(box, ["--snapshot", "s.json", "--mine", "owner-b", "--now", NOW]),
-        { cwd: box.cwd, env: box.env, encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS },
+        { cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 5_000 }, // timeout-contract: the sibling tick must finish while the ledger lock is held
       );
       assert.equal(tickB.status, 0, `sibling blocked: ${tickB.error?.message}`);
       assertHandled0(JSON.parse(tickB.stdout) as NativeProcResult);

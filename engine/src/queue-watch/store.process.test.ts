@@ -192,7 +192,7 @@ void test("a pipe in the place of a record or of the lock fails at once", (t) =>
     const run = spawnSync(
       process.execPath,
       ["--input-type=module", "--eval", program, "--", home, ...args],
-      { encoding: "utf8", timeout: PROCESS_HANG_TIMEOUT_MS, killSignal: "SIGKILL" },
+      { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" }, // timeout-contract: refuse an unsafe file promptly
     );
     assert.deepEqual([run.status, run.signal], [2, null], args[0]);
     assert.ok(run.stderr.includes("o~r~1.json (not a regular file); action: "), run.stderr);

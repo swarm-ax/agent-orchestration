@@ -131,7 +131,7 @@ for (const [file, args] of targets) {
     const result = spawnSync("sh", ["-c", script, "sh", file, ...args], {
       env: base,
       stdio: ["ignore", "ignore", "pipe"],
-      timeout: PROCESS_HANG_TIMEOUT_MS,
+      timeout: 10_000, // timeout-contract: closed stdin must allow promptly
     });
     assert.equal(result.signal, null, "hook did not exit");
     assert.equal(result.status, 0);
