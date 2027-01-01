@@ -23,11 +23,15 @@ const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 const DAILY = { ratio: 0.5, baseline: 20 };
 /** Repository names `_repo_key`, `_shown` and `_PATHISH` leave alone; the longest is shown whole. */
 export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,49}\Z`);
+/** Repository names `_repo_key` and `_PATHISH` leave alone; `_shown` truncates long ones. */
+const AUDIT_REPO = pythonRegex(String.raw`^[A-Za-z0-9_-][A-Za-z0-9._-]*\Z`);
 /** `_suspicious_repo` for a plain name; `unknown` itself is compared in its exact case. */
 const SUSPICIOUS = pythonRegex(String.raw`^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`, "i");
-const checkLabel = (name: string | undefined, limit: number): void => {
-  if (name !== undefined && (name.length > limit || Array.from(name).length !== name.length))
-    deferNow("label truncation needs Python");
+/** `_shown(name, limit)`: cut by Unicode code points with an ellipsis when over `limit`. */
+const shown = (name: string, limit: number): string => {
+  if (name.length <= limit) return name;
+  const chars = Array.from(name);
+  return chars.length <= limit ? name : `${chars.slice(0, limit - 1).join("")}…`;
 };
 /** A reason's rows: their number, and the details the report shows. */
 type Finding = { count: number; shown: string[] };
@@ -39,7 +43,7 @@ const suspicious = (repo: string | undefined): boolean =>
 /** The row's repository; `undefined` when it has none Python could name. */
 function repoOf(row: Row): string | undefined {
   if (typeof row.repo !== "string") return undefined;
-  return PLAIN_REPO.test(row.repo) ? row.repo : deferNow("repository name needs Python");
+  return AUDIT_REPO.test(row.repo) ? row.repo : deferNow("repository name needs Python");
 }
 
 const roleOf = ({ role }: Row): string =>
@@ -55,11 +59,10 @@ export const capped = (items: readonly string[], limit: number, full: boolean): 
 
 const openLabel = (mapped: string | undefined, name: string, role: string): string => {
   if (mapped !== undefined) {
-    checkLabel(mapped, 50);
     if (mapped !== pyStrip(mapped) || mapped.includes("/") || mapped.includes("\\"))
       deferNow("alias repo key needs Python");
   }
-  return `${mapped ?? "?"}/${name} (${role})`;
+  return `${mapped === undefined ? "?" : shown(mapped, 50)}/${name} (${role})`;
 };
 
 /** `_ledger_gaps`: each reason with its rows, in order, including optional thread snapshots. */
@@ -90,7 +93,7 @@ function gapScan(
     mapped: string | undefined,
   ): void => {
     if (!suspicious(repo)) return;
-    const detail = `${at}: ${repo ?? "<missing or path>"}`;
+    const detail = `${at}: ${repo === undefined ? "<missing or path>" : shown(repo, 50)}`;
     if (filterRepo === undefined || mapped === filterRepo)
       note("row(s) with suspicious repo", detail);
     else if (suspicious(mapped)) note("row(s) with unaliased suspicious repo", detail);
@@ -179,7 +182,6 @@ function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string, filt
     const raw = repoOf(row);
     const repo = raw === undefined ? undefined : repoKey(raw);
     if (filterRepo !== undefined && repo !== filterRepo) return;
-    checkLabel(repo, 80);
     const keys =
       filterRepo !== undefined
         ? [filterRepo]
@@ -201,7 +203,9 @@ function dropScan(now: Date, keep: Keep, repoKey: (name: string) => string, filt
       (["total", "friction"] as const).flatMap((kind) => {
         const [old = 0, fresh = 0] = counts.get(name)?.[kind] ?? [];
         return old >= DAILY.baseline && fresh < old * DAILY.ratio
-          ? [`daily ${kind} drop for ${name || "all repos"}: ${old} -> ${fresh} at the same cutoff`]
+          ? [
+              `daily ${kind} drop for ${shown(name || "all repos", 80)}: ${old} -> ${fresh} at the same cutoff`,
+            ]
           : [];
       }),
     );
@@ -229,9 +233,9 @@ export type AuditOptions = {
 };
 
 const gapLines = (findings: readonly [string, Finding][], full: boolean): string[] =>
-  findings.flatMap(([reason, { count, shown }]) => [
+  findings.flatMap(([reason, { count, shown: details }]) => [
     `ledger: ${count} ${reason}`,
-    ...(full || count <= 1 ? shown : [...shown, `… ${count - 1} more (rerun with --full)`]).map(
+    ...(full || count <= 1 ? details : [...details, `… ${count - 1} more (rerun with --full)`]).map(
       (row) => `  ${row}`,
     ),
   ]);

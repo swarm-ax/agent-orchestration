@@ -194,6 +194,25 @@ const handled: [string, string[], Setup][] = [
       "assets.yaml": "preferences:\n  ledger:\n    repo_aliases: {src: .hidden}\n",
     }),
   ],
+  // F7: long alias target (>80 chars) truncates with ellipsis to match Python _shown
+  [
+    "F7 alias target over 80 chars",
+    NOW,
+    ledger(daily(20, 0, { repo: "src" }), {
+      "assets.yaml": `preferences:\n  ledger:\n    repo_aliases: {src: "${"a".repeat(85)}"}\n`,
+    }),
+  ],
+  // Plain repo names longer than 50 chars (non-suspicious and suspicious)
+  [
+    "plain repo name over 50 chars without complete",
+    NOW,
+    ledger(select("PR-1", { repo: "a".repeat(64) })),
+  ],
+  [
+    "suspicious plain repo name over 50 chars",
+    NOW,
+    ledger(select("PR-1", { repo: `${"a".repeat(55)}-deadbeef` })),
+  ],
   // F9: orchestrator null complexity/risk matches binding omitting those keys
   [
     "F9 orchestrator null complexity/risk matches omitted keys in binding",
@@ -256,14 +275,6 @@ const deferred: [string, string[], Setup][] = [
   ["F6 rung with NBSP", NOW, ledger(receipt({ rung: "openai:gpt-5@medium\u00a0" }))],
   ["F6 rung with U+0085", NOW, ledger(receipt({ rung: "openai:gpt-5@medium\u0085" }))],
   ["F6 rung with U+200B", NOW, ledger(receipt({ rung: "openai:gpt-5@medium\u200b" }))],
-  // F7: long label truncation / astral plan name defer
-  [
-    "F7 alias target over 80 chars",
-    NOW,
-    ledger(daily(20, 0, { repo: "src" }), {
-      "assets.yaml": `preferences:\n  ledger:\n    repo_aliases: {src: "${"a".repeat(85)}"}\n`,
-    }),
-  ],
   // F8: float receipt_ttl_hours token defers
   [
     "F8 float receipt_ttl_hours 2.0",

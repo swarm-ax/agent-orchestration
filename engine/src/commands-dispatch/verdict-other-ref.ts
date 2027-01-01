@@ -1,4 +1,5 @@
 import { preference } from "../core/entry.ts";
+import { isPlainLegacyRow } from "../host/item-relation.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { Accepted } from "./receipt-lookup.ts";
@@ -14,61 +15,38 @@ import {
 } from "./result.ts";
 import { budgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { scanItem } from "./verdict-state.ts";
-import {
-  CONTROLS,
-  hasParentLink,
-  ownPolicy,
-  PULL,
-  sameIdentity,
-  dispatchSubjectOf,
-} from "./verdict-subject.ts";
+import { ownPolicy, PULL, sameIdentity, dispatchSubjectOf } from "./verdict-subject.ts";
 
 const plainLocal = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
+const HISTORY_EVENTS = new Set<unknown>([
+  "select",
+  "select-receipt",
+  "dispatch-check",
+  "review-round",
+  "gate",
+  "friction",
+  "usage",
+  "handback-receipt",
+  "complete",
+  "retro",
+]);
+const RETRO_ONLY = new Set<unknown>(["retro"]);
 
 function ambiguousHistory({ view }: Accepted, repo: string): boolean {
-  return view.entries.some(({ row: entry }) => {
-    const events = [
-      "select",
-      "select-receipt",
-      "dispatch-check",
-      "review-round",
-      "gate",
-      "friction",
-      "usage",
-      "handback-receipt",
-      "complete",
-      "retro",
-    ];
-    const label = entry.ref;
-    if (
-      !events.includes(String(entry.event)) ||
-      entry.repo !== repo ||
-      entry.ref_shadow !== undefined ||
-      hasParentLink(entry) ||
-      CONTROLS.some((key) => Boolean(entry[key])) ||
-      [
-        "linked_issues",
-        "base",
-        "head",
-        "old_base",
-        "old_head",
-        "delta_from",
-        "candidate_parent",
-      ].some((key) => entry[key] !== undefined && entry[key] !== null)
-    )
-      return true;
-    if (label === undefined && entry.event === "retro") return false;
-    if (typeof label !== "string" || !plainLocal.test(label)) return true;
-    return (
-      entry.ref_identity !== undefined &&
-      !sameIdentity(entry.ref_identity, {
-        version: 1,
-        kind: "local",
-        namespace: repo,
-        local_id: label,
-      })
-    );
-  });
+  return view.entries.some(
+    ({ row: entry }) =>
+      !isPlainLegacyRow(entry, {
+        events: HISTORY_EVENTS,
+        reflessEvents: RETRO_ONLY,
+        allowSameRepo: true,
+        allowOtherRepo: false,
+        repo,
+        validLocalRef: (label) => plainLocal.test(label),
+        allowLocalIdentity: true,
+        treatUndefinedRefAsAbsent: true,
+        coerceEventString: true,
+      }),
+  );
 }
 
 function requireLocalReceipt(accepted: Accepted, ref: string): string {
