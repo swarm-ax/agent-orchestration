@@ -10,7 +10,7 @@ import { addWatch, endWatch, readRecord, recordPath } from "./store.ts";
 
 type Safety = NonNullable<ReturnType<Parameters<typeof createDelivery>[3]>>;
 
-const HEAD = "a".repeat(40);
+export const HEAD = "a".repeat(40);
 export const START = Date.parse("2026-01-01T00:00:00Z");
 export const registration = {
   repo: "o/r",

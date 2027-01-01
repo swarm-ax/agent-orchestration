@@ -3,7 +3,7 @@ import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { createCheck, requestState } from "./check.ts";
-import { fixture, pull, registration, reply, START } from "./deliver.fixture.ts";
+import { fixture, HEAD, pull, registration, reply, START } from "./deliver.fixture.ts";
 import { createDelivery } from "./deliver.ts";
 import { applyQueueHook } from "./hook-record.ts";
 import { addWatch, endWatch, recordPath, removeWatch } from "./store.ts";
