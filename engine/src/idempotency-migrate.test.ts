@@ -41,8 +41,9 @@ function swapped(home: string) {
   const root = join(home, ".idempotency");
   const legacy = join(home, "legacy");
   fs.mkdirSync(legacy, { mode: 0o700 });
-  const { dev, ino } = fs.statSync(legacy);
-  const tag = `.idempotency.exchange-${dev}-${ino}-12345678-1234-4123-8123-123456789abc`;
+  const { dev, ino } = fs.statSync(legacy, { bigint: true });
+  // Simulate the persisted name and marker from before device renumbering.
+  const tag = `.idempotency.exchange-${dev + 1n}-${ino}-12345678-1234-4123-8123-123456789abc`;
   const path = join(home, tag);
   fs.renameSync(legacy, path);
   fs.writeFileSync(root, tag, { mode: 0o600 });
@@ -62,7 +63,7 @@ function seed(path: string) {
   });
 }
 
-void test("resume after exchange imports both keys and never advances expiry", (t) => {
+void test("resume after exchange and device renumbering imports both keys at exact expiry", (t) => {
   const home = fs.mkdtempSync(join(tmpdir(), "resume-"));
   t.after(() => fs.rmSync(home, { recursive: true }));
   const { root, path } = swapped(home);
@@ -72,6 +73,20 @@ void test("resume after exchange imports both keys and never advances expiry", (
     finished: i,
     written_ms: 946684800124,
   }));
+  const marker = fs.readFileSync(root, "utf8");
+  const { ino } = fs.statSync(path, { bigint: true });
+  const wrong = marker.replace(
+    /^(.*\.exchange-\d+-)\d+/u,
+    (_match, prefix: string) => prefix + String(ino + 1n),
+  );
+  const wrongPath = join(home, wrong);
+  fs.renameSync(path, wrongPath);
+  fs.writeFileSync(root, wrong);
+  assert.throws(() => migrateReceipts(root), pythonRegex("ambiguous receipt migration"));
+  assert.equal(fs.readFileSync(root, "utf8"), wrong);
+  assert.equal(fs.statSync(wrongPath, { bigint: true }).ino, ino);
+  fs.renameSync(wrongPath, path);
+  fs.writeFileSync(root, marker);
   migrateReceipts(root);
   assert.ok(!fs.existsSync(path));
   migrateReceipts(root);
@@ -115,7 +130,7 @@ void test("after publication, an inclusion mismatch preserves every remaining or
   assert.ok(!fs.existsSync(remaining));
 });
 
-void test("revoke only a matching regular attempt and preserve adjacent foreign files", (t) => {
+void test("revoke only a matching regular attempt after device renumbering", (t) => {
   const home = fs.mkdtempSync(join(tmpdir(), "revoke-"));
   t.after(() => fs.rmSync(home, { recursive: true }));
   const { root, path } = swapped(home);
@@ -139,6 +154,31 @@ void test("revoke only a matching regular attempt and preserve adjacent foreign 
     assert.throws(() => migrateReceipts(root), pythonRegex("not a receipt store"));
     assert.equal(fs.readFileSync(sidecar, "utf8"), "foreign");
     fs.unlinkSync(sidecar);
+  }
+});
+
+void test("invalid receipts name the file and preserve the legacy directory", (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), "invalid-receipt-"));
+  t.after(() => fs.rmSync(home, { recursive: true }));
+  const root = join(home, ".idempotency");
+  fs.mkdirSync(root, { mode: 0o700 });
+  const [file] = seed(root);
+  assert.ok(file);
+  for (const [body, mode] of [
+    [Buffer.alloc(0), 0o600],
+    [Buffer.from("{"), 0o600],
+    [Buffer.from([0xff]), 0o600],
+    [Buffer.from("\uFEFF" + bodies[0]), 0o600],
+    [Buffer.from(bodies[0] ?? ""), 0o644],
+  ] as const) {
+    fs.writeFileSync(file, body);
+    fs.chmodSync(file, mode);
+    assert.throws(
+      () => migrateReceipts(root),
+      (error: Error) => error.message.includes(file),
+    );
+    assert.deepEqual(fs.readFileSync(file), body);
+    assert.equal(fs.statSync(file).mode & 0o777, mode);
   }
 });
 

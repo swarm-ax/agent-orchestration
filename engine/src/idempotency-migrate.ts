@@ -9,8 +9,11 @@ import { sqliteWithin } from "./idempotency-sqlite.ts";
 import { deadline, locked, transaction, type Deadline } from "./index-store/locks.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
-const stat = (path: string) => fs.lstatSync(path, { throwIfNoEntry: false });
-const identity = (info: fs.Stats) => String(info.dev) + "-" + String(info.ino);
+const stat = (path: string) => fs.lstatSync(path, { bigint: true, throwIfNoEntry: false });
+const identity = (info: fs.BigIntStats) => String(info.dev) + "-" + String(info.ino);
+const attemptName = pythonRegex(
+  String.raw`^[0-9]+-([0-9]+)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z`,
+);
 const lock = pythonRegex(String.raw`^(?:lock-[0-9a-f]{3}|\.sweep\.lock)\Z`);
 const receipt = pythonRegex(String.raw`^[0-9a-f]{64}\.json\Z`);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -69,9 +72,13 @@ function inspect(dir: string, limit: Deadline, phase: string): Row[] {
   for (const name of fs.readdirSync(dir)) {
     if (lock.test(name)) continue;
     const path = join(dir, name);
-    const entry = fs.lstatSync(path);
-    requirePrivate(entry);
-    if (name === ".sweep" && entry.size === 0) continue;
+    try {
+      const entry = fs.lstatSync(path);
+      requirePrivate(entry);
+      if (name === ".sweep" && entry.size === 0) continue;
+    } catch {
+      throw new Error("cannot read private receipt metadata at " + path);
+    }
     if (!receipt.test(name))
       throw new Error(
         "ambiguous file " +
@@ -79,13 +86,15 @@ function inspect(dir: string, limit: Deadline, phase: string): Row[] {
           "; action: stop writers and migrators for these assets, preserve a private copy and verify the reservation, fingerprint, ledger and effect. Quarantine only a confirmed orphan outside the attempt, then " +
           same,
       );
-    const body = decoder.decode(fs.readFileSync(path));
-    const finished = parseReceipt(body).result === undefined ? 0 : 1;
-    // Date.now() and the v1 expiry predicate compare integer milliseconds. The
-    // first eligible tick is ceil(ns/1e6), even one nanosecond past a tick.
-    const ns = fs.lstatSync(path, { bigint: true }).mtimeNs;
-    const written = writtenTick(ns);
-    rows.push({ name: name.slice(0, 64), body, finished, written });
+    try {
+      const body = decoder.decode(fs.readFileSync(path));
+      const finished = parseReceipt(body).result === undefined ? 0 : 1;
+      // The first eligible v1 expiry tick is ceil(ns/1e6).
+      const written = writtenTick(fs.lstatSync(path, { bigint: true }).mtimeNs);
+      rows.push({ name: name.slice(0, 64), body, finished, written });
+    } catch {
+      throw new Error("cannot read a valid receipt at " + path);
+    }
   }
   return rows;
 }
@@ -123,7 +132,7 @@ function revoke(path: string, tag: string): void {
   sync(dirname(path));
 }
 
-function stop(root: string, original: fs.Stats, limit: Deadline): string {
+function stop(root: string, original: fs.BigIntStats, limit: Deadline): string {
   checkSidecars(root, false);
   const count = inspect(root, limit, "precheck").length;
   budget(limit, "exchange", count);
@@ -139,7 +148,7 @@ function stop(root: string, original: fs.Stats, limit: Deadline): string {
     fs.rmSync(scratch, { recursive: true });
   }
   sync(dirname(root));
-  const barrier = identity(fs.lstatSync(path));
+  const barrier = identity(fs.lstatSync(path, { bigint: true }));
   let cause = "";
   try {
     const result = atomicExchange(root, path, limit.end);
@@ -149,8 +158,8 @@ function stop(root: string, original: fs.Stats, limit: Deadline): string {
     // Extraction cleanup can throw even after renameat2 committed.
     cause = String(error);
   }
-  const moved = fs.lstatSync(path);
-  const current = fs.lstatSync(root);
+  const moved = fs.lstatSync(path, { bigint: true });
+  const current = fs.lstatSync(root, { bigint: true });
   if (moved.isFile() && identity(moved) === barrier && identity(current) === identity(original)) {
     revoke(path, tag);
     budget(limit, "exchange", count);
@@ -191,12 +200,12 @@ function publish(root: string, rows: Row[], limit: Deadline, tag: string): void 
   }
 }
 
-function resume(root: string, path: string, limit: Deadline): void {
+function resume(root: string, path: string, inode: string, limit: Deadline): void {
   const parent = dirname(root);
   sync(parent);
   const tag = basename(path);
-  const legacy = fs.lstatSync(path);
-  insist(tag.startsWith(basename(root) + ".exchange-" + identity(legacy) + "-"));
+  const legacy = fs.lstatSync(path, { bigint: true });
+  insist(String(legacy.ino) === inode && legacy.dev === fs.statSync(parent, { bigint: true }).dev);
   checkSidecars(root, false);
   const rows = inspect(path, limit, "drain");
   budget(limit, "import " + path, rows.length);
@@ -247,17 +256,20 @@ export function migrateReceipts(root: string): IdempotencyBackend {
         return;
       }
       if (staged) {
+        // A mount can have a different device number after restart. Match
+        // the persisted inode and the exact marker, and check the volume live.
+        const inode = attemptName.exec(tag.slice(prefix.length))?.[1];
+        insist(inode !== undefined);
+        if (step.next === "resume") return resume(root, path, inode, limit);
         insist(
-          pythonRegex(
-            String.raw`^[0-9]+-[0-9]+-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z`,
-          ).test(tag.slice(prefix.length)),
+          current !== undefined &&
+            String(current.ino) === inode &&
+            current.dev === fs.statSync(parent, { bigint: true }).dev,
         );
-        if (step.next === "resume") return resume(root, path, limit);
-        insist(current !== undefined && tag.startsWith(prefix + identity(current) + "-"));
         revoke(path, tag);
       }
       insist(current !== undefined);
-      resume(root, stop(root, current, limit), limit);
+      resume(root, stop(root, current, limit), String(current.ino), limit);
     });
   } catch (error) {
     const detail = String(error);
