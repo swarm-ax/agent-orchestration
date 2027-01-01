@@ -60,7 +60,7 @@ def _history_key(core, change, path, repo, ref, aliases):
     return os.path.realpath(path), repo, core._sibling_module("orch_review_cap").cap_ref_key(core, ref), aliases, frozenset(change.checkout_names)
 
 
-def prepare_history(core, path, repo, ref, assets):
+def prepare_history(core, path, repo, ref, assets, *, fresh_bundle=False):
     """Call from `prepare` of `prepared_lock`, so that `history` and strict `ranking_rows` read nothing under the lock.
 
     Output, diagnostics and errors wait for the first `history` call of the accepted attempt. A ledger tail
@@ -77,7 +77,9 @@ def prepare_history(core, path, repo, ref, assets):
     state = router._state(change)
     for name in ("shadow_rows", "shadow_strict_invalid"):
         state.context.pop(name, None)
-    if state.bundle and state.effects["revision"][3] != core._sibling_module("orch_identity_admission").revision(
+    # A projection built inside this same attempt already shares its manifest.
+    # Only an inherited projection needs a separate freshness check here.
+    if not fresh_bundle and state.bundle and state.effects["revision"][3] != core._sibling_module("orch_identity_admission").revision(
             core, *state.effects["revision"][:3]):
         state.bundle = None
     try:

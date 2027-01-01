@@ -627,7 +627,7 @@ def _prepare_round(core, a, root, stack, original):
             objects["bundle"] = commits, bundle.present_commits & commits
         cap = core._sibling_module("orch_review_cap")
         if a.cap:
-            cap.prepare_history(core, path, repo, ref, assets)
+            cap.prepare_history(core, path, repo, ref, assets, fresh_bundle=True)
             return None
 
         # Checkout aliases affect both round and cap matching. Stage the observations
@@ -650,7 +650,7 @@ def _prepare_round(core, a, root, stack, original):
                     objects["checkout"] = evidence["commits"], evidence["present"]
                 names.update(core._alias_repo(name, aliases) for name in tuple(names))
                 if not a.self_review:
-                    cap.prepare_history(core, path, repo, ref, assets)
+                    cap.prepare_history(core, path, repo, ref, assets, fresh_bundle=True)
                     change.prepared_history = lookup.prepared_history
                     lookup.preparing = True
                 run = a.run_id
