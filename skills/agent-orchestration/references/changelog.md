@@ -1,5 +1,13 @@
 # Orchestrator changelog
 
+## 0.152.8
+
+- Native `land-check` now reports inherited findings in review order when a blocking delta ends a linear history on one base without explicit fixes (#3429).
+- Native `select` counts the occupied slots of a provider with `max_concurrent`: it picks an equivalent offer on a free provider or queues the step with the command that closes each stopped occupant (part of #618).
+- Release verification compares recorded native answer counts per command across the two latest published versions. It warns for a drop greater than 20 percentage points and reports insufficient samples when either version has fewer than 20 calls. Set `AO_NATIVE_COVERAGE_DROP_PP` or `AO_NATIVE_COVERAGE_MIN_CALLS` to adjust those defaults.
+- Keep native review ledger parsing on compiled methods by comparing prototypes directly, and lint against materializing prototypes in engine code (Part of #618).
+- Reduce native review ledger parsing time with a typed JSON cursor and a direct string scan.
+
 ## 0.152.7
 
 - Include visible Linux slot holders' PIDs, command names, and process ages in the existing local verification, native-build, and replay wait notice.
