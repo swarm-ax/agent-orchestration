@@ -2,6 +2,7 @@
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { selectPreferencesRule, selectRootRules } from "../commands/ops/check-data.ts";
 import {
   parseYaml,
   splitLines,
@@ -89,23 +90,20 @@ const provider = shaped(
   ["id", "status"],
 );
 const avoidList: Check = (value) => Array.isArray(value) && value.every(text);
+const CLOSED_PREFERENCES = new Map<string, Check>([
+  ["tier_floors", shaped(new Map(["T1", "T2", "T3", "T4"].map((tier) => [tier, floor])))],
+  ["below_tier", oneOf("stage", "wait", "proceed")],
+  ["pay_per_use", oneOf("never", "ask")],
+  ["models", shaped(new Map([["avoid", avoidList]]))],
+  ["selection", shaped(new Map([["calibration", oneOf("off", "advisory", "auto", "on")]]))],
+]);
 const ASSETS = shaped(
   new Map([
     ["version", oneOf(1)],
     ["updated", prose],
     ["providers", listOf(provider)],
-    [
-      "preferences",
-      shaped(
-        new Map([
-          ["tier_floors", shaped(new Map(["T1", "T2", "T3", "T4"].map((tier) => [tier, floor])))],
-          ["below_tier", oneOf("stage", "wait", "proceed")],
-          ["pay_per_use", oneOf("never", "ask")],
-          ["models", shaped(new Map([["avoid", avoidList]]))],
-          ["selection", shaped(new Map([["calibration", oneOf("off", "advisory", "auto", "on")]]))],
-        ]),
-      ),
-    ],
+    ...selectRootRules(),
+    ["preferences", selectPreferencesRule(CLOSED_PREFERENCES)],
   ]),
 );
 
