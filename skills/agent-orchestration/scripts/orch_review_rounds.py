@@ -597,7 +597,10 @@ def _prepare_round(core, a, root, stack, original):
     aliases = core._repo_aliases(assets)
     repo = core._log_repo(a, aliases, root)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    stack.enter_context(core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path))
+    snap = stack.enter_context(core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path))
+    # Invalidate on write as usual, but free the accepted rows after unlocking.
+    retained = []
+    stack.callback(retained.clear)
     locality = core._sibling_module("orch_identity_locality_io")
     objects = {}
     tail = None
@@ -681,10 +684,12 @@ def _prepare_round(core, a, root, stack, original):
             row = dict(row, ref_identity=None)
         return tail is None or tail(row)
 
-    return stack.enter_context(admission.prepared_lock(
+    accepted = stack.enter_context(admission.prepared_lock(
         core, path, inputs=inputs, prepare=prepare, reset=reset,
         invalidates=None if a.cap else invalidates,
         retry="identity evidence changed before admission; repeat the original command"))
+    retained.extend((snap._entries, snap._decisions))
+    return accepted
 
 
 def review_round_cmd(core, a):
