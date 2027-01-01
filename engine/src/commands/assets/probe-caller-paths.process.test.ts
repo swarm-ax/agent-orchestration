@@ -291,7 +291,7 @@ void test("retargeting a link after staging leaves both assets and quota history
 
 void test("the agy child sees the admitted caller home once", (t) => {
   const assets =
-    "version: 1\nproviders:\n  - id: antigravity\n    probe: {kind: antigravity, home: ~/step/../provider}\n";
+    "version: 1\nproviders:\n  - id: antigravity\n    probe: {kind: antigravity, home: ~/provider}\n";
   const setup = (body: string) => {
     const f = fixture(t, {
       "work/assets.yaml": body,
@@ -302,17 +302,17 @@ void test("the agy child sees the admitted caller home once", (t) => {
     return f;
   };
   const { ts } = compare(() => setup(assets), ["--assets", "assets.yaml"], 0);
-  assert.equal(
-    fs.readFileSync(join(ts.cwd, "agy-calls"), "utf8"),
-    `${ts.env.HOME}/step/../provider\n`,
-  );
+  assert.equal(fs.readFileSync(join(ts.cwd, "agy-calls"), "utf8"), `${ts.env.HOME}/provider\n`);
 
-  const unknown = setup(
-    assets + "  - id: second\n    probe: {kind: antigravity, home: ~other/provider}\n",
-  );
-  const before = tree(unknown);
-  assert.equal(native(unknown, ["--assets", "assets.yaml"]).status, "defer");
-  assert.deepEqual(tree(unknown), before);
+  for (const extra of [
+    "  - id: second\n    probe: {kind: antigravity, home: ~other/provider}\n",
+    "  - id: second\n    probe: {kind: antigravity, home: ~/step/../provider}\n",
+  ]) {
+    const bad = setup(assets + extra);
+    const before = tree(bad);
+    assert.equal(native(bad, ["--assets", "assets.yaml"]).status, "defer");
+    assert.deepEqual(tree(bad), before);
+  }
 });
 
 void test("a live sample cannot turn the next account alias into a different request", async (t) => {
@@ -321,13 +321,13 @@ void test("a live sample cannot turn the next account alias into a different req
       const f = fixture(caseContext, {
         "work/assets.yaml":
           "version: 1\nproviders:\n" +
-          "  - id: first\n    probe: {kind: claude, config_dir: ../home/first}\n" +
-          "  - id: second\n    probe: {kind: claude, config_dir: ../home/alias/account}\n",
-        "home/blocker": "unchanged\n",
+          "  - id: first\n    probe: {kind: claude, config_dir: first}\n" +
+          "  - id: second\n    probe: {kind: claude, config_dir: alias/account}\n",
+        "work/blocker": "unchanged\n",
       });
       for (const dir of ["first", "second/account", "swapped/account"])
-        fs.mkdirSync(join(f.root, "home", dir), { recursive: true });
-      const alias = join(f.root, "home/alias");
+        fs.mkdirSync(join(f.cwd, dir), { recursive: true });
+      const alias = join(f.cwd, "alias");
       fs.symlinkSync("second", alias);
       const calls: unknown[] = [];
       const out = runProbeCommand(["--assets", "assets.yaml", "--now", NOW], {
@@ -342,11 +342,14 @@ void test("a live sample cannot turn the next account alias into a different req
           },
         },
       });
-      assert.deepEqual(calls, ["../home/first"]);
+      assert.deepEqual(calls, ["first"]);
       assert.equal(out.status, "handled");
       assert.equal(out.exitCode, 1);
       assert.ok(out.stdout.includes("probe stopped while sampling providers"));
-      assert.deepEqual(fs.readdirSync(f.cwd).sort(), ["assets.yaml", "jump"]);
+      assert.deepEqual(
+        fs.readdirSync(f.cwd).sort(),
+        "alias assets.yaml blocker first jump second swapped".split(" "),
+      );
     });
   }
 });
@@ -416,44 +419,45 @@ void test("unresolved probe write targets and agy homes defer without marker or 
       assert.deepEqual(tree(f), before);
     });
   }
-  for (const home of ["nope/../h", "a.yaml/h", "sub/..", "sub/", "~/"]) {
+  for (const home of "nope/../h a.yaml/h sub/.. sub/../home sub/../home/. sub/ ~/".split(" ")) {
     await t.test(`agy with ${home}`, async (caseContext) => {
       const f = fixture(caseContext, {
-        "work/a.yaml":
-          `version: 1\nproviders:\n  - id: antigravity\n` +
-          `    probe: {kind: antigravity, home: ${JSON.stringify(home)}}\n`,
+        "work/a.yaml": `version: 1\nproviders:\n  - id: antigravity\n    probe: {kind: antigravity, home: ${JSON.stringify(home)}}\n`,
         "bin/agy": '#!/bin/sh\nprintf "called\\n" > "$PWD/agy-calls"\n',
       });
       fs.chmodSync(join(f.root, "bin/agy"), 0o700);
       fs.mkdirSync(join(f.cwd, "sub"));
+      fs.mkdirSync(join(f.cwd, "home"));
       await assertUnwrittenDeferral(f, ["--assets", "a.yaml", "--provider", "antigravity"]);
     });
   }
 });
 
-void test("antigravity dot-directory homes match Python and base natively (row 3, F2)", async (t) => {
-  for (const [label, home, expectedHome] of [
+void test("antigravity home admission matches base and Python (row 3, F2, R2-F2)", async (t) => {
+  const cases: readonly [string, string | undefined, (f: Fixture) => string][] = [
     ["sub/.", "sub/.", () => "sub/."],
-    ["HOME ending in /.", undefined, (f: Fixture) => `${join(f.root, "home")}/.`],
+    ["HOME ending in /.", undefined, (f) => `${join(f.root, "home")}/.`],
     [".", ".", () => "."],
     ["acct/.", "acct/.", () => "acct/."],
-  ] as const) {
+    ["linkparent -> sub/..", "linkparent", () => "linkparent"],
+    ["file/.", "file/.", () => "file/."],
+  ];
+  for (const [label, home, expectedHome] of cases) {
     await t.test(label, (caseContext) => {
+      const settings = home === undefined ? "" : `, home: ${JSON.stringify(home)}`;
+      const setup = () => {
+        const f = fixture(caseContext, {
+          "work/a.yaml": `version: 1\nproviders:\n  - id: antigravity\n    probe: {kind: antigravity${settings}}\n`,
+          "work/file": "regular\n",
+          "bin/agy": '#!/bin/sh\nprintf "%s\\n" "$HOME" >> "$PWD/agy-calls"\nprintf "{}\\n"\n',
+        });
+        fs.chmodSync(join(f.root, "bin/agy"), 0o700);
+        for (const d of ["sub", "acct"]) fs.mkdirSync(join(f.cwd, d));
+        fs.symlinkSync("sub/..", join(f.cwd, "linkparent"));
+        if (home === undefined) f.env.HOME = `${join(f.root, "home")}/.`;
+        return f;
+      };
       for (const useCli of [false, true]) {
-        const settings = home === undefined ? "" : `, home: ${JSON.stringify(home)}`;
-        const setup = () => {
-          const f = fixture(caseContext, {
-            "work/a.yaml":
-              `version: 1\nproviders:\n  - id: antigravity\n` +
-              `    probe: {kind: antigravity${settings}}\n`,
-            "bin/agy": '#!/bin/sh\nprintf "%s\\n" "$HOME" >> "$PWD/agy-calls"\nprintf "{}\\n"\n',
-          });
-          fs.chmodSync(join(f.root, "bin/agy"), 0o700);
-          fs.mkdirSync(join(f.cwd, "sub"));
-          fs.mkdirSync(join(f.cwd, "acct"));
-          if (home === undefined) f.env.HOME = `${join(f.root, "home")}/.`;
-          return f;
-        };
         const { ts } = compare(
           setup,
           ["--assets", "a.yaml", "--provider", "antigravity"],

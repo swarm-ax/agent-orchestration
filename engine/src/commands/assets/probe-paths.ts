@@ -90,7 +90,7 @@ export const settingsFile = (home: ProbePath, file: string): string => pyJoin(ho
 export function admitPath(
   raw: string,
   ops?: AssetsFileOps,
-  options?: { followLeaf?: boolean; keepAccess?: boolean; allowDot?: boolean },
+  options?: { requireOpenable?: boolean; followLeaf?: boolean; keepAccess?: boolean },
 ): string {
   try {
     return resolveAssetsTarget(raw, ops, { requireOpenable: true, ...options });

@@ -304,11 +304,12 @@ void test("an admission rehearsal stops before the first provider request", (t) 
 
 for (const [name, second] of [
   ["another group of the same account", "group: other"],
-  ["a missing parent in home", "home: ~/missing/../y"],
+  ["a parent segment in home", "home: ~/x/../y"],
   ["a trailing slash in home", "home: ~/y/"],
 ] as const) {
   void test(`${name} defers before any request`, (t) => {
     const f = fixture(t, `${initial}  - id: other\n    probe: {kind: antigravity, ${second}}\n`);
+    fs.mkdirSync(join(f.home, "x"));
     const before = fs.readdirSync(f.home);
     assert.equal(runProbeCommand(f.args, f.options).status, "defer");
     assert.deepEqual(f.calls, []);

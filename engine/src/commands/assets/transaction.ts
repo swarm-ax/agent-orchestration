@@ -193,54 +193,42 @@ function safeLstat(path: string, lstat: AssetsFileOps["lstat"]): AssetsStat | un
   }
 }
 
-const badEnd = (path: string, strict?: boolean, allowDot?: boolean) =>
-  path.endsWith("/") ||
-  (strict === true && (basename(path) === ".." || (allowDot !== true && basename(path) === ".")));
-
-function stepDot(
-  part: "." | "..",
-  current: string,
-  inputPath: string,
-  ops: AssetsFileOps,
-  { requireOpenable, allowDot }: { requireOpenable?: boolean; allowDot?: boolean },
-): string {
-  const mustCheck = requireOpenable === true && (part === ".." || allowDot === true);
-  const stat = mustCheck ? safeLstat(current, ops.lstat) : undefined;
-  const ok = (part === "." && stat === undefined) || ((stat?.mode ?? 0n) & 0o170000n) === 0o040000n;
-  if (mustCheck && !ok)
-    throw new AssetsTargetError(`Assets path has an unresolved parent: ${inputPath}`);
-  return part === "." ? current : stepPath(current, "..");
-}
-
 export function resolveAssetsTarget(
   inputPath: string,
   ops: AssetsFileOps = DEFAULT_FILE_OPS,
-  options: { requireOpenable?: boolean; followLeaf?: boolean; allowDot?: boolean } = {},
+  options: { requireOpenable?: boolean; followLeaf?: boolean } = {},
 ): string {
-  const { requireOpenable, followLeaf, allowDot } = options;
-  if (inputPath === "" || badEnd(inputPath, requireOpenable, allowDot)) throw nonRegular(inputPath);
+  const { requireOpenable, followLeaf } = options;
+  const directorySpelling = (path: string) =>
+    path.endsWith("/") || (requireOpenable === true && [".", ".."].includes(basename(path)));
+  if (inputPath === "" || directorySpelling(inputPath)) throw nonRegular(inputPath);
   const queue = inputPath.split("/").reverse();
   let current = inputPath.startsWith("/") ? "/" : ops.realpathCwd();
   let hops = 0;
-  const follows = (info: AssetsStat | undefined) =>
+  const stepUp = () => {
+    const stat = requireOpenable === true ? safeLstat(current, ops.lstat) : undefined;
+    if (requireOpenable === true && ((stat?.mode ?? 0n) & 0o170000n) !== 0o040000n)
+      throw new AssetsTargetError(`Assets path has an unresolved parent: ${inputPath}`);
+    return stepPath(current, "..");
+  };
+  const shouldFollow = (info: AssetsStat | undefined) =>
     info?.isSymbolicLink === true && (followLeaf !== false || queue.length > 0);
   while (queue.length > 0) {
     const part = queue.pop();
-    if (part === undefined || part === "") continue;
-    if (part === "." || part === "..") {
-      current = stepDot(part, current, inputPath, ops, options);
+    if (part === undefined || part === "" || part === ".") continue;
+    if (part === "..") {
+      current = stepUp();
       continue;
     }
     const next = stepPath(current, part);
     const info = safeLstat(next, ops.lstat);
-    if (!follows(info)) {
+    if (!shouldFollow(info)) {
       current = next;
       continue;
     }
     if (++hops > 40) throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
     const target = ops.readlink(next);
-    if (queue.length === 0 && badEnd(target, requireOpenable, allowDot))
-      throw nonRegular(inputPath);
+    if (queue.length === 0 && directorySpelling(target)) throw nonRegular(inputPath);
     if (target.startsWith("/")) current = "/";
     for (const seg of target.split("/").reverse()) queue.push(seg);
   }
