@@ -168,7 +168,7 @@ void test("an RPC worker does not borrow missing caller paths from its process",
     result.stdout
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line)),
+      .map((line): unknown => JSON.parse(line)),
     contexts.map(() => ({
       jsonrpc: "2.0",
       id: "probe",

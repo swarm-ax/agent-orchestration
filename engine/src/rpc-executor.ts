@@ -233,7 +233,7 @@ function commandAction(
 ): Action {
   const answer = parserReply(command, argv, id, caller, method, defer);
   if (answer !== undefined) return answer;
-  if (command === "probe" && caller.probeContextMissing)
+  if (command === "probe" && caller.probeContextMissing === true)
     return refuse(paramsError(id, "Supply the caller's absolute cwd and environment for probe"));
   const index = argv.findIndex(
     (arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="),
