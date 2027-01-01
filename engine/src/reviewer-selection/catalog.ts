@@ -4,11 +4,12 @@ import { statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { PyFloat } from "../commands/landing/forge/py-json.ts";
+import { preference } from "../core/assets.ts";
 import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
 import { parseYaml, strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { readRegularFile } from "../regular-file.ts";
-import { yamlSpelling, casefold, defer, Defer, norm } from "./text.ts";
+import { yamlSpelling, casefold, defer, norm } from "./text.ts";
 
 /** The loaded catalog, opaque to the review code. */
 export type Catalog = YamlMap;
@@ -103,8 +104,6 @@ function textList(value: YamlValue | undefined): string[] | undefined {
   return out;
 }
 
-export class CatalogReadError extends Defer {}
-
 function readText(path: string, absentIsOk: boolean): string | undefined {
   if (absentIsOk)
     try {
@@ -116,7 +115,7 @@ function readText(path: string, absentIsOk: boolean): string | undefined {
     // Text mode reads \r\n and \r as \n.
     return utf8.decode(readRegularFile(path)).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   } catch {
-    throw new CatalogReadError(`reviewer selection: cannot read ${path}`);
+    return defer(`cannot read ${path}`);
   }
 }
 
@@ -257,12 +256,43 @@ export function loadCatalog(
   assetsPath: string,
   readLocal = (path: string): string | undefined => readText(path, true),
   readBase = (path: string): string | undefined => readText(path, false),
+  vet: (source: YamlMap) => void = () => undefined,
 ): Catalog {
   const options = { wholeDecimal: markDecimal, pythonNumerals: true };
   const cat = parseYaml(readBase(catalogPath) ?? "", { ...options });
   if (!(cat instanceof Map)) return defer("the catalog is not a mapping");
+  vet(cat);
   for (const model of catalogModels(cat)) model.set("_review_vouched", true);
   const localText = readLocal(resolve(dirname(resolve(assetsPath)), "catalog.local.yaml"));
   const loc = localText === undefined ? undefined : parseYaml(localText, { ...options });
-  return loc instanceof Map ? merge(cat, loc) : cat;
+  if (!(loc instanceof Map)) return cat;
+  vet(loc);
+  return merge(cat, loc);
+}
+
+const given = (value: YamlValue | undefined): boolean => value !== undefined && value !== null;
+
+/** Python keeps `7` and `"7"` apart and spells `1.0` in full; the engine's keys do neither. */
+function requireText(values: readonly (YamlValue | undefined)[]): void {
+  if (values.some((value) => given(value) && typeof value !== "string"))
+    defer("a model ID, name or alias is not text");
+}
+
+/** `loadCatalog` for the review and landing gates. It vets each file before the merge keys its IDs. */
+export function loadTextCatalog(catalogPath: string, assetsPath: string): Catalog {
+  return loadCatalog(catalogPath, assetsPath, undefined, undefined, (source) => {
+    for (const model of catalogModels(source)) requireText(spellingValues(model));
+  });
+}
+
+/** The same rule for the model names the assets list for a pool, its groups and `models.avoid`. */
+export function requireTextAssets(assets: YamlMap): void {
+  const list = (value: YamlValue | undefined) => (Array.isArray(value) ? value : []);
+  for (const pool of list(assets.get("providers"))) {
+    if (!(pool instanceof Map)) continue;
+    requireText(list(pool.get("models")));
+    for (const group of list(pool.get("groups")))
+      if (group instanceof Map) requireText([group.get("name"), ...list(group.get("models"))]);
+  }
+  requireText(list(preference(assets, "models.avoid")));
 }

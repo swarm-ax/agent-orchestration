@@ -529,3 +529,102 @@ void test("differential: clean landable round queues, merges, waits for checks, 
   assert.equal(held.stdout.trim().split("\n").at(-1)?.startsWith("held:"), true, held.stdout);
   assert.ok(!held.tsOps.some((line) => line.includes('"queue"')));
 });
+
+// Fails every read of the catalog after the first, as a disk error between two reads would.
+const ONE_READ = `data:text/javascript,${encodeURIComponent(
+  `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+const read = fs.readFileSync; let reads = 0;
+fs.readFileSync = (path, ...rest) => {
+  if (String(path).endsWith("/catalog.yaml") && ++reads > 1)
+    throw Object.assign(new Error("EIO"), { code: "EIO" });
+  return read(path, ...rest);
+};
+syncBuiltinESMExports();`,
+)}`;
+
+const engine = (fx: Fixture, command: string, args: readonly string[], node: string[] = []) =>
+  spawnSync(process.execPath, [...node, testCliEntry(), command, ...args], {
+    cwd: fx.repo,
+    env: fx.tsEnv,
+    encoding: "utf8",
+    timeout: 15000,
+  });
+const files = (fx: Fixture) => ["--ledger", fx.tsLedger, "--catalog", fx.catalog];
+
+void test("the history reuses the identity's catalog, so a second read cannot drop the risk", () => {
+  const fx = makeFixture("one-read", '- Review-options: {"cross_family_high_risk": true}\n');
+  writeFileSync(fx.tsLedger, seedSelection(fx, "vendor/engine-a"));
+  const args = ["--repo-dir", fx.repo, ...files(fx)];
+  args.push(...cleanRound(fx, "rev", "pool-a:engine-a2@high"));
+  const recorded = engine(fx, "review-round", args, ["--import", ONE_READ]);
+  assert.equal(recorded.status, 0, recorded.stdout + recorded.stderr);
+  const row = readFileSync(fx.tsLedger, "utf8").trim().split("\n").at(-1) ?? "";
+  assert.equal((JSON.parse(row) as { risk?: string }).risk, "high", row);
+});
+
+for (const [name, file, from, to] of [
+  ["a numeric ID", "catalog", "models:\n", 'models:\n  - id: 7\n    family: fam-c\n  - id: "7"\n'],
+  ["a float alias", "catalog", "[first-engine]", "[first-engine, 1.0]"],
+  ["a numeric name", "catalog", "    family: fam-b\n", "    family: fam-b\n    name: 1.0\n"],
+  ["a numeric pool model", "assets", "[engine-b]", "[engine-b, 1.0]"],
+] as const) {
+  void test(`${name} leaves review-round and land-check to Python before any effect`, () => {
+    const fx = makeFixture("text-" + name.replaceAll(" ", "-"));
+    const land = ["--land", "--adapter", fx.adapter, "--target", fx.ref];
+    const common = ["--repo-dir", fx.repo, ...files(fx)];
+    const round = cleanRound(fx, "rev");
+    const bare = round.slice(0, round.indexOf("--reviewer"));
+    const check = [
+      "--risk",
+      "low",
+      "--repo",
+      fx.repo,
+      "--ref",
+      fx.ref,
+      "--base",
+      fx.base,
+      "--head",
+      fx.head,
+    ];
+    const receipt = join(fx.dir, "receipt.json");
+    check.push(
+      "--write-receipt",
+      receipt,
+      "--adapter",
+      fx.adapter,
+      "--target",
+      fx.ref,
+      ...files(fx),
+    );
+    const before = readFileSync(fx[file], "utf8");
+    assert.ok(before.includes(from));
+    // land-check reads the catalog only for a recorded review.
+    const seeded = engine(fx, "review-round", [...common, ...cleanRound(fx, "first")]);
+    assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
+    const ledger = readFileSync(fx.tsLedger, "utf8");
+    writeFileSync(fx[file], before.replace(from, to));
+    for (const [command, args] of [
+      ["review-round", [...common, ...round]],
+      ["review-round", [...common, ...round, ...land]],
+      ["review-round", [...common, ...bare, ...land]],
+      ["land-check", check],
+    ] as const) {
+      const got = engine(fx, command, args);
+      assert.ok(
+        got.stderr.includes("a model ID, name or alias is not text"),
+        got.stdout + got.stderr,
+      );
+      assert.equal(got.stdout, "");
+      assert.equal(readFileSync(fx.tsLedger, "utf8"), ledger);
+      assert.equal(
+        existsSync(fx.opsFile) && readFileSync(fx.opsFile, "utf8").includes("queue"),
+        false,
+      );
+    }
+    assert.equal(existsSync(receipt), false);
+    writeFileSync(fx[file], before);
+    const control = engine(fx, "review-round", [...common, ...round, ...land]);
+    assert.equal(control.status, 0, control.stdout + control.stderr);
+    assert.ok(readFileSync(fx.opsFile, "utf8").includes('"queue"'));
+  });
+}

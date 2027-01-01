@@ -59,10 +59,12 @@ void test("review history includes the selection at the cutoff but excludes the 
     risk: "high",
     complexity: "standard",
   });
+  // A catalog that fails to load may not drop the inherited risk: the call goes to Python.
   const missing = ports(now, join(cwd, "missing.yaml"));
-  assert.deepEqual(missing.turn.historyContext(), {});
+  assert.throws(
+    () => missing.turn.historyContext(),
+    (error: Error) => error.message.includes("cannot read"),
+  );
   missing.accepted?.();
-  assert.deepEqual(emitted, [
-    `advisory: implementer history context unavailable. Run orch.py ledger-check --ledger ${path}`,
-  ]);
+  assert.deepEqual(emitted, []);
 });

@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference } from "../../core/entry.ts";
-import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
+import { family, loadTextCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
 import type { CommandResult } from "../shared/result.ts";
@@ -42,7 +42,7 @@ export function scopeReceipt(
     const ap = assets(a, ctx);
     const parsed = parsePme(a.author);
     const catalogPath = catalogFile(a.catalog, ctx.env);
-    const catalog = loadCatalog(resolve(ctx.cwd, catalogPath), ap);
+    const catalog = loadTextCatalog(resolve(ctx.cwd, catalogPath), ap);
     const model = parsed && resolveImplementer(catalog, parsed[1]);
     const config = h.readAssetsFile(ap);
     const aliases = repoAliases(config.map);

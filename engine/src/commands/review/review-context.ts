@@ -1,7 +1,7 @@
 // #617 P4b: `orch_outcomes.review_context` and `orch_review_rounds._review_history_context`.
 import { preference } from "../../core/assets.ts";
 import { itemOf, reviewContextOf, text, type Canonical, type Row } from "../../outcomes/entry.ts";
-import { CatalogReadError, norm, resolver, type Catalog } from "../../reviewer-selection/entry.ts";
+import { norm, resolver, type Catalog } from "../../reviewer-selection/entry.ts";
 import { orchCommand } from "../landing/command.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
@@ -87,7 +87,7 @@ export function reviewHistoryContext(
   try {
     return reviewContext(i);
   } catch (e) {
-    if (e instanceof Defer && !(e instanceof CatalogReadError)) throw e;
+    if (e instanceof Defer) throw e;
     emit(
       `advisory: implementer history context unavailable. Run ${orchCommand(i.commandArgs, "ledger-check", ["--ledger", i.path], ["assets"])}`,
     );

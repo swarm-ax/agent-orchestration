@@ -244,7 +244,7 @@ export function rangeImplementerFor(
 ): string {
   const { primary } = correctionAuthors(ctx, git, ref, spend, base, head);
   const { ap, catPath } = resolveCatalogPaths(ctx);
-  const id = models.resolveImplementer(models.loadCatalog(catPath, ap), primary)?.get("id");
+  const id = models.resolveImplementer(models.loadTextCatalog(catPath, ap), primary)?.get("id");
   return typeof id === "string" ? id : primary;
 }
 

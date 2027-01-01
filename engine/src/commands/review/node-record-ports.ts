@@ -173,6 +173,8 @@ export function nodeRecordPorts(
     a: h.Row;
     repoDir: string;
     repo: string;
+    /** The round's catalog, already read for the reviewer identity. */
+    catalog?: (() => ad.Catalog) | undefined;
     assets: h.RoundAssets;
     env: h.Env;
     cwd: string;
@@ -195,7 +197,7 @@ export function nodeRecordPorts(
   const catalog = (): ad.Catalog => {
     if (loadedCatalog !== undefined) return loadedCatalog;
     try {
-      loadedCatalog = ad.loadCatalog(ad.catalogFile(a.catalog), assetsFile);
+      loadedCatalog = o.catalog?.() ?? ad.loadTextCatalog(ad.catalogFile(a.catalog), assetsFile);
       return loadedCatalog;
     } catch (err) {
       if (err instanceof h.Defer || h.deferralReason(err) !== undefined) throw err;
@@ -248,7 +250,7 @@ export function nodeRecordPorts(
           preserves: (source, target) => ad.preservesPatch(git, source, target),
           requested: t.requested,
           a,
-          ap: assetsFile,
+          catalog,
           env,
           chainAutomaticMerges: h.isSet(inp.options.chain_automatic_merges),
           crossFamilyHighRisk: h.isSet(inp.options.cross_family_high_risk),
