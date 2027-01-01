@@ -1,11 +1,11 @@
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { atomicExchange } from "./atomic-exchange.ts";
+import { atomicExchange, scanLocks } from "./atomic-exchange.ts";
 import { checkSidecars, openReceipts, requirePrivate, sync } from "./idempotency-database.ts";
-import { parseReceipt } from "./idempotency-receipt.ts";
+import { parseReceipt, type IdempotencyBackend } from "./idempotency-receipt.ts";
+import { sqliteWithin } from "./idempotency-sqlite.ts";
 import { deadline, locked, transaction, type Deadline } from "./index-store/locks.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
@@ -22,32 +22,48 @@ function insist(ok: boolean): asserts ok {
 
 type Row = { name: string; body: string; finished: number; written: number };
 
-function inspect(dir: string, limit: Deadline): Row[] {
+const same = "retry the original command with the same assets and key";
+function budget(limit: Deadline, phase: string, count: number): void {
+  if (performance.now() >= limit.end)
+    throw new Error(
+      phase +
+        " deadline after listing " +
+        count +
+        " entries; action: check host load and volume availability, leave locks intact and " +
+        same,
+    );
+}
+
+export function writtenTick(ns: bigint): number {
+  const value = Number(ns / 1000000n + (ns % 1000000n > 0n ? 1n : 0n));
+  insist(Number.isSafeInteger(value));
+  return value;
+}
+
+function inspect(dir: string, limit: Deadline, phase: string): Row[] {
   const info = fs.lstatSync(dir);
   insist(info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o077) === 0);
   // Once the public name is a file, late waiters fail their inode check. Drain
   // every potentially admitted writer before taking a new directory listing.
   const locks = fs.readdirSync(dir).filter((name) => lock.test(name));
-  for (const name of locks) {
-    const path = join(dir, name);
-    const entry = fs.lstatSync(path);
-    insist(entry.isFile() && entry.nlink === 1 && entry.uid === info.uid && entry.size === 0);
-  }
+  const label = phase + " " + dir;
+  budget(limit, label, locks.length);
   if (locks.length) {
-    const remaining = Math.ceil(limit.end - performance.now());
-    if (remaining <= 0) throw new Error("receipt lock deadline");
-    // One shell per listing. Only validated basenames go through argv, never
-    // shell source. Open read-only so even a failed probe creates nothing.
-    const probe = spawnSync(
-      "/bin/sh",
-      ["-c", 'for name do /usr/bin/flock -xn 3 3<"$name" || exit 1; done', "drain", ...locks],
-      {
-        cwd: dir,
-        env: {},
-        timeout: remaining,
-      },
-    );
-    if (probe.status !== 0) throw new Error("receipt lock busy or unavailable");
+    const probe = scanLocks(dir, locks, limit.end);
+    budget(limit, label, locks.length);
+    if (probe.code === "EBUSY")
+      throw new Error(
+        label + "/" + probe.message + " receipt lock busy; action: wait for the writer and " + same,
+      );
+    if (!probe.ok)
+      throw new Error(
+        label +
+          " " +
+          probe.code +
+          " " +
+          probe.message +
+          (probe.kind === "unsupported" ? "; " + retry : ""),
+      );
   }
   const rows: Row[] = [];
   for (const name of fs.readdirSync(dir)) {
@@ -56,13 +72,19 @@ function inspect(dir: string, limit: Deadline): Row[] {
     const entry = fs.lstatSync(path);
     requirePrivate(entry);
     if (name === ".sweep" && entry.size === 0) continue;
-    insist(receipt.test(name));
+    if (!receipt.test(name))
+      throw new Error(
+        "ambiguous file " +
+          path +
+          "; action: stop writers and migrators for these assets, preserve a private copy and verify the reservation, fingerprint, ledger and effect. Quarantine only a confirmed orphan outside the attempt, then " +
+          same,
+      );
     const body = decoder.decode(fs.readFileSync(path));
     const finished = parseReceipt(body).result === undefined ? 0 : 1;
     // Date.now() and the v1 expiry predicate compare integer milliseconds. The
     // first eligible tick is ceil(ns/1e6), even one nanosecond past a tick.
     const ns = fs.lstatSync(path, { bigint: true }).mtimeNs;
-    const written = Number(ns / 1000000n) + (ns % 1000000n > 0n ? 1 : 0);
+    const written = writtenTick(ns);
     rows.push({ name: name.slice(0, 64), body, finished, written });
   }
   return rows;
@@ -103,7 +125,8 @@ function revoke(path: string, tag: string): void {
 
 function stop(root: string, original: fs.Stats, limit: Deadline): string {
   checkSidecars(root, false);
-  inspect(root, limit);
+  const count = inspect(root, limit, "precheck").length;
+  budget(limit, "exchange", count);
   const tag = basename(root) + ".exchange-" + identity(original) + "-" + randomUUID();
   const path = join(dirname(root), tag);
   const scratch = fs.mkdtempSync(root + ".staging-");
@@ -119,8 +142,9 @@ function stop(root: string, original: fs.Stats, limit: Deadline): string {
   const barrier = identity(fs.lstatSync(path));
   let cause = "";
   try {
-    const result = atomicExchange(root, path);
-    cause = result.code + " " + result.message;
+    const result = atomicExchange(root, path, limit.end);
+    cause =
+      result.code + " " + result.message + (result.kind === "unsupported" ? "; " + retry : "");
   } catch (error) {
     // Extraction cleanup can throw even after renameat2 committed.
     cause = String(error);
@@ -129,6 +153,7 @@ function stop(root: string, original: fs.Stats, limit: Deadline): string {
   const current = fs.lstatSync(root);
   if (moved.isFile() && identity(moved) === barrier && identity(current) === identity(original)) {
     revoke(path, tag);
+    budget(limit, "exchange", count);
     throw new Error(cause || "exchange failed");
   }
   insist(
@@ -158,6 +183,7 @@ function publish(root: string, rows: Row[], limit: Deadline, tag: string): void 
     sync(dir);
     checkSidecars(root, false);
     insist(marker(root, tag));
+    budget(limit, "publication", rows.length);
     fs.renameSync(path, root);
     sync(dirname(root));
   } finally {
@@ -172,7 +198,8 @@ function resume(root: string, path: string, limit: Deadline): void {
   const legacy = fs.lstatSync(path);
   insist(tag.startsWith(basename(root) + ".exchange-" + identity(legacy) + "-"));
   checkSidecars(root, false);
-  const rows = inspect(path, limit);
+  const rows = inspect(path, limit, "drain");
+  budget(limit, "import " + path, rows.length);
   if (marker(root, tag)) publish(root, rows, limit, tag);
   const db = openReceipts(root, limit);
   try {
@@ -188,6 +215,7 @@ function resume(root: string, path: string, limit: Deadline): void {
   } finally {
     db.close();
   }
+  budget(limit, "inclusion " + path, rows.length);
   for (const name of fs.readdirSync(path)) {
     insist(lock.test(name) || receipt.test(name) || name === ".sweep");
     fs.unlinkSync(join(path, name));
@@ -197,7 +225,7 @@ function resume(root: string, path: string, limit: Deadline): void {
 }
 
 /** @public Internal migration candidate. No public command selects it. */
-export function migrateReceipts(root: string): void {
+export function migrateReceipts(root: string): IdempotencyBackend {
   const limit = deadline({ timeout: 20000, min: 5, max: 25 });
   try {
     locked(root + ".lock.sqlite", limit, () => {
@@ -232,6 +260,17 @@ export function migrateReceipts(root: string): void {
       resume(root, stop(root, current, limit), limit);
     });
   } catch (error) {
-    throw new Error(root + ": " + String(error) + "; " + retry);
+    const detail = String(error);
+    if (!detail.includes("action: ")) budget(limit, "migration " + root, 0);
+    throw new Error(
+      root +
+        ": " +
+        detail +
+        (detail.includes("action: ")
+          ? ""
+          : "; action: inspect the receipt store and preserve all originals before you " + same),
+    );
   }
+  budget(limit, "admission " + root, 0);
+  return sqliteWithin(limit);
 }

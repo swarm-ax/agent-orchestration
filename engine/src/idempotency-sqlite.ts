@@ -23,7 +23,14 @@ const LOCK_WAIT = { timeout: 20000, min: 5, max: 25 };
 type Progress = { step: "lock" | "store" | "stored result" | "write" | "deferral" };
 const wrote = ({ step }: Progress): boolean => step === "write";
 
-function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress, limit: Deadline) {
+function slotOf(
+  db: DatabaseSync,
+  path: string,
+  name: string,
+  reached: Progress,
+  limit: Deadline,
+  enforce: boolean,
+) {
   let writtenMs = 0;
   return {
     path,
@@ -48,6 +55,8 @@ function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress,
       const insert = db.prepare(
         "INSERT OR REPLACE INTO receipts (name, body, finished, written_ms) VALUES (?, ?, ?, ?)",
       );
+      if (enforce && !finished && performance.now() >= limit.end)
+        throw new Error("receipt reservation deadline");
       insert.run(name, text, finished ? 1 : 0, Date.now());
     },
   };
@@ -76,58 +85,72 @@ function sweep(db: DatabaseSync, expiry: number): void {
 }
 
 /** Never undefined: Python would use a receipt directory of its own. */
-export const sqliteReceipts: IdempotencyBackend = (
-  root,
-  key,
-  days,
-  reservation,
-  invoke,
-  options = {},
-) => {
-  if (statSync(root, { throwIfNoEntry: false })?.isDirectory() === true)
-    return refused(`unset ${BACKEND_ENV} and retry: ${root} holds receipts Python shares`);
-  const name = createHash("sha256").update(key).digest("hex");
-  const expiry = Date.now() - days * 86400000;
-  const lock = `${root}.lock.sqlite`;
-  const reached: Progress = { step: "lock" };
-  const limit = deadline(LOCK_WAIT);
-  const outcome = attempt((state) =>
-    locked(lock, limit, () => {
-      reached.step = "store";
-      let db: DatabaseSync;
-      try {
-        db = openReceipts(root, limit);
-      } catch (error) {
-        if (busy(error)) return refused(`retry with the same idempotency key: ${root} is busy`);
-        throw error;
-      }
-      const run = () => {
+export const sqliteReceipts: IdempotencyBackend = sqliteWithin();
+export function sqliteWithin(shared?: Deadline): IdempotencyBackend {
+  return (root, key, days, reservation, invoke, options = {}) => {
+    if (statSync(root, { throwIfNoEntry: false })?.isDirectory() === true)
+      return refused(`unset ${BACKEND_ENV} and retry: ${root} holds receipts Python shares`);
+    const name = createHash("sha256").update(key).digest("hex");
+    const expiry = Date.now() - days * 86400000;
+    const lock = `${root}.lock.sqlite`;
+    const reached: Progress = { step: "lock" };
+    const limit = shared ?? deadline(LOCK_WAIT);
+    const outcome = attempt((state) =>
+      locked(lock, limit, () => {
         reached.step = "store";
-        const output = invoke();
-        // A handler can swallow a failed reservation and defer: that is the store's failure.
-        if (output === undefined && !wrote(reached)) reached.step = "deferral";
-        return output;
-      };
-      try {
-        const slot = slotOf(db, root, name, reached, limit);
-        const settled = settle(slot, expiry, reservation, run, options, state);
-        if (settled !== undefined && "result" in settled) sweep(db, expiry);
-        return settled;
-      } finally {
-        db.close();
-      }
-    }),
-  );
-  if (outcome !== undefined) return outcome;
-  if (reached.step === "lock")
-    return refused(`check ${lock} and retry with the same idempotency key: it is busy or unusable`);
-  if (reached.step === "stored result")
-    return refused(
-      "inspect the recorded result and the current gate state, then decide again with a new --idempotency-key: only Python can check whether this stored success still stands, and it cannot use SQLite receipts",
+        let db: DatabaseSync;
+        try {
+          db = openReceipts(root, limit);
+        } catch (error) {
+          if (shared && busy(error))
+            return refused(
+              root +
+                " store busy; action: wait for the writer and retry the original command with the same assets and key",
+            );
+          if (busy(error)) return refused(`retry with the same idempotency key: ${root} is busy`);
+          throw error;
+        }
+        const run = () => {
+          if (shared && performance.now() >= limit.end)
+            throw new Error("receipt admission deadline");
+          reached.step = "store";
+          const output = invoke();
+          // A handler can swallow a failed reservation and defer: that is the store's failure.
+          if (output === undefined && !wrote(reached)) reached.step = "deferral";
+          return output;
+        };
+        try {
+          const slot = slotOf(db, root, name, reached, limit, shared !== undefined);
+          const settled = settle(slot, expiry, reservation, run, options, state);
+          if (settled !== undefined && "result" in settled) sweep(db, expiry);
+          return settled;
+        } finally {
+          db.close();
+        }
+      }),
     );
-  if (reached.step === "deferral")
+    if (outcome !== undefined) return outcome;
+    if (shared && performance.now() >= limit.end)
+      return refused(
+        root +
+          " " +
+          reached.step +
+          " deadline (0 reservations); action: check host load and volume availability, leave locks intact and retry the original command with the same assets and key",
+      );
+    if (reached.step === "lock")
+      return refused(
+        `check ${lock} and retry with the same idempotency key: it is busy or unusable`,
+      );
+    if (reached.step === "stored result")
+      return refused(
+        "inspect the recorded result and the current gate state, then decide again with a new --idempotency-key: only Python can check whether this stored success still stands, and it cannot use SQLite receipts",
+      );
+    if (reached.step === "deferral")
+      return refused(
+        `run this command without --idempotency-key: nothing was written, and only Python runs this form, which cannot use ${root}`,
+      );
     return refused(
-      `run this command without --idempotency-key: nothing was written, and only Python runs this form, which cannot use ${root}`,
+      `inspect ${root} before retrying the mutation: it is not a usable receipt store`,
     );
-  return refused(`inspect ${root} before retrying the mutation: it is not a usable receipt store`);
-};
+  };
+}

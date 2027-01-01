@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
-import { migrateReceipts, transition } from "./idempotency-migrate.ts";
+import { migrateReceipts, transition, writtenTick } from "./idempotency-migrate.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
 void test("unsupported exchange preserves the legacy authority", (t) => {
@@ -66,11 +66,11 @@ void test("resume after exchange imports both keys and never advances expiry", (
   const home = fs.mkdtempSync(join(tmpdir(), "resume-"));
   t.after(() => fs.rmSync(home, { recursive: true }));
   const { root, path } = swapped(home);
-  const expected = seed(path).map((file, i) => ({
+  const expected = seed(path).map((_, i) => ({
     name: names[i],
     body: bodies[i],
     finished: i,
-    written_ms: Math.ceil(fs.statSync(file).mtimeMs),
+    written_ms: 946684800124,
   }));
   migrateReceipts(root);
   assert.ok(!fs.existsSync(path));
@@ -140,4 +140,47 @@ void test("revoke only a matching regular attempt and preserve adjacent foreign 
     assert.equal(fs.readFileSync(sidecar, "utf8"), "foreign");
     fs.unlinkSync(sidecar);
   }
+});
+
+void test("v1 preserves the first eligible tick, including negative timestamps", () => {
+  for (const ms of [-1000, 0, 1798804800000]) {
+    const ns = BigInt(ms) * 1000000n;
+    assert.equal(writtenTick(ns - 1n), ms);
+    assert.equal(writtenTick(ns), ms);
+    assert.equal(writtenTick(ns + 1n), ms + 1);
+  }
+  assert.throws(() => writtenTick(1n << 80n));
+});
+
+void test("sweep uses the current retention and never drops a pending key", (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), "sweep-"));
+  t.after(() => fs.rmSync(home, { recursive: true }));
+  const { root, path } = swapped(home);
+  seed(path);
+  const run = migrateReceipts(root);
+  const clock = t.mock.method(Date, "now", () => 946684800123 + 86400000);
+  const call = (days: number) =>
+    run(root, "third", days, { fingerprint: "third", ledger: join(home, "ledger") }, () => ({
+      result: { status: 0, stdout: "", stderr: "" },
+      streams: [],
+      files: [],
+    }));
+  function flags() {
+    const db = new DatabaseSync(root);
+    try {
+      return db
+        .prepare("SELECT finished FROM receipts WHERE name IN (?,?) ORDER BY finished")
+        .all(...names)
+        .map((row) => row.finished);
+    } finally {
+      db.close();
+    }
+  }
+  call(1);
+  assert.deepEqual(flags(), [0, 1]);
+  clock.mock.mockImplementation(() => 946684800124 + 86400000);
+  call(2);
+  assert.deepEqual(flags(), [0, 1]);
+  call(1);
+  assert.deepEqual(flags(), [0]);
 });
