@@ -119,8 +119,10 @@ function inherited(w: DeltaWalk, heads: Set<string>, first: number, reason: stri
           defer(reason);
         continue;
       }
-      // A later full review may supersede a contained finding.
-      if (w.all.slice(i).some((r) => !deltaOf(r) && w.ready(r))) defer(reason);
+      // Python records a full review before evaluating its own findings. A clean
+      // result can still block, so include the current one-based row in the scan.
+      if (w.all.slice(i - 1).some((r) => !deltaOf(r) && (r.result === "clean" || w.ready(r))))
+        defer(reason);
     }
     result.push(row);
   }

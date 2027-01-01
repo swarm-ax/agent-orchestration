@@ -204,3 +204,31 @@ void test("a later full review may supersede a contained finding", (t) => {
   const reason = "finding outside delta history";
   assert.deepEqual(fx.native(rows, fx.base).actual, { status: "defer", reason });
 });
+
+for (const position of ["prior", "same", "late prior", "late same", "self", "redesign"]) {
+  void test("a blocking clean full review can supersede findings: " + position, (t) => {
+    const fx = fixture(t, { max_rounds: 20, block_followups_before_cap: true });
+    const prior = fx.commit("prior");
+    const tip = fx.commit("tip");
+    const earlier = fx.review("earlier", fx.head, findings);
+    const onPrior = position.endsWith("prior");
+    const extra =
+      position === "redesign"
+        ? { carb_decision: "redesign-required" }
+        : { finding_classes: { "follow-up": 1 } };
+    const again = fx.review("again", onPrior ? prior : fx.head, extra);
+    const last = fx.review("last", tip, { delta_from: prior, ...findings });
+    const rows = [fx.review("prior", prior)];
+    if (position !== "self") rows.push(earlier);
+    rows.push(...(position.startsWith("late") ? [last, again] : [again, last]));
+    const { actual, py, saved } = fx.run(rows);
+    assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+    const runs = py.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("review findings: "))
+      .map((line) => line.split(" ")[2]);
+    assert.deepEqual(runs, onPrior ? ["again", "last"] : ["last"], py.stdout);
+    assert.equal(saved, null);
+    assert.deepEqual(actual, { status: "defer", reason: "finding outside delta history" });
+  });
+}
