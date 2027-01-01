@@ -104,8 +104,9 @@ function selectionRefusal(
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, use);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
-      // Shorthand receipts have their own check in shorthandScope.
-      if (typeof found !== "string" && found.row.exact_shorthand !== true)
+      // Shorthand receipts also run requireNoPlanTransfer in shorthandScope; running the local-plan
+      // check here defers overlapping or uncertain plans before binding/ref refusals.
+      if (typeof found !== "string")
         requireNoLocalPlan(found.view.entries, attemptArgs, checkout, journal, assets);
       if (checkRangeFirst) {
         const refusal = receiptRangeRefusal(attemptArgs, found, checkout);

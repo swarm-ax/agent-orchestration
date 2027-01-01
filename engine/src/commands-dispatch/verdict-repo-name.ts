@@ -114,7 +114,19 @@ function otherProjectHold(
 
 export { shorthandScope } from "./shorthand-scope.ts";
 
-/** `--repo-name` against the receipt: a hold when it names another project, `undefined` to go on. */
+/**
+ * `--repo-name` against the receipt: a hold when it names another project, `undefined` to go on.
+ *
+ * Route table (only caller: `dispatch-check.ts` via `verdict-claim.ts`; sibling `shorthandScope`
+ * callers: `verdict-claim.ts` with `byName`, `commands/plans/dispatch-selection.ts` without it):
+ * - Matching `--repo-name` + non-final receipt (including `exact_shorthand`): answered natively
+ *   after `requireNoLocalPlan` (plus `shorthandScope`/`requireNoPlanTransfer` for shorthand).
+ * - Matching `--repo-name` + `--final-review`: defers unchanged (range retry / admission order).
+ * - Mismatched `--repo-name`: `otherProjectHold` for modelled PRs; defers unchanged otherwise
+ *   (and always defers for `exact_shorthand`).
+ * - `--full` on `exact_shorthand`, `bareNumber`, missing receipt, non-ASCII `--repo-name`:
+ *   defers unchanged with zero writes.
+ */
 export function namedRepository(
   ref: string,
   name: string | undefined,
@@ -129,15 +141,10 @@ export function namedRepository(
   // Python never read the marker `withBareNumber` adds, so it refuses this ref.
   if (accepted.bareNumber) deferNow("a shorthand receipt");
   if (matchesRepoName(name, row.repo, assets)) {
-    // Non-shorthand receipts already passed requireNoLocalPlan on this attempt. The verdict
-    // still checks item identity. Shorthand skips the range proof, and a final review can retry
-    // its range before the receipt verdict.
-    if (
-      flags.has("--final-review") ||
-      (row.exact_shorthand === true &&
-        accepted.view.entries.some((entry) => entry.row.event === "implementation"))
-    )
-      deferNow("Python's identity admission");
+    // Non-final receipts (including exact shorthand) already passed requireNoLocalPlan on this
+    // attempt, and shorthandScope still checks ledger rows and plan transfer. A final review can
+    // retry its range before the receipt verdict, so it stays deferred here.
+    if (flags.has("--final-review")) deferNow("Python's identity admission");
     return undefined;
   }
   if (row.exact_shorthand === true) deferNow("a shorthand receipt");
