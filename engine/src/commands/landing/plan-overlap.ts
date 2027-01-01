@@ -19,6 +19,8 @@ export type PlanContext = {
   links: unknown;
   /** Keep the evidence of every plan, and the rounds without a range, for `projectPlan`. */
   fresh?: boolean;
+  /** Implementations of the requested PR that `index` cannot read from local rows. */
+  ownWork?: readonly Range[];
 };
 type Request = { project: string; base: string; head: string };
 type Range = Request & { position: number };
@@ -31,11 +33,16 @@ function sha(value: unknown) {
   return text;
 }
 
+const text = (a: LandArgs, key: string) => optStr(a, key) ?? "";
+const ownWork = (ctx: PlanContext): Range[] => [...(ctx.ownWork ?? [])];
+const canonicalLinks = (links: unknown): links is unknown[] =>
+  Array.isArray(links) && links.every((link) => normalizeCanonicalTarget(link) !== null);
+
 function index(entries: readonly Entry[], target: string, ctx: PlanContext) {
   let extended = false;
   const implementations: Local[] = [];
   const reviews: Local[] = [];
-  const boundaries: Range[] = [];
+  const boundaries = ownWork(ctx);
   for (const [position, row] of entries) {
     const event = row.get("event");
     if (event === "identity-correction") throw new Defer("plan transfer correction");
@@ -166,17 +173,11 @@ export function planRefusal(
   entries: readonly Entry[],
   ctx: PlanContext,
 ): string | null | PlanEvidence {
-  const target = optStr(a, "target") ?? "";
-  const label = optStr(a, "plan_ref") ?? "";
+  const target = text(a, "target");
+  const label = text(a, "plan_ref");
   const project = aliasRepo(repo, ctx.aliases);
   const [base, head] = [sha(a["base"]), sha(a["head"])];
-  if (
-    project === null ||
-    project === "" ||
-    base === head ||
-    !Array.isArray(ctx.links) ||
-    ctx.links.some((link) => normalizeCanonicalTarget(link) === null)
-  )
+  if (project === null || project === "" || base === head || !canonicalLinks(ctx.links))
     throw new Defer("plan transfer live proof");
   const rows = index(entries, target, ctx);
   const plan = match(rows, { project, base, head }, ctx.git);
@@ -185,7 +186,18 @@ export function planRefusal(
     (!plan || plan.project !== project || plan.tip !== head || plan.label !== label)
   )
     throw new Defer("plan transfer ledger history");
-  if (!plan) return missingPlan(a, label);
+  if (!plan && !label) return null;
+  if (!plan)
+    return (
+      "hold landing; --plan-ref " +
+      shellQuote(label) +
+      " is not the one plan reviewed for this range; find it with " +
+      landCheckCommand(
+        a,
+        ["--plan"],
+        "operation receipt write_receipt adapter forge_state target merge_method".split(" "),
+      )
+    );
   const prefix = `hold landing; local plan ${shellQuote(plan.label)} overlaps ${shellQuote(target)}; run `;
   const retry = landCheckCommand(a, ["--plan-ref", plan.label], ["plan_ref"]);
   if (plan.project === project && plan.tip === head) {
@@ -198,20 +210,6 @@ export function planRefusal(
   }
   const cap = formatRefswHoldAction(a, plan.label, target, base, head, ctx);
   return plan.project === project ? cap + "; then run " + retry : cap;
-}
-
-function missingPlan(a: LandArgs, label: string) {
-  if (!label) return null;
-  return (
-    "hold landing; --plan-ref " +
-    shellQuote(label) +
-    " is not the one plan reviewed for this range; find it with " +
-    landCheckCommand(
-      a,
-      ["--plan"],
-      "operation receipt write_receipt adapter forge_state target merge_method".split(" "),
-    )
-  );
 }
 
 function formatRefswHoldAction(

@@ -1,11 +1,12 @@
 import { strip } from "../../core/yaml.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { isList } from "../landing/forge/py-json.ts";
 import { pyEq, pyTruthy } from "../landing/forge/py-value.ts";
 import { aliasRepo } from "../landing/identity.ts";
 import { runKey } from "../shared/run-id.ts";
+import { isBlocking } from "./linked-issue.ts";
 import { capRefKey } from "./review-rows.ts";
 import type { classifySubject } from "./subject-identity.ts";
+export { classifySubject, provenRef } from "./subject-identity.ts";
 
 type Subject = ReturnType<typeof classifySubject>;
 type Item = Subject["rows"][number];
@@ -15,7 +16,6 @@ type Options = {
   spendLimit?: number;
   linkedIssueHasPossibleBlockers?: boolean;
 };
-const blockingResults = new Set(["findings", "blocking", "blocked", "fail", "failed", "redesign"]);
 const specificOutcomes = new Set(["no_candidate", "outside_no_locality", "contradictory"]);
 const nonempty = (value: unknown) =>
   typeof value === "string" && value !== "" ? value : undefined;
@@ -39,11 +39,7 @@ function candidate(item: Item, order: number, project: Subject["project"]) {
     hold ?? (edge === undefined && specificOutcomes.has(item.reason) ? item.reason : relation);
   const cap = nonempty(row.get("cap_decision")) !== undefined;
   const linked = edge !== undefined || item.linkedOnly;
-  const findings = row.get("findings");
-  const blocking =
-    row.get("blocking") === true ||
-    blockingResults.has(nonempty(row.get("result"))?.toLowerCase() ?? "") ||
-    (isList(findings) && findings.length > 0);
+  const blocking = isBlocking(row);
   return { item, order, event, hold, relation, outcome, linked, cap, blocking };
 }
 type Candidate = ReturnType<typeof candidate>;

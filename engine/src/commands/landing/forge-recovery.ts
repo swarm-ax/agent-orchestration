@@ -1,7 +1,8 @@
-import { type Entry, reviewOptions } from "../review/entry.ts";
+import { type Entry, isCommitSha, reviewOptions } from "../review/entry.ts";
 import { declaredNames, recordedCommits } from "../review/foreign-rows.ts";
+import { isEligibleReview, isIssue, linkedIssueRows } from "../review/linked-issue.ts";
 import { cleanRef, Defer } from "../review/node-round-adapters.ts";
-import { possibleReviewSpend } from "../review/possible-spend.ts";
+import { classifySubject, possibleReviewSpend, provenRef } from "../review/possible-spend.ts";
 import {
   shellQuote,
   forgeIdentity,
@@ -10,7 +11,6 @@ import {
   aliasRepo,
 } from "../review/round-adapters.ts";
 import { asPyRow } from "../review/round-scope.ts";
-import { classifySubject } from "../review/subject-identity.ts";
 import {
   correctionEdge,
   named,
@@ -44,16 +44,13 @@ function acquireSubject(
   const fetched = new Set(fetchRepositories(git, remotes).map(([, path]) => path));
   const proof = forgeIdentity({ name: item.repo, item: item.itemId, ref: raw }, fetched, true);
   const ids = new Set<string>();
-  const linked = new Map<number, "same" | "unresolved">();
-  const links = new Set(state.linked_issues ?? []);
+  const change = { raw, project: repo, base: state.base, head: state.head, aliases };
+  const linked = linkedIssueRows(state.linked_issues ?? [], change, entries);
   let historyNeeded = false;
-  for (const [position, row] of entries) {
+  for (const [, row] of entries) {
     const project = aliasRepo(row.get("repo"), aliases);
     historyNeeded ||= project !== null && project !== repo;
     for (const sha of recordedCommits(row)) ids.add(sha);
-    const ref = row.get("ref");
-    if (typeof ref === "string" && links.has(ref))
-      linked.set(position, project === repo ? "same" : "unresolved");
   }
   if (ids.size) {
     const out = git(
@@ -76,6 +73,7 @@ function acquireSubject(
       present,
       history,
       linked,
+      live: fetched.has(item.repo),
     },
     entries,
   );
@@ -96,41 +94,49 @@ function conflictAction(
   }
   const root = shellQuote(optStr(a, "_repo_spelling") ?? ctx.repoDir);
   const ref = ' --repo-name "$CANONICAL_PROJECT" --ref ' + shellQuote(raw);
-  const paths =
-    " --ledger " +
-    shellQuote(optStr(a, "ledger") ?? ctx.ledger) +
-    " --catalog " +
-    shellQuote(ctx.catalog);
+  const ledger = shellQuote(optStr(a, "ledger") ?? ctx.ledger);
+  const paths = ` --ledger ${ledger} --catalog ${shellQuote(ctx.catalog)}`;
   if (spent)
-    return (
-      "hold landing; name the canonical project and run orch.py review-round --cap --repo-dir " +
-      root +
-      ref +
-      paths
-    );
+    return `hold landing; name the canonical project and run orch.py review-round --cap --repo-dir ${root}${ref}${paths}`;
   const risk = shellQuote(optStr(a, "risk") ?? "low");
-  return (
-    "hold landing; run orch.py land-check --repo " +
-    root +
-    ref +
-    " --risk " +
-    risk +
-    ' --base "$REVIEW_BASE" --head "$REVIEW_HEAD"' +
-    paths
-  );
+  const range = `--risk ${risk} --base "$REVIEW_BASE" --head "$REVIEW_HEAD"`;
+  return `hold landing; run orch.py land-check --repo ${root}${ref} ${range}${paths}`;
 }
 
-function overlap(a: LandArgs, repo: string, entries: readonly Entry[], ctx: PlanContext) {
+/** The range of a row, or `undefined` for one Python's plan index skips. */
+function rangeOf(row: Entry[1]) {
+  const [base, head] = [row.get("base"), row.get("head")];
+  if (typeof base !== "string" || typeof head !== "string") return undefined;
+  return isCommitSha(base) && isCommitSha(head) ? { base, head } : undefined;
+}
+
+/** Work already recorded for this PR: `_plan_same_forge_request`. */
+function ownWork({ raw, project, rows }: Subject) {
+  const split = !raw.startsWith("github.com/");
+  return rows.flatMap(({ row, source, project: own, position }) => {
+    const range = rangeOf(row);
+    const other = own !== project || provenRef(source) !== raw || (split && isIssue(source));
+    if (own === undefined || other || row.get("event") !== "implementation") return [];
+    return range === undefined ? [] : [{ project: own, position, ...range }];
+  });
+}
+
+function overlap(a: LandArgs, entries: readonly Entry[], ctx: PlanContext, subject: Subject) {
   const target = optStr(a, "target") ?? "";
   const local = entries.filter(
     ([, row]) =>
       (row.get("event") === "implementation" || row.get("event") === "review-round") &&
-      identity(row, target).kind === "local",
+      identity(row, target).kind === "local" &&
+      aliasRepo(row.get("repo"), ctx.aliases) !== null &&
+      rangeOf(row) !== undefined,
   );
   if (!named(a, "plan_ref") && !local.some(([, r]) => r.get("event") === "implementation"))
     return null;
   try {
-    const hold = planRefusal(a, repo, local, ctx);
+    const hold = planRefusal(a, subject.project ?? "", local, {
+      ...ctx,
+      ownWork: ownWork(subject),
+    });
     return typeof hold === "string" ? hold : null;
   } catch (error) {
     // The plan reader cannot establish overlap on incomplete local history.
@@ -151,13 +157,7 @@ function needsCorrection(view: ReturnType<typeof possibleReviewSpend>, subject: 
       item.component === "authority" ||
       (item.component === "project" && !subject.rows.some((r) => r.relation === "same")),
   );
-  const eligible = unresolved.some(
-    ({ item: { row }, event, blocking }) =>
-      event === "review-round" &&
-      row.get("result") === "clean" &&
-      !blocking &&
-      ["dirty", "is_foreign_clean", "foreign_clean"].every((k) => row.get(k) !== true),
-  );
+  const eligible = unresolved.some(({ item }) => isEligibleReview(item.row));
   if (atLimit && projects.size === 1 && (eligible || inconsistent) && (external || inconsistent))
     return true;
   return unresolved.some(({ item, event, cap, blocking }) => {
@@ -214,7 +214,7 @@ function forgeAdmission(
     return end(
       "hold landing; ask the owner to confirm the repository move before retrying on the canonical ref",
     );
-  const plan = overlap(a, repo, entries, ctx);
+  const plan = overlap(a, entries, ctx, subject);
   if (plan !== null) return end(plan);
   if (conflict)
     return end(

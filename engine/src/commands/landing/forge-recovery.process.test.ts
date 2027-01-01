@@ -222,3 +222,299 @@ for (const scenario of [
     assert.ok(got.stdout.includes(expected), got.stdout);
   });
 }
+
+// Review round 1 of #3695: linked issues, the adapter's PR proof and independent boundaries.
+type Host = "github.com" | "forge.example";
+type Row = Record<string, unknown>;
+type Kit = Record<"target" | "issue" | "flat" | "pull" | "base" | "head" | "mid", string> & {
+  row: (fields?: Row) => Row;
+  fact: (kind: string, item: string, route?: string) => Row;
+  plan: () => Row[];
+};
+const impl = { event: "implementation", role: "implementer", model: "m", result: undefined };
+const old = { base: "1".repeat(40), head: "2".repeat(40) };
+const three = (row: (id: string) => Row) => ["a", "b", "c"].map(row);
+const both = ["github.com", "forge.example"] as const;
+const recovery: [string, readonly Host[], (k: Kit) => Row[], string][] = [
+  ["linked finding of this project", both, (k) => [k.row({ ref: k.issue })], "correction"],
+  ["linked finding, old range", both, (k) => [k.row({ ref: k.issue, ...old })], "correction"],
+  ["linked finding, issue URL label", both, (k) => [k.row({ ref: k.flat })], "correction"],
+  [
+    "linked finding after work",
+    both,
+    (k) => [k.row({ ref: k.issue, ...impl }), k.row({ ref: k.issue })],
+    "correction",
+  ],
+  [
+    "linked finding of the base project",
+    both,
+    (k) => [k.row({ ref: k.issue, repo: "example" })],
+    "alias",
+  ],
+  [
+    "linked findings at the limit, base project",
+    both,
+    (k) => three((run_id) => k.row({ ref: k.issue, repo: "example", run_id })),
+    "alias",
+  ],
+  [
+    "linked finding of another project",
+    both,
+    (k) => [k.row({ ref: k.issue, repo: "other" })],
+    "alias",
+  ],
+  [
+    "linked finding without a project",
+    both,
+    (k) => [k.row({ ref: k.issue, repo: undefined })],
+    "alias",
+  ],
+  [
+    "linked cap of the base project",
+    both,
+    (k) => [
+      k.row({
+        ref: k.issue,
+        repo: "example",
+        event: "review-cap",
+        decision: "redesign",
+        result: undefined,
+      }),
+    ],
+    "alias",
+  ],
+  ["linked clean review", both, (k) => [k.row({ ref: k.issue, result: "clean" })], "alias"],
+  [
+    "linked work and review beside unnamed reviews",
+    both,
+    (k) => [
+      k.row({ ref: k.issue, ...impl }),
+      k.row({ ref: k.issue, result: "clean" }),
+      ...three((run_id) => k.row({ repo: undefined, result: "clean", run_id })),
+    ],
+    "alias",
+  ],
+  [
+    "unnamed reviews at the limit",
+    both,
+    (k) => three((run_id) => k.row({ repo: undefined, result: "clean", run_id })),
+    "correction",
+  ],
+  ["unlinked finding", both, (k) => [k.row({ ref: k.issue.replace("#42", "#43") })], "alias"],
+  [
+    "linked pull request label",
+    ["forge.example"],
+    (k) => [k.row({ ref: k.flat.replace("issues", "pull") })],
+    "alias",
+  ],
+  [
+    "linked finding beside a conflict",
+    both,
+    (k) => [k.row({ ref: k.issue }), k.row({ repo: "example" })],
+    "retry",
+  ],
+  [
+    "PR finding in a contradictory cohort",
+    ["github.com"],
+    (k) => [
+      k.row({ ref: "PR-7", ref_identity: k.fact("pr", "7", "pull") }),
+      k.row({ ref: "example#7", ref_identity: k.fact("pr", "8", "pull"), result: "clean" }),
+    ],
+    "correction",
+  ],
+  [
+    "verified PR finding",
+    ["forge.example"],
+    (k) => [k.row({ ref: k.pull, ref_identity: k.fact("pr", "7", "pull") })],
+    "alias",
+  ],
+  [
+    "verified PR reviews at the limit",
+    ["forge.example"],
+    (k) =>
+      three((run_id) => k.row({ ref: k.pull, ref_identity: k.fact("pr", "7", "pull"), run_id })),
+    "alias",
+  ],
+  [
+    "verified PR beside its shorthand",
+    ["forge.example"],
+    (k) => [
+      k.row({ ref: k.pull, ref_identity: k.fact("pr", "7", "pull") }),
+      k.row({ ref_identity: k.fact("unknown", "7") }),
+    ],
+    "alias",
+  ],
+  [
+    "issue of the same number",
+    ["forge.example"],
+    (k) => [
+      k.row({ ref: k.flat.replace("42", "7"), ref_identity: k.fact("issue", "7", "issues") }),
+    ],
+    "correction",
+  ],
+  [
+    "verified PR reviews at the limit beside an issue",
+    ["forge.example"],
+    (k) => [
+      ...three((run_id) =>
+        k.row({ ref: k.pull, ref_identity: k.fact("pr", "7", "pull"), result: "clean", run_id }),
+      ),
+      k.row({
+        ref: k.flat.replace("42", "7"),
+        ref_identity: k.fact("issue", "7", "issues"),
+        result: "clean",
+      }),
+    ],
+    "correction",
+  ],
+  [
+    "verified PR beside a conflict",
+    ["forge.example"],
+    (k) => [
+      k.row({ ref: k.pull, ref_identity: k.fact("pr", "7", "pull") }),
+      k.row({ repo: "example" }),
+    ],
+    "retry",
+  ],
+  ["work on the PR before the plan", both, (k) => [k.row(impl), ...k.plan()], "alias"],
+  [
+    "work on the PR before the plan, conflict",
+    both,
+    (k) => [k.row(impl), ...k.plan(), k.row({ repo: "example" })],
+    "retry",
+  ],
+  [
+    "work on the PR from another base",
+    both,
+    (k) => [...k.plan(), k.row({ ...impl, base: k.mid }), k.row({ repo: "example" })],
+    "retry",
+  ],
+  ["work on the PR after the plan", both, (k) => [...k.plan(), k.row(impl)], "plan"],
+  [
+    "cut range beside the plan",
+    both,
+    (k) => [
+      ...k.plan(),
+      k.row({ ...impl, ref: "bad", ref_identity: undefined, base: "abc" }),
+      k.row({ repo: "example" }),
+    ],
+    "plan",
+  ],
+  [
+    "missing project beside the plan",
+    both,
+    (k) => [
+      ...k.plan(),
+      k.row({ ...impl, ref: "bad", ref_identity: undefined, repo: undefined }),
+      k.row({ repo: "example" }),
+    ],
+    "plan",
+  ],
+  [
+    "work of another project before the plan",
+    both,
+    (k) => [k.row({ ...impl, repo: "example" }), ...k.plan()],
+    "plan",
+  ],
+  [
+    "work on another PR before the plan",
+    both,
+    (k) => [k.row({ ...impl, ref: k.issue }), ...k.plan()],
+    "plan",
+  ],
+];
+for (const [title, hosts, build, expected] of recovery)
+  for (const host of hosts)
+    void test(`direct recovery evidence on ${host}: ${title}`, (t) => {
+      const fx = makeRepoFixture("## Orchestration\n- Repo-name: example\n- Land: squash merge\n");
+      const { dir, repo, assets, base, head: mid } = fx;
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      git(repo, ["commit", "-q", "--allow-empty", "-m", "next"]);
+      const head = git(repo, ["rev-parse", "HEAD"]);
+      const path = host === "github.com" ? "org/demo" : "team/example";
+      const project = host + "/" + path;
+      const [ref7, issue] = [project + "#7", project + "#42"];
+      const calls = join(dir, "calls");
+      const ledger = join(dir, "state/ledger.jsonl");
+      let [env, adapter] = [fx.env, "github"];
+      if (host === "github.com") {
+        const bin = join(dir, "bin");
+        mkdirSync(bin);
+        env = github({ base, head, env, bin, calls });
+      } else {
+        git(repo, ["remote", "set-url", "origin", "git@forge.example:team/example.git"]);
+        const state = {
+          repo: project,
+          target,
+          base,
+          head,
+          base_ref: "main",
+          linked_issues: [issue],
+        };
+        adapter = makeAdapter(
+          join(dir, "read.py"),
+          `open(${JSON.stringify(calls)},"a").write("read\\n")\nprint(${JSON.stringify(JSON.stringify(state))})`,
+        );
+      }
+      const fact = (kind: string, item_id: string, route?: string) => ({
+        version: 1,
+        authority: host,
+        repo_path: path,
+        kind,
+        item_id,
+        proof: route === undefined ? { fetch: project } : { fetch: project, route },
+      });
+      const row = (fields: Row = {}): Row => {
+        const ref = fields["ref"] ?? ref7;
+        const kind = host === "github.com" ? "pr" : "unknown";
+        const identity =
+          ref === issue
+            ? { ref_identity: fact("issue", "42", "issues") }
+            : ref === ref7
+              ? { ref_identity: fact(kind, "7") }
+              : {};
+        return {
+          ...cleanRow(ref7, base, head, "r"),
+          repo: "candidate",
+          result: "findings",
+          ...identity,
+          ...fields,
+        };
+      };
+      const local = {
+        ref: "work",
+        ref_identity: { version: 1, kind: "local", namespace: "candidate", local_id: "work" },
+      };
+      const plan = () => [row({ ...local, ...impl }), row({ ...local, result: "clean" })];
+      const flat = `https:-${project.replaceAll("/", "-")}-issues-42`;
+      const pull = flat.replace("issues-42", "pull-7");
+      const rows = build({ target: ref7, issue, flat, pull, base, head, mid, row, fact, plan });
+      const data = rows.map((r) => JSON.stringify(r) + "\n").join("");
+      const args = ["--repo", repo, "--ref", ref7, "--risk", "high", "--adapter", adapter];
+      args.push("--target", ref7, "--write-receipt", join(dir, "receipt"));
+      args.push("--repo-name", "candidate", "--ledger", ledger, "--assets", assets);
+      writeFileSync(ledger, data);
+      const got = landCheckCmd(args, { cwd: repo, env });
+      assert.equal(got.status, "handled");
+      const [read, written] = [readFileSync(calls, "utf8"), readFileSync(ledger, "utf8") !== data];
+      assert.equal(written, expected === "alias");
+      rmSync(calls);
+      // Friction is recorded once per state directory.
+      rmSync(join(dir, "state"), { recursive: true });
+      mkdirSync(join(dir, "state"));
+      writeFileSync(ledger, data);
+      const oracle = runPy(args, repo, env);
+      assert.equal(read, readFileSync(calls, "utf8"));
+      assert.equal(readFileSync(ledger, "utf8") !== data, written);
+      assert.equal(got.exitCode, oracle.exitCode);
+      const action = (text: string) => text.slice(text.indexOf("action: "));
+      // The engine replaces the retired correct-identity command in this one hold.
+      if (expected === "correction") {
+        assert.ok(oracle.stdout.includes("correct-identity"), oracle.stdout);
+        assert.ok(got.stdout.includes("cannot prove"), got.stdout);
+        return;
+      }
+      assert.equal(action(got.stdout), action(oracle.stdout));
+      const mark = { alias: "whether to map", retry: "REVIEW_BASE", plan: "overlaps" }[expected];
+      assert.ok(mark !== undefined && got.stdout.includes(mark), got.stdout);
+    });

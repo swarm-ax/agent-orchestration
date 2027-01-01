@@ -18,6 +18,8 @@ export type SubjectSnapshot = {
   fetched: ReadonlySet<string>;
   present: ReadonlySet<string>;
   history: readonly string[];
+  /** The adapter's live read names this PR. */
+  live?: boolean;
   linked?: ReadonlyMap<number, "same" | "unresolved">;
 };
 
@@ -36,6 +38,9 @@ function verifiedPath(s: SourceRow) {
   const a = s.derivation.authority;
   return a.ok && ["fetch", "live"].includes(a.source.shape);
 }
+/** `HOST/PATH#N`, when a fetch or live proof names the repository. */
+export const provenRef = (s: SourceRow): string | undefined =>
+  verifiedPath(s) && s.derivation.item.ok ? `${endpoint(s)}#${s.derivation.item.value}` : undefined;
 function checkout(row: PyObject) {
   const id = row.get("ref_identity");
   const proof = isDict(id) ? id.get("proof") : undefined;
@@ -80,7 +85,7 @@ function locality(
   return { local: witnesses.length > 0, denyOnly: witnesses.length > 0 && !strong, witnesses };
 }
 
-function rowSource(row: PyObject, position: number, digest: string) {
+export function rowSource(row: PyObject, position: number, digest: string): SourceRow {
   const decoded = scope.decodeRow(row);
   if (
     decoded?.[0] === "legacy" &&
@@ -253,6 +258,7 @@ const unresolved = (component: string, reason = "missing_proof"): Decision => ({
   reason,
 });
 const same: Decision = { relation: "same", reason: "verified" };
+const livePr: Decision = { relation: "same", reason: "live_pr" };
 function decide(q: SubjectSnapshot, req: SourceRow, r: Observation, parent: boolean): Decision {
   if (r.linkedOnly)
     return r.linked === "same"
@@ -290,7 +296,9 @@ function compareProof(q: SubjectSnapshot, req: SourceRow, r: Observation) {
   if (r.denyOnly) return unresolved("project");
   const sameForge = shorthand(req) && shorthand(r.source);
   if (answer === "same" || sameForge || scope.epOf(req)[0] === "github.com") return same;
-  return unresolved("kind");
+  // The adapter verified this PR. Outside GitHub a PR row names it even in a mixed cohort.
+  const { kind } = r.source.derivation;
+  return q.live === true && kind.ok && kind.value === "pr" ? livePr : unresolved("kind");
 }
 
 function comparePaths(q: SubjectSnapshot, req: SourceRow, r: Observation) {
@@ -342,10 +350,10 @@ function cohortRoute(source: SourceRow) {
   if (!d.project.ok || !d.authority.ok || !d.path.ok || !d.item.ok || !d.kind.ok) return undefined;
   return d.kind.value === "pr" || d.kind.value === "issue" ? d.kind.value : undefined;
 }
-function contradiction(req: SourceRow, rows: Observation[]) {
+function contradiction(req: SourceRow, rows: Observation[], live = false) {
   const shared = scope.epOf(req)[0] === "github.com";
   if (!shared && !shorthand(req)) return false;
-  const routes = new Set<string>();
+  const routes = new Set<string>(live ? ["pr"] : []);
   for (const r of rows) {
     if (!cohortMember(req, r)) continue;
     const d = r.source.derivation;
@@ -385,7 +393,7 @@ export function classifySubject(
     .map((e) => observe(q, request, e));
   const parents = resolveParents(observed);
   indexEvidence(observed);
-  const cohort = contradiction(request, observed);
+  const cohort = contradiction(request, observed, q.live);
   const rows = observed.map((r) => {
     const parent = parents.has(r);
     const decision = decide(q, request, r, parent);
