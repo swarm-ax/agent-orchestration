@@ -163,8 +163,11 @@ function fullHistory(
     );
 
   // Number the complete history before filtering. A later clean verdict alone clears nothing.
-  const checked = checkedResolutionRows(rows, options, numberedRounds(rows, options), (run) =>
-    ctx.implementerRuns.has(runKey(run) ?? ""),
+  const checked = checkedResolutionRows(
+    rows,
+    options,
+    numberedRounds(rows, { round_counting: options.round_counting }),
+    (run) => ctx.implementerRuns.has(runKey(run) ?? ""),
   );
   const resolved = new Set<unknown>();
   for (const [row, n] of checked) {
