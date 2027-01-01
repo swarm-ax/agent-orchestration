@@ -183,24 +183,24 @@ for (const explicitLedger of [false, true]) {
   });
 }
 
-void test("capabilities read the lexical default ledger beside raw assets", (t) => {
+void test("capabilities keep distinct default and explicit ledger destinations", (t) => {
   const assets = ["--assets", "jump/../cfg/assets.yaml"];
-  const { actual } = compare(
-    () => {
-      const f = fixture(t, {
-        "remote/cfg/assets.yaml": MANUAL,
-        "work/cfg/assets.yaml": CODEX,
-        "work/cfg/ledger.jsonl": jsonl(quarantine("lexical-pool")),
-        "remote/cfg/ledger.jsonl": jsonl(quarantine("raw-pool")),
-      });
-      oracle(f, assets, 0); // Prepare the same permanent assets lock in both copies.
-      return f;
-    },
-    [...assets, "--capabilities"],
-    0,
-  );
-  assert.ok(actual.stdout.includes("lexical-pool"));
-  assert.ok(!actual.stdout.includes("raw-pool"));
+  const setup = () => {
+    const f = fixture(t, {
+      "remote/cfg/assets.yaml": MANUAL,
+      "work/cfg/assets.yaml": CODEX,
+      "work/cfg/ledger.jsonl": jsonl(quarantine("lexical-pool")),
+      "remote/cfg/ledger.jsonl": jsonl(quarantine("raw-pool")),
+    });
+    oracle(f, assets, 0); // Prepare the same permanent assets lock in both copies.
+    return f;
+  };
+  const flags = [...assets, "--capabilities"];
+  const implicit = compare(setup, flags, 0).actual.stdout;
+  assert.ok(implicit.includes("lexical-pool") && !implicit.includes("raw-pool"));
+  const explicit = compare(setup, [...flags, "--ledger", "jump/../cfg/ledger.jsonl"], 0).actual
+    .stdout;
+  assert.ok(explicit.includes("raw-pool") && !explicit.includes("lexical-pool"));
 });
 
 void test("a relative HOME and a literal tilde in an assets flag have distinct meanings", (t) => {

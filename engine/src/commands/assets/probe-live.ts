@@ -5,7 +5,7 @@ import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import * as discovery from "./probe-available.ts";
 import * as h from "./probe-live-args.ts";
 import * as defaults from "./probe-live-defaults.ts";
-import { probeFileInRealParent, probeFiles, type ProbeCaller } from "./probe-paths.ts";
+import { probeFiles, type ProbeCaller } from "./probe-paths.ts";
 import * as pe from "./provider-edit.ts";
 import * as tx from "./transaction.ts";
 
@@ -150,8 +150,8 @@ function applyLockedPlan(base: string | undefined, st: Ctx) {
     defaults.checkProbeLayout(st.ledger, preference(a, "ledger.layout"), "defer");
     if (defaults.rotateAt(a) !== st.history.binding.rotation) res.deferNow("quota history changed");
   }
-  if (st.evidenceLedger !== undefined)
-    defaults.checkProbeLayout(st.evidenceLedger, preference(a, "ledger.layout"), "refuse");
+  if (st.p.capabilities)
+    defaults.checkProbeLayout(st.ledger, preference(a, "ledger.layout"), "refuse");
   const visible = discovery.visible(a, listP(a), { ...st, providerIds });
   const prior = sampled.length === 0 ? undefined : st.refresh;
   const fast = checkDefer(a, visible, st, doc.existed, prior?.fast, false);
@@ -296,7 +296,7 @@ function readProbeAssets(
 }
 
 function loadPreflight(p: h.ParsedLiveProbe, caller: ProbeCaller, o?: LiveProbeOptions) {
-  const { env, cwd } = caller;
+  const { env } = caller;
   const harness = h.detectHarness(env, p.discovery.kind === "capabilities");
   const targeted =
     p.capabilities || p.init || p.provider !== undefined || p.discovery.pairs !== undefined;
@@ -314,19 +314,15 @@ function loadPreflight(p: h.ParsedLiveProbe, caller: ProbeCaller, o?: LiveProbeO
   );
   if (loadedCatalog === undefined) res.deferNow("catalog");
   const doc = h.probeDocument(snapshot, harness);
-  const evidenceLedger = kind === undefined ? undefined : probeFileInRealParent(paths.ledger);
-  if (evidenceLedger !== undefined)
-    defaults.checkCapabilityConfiguration(kind, doc.a, caller, lexical, evidenceLedger);
+  defaults.checkCapabilityConfiguration(kind, doc.a, caller, lexical, paths.ledger);
   return {
     ...paths,
     caller,
     env,
-    cwd,
     harness,
     given,
     targeted,
     p: { ...p, catalog },
-    evidenceLedger,
     catalog: loadedCatalog,
     clock,
     nowIso: clock.iso,
@@ -362,10 +358,9 @@ export function runLiveProbeCommand(
       samplable.length > 0 ||
       preText === undefined ||
       pe.finalizeAssetsText(splitLines(preText), refreshed.next) !== undefined;
-    const evidence =
-      pre.evidenceLedger !== undefined
-        ? defaults.planProbeEvidence(pre.evidenceLedger, pre, pending)
-        : undefined;
+    const evidence = p.capabilities
+      ? defaults.planProbeEvidence(pre.ledger, pre, pending)
+      : undefined;
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const samplers = options?.samplers ?? defaults.defaultSamplers(env);

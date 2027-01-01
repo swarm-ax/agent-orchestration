@@ -89,6 +89,5 @@ export function probeFiles(
 }
 
 export const settingsFile = (home: ProbePath, file: string): string => pyJoin(home.lexical, file);
-
 export const probeFileInRealParent = (raw: string): string =>
   resolveAssetsTarget(raw, undefined, { requireOpenable: true, followLeaf: false });
