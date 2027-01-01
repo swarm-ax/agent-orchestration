@@ -142,7 +142,11 @@ export const GIT_ENV: Record<string, string | undefined> = {
   GIT_COMMITTER_DATE: FIXED_DATE,
 };
 export function git(box: Box, ...params: string[]): void {
-  execFileSync("git", params, { cwd: box.work, stdio: "ignore", env: GIT_ENV });
+  execFileSync("git", params, {
+    cwd: box.work,
+    stdio: "ignore",
+    env: { ...GIT_ENV, HOME: box.home },
+  });
 }
 export const checkout = (box: Box): void => {
   writeFileSync(join(box.work, "a.txt"), "a\n");
