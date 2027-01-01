@@ -1,5 +1,23 @@
 # Orchestrator changelog
 
+## 0.152.9
+
+- Stream `history --usage` row by row into accumulators or compact numeric `--last` summaries without retaining raw ledger rows or metric strings, and defer on out-of-range metrics only for surviving rows after `--last` slicing (Refs #618; Part 1 of split from #3643).
+- Audit plain repository names longer than 50 characters in native `ledger-check`, truncating displayed labels with an ellipsis to match Python `_shown` (part of #618).
+- Sample Claude usage on native live `probe` routes with the caller's account, cache and retry window. Check the whole batch before sending a request (#618).
+- Native commands no longer act on an approval whose `until` date Python cannot read, such as one with a non-ASCII character before the offset. One strict reader now decides every approval, grant, quota window and follow-up date.
+- Skip retries and backoff for a live land-queue batch with no member still queued. Cancel its run, keep the batch until that run completes, then release it.
+- Native `dispatch-check` can verify a matching `--repo-name` alongside unrelated local plans while leaving overlapping or uncertain ranges to Python.
+- Native `dispatch-check --selection` now handles legacy unverified `select` rows for the same pull request while retaining identity and review cap checks.
+- Digest the full active ledger prefix when verifying appends and racy snapshots over 2 MiB instead of sampling three 4 KiB windows (Part of #2018).
+- Native `scope` shares the `dispatch-check` item-relation predicate so unrelated item rows, legacy `#N` / store-metadata rows, and old unverified `select` / `dispatch-check` rows with `ref_shadow` are decided natively with Python parity (#618).
+- Batch ready queue-watch notices into one bounded message per thread, with each notice retaining its own fact key, delivery record, and retry state.
+- When GitHub confirms that the same head returned to the queue, restore its queue-watch registration and discard the obsolete dequeue notice in one write. If the service cannot restore the watch, the notice remains eligible for delivery.
+- Stream only landing-relevant ledger events in `review-round --land` precheck and release review-phase archive memos before `land-check`, cutting peak native RSS on large archived ledgers from ~3.9 GiB to under 1 GiB.
+- Native `scope` refuses a receipt when checkout evidence or the assets policy changes before writing (#618, #2018).
+- Native `scope` can record a numbered receipt alongside unrelated legacy selection and completion rows (#618, #2018).
+- Give earlier local verification, native-build, and replay waiters a short head start when a slot becomes available, and show the waiter count alongside slot holders.
+
 ## 0.152.8
 
 - Native `land-check` now reports inherited findings in review order when a blocking delta ends a linear history on one base without explicit fixes (#3429).
