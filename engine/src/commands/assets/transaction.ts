@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import type { Settings } from "../../index-store/locks.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
@@ -196,27 +196,39 @@ function safeLstat(path: string, lstat: AssetsFileOps["lstat"]): AssetsStat | un
 export function resolveAssetsTarget(
   inputPath: string,
   ops: AssetsFileOps = DEFAULT_FILE_OPS,
+  options: { requireOpenable?: boolean; followLeaf?: boolean } = {},
 ): string {
-  if (inputPath === "" || inputPath.endsWith("/")) throw nonRegular(inputPath);
+  const { requireOpenable, followLeaf } = options;
+  const directorySpelling = (path: string) =>
+    path.endsWith("/") || (requireOpenable === true && [".", ".."].includes(basename(path)));
+  if (inputPath === "" || directorySpelling(inputPath)) throw nonRegular(inputPath);
   const queue = inputPath.split("/").reverse();
   let current = inputPath.startsWith("/") ? "/" : ops.realpathCwd();
   let hops = 0;
+  const stepUp = () => {
+    const stat = requireOpenable === true ? safeLstat(current, ops.lstat) : undefined;
+    if (requireOpenable === true && ((stat?.mode ?? 0n) & 0o170000n) !== 0o040000n)
+      throw new AssetsTargetError(`Assets path has an unresolved parent: ${inputPath}`);
+    return stepPath(current, "..");
+  };
+  const shouldFollow = (info: AssetsStat | undefined) =>
+    info?.isSymbolicLink === true && (followLeaf !== false || queue.length > 0);
   while (queue.length > 0) {
     const part = queue.pop();
     if (part === undefined || part === "" || part === ".") continue;
     if (part === "..") {
-      current = stepPath(current, "..");
+      current = stepUp();
       continue;
     }
     const next = stepPath(current, part);
     const info = safeLstat(next, ops.lstat);
-    if (info === undefined || !info.isSymbolicLink) {
+    if (!shouldFollow(info)) {
       current = next;
       continue;
     }
     if (++hops > 40) throw new AssetsTargetError(`Too many levels of symbolic links: ${inputPath}`);
     const target = ops.readlink(next);
-    if (queue.length === 0 && target.endsWith("/")) throw nonRegular(inputPath);
+    if (queue.length === 0 && directorySpelling(target)) throw nonRegular(inputPath);
     if (target.startsWith("/")) current = "/";
     for (const seg of target.split("/").reverse()) queue.push(seg);
   }

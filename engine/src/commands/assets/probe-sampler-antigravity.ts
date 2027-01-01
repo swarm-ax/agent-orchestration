@@ -181,8 +181,8 @@ export function prepareAntigravity(
   cfg: sampler.ProbeConfig,
   caller: AntigravityCaller,
 ): PreparedAntigravity {
-  const { cwd, env, catalog, run = runAgy } = caller;
-  const plan = resolveAgy({ cwd, env, home: cfg.home });
+  const { catalog, run = runAgy } = caller;
+  const plan = resolveAgy({ ...caller, home: cfg.home });
   if (plan === undefined)
     return { installed: false, sample: () => sampler.unverified("agy CLI not installed") };
   if (!plan.commands.every((command) => certainlyStarts(command))) deferNow("agy may not start");

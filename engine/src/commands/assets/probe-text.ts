@@ -3,6 +3,8 @@ import { pyRepr } from "../../core/policy-text.ts";
 import { printableAnswer } from "../landing/forge/forge-text.ts";
 import { deferNow } from "../shared/result.ts";
 
+export { casefold } from "../../plan-catalog/states.ts";
+
 export const cpLen = (text: string): number => Array.from(text).length;
 
 /** `text.isprintable()`; a character whose answer depends on Python's Unicode version defers. */

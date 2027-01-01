@@ -36,10 +36,14 @@ export function checkoutRoot(ctx: SliceAContext): string | undefined {
   return statSync(top, { throwIfNoEntry: false })?.isDirectory() === true ? top : cwd;
 }
 
-export function resolveEnv(ctx: SliceAContext, needsRepo: boolean): SliceAEnv | string {
+export function resolveEnv(
+  ctx: SliceAContext,
+  needsRepo: boolean,
+  fallbackAssets?: string,
+): SliceAEnv | string {
   const { env } = ctx.route;
   const home = ctx.home ?? env.HOME ?? "";
-  let assets = ctx.assetsPath;
+  let assets = ctx.assetsPath ?? fallbackAssets;
   if (assets === undefined) {
     if (home === "" && (env[ASSETS_ENV] ?? "") === "") return "home directory unknown";
     assets = assetsPath(env, home);

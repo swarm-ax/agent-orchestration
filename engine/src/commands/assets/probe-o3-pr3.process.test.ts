@@ -270,7 +270,7 @@ void test("retired split storage refuses without committing expired grants", (t)
   assert.deepEqual(snapshot(dir.cwd), before);
 });
 
-void test("capabilities defers before normalizing a non-directory assets path", (t) => {
+void test("capabilities reports a non-directory assets path the same as Python", (t) => {
   for (const [offers, code] of [
     [[], 0],
     [["--available", "work:m"], 1],
@@ -285,7 +285,10 @@ void test("capabilities defers before normalizing a non-directory assets path", 
     assert.deepEqual(fs.readFileSync(join(py.cwd, "assets.yaml"), "utf8"), EMPTY + GRANTS);
     const actual = spawnSync(process.execPath, ["-e", DRIVER, "--", ...args], ts);
     assert.ifError(actual.error);
-    assert.equal(actual.status, 75, actual.stdout + actual.stderr);
+    assert.deepEqual(
+      [actual.status, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
     assert.deepEqual(snapshot(ts.cwd), initial);
   }
 });

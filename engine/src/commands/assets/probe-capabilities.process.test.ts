@@ -218,10 +218,20 @@ void test("an unscoped capability probe leaves harness overlays to Python", (t) 
   assert.deepEqual(native(scoped, box), expected);
 });
 
+void test("probes capabilities without an assets file as Python does", (t) => {
+  const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
+  const oracle = fixture(t);
+  const engine = fixture(t);
+  const before = snapshot(oracle.cwd);
+  const expected = python(args, oracle);
+  assert.equal(expected.exitCode, 0, expected.stderr);
+  assert.deepEqual(snapshot(oracle.cwd), before);
+  assert.deepEqual(native(args, engine), expected);
+});
+
 void test("defers unsupported state and ledger layouts before any writes", (t) => {
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
   for (const assets of [
-    undefined,
     "providers:\n  - id: codex\n",
     "providers:\n  - id: manual\n    status: exhausted\n    exhausted_until: 2025-12-25\n",
   ]) {

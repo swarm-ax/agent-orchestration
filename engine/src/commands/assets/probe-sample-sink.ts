@@ -1,5 +1,3 @@
-import { dirname, join } from "node:path";
-
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { rotateAt } from "../ledger/log-assets.ts";
@@ -7,6 +5,7 @@ import { fixedClockWriteNote } from "../ledger/write-policy.ts";
 import * as res from "../shared/result.ts";
 import type { ProbeHistory } from "./probe-barrier.ts";
 import type * as h from "./probe-live-args.ts";
+import type { ProbeCaller } from "./probe-paths.ts";
 import { preflightQuotaHistory } from "./probe-quota-history.ts";
 import type { QuotaSampleRow } from "./probe-sample-helpers.ts";
 
@@ -31,9 +30,8 @@ export function appendQuotaSamples(
 
 type Input = {
   p: h.ParsedLiveProbe;
-  raw: string;
-  env: h.Env;
-  cwd: string;
+  ledger: string;
+  caller: ProbeCaller;
   nowIso: string;
   a: YamlMap;
   preText: string | undefined;
@@ -47,24 +45,21 @@ function sampleMinutes(a: YamlMap): number {
   return typeof m === "number" && Number.isInteger(m) && m >= 0 ? m : 15;
 }
 
-export const ledgerPath = (st: Input): string =>
-  st.p.ledger ?? join(dirname(st.raw), "ledger.jsonl");
-
 export function planQuotaHistory(
   st: Input,
   known: Rows | undefined,
   sink: QuotaSampleSink | undefined,
 ): QuotaHistory {
   if (known?.length === 0 || (!st.existed && !st.p.init)) return { kind: "none" };
-  const note = fixedClockWriteNote(st.p, st.env);
+  const { caller, ledger } = st;
+  const note = fixedClockWriteNote(st.p, caller.env);
   if (note !== undefined) return { kind: "skip", note };
-  const ledger = ledgerPath(st);
   const min = sampleMinutes(st.a);
   const publish = preflightQuotaHistory(
     {
       ledger,
-      cwd: st.cwd,
-      env: st.env,
+      cwd: caller.cwd,
+      env: { ...caller.env, HOME: caller.home },
       assetsText: st.preText,
       splitPolicy: "defer",
       iso: st.nowIso,

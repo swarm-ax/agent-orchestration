@@ -3,37 +3,33 @@ import { markWrite } from "../../slice-router/wrote.ts";
 import { deferNow } from "../shared/result.ts";
 import type { ProbeSample, ProbeTarget } from "./probe-barrier.ts";
 import * as h from "./probe-live-args.ts";
+import * as paths from "./probe-paths.ts";
 import type { ProbeNow } from "./probe-sample-helpers.ts";
 import { prepareAntigravity } from "./probe-sampler-antigravity.ts";
-import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
+import type { AssetsFileOps } from "./transaction.ts";
 
 type Context = h.ProbeSamplerContext & {
-  cwd: string;
-  home: string;
-  env: h.Env;
+  caller: paths.ProbeCaller;
   now: ProbeNow;
   ops: AssetsFileOps;
   catalog: YamlMap;
   p: h.ParsedLiveProbe;
 };
 
-function identity(kind: string, cfg: h.ProbeRecord, c: Context): string {
-  const claude = kind === "claude";
-  const dir = claude ? cfg.config_dir : cfg.home;
+function identity(kind: string, cfg: h.ProbeRecord, c: Context, account?: paths.ProbePath): string {
+  const dir = kind === "claude" ? cfg.config_dir : cfg.home;
   if (dir !== undefined && typeof dir !== "string") deferNow("unknown probe account");
-  const fallback = claude
-    ? h.has(c.env.CLAUDE_CONFIG_DIR)
-      ? c.env.CLAUDE_CONFIG_DIR
-      : "~/.claude"
-    : c.home;
-  const path = h.expandUser(h.has(dir) ? dir : fallback, c.home);
-  if (
-    path.includes("\0") ||
-    path.split("/").includes("..") ||
-    (cfg.group !== undefined && typeof cfg.group !== "string")
-  )
-    deferNow("unknown probe identity");
-  return JSON.stringify([kind, resolveAssetsTarget(h.callerPath(c.cwd, path), c.ops)]);
+  if (cfg.group !== undefined && typeof cfg.group !== "string") deferNow("unknown probe identity");
+  const path = account ?? c.caller.userPath(dir === "" ? "~" : (dir ?? "~"));
+  const real = paths.admitPath(path.raw, c.ops);
+  const stat = c.ops.lstat(real);
+  return JSON.stringify([kind, real, stat?.dev.toString(), stat?.ino.toString()]);
+}
+
+function sampleAccount(kind: string, cfg: h.ProbeRecord, caller: paths.ProbeCaller) {
+  if (kind !== "codex" && kind !== "claude") return undefined;
+  const configured = kind === "codex" ? cfg.codex_home : cfg.config_dir;
+  return caller.userPath(paths.probeAccountSetting(kind, configured, caller.env));
 }
 
 export function prepareTargets(
@@ -44,7 +40,8 @@ export function prepareTargets(
   local: h.ProbeSamplers,
 ): ProbeTarget[] {
   const accounts = new Set<string>();
-  const { cwd, cacheDir, cacheTtl, fresh } = c;
+  const { cwd, env, userPath } = c.caller;
+  const { cacheDir, cacheTtl, fresh } = c;
   const plans = targets.map((row): (() => ProbeTarget) => {
     const pid = h.strOf(row, "id");
     if (!h.has(pid)) deferNow("missing probe id");
@@ -53,12 +50,14 @@ export function prepareTargets(
     const kind = cfg["kind"];
     if (typeof kind !== "string") deferNow("invalid probe kind");
     const fn = Object.hasOwn(local, kind) ? local[kind] : undefined;
+    const accountPath = sampleAccount(kind, cfg, c.caller);
     const agy =
       kind === "antigravity" && supplied === undefined && !c.p.capabilities
-        ? prepareAntigravity(cfg, { cwd: c.cwd, env: c.env, catalog: h.yamlToPlain(c.catalog) })
+        ? prepareAntigravity(cfg, { cwd, env, userPath, catalog: h.yamlToPlain(c.catalog) })
         : undefined;
     const sample =
-      agy?.sample ?? (fn && ((now) => fn(cfg, now, { cwd, cacheDir, cacheTtl, fresh })));
+      agy?.sample ??
+      (fn && ((now) => fn(cfg, now, { cwd, cacheDir, cacheTtl, fresh, accountPath })));
     if (sample === undefined) {
       if (h.BUILTIN.has(kind)) deferNow(`sampler '${kind}'`);
       return () => ({
@@ -74,10 +73,11 @@ export function prepareTargets(
     };
     if (agy ? !agy.installed : kind === "codex" || !Object.hasOwn(supplied ?? {}, kind))
       return () => ({ kind: "local", sample: run() });
-    const key = identity(kind, cfg, c);
+    const key = identity(kind, cfg, c, accountPath);
     if (accounts.has(key)) deferNow("overlapping probe accounts");
     accounts.add(key);
     const attempt = () => {
+      if (identity(kind, cfg, c, accountPath) !== key) deferNow("probe account changed");
       // Marked before the request: from here the write guard bars Python and a second sampler.
       markWrite();
       return run();

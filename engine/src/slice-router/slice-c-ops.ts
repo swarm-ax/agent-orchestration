@@ -54,14 +54,15 @@ export const followups: Handler = (argv, { cwd, home, env, assetsPath }) => {
   });
 };
 
-export const probe: Handler = (argv, { cwd, home, env, assetsPath }, ctx) => {
+export const probe: Handler = (argv, { cwd, env, assetsPath }, ctx) => {
   const vars = ctx.assetsPath === undefined ? env : { ...env, [ASSETS_ENV]: assetsPath };
   const bridge = ctx.route.probeBridge;
   return runProbeCommand(argv, {
     ...(bridge?.snapshot === undefined ? {} : { bridgedAvailability: bridge.snapshot }),
     ...(bridge === undefined ? {} : { rerunArgv: orchCommandWords(undefined, bridge.original) }),
     cwd,
-    home,
+    ...(ctx.home === undefined ? {} : { home: ctx.home }),
+    ...(ctx.route.probeIdentity === undefined ? {} : { identity: ctx.route.probeIdentity }),
     env: vars,
   });
 };

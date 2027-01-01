@@ -246,13 +246,17 @@ void test("prototype keys, unknown and foreign commands defer", () => {
   });
 });
 
-void test("an unresolved environment defers every command before any handler runs", () => {
+void test("an unresolved home defers commands that need it without running git", () => {
   withSandbox((dir) => {
     for (const command of SLICE_C_COMMANDS) {
       const seen: string[] = [];
       const bare: SliceCContext = { route: route({ env: {} }), cwd: dir, exec: exits(0, "", seen) };
       const result = dispatchSliceC(command, ARGV[command], counted(bare, seen));
-      assert.deepEqual(result, { status: "defer", reason: "home directory unknown" }, command);
+      const reason =
+        command === "probe"
+          ? "probe home needs caller account resolution"
+          : "home directory unknown";
+      assert.deepEqual(result, { status: "defer", reason }, command);
       assert.deepEqual(seen, [], command);
     }
   });
