@@ -15,17 +15,7 @@ export function requireNoLocalPlan(
   journal: ReadJournal,
   assets: YamlMap,
 ): void {
-  const bases = new Set<string>();
-  const candidates = new Set<string>();
-  for (const { row } of entries) {
-    const event = localPlanEvent(row);
-    if (!event) continue;
-    const base = planSha(row.base);
-    const head = planSha(row.head);
-    if (base === undefined || head === undefined || base === head) continue;
-    if (event === "implementation") bases.add(base);
-    else if (bases.has(base)) candidates.add(base);
-  }
+  const candidates = candidateBases(entries);
   if (!candidates.size) return;
 
   try {
@@ -52,20 +42,45 @@ export function requireNoLocalPlan(
     if (!candidates.has(range[0])) return;
 
     const aliases = repoAliases(assets);
-    const rows = planRows(aliases);
-    for (const { row } of entries) {
-      if (row.event === "identity-correction") deferNow("local plan");
-      const event = localPlanEvent(row);
-      if (!event || planSha(row.base) !== range[0]) continue;
-      const list = event === "implementation" ? rows.works : rows.reviews;
-      const before = list.length;
-      rows.visit(rowToPyObject(row));
-      // A row we cannot project could change the identity or the reviewed chain.
-      if (list.length === before || row.component !== undefined) deferNow("local plan");
-    }
+    const rows = rowsOnBase(entries, range[0], aliases);
     const supplied = { base: range[0], head: range[1] };
     if (planOverlap(rows, undefined, supplied, aliases, git)) deferNow("local plan");
   } catch {
     deferNow("local plan");
   }
+}
+
+/** Bases where a local implementation was followed by a local review. */
+function candidateBases(entries: readonly LedgerEntry[]): Set<string> {
+  const bases = new Set<string>();
+  const candidates = new Set<string>();
+  for (const { row } of entries) {
+    const event = localPlanEvent(row);
+    if (!event) continue;
+    const base = planSha(row.base);
+    const head = planSha(row.head);
+    if (base === undefined || head === undefined || base === head) continue;
+    if (event === "implementation") bases.add(base);
+    else if (bases.has(base)) candidates.add(base);
+  }
+  return candidates;
+}
+
+function rowsOnBase(
+  entries: readonly LedgerEntry[],
+  base: string,
+  aliases: ReturnType<typeof repoAliases>,
+): ReturnType<typeof planRows> {
+  const rows = planRows(aliases);
+  for (const { row } of entries) {
+    if (row.event === "identity-correction") deferNow("local plan");
+    const event = localPlanEvent(row);
+    if (!event || planSha(row.base) !== base) continue;
+    const list = event === "implementation" ? rows.works : rows.reviews;
+    const before = list.length;
+    rows.visit(rowToPyObject(row));
+    // A row we cannot project could change the identity or the reviewed chain.
+    if (list.length === before || row.component !== undefined) deferNow("local plan");
+  }
+  return rows;
 }
