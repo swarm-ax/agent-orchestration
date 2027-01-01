@@ -187,17 +187,10 @@ await test("differential: clears expired group lockout and individual model lock
   });
 });
 
-await test("unseen followup defers before Python stamps seen_at", (t) => {
-  const home = sandbox(t);
-  const file = join(home, "assets.yaml");
-  writeFileSync(file, UNSEEN_FOLLOWUP_ASSETS, { mode: 0o600 });
-  const args = ["--assets", file, "--now", NOW];
-  const env = makeEnv(home);
-  assert.equal(runProbeCommand(args, { env, home }).status, "defer");
-  assert.equal(readFileSync(file, "utf8"), UNSEEN_FOLLOWUP_ASSETS);
-  const result = runPythonProbe(args, env);
-  assert.equal(result.exitCode, 0, result.stderr);
-  assert.ok(readFileSync(file, "utf8").includes("seen_at:"));
+await test("differential: a host refresh observes an undated follow-up", (t) => {
+  assertMatchesPython(t, UNSEEN_FOLLOWUP_ASSETS, (f) => ["--assets", f, "--now", NOW], {
+    label: "unseen-followup",
+  });
 });
 
 await test("differential: --provider and --full flags match Python", (t) => {
