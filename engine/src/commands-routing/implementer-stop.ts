@@ -5,7 +5,6 @@ import { preference } from "../core/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { exhaustedTier, type ScanOffers } from "./exhausted-tier.ts";
 import { calibrated, capabilityLine, markHandbacks } from "./history.ts";
-import { coordinatorApproval } from "./ladder-coordinator.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { catalogSkip, NO_USABLE_MODEL, noteLines } from "./rank.ts";
 import {
@@ -16,20 +15,12 @@ import {
   type RankCall,
 } from "./reviewer-rank.ts";
 import type { SelectHost } from "./select-host.ts";
-import { stopCoordinator } from "./stop-coordinator.ts";
-import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import { ask, type Asking } from "./stop-coordinator.ts";
+import { action, deferNow, handled, type RoutingResult } from "./types.ts";
 
 export const STACKED = "surface: conversation (stacked)";
 const GATED = "pay-per-use/avoid, skipped";
 const EMERGENCY = "emergency, skipped";
-
-export type Asking = {
-  host: SelectHost;
-  env: RoutingEnv;
-  harness: string;
-  /** Ask the user when only some Pythons accept the coordinator's id. */
-  asksUser?: boolean;
-};
 
 const poolGated = (reason: string): boolean =>
   reason === GATED ||
@@ -56,17 +47,6 @@ function spendable({ scan, assets, shared }: ScanOffers, { now, resolve }: Selec
       models.modelPolicy(pool, mid, found, undefined, avoid) !== "avoid"
     );
   });
-}
-
-/** Python sends a question to the coordinator an owned plan names, else to the user. */
-function ask(
-  { host, env, harness, asksUser = false }: Asking,
-  question: string,
-  rest: string,
-  user: string,
-): string {
-  const target = stopCoordinator(host, env, harness, asksUser);
-  return action(target === undefined ? user : coordinatorApproval(target, question, rest));
 }
 
 /** The action when nothing but gated offers remain. */

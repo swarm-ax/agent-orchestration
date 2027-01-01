@@ -6,10 +6,10 @@ import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { ownerThreadOf } from "../plan-catalog/pauses.ts";
 import { scanFieldValues } from "../plan-catalog/queries.ts";
-import { reportsTo, stripTicks } from "./ladder-coordinator.ts";
+import { coordinatorApproval, reportsTo, stripTicks } from "./ladder-coordinator.ts";
 import { readablePlans } from "./readable-plans.ts";
 import type { SelectHost } from "./select-host.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { action, deferNow, type RoutingEnv } from "./types.ts";
 
 const SEPARATOR = pythonRegex(String.raw`[ ,|]`);
 
@@ -62,4 +62,23 @@ function namedCoordinator(folder: string, thread: string): string | undefined {
     matches.push(target);
   }
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+export type Asking = {
+  host: SelectHost;
+  env: RoutingEnv;
+  harness: string;
+  /** Ask the user when only some Pythons accept the coordinator's id. */
+  asksUser?: boolean;
+};
+
+/** Python sends a question to the coordinator an owned plan names, else to the user. */
+export function ask(
+  { host, env, harness, asksUser = false }: Asking,
+  question: string,
+  rest: string,
+  user: string,
+): string {
+  const target = stopCoordinator(host, env, harness, asksUser);
+  return action(target === undefined ? user : coordinatorApproval(target, question, rest));
 }
