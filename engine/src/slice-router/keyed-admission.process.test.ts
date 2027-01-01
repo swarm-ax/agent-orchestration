@@ -16,6 +16,7 @@ import {
   approve,
   bound,
   call,
+  checked,
   DEFERRED,
   keyed,
   operations,
@@ -87,6 +88,39 @@ void test("a closed state directory keeps what writes nothing beside the store o
     const answer = call(false, select);
     assert.notDeepEqual(answer, DEFERRED);
     assert.deepEqual(call(true, select), answer);
+  } finally {
+    chmodSync(state, 0o700);
+  }
+});
+
+void test("a closed state directory does not change the refusal of a used key", () => {
+  approve();
+  assert.equal(call(true, keyed(bound)).status, 0);
+  chmodSync(state, 0o500);
+  try {
+    for (const args of [preflight, checked]) {
+      const conflict = call(true, keyed(args));
+      assert.ok(conflict.stdout.includes("reuse the original command"));
+      assert.deepEqual(call(false, keyed(args)), conflict);
+    }
+  } finally {
+    chmodSync(state, 0o700);
+  }
+});
+
+void test("a closed state directory keeps a stored hold and a stored queue operation on Node", () => {
+  const held = call(true, keyed(checked));
+  assert.notEqual(held.status, 0);
+  approve();
+  assert.equal(call(true, [...preflight, "--idempotency-key", "k2"]).status, 0);
+  const queued = [...queue, "--idempotency-key", "k3"];
+  assert.equal(call(true, queued).status, 0);
+  chmodSync(state, 0o500);
+  try {
+    assert.deepEqual(call(false, keyed(checked)), held);
+    const again = call(true, queued);
+    assert.equal(again.status, 0);
+    assert.deepEqual(call(false, queued), again);
   } finally {
     chmodSync(state, 0o700);
   }

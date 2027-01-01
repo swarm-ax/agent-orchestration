@@ -172,6 +172,26 @@ function unreadable(error: unknown): Outcome {
   );
 }
 
+/**
+ * What a stored receipt leads to: `settled` is an answer from the receipt alone (a refusal or a
+ * failed result), `replay` a result that a gate checks first, and `rerun` a new run.
+ */
+export type Standing = "settled" | "replay" | "rerun";
+/** What `settle` would do with this key's receipt. Throws for one only Python reads. */
+export function standing(slot: Slot, expiry: number, fingerprint: string): Standing {
+  let receipt: Receipt | undefined;
+  try {
+    receipt = slot.read();
+  } catch (error) {
+    if (unreadable(error)) return "settled";
+    throw error;
+  }
+  if (!receipt) return "rerun";
+  if (receipt.result === undefined) return "settled";
+  if (slot.written() <= expiry) return "rerun";
+  return receipt.fingerprint === fingerprint && receipt.result.status === 0 ? "replay" : "settled";
+}
+
 /** Replays, refuses or runs the mutation once. The caller holds the lock that covers `slot`. */
 export function settle(
   slot: Slot,
@@ -194,8 +214,8 @@ export function settle(
     if (!existing.result) return refused(INTERRUPTED);
     if (!revalidate) return { result: existing.result };
     const range = existing.range === undefined ? undefined : toJson(existing.range);
-    const standing = revalidate(existing.result, range);
-    return standing && { result: standing };
+    const checked = revalidate(existing.result, range);
+    return checked && { result: checked };
   }
   const output = withBeforeWrite(
     () => {

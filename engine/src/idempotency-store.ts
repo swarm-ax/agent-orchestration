@@ -3,13 +3,20 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { join } from "node:path";
 
-import { admission, receiptLock, receiptName, sweptRecently } from "./idempotency-admission.ts";
+import {
+  admission,
+  flock,
+  receiptLock,
+  receiptName,
+  sweptRecently,
+} from "./idempotency-admission.ts";
 import {
   attempt,
   parseReceipt,
   PythonReceipt,
   refused,
   settle,
+  standing,
   UNREAD,
   UnreadReceipt,
   type IdempotencyBackend,
@@ -21,7 +28,6 @@ import { readRegularFile } from "./regular-file.ts";
 export type { Completion, Revalidate } from "./idempotency-receipt.ts";
 export { encode, isDurableFailure } from "./idempotency-receipt.ts";
 
-const flock = "/usr/bin/flock";
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function locked<T>(path: string, wait: boolean, work: () => T): T | undefined {
@@ -118,7 +124,15 @@ export const fileFlock: IdempotencyBackend = (
   const { admit, beside } = options;
   const outcome = attempt((state) => {
     fs.accessSync(flock, fs.constants.X_OK);
-    const way = admission(root, name, now, expiry, beside);
+    const slot = {
+      path,
+      read: () => read(path),
+      written: () => fs.statSync(path).mtimeMs,
+      write: (text: string) => publish(path, text),
+    };
+    const way = admission(root, name, now, expiry, beside, () =>
+      standing(slot, expiry, reservation.fingerprint),
+    );
     if (way !== "run") return way === "refuse" ? refused(UNREAD) : undefined;
     if (admit && !fs.lstatSync(path, { throwIfNoEntry: false }) && !admit()) return;
     if (!fs.lstatSync(root, { throwIfNoEntry: false })) {
@@ -129,12 +143,6 @@ export const fileFlock: IdempotencyBackend = (
       }
     }
     if (!fs.lstatSync(root).isDirectory()) return refused(UNREAD);
-    const slot = {
-      path,
-      read: () => read(path),
-      written: () => fs.statSync(path).mtimeMs,
-      write: (text: string) => publish(path, text),
-    };
     return locked(receiptLock(root, name), true, () =>
       settle(slot, expiry, reservation, invoke, options, state),
     );

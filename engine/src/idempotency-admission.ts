@@ -1,13 +1,16 @@
 // What `_sweep` and the receipt lock of `orch_idempotency.py` would meet, read before the engine
 // writes anything. Python walks the store in one order: the sweep, this key's lock, its receipt.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 
-import type { Beside } from "./idempotency-receipt.ts";
+import type { Beside, Standing } from "./idempotency-receipt.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
 /** `run` may use the store, `refuse` is Python's refusal before its first write, `python` is its call. */
 export type Admission = "run" | "refuse" | "python";
+
+export const flock = "/usr/bin/flock";
 
 export const receiptName = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
 const { R_OK, W_OK, X_OK } = fs.constants;
@@ -40,16 +43,28 @@ function lockFile(path: string, writable: boolean): Admission {
   return allows(path, R_OK | W_OK) ? "run" : "refuse";
 }
 
+/** Whether another process holds this lock file. The sweep then skips the receipt without reading it. */
+function held(path: string): boolean {
+  if (!entry(path)) return false;
+  const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    return (
+      spawnSync(flock, ["-sn", "3"], { stdio: ["ignore", "ignore", "ignore", fd], env: {} })
+        .status === 1
+    );
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Whether the sweep ignores or deletes this receipt. Anything else stops it after its mark. */
 function prunable(root: string, name: string, expiry: number): boolean {
   const path = join(root, name);
   const info = fs.statSync(path, { throwIfNoEntry: false });
   if (!info || info.mtimeMs > expiry) return true;
-  return (
-    entry(path)?.isFile() === true &&
-    allows(path, R_OK) &&
-    lockFile(receiptLock(root, name), true) === "run"
-  );
+  const lock = receiptLock(root, name);
+  if (lockFile(lock, true) !== "run") return false;
+  return (entry(path)?.isFile() === true && allows(path, R_OK)) || held(lock);
 }
 
 /** A due sweep, walked without writing. Python refuses untouched only before it writes its mark. */
@@ -59,11 +74,10 @@ function sweep(root: string, own: string, expiry: number, writable: boolean): Ad
   if (lock !== "run") return lock;
   if (!writable) return "refuse";
   if (entry(stamp)?.isDirectory() === true) return "python";
-  // An unreadable receipt of this key gets the same refusal from the store itself.
-  const stops = (name: string) =>
-    receiptName.test(name) &&
-    !prunable(root, name, expiry) &&
-    (name !== own || entry(join(root, own))?.isFile() !== true);
+  // An unreadable receipt of this key gets one refusal, wherever Python stops.
+  const receipt = join(root, own);
+  if (entry(receipt)?.isFile() === true && !allows(receipt, R_OK)) return "run";
+  const stops = (name: string) => receiptName.test(name) && !prunable(root, name, expiry);
   return fs.readdirSync(root).some(stops) ? "python" : "run";
 }
 
@@ -73,6 +87,7 @@ function existing(
   now: number,
   expiry: number,
   beside: Beside | undefined,
+  standing: () => Standing,
 ): Admission {
   const writable = allows(root, W_OK);
   let recent: boolean;
@@ -89,13 +104,17 @@ function existing(
   // After a due sweep Python has written its mark, so its refusal is its own.
   if (lock !== "run") return recent ? lock : "python";
   if (!writable && !own) return "refuse";
-  if (!writable && own && own.mtimeMs <= expiry) return "python";
+  const stored = own && standing();
+  // Python answers this key from its receipt alone, whatever else is closed.
+  if (stored === "settled") return "run";
+  if (!writable && stored === "rerun") return "python";
   const needed = own ? beside === "always" : beside !== undefined;
   return !needed || allows(dirname(root), W_OK | X_OK) ? "run" : "python";
 }
 
 /**
- * Reads the store the way one keyed call would use it. Nothing is created, opened or locked.
+ * Reads the store the way one keyed call would use it. Nothing is created or written.
+ * `standing` reads this key's receipt.
  * `beside` names what also writes in the directory that holds the store: Python answers it when
  * that directory is closed, before the engine reads a forge or takes the lock.
  */
@@ -104,7 +123,8 @@ export function admission(
   name: string,
   now: number,
   expiry: number,
-  beside?: Beside,
+  beside: Beside | undefined,
+  standing: () => Standing,
 ): Admission {
   try {
     const info = entry(root);
@@ -116,7 +136,7 @@ export function admission(
     // A file proves no store format. Python refuses it untouched.
     if (info.isFile()) return "refuse";
     if (!info.isDirectory()) return "python";
-    return existing(root, name, now, expiry, beside);
+    return existing(root, name, now, expiry, beside, standing);
   } catch {
     return "python";
   }

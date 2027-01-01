@@ -194,7 +194,11 @@ export function keyedMutation(
         durable: durable ? caller : undefined,
         revalidate: gate?.revalidate,
         admit,
-        beside: BESIDE[command],
+        // A stored queue operation is checked at the forge and writes nothing here.
+        beside:
+          (parsed.ns.operation ?? parsed.ns.clear_followup ?? null) === null
+            ? BESIDE[command]
+            : "run",
       },
     );
   } catch {

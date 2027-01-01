@@ -63,6 +63,14 @@ class Store {
     fs.mkdirSync(this.at(name));
     fs.utimesSync(this.at(name), time, time);
   }
+  /** This process keeps the lock until it ends. */
+  hold(name: string) {
+    const fd = fs.openSync(this.at(name), "a", 0o600);
+    const { status } = spawnSync("/usr/bin/flock", ["-xn", "3"], {
+      stdio: ["ignore", "ignore", "ignore", fd],
+    });
+    assert.equal(status, 0);
+  }
   recent() {
     this.put(".sweep", "", now - 60);
   }
@@ -200,6 +208,25 @@ const states: Record<string, State> = {
     },
     stored: "refuse",
   },
+  // Python refuses these without a write, however old the receipt is.
+  ...Object.fromEntries(
+    Object.entries({
+      "another command interrupted long ago": '{"fingerprint": "g"}',
+      "this key interrupted long ago": '{"fingerprint": "f"}',
+      "an old receipt that is not JSON": "{",
+    }).map(([name, text]): [string, State] => [
+      `${name} in a read-only store, just swept`,
+      {
+        build: (s) => {
+          s.recent();
+          s.put(ownLock);
+          s.old(own + ".json", text);
+          s.shut(s.root, 0o500);
+        },
+        stored: "same",
+      },
+    ]),
+  ),
   "this key interrupted long ago, sweep due": {
     build: (s) => s.old(own + ".json", '{"fingerprint": "f"}'),
     stored: "files",
@@ -218,6 +245,22 @@ const states: Record<string, State> = {
     s.old(other + ".json", "", 0);
   }),
   "another receipt not JSON": both("same", (s) => s.old(other + ".json", "{")),
+  "this key's result and an expired one closed, sweep due": {
+    build: (s) => {
+      s.put(ownLock);
+      s.shut(s.at(own + ".json"), 0);
+      s.old(other + ".json", receipt(""), 0);
+    },
+    stored: "files",
+  },
+  "an unreadable expired result whose lock is held": both("same", (s) => {
+    s.old(other + ".json", receipt(""), 0);
+    s.hold(otherLock);
+  }),
+  "an unreadable expired result whose lock is free": both("python", (s) => {
+    s.old(other + ".json", receipt(""), 0);
+    s.put(otherLock);
+  }),
   "another key interrupted long ago": both("same", (s) =>
     s.old(other + ".json", '{"fingerprint": "f"}'),
   ),
