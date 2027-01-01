@@ -1,9 +1,10 @@
 // The production `Locks` (#1624): Python's landing locks are `.lock.sqlite` files `_sqlite_lock`
 // takes, and these take the same files through the engine's lock database. Python's `_open_lock_db`
 // checks come first, so an unusable file gives the same `LandingLockUnusable` text.
-import { closeSync, constants, lstatSync, openSync, readFileSync } from "node:fs";
+import { accessSync, closeSync, constants, lstatSync, openSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 
-import { markLock } from "../../../slice-router/wrote.ts";
+import { markLock, rehearsing } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { tryLockDb, unsafeLock } from "../../shared/lock-db.ts";
 import { PyOSError } from "./errors.ts";
@@ -29,7 +30,10 @@ const unusable = (path: string, reason: string) =>
 /** `_open_lock_db`'s checks: create the file 0600 unless it exists, then each file a regular 0600 one of ours. */
 function check(path: string): void {
   try {
-    closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600));
+    if (!rehearsing())
+      closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600));
+    else if (lstatSync(path, { throwIfNoEntry: false }) === undefined)
+      accessSync(dirname(path), constants.W_OK | constants.X_OK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? "";
     if (code !== "EEXIST") {

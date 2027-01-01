@@ -1,5 +1,5 @@
 import { keyedCommands, keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
-import { gateCall, keyedGates } from "./keyed-gates.ts";
+import { gateCall, keyedGates, unkeyed } from "./keyed-gates.ts";
 import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
 
@@ -60,10 +60,10 @@ export function runKeyed(
     (() => {
       // A fresh forge call belongs to Python, which then finds the store as it was.
       if (!gate.probe) return false;
-      if (route.allowPython !== false) return true;
       const seen = gate.probe();
-      if (seen?.status === "defer") deferred = seen;
-      return deferred === undefined;
+      if (!unkeyed(seen)) return true;
+      if (route.allowPython === false) deferred = seen;
+      return false;
     });
   const reply = keyedMutation(command, rest, caller, key, run, gate && { ...gate, admit });
   if (reply === undefined) return deferred;
