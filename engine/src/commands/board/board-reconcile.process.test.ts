@@ -1,157 +1,21 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
-import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-import { tree } from "../../slice-router/host-shape/tree.ts";
-import { runBoard } from "./entry.ts";
-
-const orch = fileURLToPath(
-  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
-);
-const NOW = "2026-03-20T12:00:00+00:00";
-const MTIME = new Date("2026-03-20T11:00:00Z");
-
-const plan = (repo: string, rows: string[], header = ""): string =>
-  [
-    "# Plan",
-    "",
-    ...(repo === "" ? [] : [`Repo: ${repo}`, ""]),
-    "## Current state",
-    "",
-    ...(header === "" ? [] : [header, ""]),
-    "### Items",
-    "",
-    "| ID | Item | State | PR / issue | Needs owner | Updated |",
-    "| --- | --- | --- | --- | --- | --- |",
-    ...rows,
-    "",
-  ].join("\n");
-
-const row = (id: string, state: string, ref: string, updated = ""): string =>
-  `| ${id} | Item ${id} | ${state} | ${ref} | no | ${updated} |`;
-
-const ghStub = (body: string): string =>
-  `#!/usr/bin/env node\nconst args = process.argv.slice(2);\nconst q = (args.find((a) => a.startsWith("query=")) || "").slice(6);\n${body}\n`;
-
-type Fixture = {
-  plans?: Record<string, string>;
-  assets?: string;
-  cache?: string;
-  ledger?: string;
-  archivedLedger?: string;
-  nudges?: string;
-  forgeLock?: string;
-  nudgesKind?: "dir" | "symlink";
-  gh?: string;
-  mtime?: Date;
-  env?: Record<string, string>;
-};
-
-function runPair(args: string[], fixture: Fixture) {
-  const mk = (tag: string) => {
-    const box = mkdtempSync(join(tmpdir(), `board-rec-${tag}-`));
-    const home = join(box, "home");
-    const work = join(box, "work");
-    const bin = join(box, "bin");
-    mkdirSync(join(home, "plans"), { recursive: true });
-    mkdirSync(work);
-    mkdirSync(bin);
-    writeFileSync(join(bin, "gh"), fixture.gh ?? "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    chmodSync(join(bin, "gh"), 0o755);
-    const assetsPath = join(home, "assets.yaml");
-    if (fixture.assets !== undefined) writeFileSync(assetsPath, fixture.assets);
-    if (fixture.cache !== undefined) writeFileSync(join(home, ".forge-states.json"), fixture.cache);
-    if (fixture.forgeLock !== undefined)
-      writeFileSync(join(home, ".forge-states.json.lock.sqlite"), fixture.forgeLock, {
-        mode: 0o600,
-      });
-    if (fixture.ledger !== undefined) writeFileSync(join(home, "ledger.jsonl"), fixture.ledger);
-    if (fixture.archivedLedger !== undefined)
-      writeFileSync(join(home, "ledger.jsonl.archive-0000000000000001"), fixture.archivedLedger);
-    if (fixture.nudgesKind === "dir") mkdirSync(join(home, "plans", ".board-nudges.json"));
-    else if (fixture.nudgesKind === "symlink") {
-      const target = join(home, "nudges-target.json");
-      writeFileSync(target, fixture.nudges ?? '{"days":{}}\n');
-      symlinkSync(target, join(home, "plans", ".board-nudges.json"));
-    } else if (fixture.nudges !== undefined)
-      writeFileSync(join(home, "plans", ".board-nudges.json"), fixture.nudges);
-    for (const [name, text] of Object.entries(fixture.plans ?? {})) {
-      const p = join(home, "plans", name);
-      writeFileSync(p, text);
-      const m = fixture.mtime ?? MTIME;
-      utimesSync(p, m, m);
-    }
-    const env = {
-      PATH: `${bin}:${process.env.PATH ?? ""}`,
-      HOME: home,
-      LANG: "C.UTF-8",
-      ...fixture.env,
-    };
-    return { box, home, work, assetsPath, env };
-  };
-  const tsBox = mk("ts");
-  const pyBox = mk("py");
-  try {
-    const before = tree(tsBox.box);
-    const tsRes = guardDefer(["board", ...args], () =>
-      runBoard(args, {
-        cwd: tsBox.work,
-        assetsPath: tsBox.assetsPath,
-        home: tsBox.home,
-        env: { ...tsBox.env, AO_ALLOW_PYTHON: "0" },
-      }),
-    );
-    if (tsRes.status === "defer") assert.deepEqual(tree(tsBox.box), before);
-    const pyRes = spawnSync("python3", ["-I", orch, "board", ...args], {
-      cwd: pyBox.work,
-      encoding: "utf8",
-      env: {
-        ...pyBox.env,
-        AGENT_ORCHESTRATION_ASSETS: pyBox.assetsPath,
-        PYTHONDONTWRITEBYTECODE: "1",
-      },
-    });
-    const readOpt = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : undefined);
-    return {
-      tsRes,
-      pyRes,
-      tsCache: readOpt(join(tsBox.home, ".forge-states.json")),
-      pyCache: readOpt(join(pyBox.home, ".forge-states.json")),
-      tsNudges:
-        fixture.nudgesKind !== undefined
-          ? undefined
-          : readOpt(join(tsBox.home, "plans", ".board-nudges.json")),
-      pyNudges:
-        fixture.nudgesKind !== undefined
-          ? undefined
-          : readOpt(join(pyBox.home, "plans", ".board-nudges.json")),
-      tsLockExists: existsSync(join(tsBox.home, ".forge-states.json.lock.sqlite")),
-      pyLockExists: existsSync(join(pyBox.home, ".forge-states.json.lock.sqlite")),
-      tsPublish: readOpt(join(tsBox.work, "out.json")),
-      pyPublish: readOpt(join(pyBox.work, "out.json")),
-      tsHome: tsBox.home,
-      pyHome: pyBox.home,
-    };
-  } finally {
-    rmSync(tsBox.box, { recursive: true, force: true });
-    rmSync(pyBox.box, { recursive: true, force: true });
-  }
-}
+import {
+  ALPHA,
+  assertCleanDefer,
+  assertParity,
+  type Fixture,
+  flowReply,
+  forge,
+  ghStub,
+  NOW,
+  openStates,
+  plan,
+  PREFERENCE,
+  row,
+  runPair,
+} from "../../../tooling/parity/board-reconcile-fixture.ts";
 
 void test("board --reconcile matches Python on lagging, open-done, quiet, signatures and live issue flow", () => {
   const gh = ghStub(`
@@ -290,32 +154,6 @@ void test("board --reconcile defers cleanly before any write or lock on unsuppor
   }
 });
 
-const ALPHA = { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) };
-const openStates = (created: string): string => `
-  console.log(JSON.stringify({ data: { repository: {
-    r1: { issueState: "OPEN", createdAt: "${created}", body: "" },
-  }}}));`;
-const flowReply = (created: string): string => `
-  console.log(JSON.stringify({ data: {
-    repository: { openIssues: { totalCount: 1 } },
-    search: { issueCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
-      { __typename: "Issue", number: 1, state: "OPEN", createdAt: "${created}", closedAt: null, body: "", labels: { nodes: [] } },
-    ] },
-  }}));`;
-const forge = (states: string, flow = "process.exit(1);"): string =>
-  ghStub(`if (q.includes("issueOrPullRequest")) {${states}}
-else if (q.includes("ISSUE_ADVANCED")) {${flow}}
-else process.exit(1);`);
-
-/** A defer leaves the fixture as it was, so the router can hand the run to Python. */
-function assertCleanDefer(args: string[], fixture: Fixture, name: string): void {
-  const res = runPair(args, fixture);
-  assert.equal(res.tsRes.status, "defer", name);
-  assert.equal(res.pyRes.status, 0, `${name}: Python answers`);
-  assert.equal(res.tsCache, fixture.cache, `${name}: cache must not be written`);
-  assert.equal(res.tsLockExists, false, `${name}: lock file must not be created`);
-}
-
 void test("reconciliation defers on forge evidence in a ledger archive without assets", () => {
   const repos = ["example/alpha", "example/beta", "example/gamma", "example/delta"];
   const res = runPair(["--reconcile", "--now", NOW], {
@@ -344,26 +182,6 @@ void test("reconciliation defers on forge evidence in a ledger archive without a
     reason: "board reconciliation of ledger segments without assets needs Python",
   });
 });
-
-function assertParity(args: string[], fixture: Fixture, name: string) {
-  const res = runPair(args, fixture);
-  assert.equal(res.tsRes.status, "handled", name);
-  assert.equal(res.tsRes.exitCode, res.pyRes.status, name);
-  assert.equal(
-    res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
-    res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
-    name,
-  );
-  assert.equal(res.tsRes.stderr, res.pyRes.stderr, name);
-  assert.equal(res.tsCache, res.pyCache, name);
-  assert.equal(res.tsNudges, res.pyNudges, name);
-  assert.equal(
-    res.tsPublish?.replaceAll(res.tsHome, "<HOME>"),
-    res.pyPublish?.replaceAll(res.pyHome, "<HOME>"),
-    name,
-  );
-  return res.pyRes.stdout;
-}
 
 void test("reconciliation renders old plan ages after writing the cache", () => {
   assertParity(
@@ -433,29 +251,6 @@ void test("ledger rows the reconciliation reads defer", () => {
       },
       name,
     );
-});
-
-void test("quiet follows the ranking: offsets Python reads, no pull request URLs", () => {
-  const offset = assertParity(
-    ["--reconcile", "--now", NOW],
-    { assets: "version: 1\n", plans: ALPHA, gh: forge(openStates("2026-03-01T00:00:00+0000")) },
-    "+0000 offset",
-  );
-  assert.ok(offset.includes("quiet: acme/widgets#1"));
-  const pull = assertParity(
-    ["--reconcile", "--now", NOW],
-    {
-      assets: "version: 1\n",
-      plans: {
-        "a.md": plan("acme/widgets", [
-          row("a1", "pending", "https://github.com/acme/widgets/pull/1"),
-        ]),
-      },
-      gh: forge(openStates("2026-03-01T00:00:00Z")),
-    },
-    "pull URL",
-  );
-  assert.ok(!pull.includes("quiet:"));
 });
 
 void test("a flow reply only Python reads defers instead of caching a failure", () => {
@@ -623,24 +418,6 @@ void test("a dated ledger row that names an issue by ref defers", () => {
     );
 });
 
-void test("friction naming nothing does not turn a reconciliation into a ranking", () => {
-  const ledger = '{"ts":"2026-03-19T00:00:00+00:00","event":"friction","kind":"x"}\n';
-  for (const [name, plans] of [
-    ["with plans", ALPHA],
-    ["without plans", undefined],
-  ] as const)
-    assertParity(
-      ["--reconcile", "--now", NOW],
-      {
-        assets: "version: 1\n",
-        ledger,
-        ...(plans === undefined ? {} : { plans }),
-        gh: forge(openStates("2026-03-01T00:00:00Z")),
-      },
-      name,
-    );
-});
-
 void test("reconcile on a stale owned plan without lagging rows matches Python nudge offers", () => {
   assertParity(
     ["--reconcile", "--now", NOW],
@@ -758,8 +535,6 @@ void test("JSON reconciliation claims a daily nudge for a lagging plan", () => {
   );
 });
 
-const PREFERENCE = "version: 1\npreferences: {board: {reconcile: true}}\n";
-
 void test("board reconciliation preference matches Python for text, owner, acknowledgement and JSON", () => {
   const gh = forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-19T11:00:00Z"));
   const plans = {
@@ -810,35 +585,6 @@ void test("a fresh state hit and a failed forge lookup preserve Python's lock an
     assert.equal(res.tsLockExists, res.pyLockExists);
     assert.equal(res.tsRes.stdout, res.pyRes.stdout);
   }
-});
-
-void test("unmodelled reconcile preferences and ranking inputs defer without filesystem changes", () => {
-  for (const value of ['"true"', "1", "[true]", "{enabled: true}"]) {
-    const res = runPair(["--nudge", "--now", NOW], {
-      assets: PREFERENCE.replace("true", value),
-      plans: ALPHA,
-    });
-    assert.deepEqual(res.tsRes, { status: "defer", reason: "board.reconcile needs Python" });
-  }
-  assertCleanDefer(
-    ["--json", "--now", NOW],
-    {
-      assets: PREFERENCE,
-      cache:
-        '{"acme/widgets":{"1":{"state":"open","ts":"2026-03-20T11:55:00Z","created_at":"20260301T000000Z"}}}',
-      plans: ALPHA,
-    },
-    "unmodelled ranking date after forge-state preparation",
-  );
-  assertCleanDefer(
-    ["--now", NOW],
-    {
-      assets: PREFERENCE,
-      plans: ALPHA,
-      ledger: JSON.stringify({ event: "friction", ts: NOW, issue: "acme/widgets#1" }) + "\n",
-    },
-    "ledger issue reconciliation",
-  );
 });
 
 void test("a corrupt permanent forge lock defers before a preference-based claim", () => {

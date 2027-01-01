@@ -1,14 +1,14 @@
 // `board_ranking` for `board_cmd`: recurring and quiet lines and the filing proposal.
 import { dirname, join, resolve } from "node:path";
 
-import { assetsText, backlogRows, optional, type Saves } from "../../backlog/host-files.ts";
+import { assetsText, optional, type Saves } from "../../backlog/host-files.ts";
 import { openPlans } from "../../host/plans.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow, type SelectionResult } from "../selection/types.ts";
 import { rankingDone } from "./board-plans.ts";
 import { boardRanking } from "./board-ranking.ts";
 import type { Rank } from "./board-view.ts";
-import { checkPriorityPolicy, quietRows } from "./extras-ledger.ts";
+import { checkPriorityPolicy, quietRows, rankingRows } from "./extras-ledger.ts";
 import { forgeCachePath, planStamps, stampOf, type BoardEnv, type BoardRun } from "./sandbox.ts";
 
 type Ask = {
@@ -20,7 +20,7 @@ type Ask = {
   full: boolean;
   mine?: boolean;
   repo?: string | undefined;
-  reconcilePreference?: boolean | undefined;
+  reconciling?: boolean;
   retry?: NonNullable<Parameters<typeof boardRanking>[0]["flags"]>["retry"];
   /** Takes the ledger read's cache writes, for the board to run once it has answered. */
   saves: Saves;
@@ -44,7 +44,7 @@ export function boardBacklog(
   ask: Ask,
 ): Rank {
   const mine = ask.mine === true;
-  const reconciling = ask.reconcilePreference === true;
+  const reconciling = ask.reconciling === true;
   const cachePath = forgeCachePath(env.cwd, env.assetsPath);
   const cacheSeen = stampOf(cachePath);
   const seen = reconciling || ask.evidence || mine || cacheSeen !== "" ? planStamps(ask.pdir) : "";
@@ -55,7 +55,7 @@ export function boardBacklog(
     const assetsPath = resolve(env.cwd, env.assetsPath);
     const vars = env.env ?? process.env;
     const at = parseInstant(now)?.micros ?? deferNow("time needs Python");
-    const rows = backlogRows(join(dirname(assetsPath), "ledger.jsonl"), vars, ask.saves);
+    const rows = rankingRows(join(dirname(assetsPath), "ledger.jsonl"), vars, ask.saves);
     // A model event appended since the first ledger read is among these rows.
     quietRows(
       rows.map(({ row }) => row),

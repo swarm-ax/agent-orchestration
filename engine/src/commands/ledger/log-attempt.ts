@@ -5,7 +5,7 @@ import { failureSignal, type Seen } from "./log-item.ts";
 import { handbackCheck, receiptOf, refuseRun, safeAttemptTarget, tierOf } from "./log-receipt.ts";
 import type { LogCheckout } from "./log-repo.ts";
 import { failureOf, identityOf, rowOf } from "./log-row.ts";
-import { rungsOf, type Rungs } from "./log-rungs.ts";
+import { logCatalog, rungsOf, type Rungs } from "./log-rungs.ts";
 import { carried, checkSelect, fullNotes, placeOf, warningsOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
 import { surfaceDefault, writeAttempt, type StageCompletion } from "./log-write.ts";
@@ -44,9 +44,10 @@ function attemptInputs(
   const copies = event === "complete" && role === "orchestrator" && !flags.has("--effective");
   const rungFlags =
     handback === undefined ? flags : new Map(flags).set("--effective", handback.effective);
+  const catalog = logCatalog(flags, env);
   const rungs =
-    report?.rungs ?? rungsOf(rungFlags, env, role, copies ? carried(prior, "effective") : "");
-  return { prior, role, rungs, fastTarget, check: report?.check ?? handback?.check };
+    report?.rungs ?? rungsOf(rungFlags, catalog, role, copies ? carried(prior, "effective") : "");
+  return { prior, role, rungs, fastTarget, catalog, check: report?.check ?? handback?.check };
 }
 
 const roleOf = (flags: Flags, event: string, prior: Seen["row"] | undefined): string =>
@@ -65,7 +66,7 @@ export function logAttempt(
   const receipt = receiptOf(flags, event);
   const place = placeOf(flags, env, checked, event, ref, forge);
   const { assets, repo, ts, target, item, attempt } = place;
-  const { prior, role, rungs, fastTarget, check } = attemptInputs(
+  const { prior, role, rungs, fastTarget, catalog, check } = attemptInputs(
     flags,
     env,
     checked,
@@ -77,10 +78,9 @@ export function logAttempt(
   if (receipt.badRun !== undefined) return refuseRun(receipt.badRun);
   const failure = failureOf(flags, item.ref, role);
   const signal = failureSignal(flags, env, ts, repo, item.ref);
-  const tier = tierOf(prior, receipt, flags, assets, fastTarget, rungs.effective, env.cwd);
+  const tier = tierOf(prior, receipt, flags, assets, fastTarget, rungs.effective, catalog);
+  const selection = identityOf(flags, checked.root, assets, event, role, prior, receipt, rungs);
   const tail = {
-    ...identityOf(flags, checked.root, assets, event, role, prior, receipt, rungs),
-    ...tier,
     ...failure.inferred,
     ...(rungs.mismatch ? { mismatch: true } : {}),
     ...(signal === undefined ? {} : { friction_signature: signal.signature }),
@@ -92,10 +92,14 @@ export function logAttempt(
   const fallback = surfaceDefault(event, role, item.ref);
   const line = (host: string): string =>
     rowOf(flags, ts, event, repo, item, prior, fallback, {
-      ...tail,
-      host_id: host,
-      idempotency_key: seal.key,
-      skill_version: seal.version,
+      selection,
+      tier,
+      outcome: {
+        ...tail,
+        host_id: host,
+        idempotency_key: seal.key,
+        skill_version: seal.version,
+      },
     }) + (signal?.line(host) ?? "");
   // Validate inherited row values before any directory or lock can be created.
   line("");

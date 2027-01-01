@@ -224,13 +224,22 @@ const cases: Case[] = [
   c("a repeated --ref", [pick({}, "--ref", "again")]),
   d("an empty --ref", [sel({}, "--ref", "")]),
   d("an abbreviated --ref", [sel({}, "--re", "item-1")]),
-  // defer: what a complete would copy but the port does not
+  // A complete copies supported historical tiers and multipliers from the selection.
   ...[
     { service_tier: "fast" },
-    { service_tier: "" },
     { quota_multiplier: 2 },
     { quota_multiplier: null },
     { quota_multiplier: 1.5 },
+  ].map((fields) =>
+    c(`complete after a select with ${JSON.stringify(fields)}`, [close()], ledger(row(fields))),
+  ),
+  c("complete after a select with a multiplier spelled 1.0", [close()], {
+    ...ledger(row({}).replace('"quota_multiplier":1', '"quota_multiplier":1.0')),
+    has: rx`"event":"complete"[^\n]*"quota_multiplier":1\.0[,}]`,
+  }),
+  // defer: what a complete would copy but the port does not
+  ...[
+    { service_tier: "" },
     { ref_identity: { version: 1, kind: "local", namespace: "other", local_id: "item-1" } },
     { ref_identity: { version: 1, kind: "pr", authority: "x" } },
     { ref_identity: "item-1" },
@@ -244,9 +253,6 @@ const cases: Case[] = [
       ...ledger(row(fields)),
     }),
   ),
-  d("complete after a select with a multiplier spelled 1.0", [close()], {
-    home: { "ledger.jsonl": row({}).replace('"quota_multiplier":1', '"quota_multiplier":1.0') },
-  }),
   c(
     "complete by an orchestrator after a select with an effective",
     [close({ role: "orchestrator" }, "--surface", "conversation")],

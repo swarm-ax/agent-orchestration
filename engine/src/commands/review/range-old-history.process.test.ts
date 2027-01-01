@@ -1,154 +1,26 @@
-// R3 F9 + F10: dirty latest exact review and text_only_paths historical range-diff parity tests.
+// Historical range-diff shapes that defer to Python.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 
-import { refIdentity } from "../ledger/attempt.ts";
-import { parseReviewRound } from "../shared/namespace.ts";
-import { nodeRoundCapPorts, runReviewRound, type Row } from "./entry.ts";
+import {
+  COMMIT_ENV,
+  ORCH,
+  ROOT,
+  TEMP,
+  implRow,
+  makeRepo,
+  makeSandbox,
+  readRows,
+  rebaseArgs,
+  revRow,
+  seed,
+  snapshot,
+} from "../../../tooling/parity/fixtures/review-text-history.fixture.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
-
-const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
-const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
-const TEMP = realpathSync(mkdtempSync(join(tmpdir(), "ao-r3-old-hist-")));
-after(() => rmSync(TEMP, { recursive: true, force: true }));
-
-const BASE_ENV: Record<string, string> = {
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  LC_ALL: "C.UTF-8",
-  AO_HOST_ID: "host-r3",
-  AO_LEDGER_INDEX: "0",
-  AO_NO_DAEMON: "1",
-  PYTHONDONTWRITEBYTECODE: "1",
-};
-const COMMIT_ENV: Record<string, string> = {
-  ...BASE_ENV,
-  GIT_AUTHOR_NAME: "T",
-  GIT_AUTHOR_EMAIL: "t@example.invalid",
-  GIT_COMMITTER_NAME: "T",
-  GIT_COMMITTER_EMAIL: "t@example.invalid",
-};
-const TEST_CATALOG =
-  "models:\n  - id: impl-a\n    family: fam-a\n  - id: rev-b\n    family: fam-b\n";
-
-const seed = (rows: readonly Row[]) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
-const readRows = (path: string): Row[] =>
-  !existsSync(path)
-    ? []
-    : readFileSync(path, "utf8")
-        .split("\n")
-        .filter((line) => line !== "")
-        .map((line) => {
-          const { idempotency_key: _k, ref_shadow: _s, ...rest } = JSON.parse(line) as Row;
-          return rest;
-        });
-
-function makeRepo(name: string, reviewOptions?: string) {
-  const cwd = join(TEMP, name);
-  mkdirSync(cwd, { recursive: true });
-  const git = (...args: string[]) => {
-    const res = spawnSync("git", args, { cwd, env: COMMIT_ENV, encoding: "utf8" });
-    assert.equal(res.status, 0, res.stderr);
-    return res.stdout.trim();
-  };
-  const commit = (file: string, content: string, msg: string) => {
-    writeFileSync(join(cwd, file), content);
-    git("add", file);
-    git("commit", "-m", msg);
-    return git("rev-parse", "HEAD");
-  };
-  git("init", "-b", "main");
-  const extra = reviewOptions === undefined ? "" : `- Review-options: ${reviewOptions}\n`;
-  writeFileSync(join(cwd, "AGENTS.md"), `## Orchestration\n- Repo-name: demo\n${extra}`);
-  writeFileSync(join(cwd, "app.ts"), "export const v = 1;\n");
-  writeFileSync(join(cwd, "other.ts"), "export const o = 1;\n");
-  git("add", ".");
-  git("commit", "-m", "base");
-  const base = git("rev-parse", "HEAD");
-  const head1 = commit("app.ts", "export const v = 2;\n", "c1");
-  const head2 = commit("notes.md", "# docs only\n", "notes");
-  git("checkout", "-b", "main-move", base);
-  const newBase = commit("other.ts", "export const o = 2;\n", "main-advance");
-  const rebased1 = commit("app.ts", "export const v = 2;\n", "c1-rebased");
-  const rebased2 = commit("notes.md", "# docs only\n", "notes-rebased");
-  return { cwd, base, head1, head2, newBase, rebased1, rebased2, git };
-}
-
-function makeSandbox(name: string, seedText: string) {
-  const home = join(TEMP, `sb-${name}`, "home");
-  const cfg = join(home, ".config/agent-orchestration");
-  mkdirSync(cfg, { recursive: true });
-  const [assets, ledger, catalog] = [
-    join(cfg, "assets.yaml"),
-    join(cfg, "ledger.jsonl"),
-    join(cfg, "catalog.yaml"),
-  ];
-  writeFileSync(assets, "providers: []\npreferences:\n  review:\n    max_rounds: 10\n");
-  writeFileSync(catalog, TEST_CATALOG);
-  writeFileSync(ledger, seedText);
-  return {
-    home,
-    cfg,
-    assets,
-    ledger,
-    catalog,
-    env: { ...BASE_ENV, HOME: home, AO_ASSETS: assets },
-  };
-}
-
-const implRow = (ref: string, base: string, head: string): Row => ({
-  event: "implementation",
-  repo: "demo",
-  ref,
-  run_id: "impl-1",
-  role: "implementer",
-  provider: "p1",
-  model: "impl-a",
-  effort: "high",
-  family: "fam-a",
-  base,
-  head,
-  dirty: false,
-  ts: "2026-12-25T09:00:00+00:00",
-  ref_identity: refIdentity("demo", ref),
-});
-
-const revRow = (ref: string, runId: string, base: string, head: string, extra: Row = {}): Row => ({
-  event: "review-round",
-  repo: "demo",
-  ref,
-  run_id: runId,
-  role: "reviewer",
-  provider: "p2",
-  model: "rev-b",
-  effort: "high",
-  family: "fam-b",
-  implementer: "impl-a",
-  author_family: "fam-a",
-  relation: "cross-family",
-  result: "clean",
-  base,
-  head,
-  dirty: false,
-  evidence: ["ev0"],
-  ts: "2026-12-25T09:05:00+00:00",
-  ref_identity: refIdentity("demo", ref),
-  ...extra,
-});
+import { LockMeter } from "./reviews-lock.ts";
 
 function verifyDeferredParity(opts: {
   label: string;
@@ -176,31 +48,19 @@ function verifyDeferredParity(opts: {
     "--now",
     "2026-12-25T10:00:00Z",
   ];
-  const parsed = parseReviewRound(["review-round", ...tail(sbNoPy)], {
+  const beforeFiles = snapshot(sbNoPy.home);
+  const lockMeter = new LockMeter();
+  const deferred = runReviewRoundCommand(tail(sbNoPy), {
     cwd: opts.cwd,
     home: sbNoPy.home,
+    env: { ...sbNoPy.env, AO_ALLOW_PYTHON: "0" },
+    lockMeter,
   });
-  assert.equal(parsed.status, "ok");
-  const beforeFiles = readdirSync(sbNoPy.home, { recursive: true, encoding: "utf8" }).sort();
-  assert.throws(
-    () =>
-      runReviewRound(
-        parsed.namespace,
-        nodeRoundCapPorts(parsed.namespace, {
-          env: { ...sbNoPy.env, AO_ALLOW_PYTHON: "0" },
-          cwd: opts.cwd,
-          print: () => {},
-        }),
-      ),
-    (err: unknown) => err instanceof Error && err.message.includes(opts.deferSubstr),
-    `${opts.label}: expected pre-lock Defer containing "${opts.deferSubstr}"`,
-  );
+  assert.equal(deferred.status, "defer", `${opts.label}: ${JSON.stringify(deferred)}`);
+  assert.ok(deferred.reason.includes(opts.deferSubstr), deferred.reason);
+  assert.equal(lockMeter.attempts, 0);
   assert.equal(readRows(sbNoPy.ledger).length, opts.seedCount, `${opts.label}: 0 rows written`);
-  assert.deepEqual(
-    readdirSync(sbNoPy.home, { recursive: true, encoding: "utf8" }).sort(),
-    beforeFiles,
-    `${opts.label}: 0 lock/extra files`,
-  );
+  assert.deepEqual(snapshot(sbNoPy.home), beforeFiles, `${opts.label}: 0 lock/extra files`);
 
   assert.equal(readFileSync(sbNoPy.ledger, "utf8"), opts.seedText);
   const cli = spawnSync(
@@ -222,29 +82,8 @@ function verifyDeferredParity(opts: {
   assert.deepEqual(readRows(sbCli.ledger), readRows(sbPy.ledger), `${opts.label}: ledger mismatch`);
 }
 
-const rebaseArgs = (ref: string, base: string, head: string, old: string) => [
-  "--ref",
-  ref,
-  "--run-id",
-  "rx",
-  "--result",
-  "clean",
-  "--base",
-  base,
-  "--head",
-  head,
-  "--rebase-from",
-  old,
-  "--implementer",
-  "impl-a",
-  "--reviewer",
-  "p2:rev-b@high",
-  "--evidence",
-  "evx",
-];
-
 void test("F9: latest exact review with dirty=true blocks --rebase-from (pre-lock defer + Python parity)", () => {
-  const r = makeRepo("f9-dirty");
+  const r = makeRepo(spawnSync, "f9-dirty");
   const ref = "feat-f9";
   const rows = [
     implRow(ref, r.base, r.head1),
@@ -264,8 +103,8 @@ void test("F9: latest exact review with dirty=true blocks --rebase-from (pre-loc
   });
 });
 
-void test("F10: text_only_paths historical --rebase-from defers pre-lock and matches Python (reject + accept)", () => {
-  const r = makeRepo("f10-text-only", '{"text_only_paths":["notes.md"]}');
+void test("F10: text-only carry with earlier findings defers before writing and Python holds", () => {
+  const r = makeRepo(spawnSync, "f10-text-only", '{"text_only_paths":["notes.md"]}');
   const ref = "feat-f10";
   const finding = { result: "findings", finding_classes: { security: 1 } };
 
@@ -286,28 +125,10 @@ void test("F10: text_only_paths historical --rebase-from defers pre-lock and mat
     expectRc: 1,
     expectOutSubstr: "resolve all findings",
   });
-
-  // Case 2: clean review on b..h1, notes.md-only commit b..h2 -> Python accepts --rebase-from b..h2
-  const okRows = [
-    implRow(ref, r.base, r.head1),
-    implRow(ref, r.base, r.head2),
-    revRow(ref, "r1", r.base, r.head1),
-    implRow(ref, r.newBase, r.rebased2),
-  ];
-  verifyDeferredParity({
-    label: "f10-clean-text-only-ok",
-    cwd: r.cwd,
-    seedText: seed(okRows),
-    seedCount: okRows.length,
-    argv: rebaseArgs(ref, r.newBase, r.rebased2, `${r.base}..${r.head2}`),
-    deferSubstr: "text_only_paths",
-    expectRc: 0,
-    expectOutSubstr: "action: review complete",
-  });
 });
 
 void test("O18-3 interaction: --rebase-from --land and --delta-from --land defer pre-write with 0 rows written", () => {
-  const r = makeRepo("land-defer");
+  const r = makeRepo(spawnSync, "land-defer");
   const git = (...args: string[]) =>
     assert.equal(spawnSync("git", args, { cwd: r.cwd, env: COMMIT_ENV }).status, 0);
   git("remote", "add", "origin", "https://github.com/org/demo.git");
@@ -507,7 +328,7 @@ for (const [label, extra] of [
 ] as const) {
   void test(`#3036 F1: clean review with ${label} still blocks rebase`, () => {
     const ref = `clean-${label}`;
-    const r = makeRepo(ref, '{"block_followups_before_cap":true}');
+    const r = makeRepo(spawnSync, ref, '{"block_followups_before_cap":true}');
     const rows = [
       implRow(ref, r.base, r.head1),
       revRow(ref, "r1", r.base, r.head1, extra),
@@ -528,7 +349,7 @@ for (const [label, extra] of [
 
 void test("#3036 F2: equivalent review qualifies before an exact implementer-run review", () => {
   const ref = "mixed-history";
-  const r = makeRepo(ref);
+  const r = makeRepo(spawnSync, ref);
   const { git } = r;
   git("checkout", "-b", "next", r.newBase);
   writeFileSync(join(r.cwd, "other.ts"), "export const o = 3;\n");

@@ -104,7 +104,9 @@ void test("enqueue accepts green PR checks without a note", async () => {
     "overlap: no overlaps for #5",
   ]);
   assert.deepEqual(f.writes, WOKEN);
-  assert.deepEqual(f.checkReads(), [`commits/${HEAD}/check-runs?per_page=100&page=1`]);
+  // Read once before land-check and once again before publishing.
+  const read = `commits/${HEAD}/check-runs?per_page=100&page=1`;
+  assert.deepEqual(f.checkReads(), [read, read]);
 });
 
 void test("enqueue accepts unfinished or missing checks with a note", async () => {
@@ -181,7 +183,7 @@ void test("check runs are read across pages and listed once", async () => {
   const many = [...others(100), ...green];
   const f = forge({ checks: many });
   assert.equal(await f.run(), 0);
-  assert.equal(f.checkReads().length, 2);
+  assert.equal(f.checkReads().length, 4);
   assert.ok(!f.lines.some((line) => line.startsWith("note:")));
   const moved = forge({
     answer: (page) => ({
