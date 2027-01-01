@@ -182,7 +182,6 @@ export function requireBinding(
       deferNow("observed settings need Python: a final review");
     return;
   }
-  if (file?.relaxed === true && found.selectCount !== 0) deferNow("observed binding needs Python");
   if (
     inferred &&
     file?.run === undefined &&

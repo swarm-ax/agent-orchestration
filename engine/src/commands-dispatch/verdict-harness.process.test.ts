@@ -14,6 +14,7 @@ import { join, relative } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
+import { holdLockDb } from "../commands/shared/lock-db.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";
@@ -165,6 +166,12 @@ export function shasOf(built: (repo: Checkout) => { base: string; head: string }
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+}
+
+/** A permanent lock database as an earlier call leaves it, or one no SQLite can use. */
+export function makeLock(path: string, junk = false): void {
+  if (junk) writeFileSync(path, "not a database ".repeat(100), { mode: 0o600 });
+  else holdLockDb(path).release();
 }
 
 export type Case = {
@@ -329,7 +336,9 @@ export function sandbox(spec: Case, base: string): Sandbox {
       return readFileSync(path, strictState ? "latin1" : "utf8").replaceAll(KEY, "K");
     if (!strictState) return "";
     // Bytes 96–99 record the last writer's SQLite library version.
-    return readFileSync(path).fill(0, 96, 100).toString("latin1");
+    const bytes = readFileSync(path);
+    if (bytes.length >= 100) bytes.fill(0, 96, 100);
+    return bytes.toString("latin1");
   };
   const state = () =>
     Object.fromEntries(

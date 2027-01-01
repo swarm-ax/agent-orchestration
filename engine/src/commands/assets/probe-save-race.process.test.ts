@@ -207,6 +207,41 @@ function history(f: Fixture) {
   return bytes.replace(key, '"idempotency_key":"normalized"');
 }
 
+for (const scoped of [false, true]) {
+  void test(`follow-up observation merges the writer's stamps and new rows (scoped=${scoped})`, (t) => {
+    const base = scoped ? BASE : BASE.replace(SCOPE, "");
+    const first =
+      "followups: # keep heading\n  - kind: review # keep previous row\n    ref: work\n    needs: any\n";
+    const writerStamp = "2026-12-25T11:05:00+00:00";
+    const competing =
+      base +
+      first +
+      `    seen_at: ${writerStamp} # writer stamp\n` +
+      "  - {kind: review, ref: added, needs: any} # writer row\n";
+    const py = fixture(t, competing, base + first);
+    const ts = fixture(t, competing, base + first);
+    let saves = 0;
+    assert.deepEqual(native(ts, { afterRename: () => saves++ }), python(py));
+    assertSampledOnce(ts);
+    assertSampledOnce(py);
+    const saved = readFileSync(ts.file, "utf8");
+    assert.equal(saved, readFileSync(py.file, "utf8"));
+    assert.equal(history(ts), history(py));
+    assert.equal(saves, 1);
+    assert.ok(saved.includes(`seen_at: ${writerStamp} # writer stamp`));
+    assert.equal(saved.split(`seen_at: ${NOW}`).length - 1, 1);
+    assert.ok(saved.includes("# writer row"));
+  });
+}
+
+void test("observation refuses a legacy list installed by the concurrent writer", (t) => {
+  const initial = BASE + "followups:\n  - {kind: review, ref: work, needs: any}\n";
+  const competing = BASE + "followups: [{kind: review,\n  ref: work, needs: any}]\n";
+  const f = fixture(t, competing, initial);
+  assertRetry(f, native(f), competing);
+  assertSampledOnce(f);
+});
+
 for (const [label, competing, action] of cases) {
   void test(`live probe save: ${label}`, (t) => {
     const py = fixture(t, competing);

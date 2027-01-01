@@ -13,7 +13,6 @@ export { safeAttemptTarget } from "./log-handback-select.ts";
 export type Receipt = {
   rubric: object | undefined;
   tier: string;
-  multiplier: 1 | null;
   /** A `--run-id` this row does not store: Python refuses the call. */
   badRun: string | undefined;
 };
@@ -44,7 +43,6 @@ export function receiptOf(flags: Flags, event: string): Receipt {
   return {
     rubric: rubric === "" ? undefined : Object.fromEntries(rubricOf(rubric)),
     tier: tier === "" ? "default" : tier,
-    multiplier: tier === "ultrafast" ? null : 1,
     badRun,
   };
 }

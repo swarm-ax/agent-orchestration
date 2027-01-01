@@ -21,6 +21,156 @@ const approvals = (emergency: string, fast = "[]"): string =>
 // Each event replaces the assets on both sides. The report may read catalog and assets.
 // Error and defer routes must return without reading host reports, taking locks or writing files.
 const routes = [
+  {
+    name: "empty binding takes precedence over invalid backstop and extra fields",
+    assets: approvals(
+      "[{target: 'acme:*', until: next-reset, bound: [], backstop: wrong, extra: 1}]",
+    ),
+    exit: 1,
+  },
+  {
+    name: "canonical provider binding matches a sample without a reading value",
+    assets: approvals(
+      `[{target: 'acme:*', until: next-reset, bound: [{scope: "('acme', None, '')", used_percent: 80}]}]`,
+    ),
+    exit: 0,
+  },
+  {
+    name: "valid syntax but stale scope reports only the target",
+    assets: approvals(
+      `[{target: 'acme:*', until: next-reset, bound: [{scope: "('acme', None, 'old')", used_percent: 80}]}]`,
+    ),
+    exit: 1,
+  },
+  ...[
+    ["not a tuple", "{scope: '[acme, None, 3600]', used_percent: 80}"],
+    ["noncanonical tuple", `{scope: "('acme',None,3600)", used_percent: 80}`],
+    ["boolean usage", `{scope: "('acme', None, 3600)", used_percent: true}`],
+    ["invalid reading keys", `{scope: "('acme', None, 3600)", observed_at: later}`],
+    [
+      "invalid reading timestamp",
+      `{scope: "('acme', None, 3600)", resets_at: '2030-01-01T12:59:60Z'}`,
+    ],
+    [
+      "duplicate canonical scopes",
+      `{scope: "('acme', None, 3600)", used_percent: 80}, {scope: "('acme', None, 3600)", used_percent: 0}`,
+    ],
+  ].map(([name, bound]) => ({
+    name: `invalid binding: ${name}`,
+    assets: approvals(`[{target: 'acme:*', until: next-reset, bound: [${bound}]}]`),
+    exit: 1 as const,
+  })),
+  ...(
+    [
+      ["a partitioned summary is not a binding", "None, 3600", 1],
+      ["an informational group window is not a binding", "'q', 3600", 1],
+      ["two equivalent readings retain their original labels", "'q', 'weekly'", 0],
+      ["the canonical duration does not match two equivalent readings", "'q', 604800", 1],
+    ] as const
+  ).map(([name, scope, exit]) => ({
+    name,
+    assets: approvals(
+      `[{target: 'acme:*', until: next-reset, bound: [{scope: "('acme', ${scope})", used_percent: 80}]}]`,
+    ).replace(
+      "policy: avoid",
+      "policy: avoid, window: 1h, groups: [{name: q, windows: [{window: 1h, informational: true}, {window: weekly}, {window: 7d}]}]",
+    ),
+    exit,
+  })),
+  {
+    name: "an emergency model matches its group through an alias",
+    assets: approvals(
+      `[{target: claude-opus-5-5, until: next-reset, bound: [{scope: "('acme', 'q', 3600)", used_percent: 80}]}]`,
+    ).replace(
+      "policy: avoid",
+      "policy: avoid, groups: [{name: q, models: [Claude Opus 5.5], window: 1h}]",
+    ),
+    exit: 0,
+  },
+  {
+    name: "base validation does not resolve provider aliases",
+    assets: approvals(
+      "[]",
+      `[{target: alias, until: next-reset, bound: [{scope: "('acme', None, '')", used_percent: 80}]}]`,
+    ).replace("policy: avoid", "policy: avoid, aliases: [alias]"),
+    exit: 1,
+  },
+  {
+    name: "unknown reset window is advisory",
+    assets: approvals("[{target: 'acme:*', until: reset:custom}]"),
+    exit: 0,
+  },
+  {
+    name: "mixed-case standard windows and equivalent sampled durations",
+    assets: approvals(
+      "[{target: 'acme:*', until: reset:WEEKLY}, {target: 'acme:*', until: reset:60m}]",
+    ).replace("policy: avoid", "policy: avoid, window: 1h"),
+    exit: 0,
+  },
+  ...[false, true].map((full) => ({
+    name: `deduplicate, sort and render unknown windows with full=${full}`,
+    assets: approvals(
+      `[${Array.from({ length: 12 }, (_, i) => `{target: 'missing:*', until: reset:long_custom_window_${11 - i}}`).join(", ")}, {target: 'missing:*', until: reset:long_custom_window_1}]`,
+      "[{target: acme, until: reset:custom}]",
+    ),
+    full,
+    exit: 0 as const,
+  })),
+  {
+    name: "offset time with a space is valid",
+    assets: approvals("[{target: 'acme:*', until: 2030-01-01 00:00:00+00:00}]"),
+    exit: 0,
+  },
+  {
+    name: "ISO week date with an offset is valid",
+    assets: approvals("[{target: 'acme:*', until: '2030-W01-1T1200+00'}]"),
+    exit: 0,
+  },
+  {
+    name: "compact seconds followed directly by a fraction",
+    assets: approvals("[{target: 'acme:*', until: '20300101T12345678Z'}]"),
+    exit: 0,
+  },
+  {
+    name: "invalid offset clock reports its field",
+    assets: approvals("[{target: 'acme:*', until: '2030-01-01T01:99:00+00:00'}]"),
+    exit: 1,
+  },
+  {
+    name: "invalid backstop reports its field",
+    assets: approvals("[{target: 'acme:*', until: next-reset, backstop: '2030-02-30T00:00:00Z'}]"),
+    exit: 1,
+  },
+  ...["23:59:59.999999", "00:00:00", "00:00:00.000001"].map((time, i) => ({
+    name: `bound approval at backstop ${time}`,
+    assets: approvals(
+      "[]",
+      `[{target: acme, until: next-reset, backstop: "2026-12-${i === 0 ? 29 : 30} ${time}+00:00", bound: [{scope: "('acme', None, '')", used_percent: 80}]}]`,
+    ).replace("policy: avoid", "probe: {kind: codex}"),
+    fastConfig: true,
+    exit: 0 as const,
+  })),
+  ...(
+    [
+      [
+        "an active approval renders ISO week-date expiration",
+        '{target: acme, until: "2026-W53-4T2200+01"}',
+      ],
+      [
+        "an unbound next-reset approval never authorizes a fast tier",
+        "{target: acme, until: next-reset}",
+      ],
+      [
+        "a recognized reset window alone never authorizes a fast tier",
+        "{target: acme, until: 'reset:weekly'}",
+      ],
+    ] as const
+  ).map(([name, entry]) => ({
+    name,
+    assets: approvals("[]", `[${entry}]`).replace("policy: avoid", "probe: {kind: codex}"),
+    fastConfig: true,
+    exit: 0 as const,
+  })),
   { name: "empty harnesses map is valid", assets: base + "harnesses: {}\n", exit: 0 },
   ...[
     ["bare key on a clean file", base, ""],
@@ -95,21 +245,6 @@ const routes = [
     exit: 1,
   },
   {
-    name: "bound grants defer",
-    assets: approvals("[{target: 'acme:*', until: next-reset, bound: []}]"),
-    exit: "defer",
-  },
-  {
-    name: "unknown reset window defers",
-    assets: approvals("[{target: 'acme:*', until: reset:custom}]"),
-    exit: "defer",
-  },
-  {
-    name: "ambiguous timestamp format defers",
-    assets: approvals("[{target: 'acme:*', until: 2030-01-01 00:00:00+00:00}]"),
-    exit: "defer",
-  },
-  {
     name: "nonprintable retry path defers",
     path: "a\tb.yaml",
     assets: approvals("[nope]"),
@@ -141,11 +276,18 @@ await test("approval report routes match Python for the same assets replacements
     for (const route of routes) {
       const path = "path" in route ? route.path : "owner's assets.yaml";
       const argv = ["--assets", path, "--now", "2026-12-30T00:00:00Z"];
-      if ("full" in route) argv.push("--full");
+      if ("full" in route && route.full) argv.push("--full");
       for (const dir of [tsDir, pyDir]) {
         writeFileSync(join(dir, path), route.assets);
+        const codex = join(dir, ".codex");
+        if ("fastConfig" in route) {
+          mkdirSync(codex, { recursive: true });
+          writeFileSync(join(codex, "config.toml"), 'service_tier = "fast"\n');
+        } else rmSync(codex, { recursive: true, force: true });
         // A malformed lockfile would cause native check to defer if it reached the host reports.
-        if (route.exit === 1) writeFileSync(join(dir, "skills-lock.json"), "{");
+        const lock = join(dir, "skills-lock.json");
+        if (route.exit === 1) writeFileSync(lock, "{");
+        else rmSync(lock, { force: true });
       }
       const before = snapshot(tsDir);
       assert.deepEqual(snapshot(pyDir), before);
@@ -179,7 +321,7 @@ await test("approval report routes match Python for the same assets replacements
             {
               status: "handled",
               exitCode: python.status,
-              stdout: python.stdout,
+              stdout: python.stdout.replaceAll(pyDir, tsDir),
               stderr: python.stderr,
             },
             route.name,

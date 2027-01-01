@@ -11,7 +11,11 @@ import { skillVersion } from "../ops/usage-store.ts";
 import { reviewWriter } from "../review/review-append.ts";
 import { reviewsLockBudget } from "../review/reviews-lock.ts";
 import { Deferral, handled, type CommandResult } from "../shared/result.ts";
-import { withDispatchLocks, type TailInvalidates } from "./dispatch-selection-deps.ts";
+import {
+  underWriteLock,
+  withDispatchLocks,
+  type TailInvalidates,
+} from "./dispatch-selection-deps.ts";
 
 export type BindInput = {
   accepted: Accepted;
@@ -40,12 +44,8 @@ export function bindSelection(
 ): { ok: true; notes: string[]; writeCheck: () => boolean } | { ok: false; error: CommandResult } {
   const { accepted, plan, invalidates, env } = sel;
   const real = accepted.view.real;
-  const assetsText = readRegularFile(accepted.assetsPath, "utf8");
-  const writer = reviewWriter(
-    real,
-    { map: accepted.assets, text: assetsText },
-    { env: env.env, skillVersion: skillVersion() },
-  );
+  const storage = { map: accepted.assets, text: readRegularFile(accepted.assetsPath, "utf8") };
+  const writer = reviewWriter(real, storage, { env: env.env, skillVersion: skillVersion() });
   writer.check();
   const verify = () => accepted.journal.verify({ invalidates });
   const state: { notes: string[] | undefined; wrote: boolean } = {
@@ -58,10 +58,11 @@ export function bindSelection(
       if (!verify()) throw new Deferral("selection tail changed");
       const bound = commitDispatchGate(
         { accepted, plan, invalidates },
+        storage,
         { ...env, lockBudget: budget },
         () => {
           if (!verify()) return false;
-          if (plan.bound !== undefined) return true;
+          if (plan.bound !== undefined) return underWriteLock(real, () => true);
           const held = writer(boundRow(plan), () => (verify() ? undefined : "__tail_changed__"));
           if (held !== undefined) return false;
           state.wrote = true;
