@@ -94,6 +94,7 @@ export function createDelivery(
   signal?: AbortSignal,
 ) {
   let active: Promise<Result> | undefined;
+  const stopped = (): boolean => signal?.aborted === true;
   const accepted = new Map<string, Notice>();
   const refreshFirst = new Set<string>();
   const failures = new Map<string, { delay: number; until: number; error: string }>();
@@ -222,7 +223,7 @@ export function createDelivery(
       (a, b) => Number(refreshFirst.has(b.notice.id)) - Number(refreshFirst.has(a.notice.id)),
     );
     for (const entry of ordered) {
-      if (signal?.aborted === true) break;
+      if (stopped()) break;
       const first = checked[0];
       if (first !== undefined && now() - first.observedAt >= FORGE_FRESH_MS) remaining = 0;
       if (remaining === 0) {
@@ -280,7 +281,7 @@ export function createDelivery(
   const finishThread = async (thread: string, checked: Checked[]): Promise<string> => {
     const first = readPending(checked);
     let error = first.error;
-    if (first.current.length === 0 || signal?.aborted === true) return error;
+    if (first.current.length === 0 || stopped()) return error;
 
     const ready = restoreWatches(first.current, thread);
     // Read question safety after every forge and pending-record read for this thread.
@@ -298,7 +299,7 @@ export function createDelivery(
       now(),
     );
     for (const id of final.expired) refreshFirst.add(id);
-    if (final.sending.length > 0 && signal?.aborted !== true) {
+    if (final.sending.length > 0 && !stopped()) {
       const problem = await sendBatch(
         thread,
         batchMessage(final.sending),
@@ -322,7 +323,7 @@ export function createDelivery(
     let error = (await finishThread(thread, checked)) || checkError;
     // Reconcile local holds without putting their I/O between the final forge read and send.
     for (const entry of skipped) {
-      if (signal?.aborted === true) break;
+      if (stopped()) break;
       try {
         const problem = prepare(entry, 0);
         if (typeof problem === "string" && problem !== "") error = problem;
@@ -364,7 +365,7 @@ export function createDelivery(
         }
       }
       for (const [thread, entries] of Array.from(threads)) {
-        if (signal?.aborted === true) break;
+        if (stopped()) break;
         const problem = await deliverThread(thread, entries).catch(() => STATE_ERROR);
         if (problem !== "") error = problem;
       }
