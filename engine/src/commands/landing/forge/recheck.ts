@@ -40,40 +40,50 @@ export function landingReviewsLock(
   const remainingMs = () =>
     deadline === undefined ? Number.POSITIVE_INFINITY : (deadline - monotonic()) * 1000;
   let publishing = false;
-  function acquire<T>(dl: number | undefined, work: () => T, writing: boolean): T {
+  const begin = (dl: number | undefined) => {
     deadline = dl;
-    const real = realpath();
     const active = (budget ??= reviewsLockBudget(env, Math.min(remainingMs(), 30_000), {
       before: () => (publishing ? undefined : before()),
       remainingMs,
     }));
-    const checkDeadline = (path: string) => {
+    const real = realpath();
+    const check = (path: string) => {
       if (remainingMs() <= 0) throw new ReviewsLockTimeoutError(path, active.limitMs, true);
     };
-    checkDeadline(reviewsLockPath(real));
-    publishing = writing;
-    try {
-      return metered(active, meter, () =>
-        underReviewsLock(real, active, () => {
-          checkDeadline(reviewsLockPath(real));
-          if (!writing) return work();
-          const path = real + LEDGER_LOCK;
-          return active.lock(path, () => {
-            checkDeadline(path);
-            return work();
-          });
-        }),
-      );
-    } finally {
-      publishing = false;
-    }
-  }
+    check(reviewsLockPath(real));
+    return { real, active, check };
+  };
   return {
     reset: () => {
       budget = undefined;
     },
-    lock: (dl, work) => acquire(dl, work, false),
-    publish: (dl, work) => acquire(dl, work, true),
+    lock<T>(dl: number | undefined, work: () => T): T {
+      const { real, active, check } = begin(dl);
+      return metered(active, meter, () =>
+        underReviewsLock(real, active, () => {
+          check(reviewsLockPath(real));
+          return work();
+        }),
+      );
+    },
+    publish(dl, work) {
+      const { real, active, check } = begin(dl);
+      const path = real + LEDGER_LOCK;
+      publishing = true;
+      try {
+        return metered(active, meter, () =>
+          underReviewsLock(real, active, () => {
+            check(reviewsLockPath(real));
+            return active.lock(path, () => {
+              check(path);
+              return work();
+            });
+          }),
+        );
+      } finally {
+        publishing = false;
+      }
+    },
   };
 }
 
