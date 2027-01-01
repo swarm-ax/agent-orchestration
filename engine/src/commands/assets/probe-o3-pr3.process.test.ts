@@ -175,8 +175,8 @@ function snapshot(root: string) {
     });
 }
 
-void test("approval reset binding and unsupported capability writes defer without touching state", (t) => {
-  const cases = [
+void test("reset binding matches Python and unsupported writes defer without touching state", (t) => {
+  for (const { yaml, flags } of [
     { yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", "next-reset"), flags: [] },
     {
       yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", '"reset:week"'),
@@ -196,6 +196,9 @@ void test("approval reset binding and unsupported capability writes defer withou
         GRANTS.replace("2026-12-25T12:00:00Z", '"reset:5h"'),
       flags: [],
     },
+  ])
+    parity(t, yaml, flags, pythonRegex("action:"));
+  const cases = [
     { yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", '"20261225T120000+0000"'), flags: [] },
     {
       yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", "2600-12-25T12:00:00Z"),
@@ -231,7 +234,8 @@ void test("approval reset binding and unsupported capability writes defer withou
 });
 
 void test("live probe decides unsupported approvals before calling a sampler", (t) => {
-  const yaml = EMPTY + "  - id: codex\n" + GRANTS.replace("2026-12-25T12:00:00Z", "next-reset");
+  const yaml =
+    EMPTY + "  - id: codex\n" + GRANTS.replace("2026-12-25T12:00:00Z", "next-reset, bound: []");
   const { cwd, env } = fixture(t, yaml);
   const before = snapshot(cwd);
   let sampled = false;

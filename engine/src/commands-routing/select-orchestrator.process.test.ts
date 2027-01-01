@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -154,7 +154,7 @@ void test("orchestrator receipt honors a write-deferred journal before creating 
     assert.equal(oracle(b, [...argv, ...auto]).outcome.code, 0);
   }));
 
-function race(b: Box, mutate: () => void): string {
+function raced(b: Box, mutate: () => void) {
   // Seed Python's normal reviews lock so unchanged bytes include the held lock's file.
   const args = [...argv, ...auto];
   assert.equal(oracle(b, args).outcome.code, 0);
@@ -211,14 +211,51 @@ function race(b: Box, mutate: () => void): string {
     });
     assert.ok(changed, "changed the snapshot during reviews lock acquisition");
     assert.equal(reloads, 1);
-    assert.equal(result.kind, "handled", JSON.stringify(result));
-    assert.equal(result.exitCode, 0);
-    return result.stdout;
+    return result;
   } finally {
     DatabaseSync.prototype.exec = exec;
     void holder.terminate();
   }
 }
+
+function race(b: Box, mutate: () => void): string {
+  const result = raced(b, mutate);
+  assert.equal(result.kind, "handled", JSON.stringify(result));
+  assert.equal(result.exitCode, 0);
+  return result.stdout;
+}
+
+void test(
+  "a plan with a name that is not UTF-8 at reviews lock acquisition leaves no receipt",
+  { skip: process.platform !== "linux" },
+  () =>
+    fixture((b) => {
+      setup(b, [plan("t-1", reports)]);
+      const added = Buffer.from(join(b.root, "home", "plans", "caf\u00e9.md"), "latin1");
+      const result = raced(b, () => {
+        writeFileSync(added, plan("t-1", "- Reports to: other\n"));
+      });
+      // The answer without this plan would name `parent`.
+      if (result.kind === "handled") assert.ok(!result.stdout.includes("ask coordinator"));
+      assert.equal(readFileSync(b.ledger, "utf8"), "");
+      const said = pythonSelect(b, [...argv, ...auto]);
+      assert.equal(said.status, 0);
+      assert.ok(said.stdout.includes("ask the user first"), said.stdout);
+    }),
+);
+
+void test("a coordinator outside ASCII leaves a receipt to Python before any lock", () =>
+  fixture((b) => {
+    setup(b, [plan("t-1", "- Reports to: caf\u00e9\n")]);
+    const before = tree(b.root);
+    assert.deepEqual(runSelect([...argv, ...auto], b.env), {
+      kind: "defer",
+      reason: "coordinator target needs Python",
+    });
+    assert.deepEqual(tree(b.root), before);
+    const said = oracle(b, [...argv, ...auto]).outcome;
+    assert.ok(said.stdout.includes("ask coordinator caf\u00e9"), said.stdout);
+  }));
 
 void test("a plan changing at reviews lock acquisition invalidates the orchestrator result", () =>
   fixture((b) => {

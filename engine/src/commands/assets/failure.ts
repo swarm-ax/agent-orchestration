@@ -69,7 +69,7 @@ const prependSkip = (out: res.CommandResult, s: string | undefined): res.Command
 
 export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): res.CommandResult {
   return fa.withFailureRefs(argv, (safeArgv) => {
-    const p = fa.parseArgs(safeArgv);
+    const p = fa.parseArgs(safeArgv, env);
     const [now, text, ref] = [
       fa.nowOf(p.now, env),
       p.message.split(fp.WS_RE).filter(Boolean).join(" "),

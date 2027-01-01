@@ -2,10 +2,10 @@
 // (`_fast_default_actions` and `_print_tier_actions` in orch_usage_tiers.py).
 import { basename } from "node:path";
 
-import { preference } from "../../core/assets.ts";
-import { strip, type YamlMap } from "../../core/yaml.ts";
+import { preference, strip, type YamlMap } from "../../core/entry.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { pools, providerConfig } from "../../reviewer-selection/entry.ts";
+import { boundGrantActive } from "../ops/check-approval-scopes.ts";
 import { headroomAllows } from "./followups-approvals.ts";
 import { approvalDeadline, POOL_ID, validFields } from "./probe-approvals.ts";
 import { resolvePoolId, type FastTierDefault } from "./probe-fast-tier.ts";
@@ -37,7 +37,8 @@ function poolGrants(assets: YamlMap, id: string): Grant[] {
     if (typeof target !== "string" || !POOL_ID.test(target)) continue;
     if (entry !== undefined && !validFields(entry, true)) continue;
     const end = approvalDeadline(entry?.get("until"));
-    if (entry?.has("until") === true && end === undefined) continue;
+    if (entry?.has("until") === true && end === undefined && entry.get("until") !== "next-reset")
+      continue;
     if (resolvePoolId(assets, target) !== id) continue;
     grants.push({ entry, rank: entry?.get("tier") === "ultrafast" ? 2 : 1, end });
   }
@@ -59,7 +60,9 @@ function approved(
   return grants.some(
     ({ entry, rank, end }) =>
       rank >= wanted &&
-      (end === undefined || (nowMs !== undefined && nowMs < end.ms)) &&
+      (entry?.get("until") === "next-reset"
+        ? nowMs !== undefined && boundGrantActive(entry, assets, id, nowMs)
+        : end === undefined || (nowMs !== undefined && nowMs < end.ms)) &&
       (entry === undefined || headroomAllows(entry, pool)),
   );
 }

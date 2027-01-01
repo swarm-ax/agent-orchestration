@@ -32,6 +32,8 @@ export type Case = {
   /** More files below the assets directory, and below the working directory. */
   home?: Record<string, string | Uint8Array>;
   files?: Record<string, string>;
+  /** Plans whose file names are these Latin-1 bytes, which need not be UTF-8. */
+  rawPlans?: Record<string, string>;
   links?: Record<string, string>;
   /** Files below the working directory that nothing may read. */
   locked?: string[];
@@ -61,11 +63,10 @@ function lay(dir: string, files: Record<string, string | Uint8Array>): void {
 }
 
 const listing = (dir: string): string =>
-  readdirSync(dir, { recursive: true })
-    .map(String)
+  readdirSync(dir, { recursive: true, encoding: "latin1" })
     .sort()
     .map((name) => {
-      const path = join(dir, name);
+      const path = Buffer.from(join(dir, name), "latin1");
       const stat = lstatSync(path);
       return stat.isFile() && (stat.mode & 0o400) !== 0
         ? name + ":" + readFileSync(path, "base64")
@@ -86,7 +87,12 @@ function inSandbox(
     lay(home, spec.assets === null ? {} : { "assets.yaml": spec.assets });
     lay(home, spec.home ?? {});
     lay(cwd, spec.files ?? {});
-    for (const path of spec.locked ?? []) chmodSync(join(cwd, path), 0);
+    for (const [name, text] of Object.entries(spec.rawPlans ?? {})) {
+      mkdirSync(join(home, "plans"), { recursive: true });
+      writeFileSync(Buffer.from(join(home, "plans", name), "latin1"), text);
+    }
+    for (const path of spec.locked ?? [])
+      chmodSync(Buffer.from(join(cwd, path), spec.rawPlans ? "latin1" : "utf8"), 0);
     for (const [path, target] of Object.entries(spec.links ?? {}))
       symlinkSync(target, join(home, path));
     if (spec.git === true) spawnSync("git", ["init", "-q"], { cwd });

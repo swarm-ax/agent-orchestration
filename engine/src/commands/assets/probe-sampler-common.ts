@@ -3,7 +3,7 @@ import { inUtcRange, probeMillis, probeTime } from "./probe-clock.ts";
 import type { Env, ProbeSampleOutcome, ProbeSamplerContext } from "./probe-live-args.ts";
 import { probeAccountSetting, probeCaller, type ProbePath } from "./probe-paths.ts";
 import type { ProbeNow, ProbeRecord } from "./probe-sample-helpers.ts";
-export { strip } from "../../core/yaml.ts";
+export { asciiDigits, strip } from "../../core/yaml.ts";
 export type { ProbeNow, ProbeRecord, Env, ProbeSamplerContext, ProbeSampleOutcome };
 
 export type ProbeConfig = Readonly<Record<string, unknown>>;

@@ -142,6 +142,44 @@ void test("failure handles help before any lock or write", (t) => {
   assert.deepEqual(tree(home), initial);
 });
 
+void test("routed failure help includes the configured severity scale with --full", (t) => {
+  const { home, assets, env, ctx } = fixture(t);
+  fs.writeFileSync(assets, empty);
+  const custom = join(home, "custom.yaml");
+  fs.writeFileSync(
+    custom,
+    "preferences:\n  severity_scale:\n" +
+      [0, 1, 2, 3, 4].map((level) => `    P${level}: Level ${level}\n`).join(""),
+  );
+  const initial = tree(home);
+  const help = dispatchSliceC("failure", ["--help"], ctx);
+  assert.equal(help.status, "handled");
+  assert.equal(help.exitCode, 0);
+  assert.equal(help.stdout.includes("\nP0:"), false);
+  for (const argv of [
+    ["--full", "--help"],
+    ["--full", "--help", "--assets", custom],
+    ["--help", "--full", "--assets", custom],
+  ]) {
+    const python = spawnSync("python3", ["-B", oracle, "failure", ...argv], {
+      env: { ...env, AO_ENGINE: "python" },
+      encoding: "utf8",
+    });
+    assert.equal(python.status, 0, python.stderr);
+    assert.equal(python.stderr, "");
+    const scaleStart = python.stdout.indexOf("\nP0:");
+    const scale = scaleStart === -1 ? "" : python.stdout.slice(scaleStart);
+    assert.equal(scale !== "", argv.includes("--full"));
+    assert.deepEqual(dispatchSliceC("failure", argv, ctx), {
+      status: "handled",
+      exitCode: 0,
+      stdout: help.stdout + scale,
+      stderr: "",
+    });
+    assert.deepEqual(tree(home), initial);
+  }
+});
+
 const url = "https://user:synthetic-token@example.com/o/r/pull/7?token=synthetic#issuecomment-1";
 const cleanUrl = "https://example.com/o/r/pull/7";
 const refAdvisory = "advisory: removed URL credentials or forge query/fragment from --ref\n";
