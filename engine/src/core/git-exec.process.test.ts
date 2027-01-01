@@ -188,3 +188,35 @@ void test("git lookup respects PATH order, explicit env, and the child cwd", () 
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+void test("git lookup sees PATH entry and permission changes within one process", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "core-git-path-changes-"));
+  const first = join(cwd, "first", "git");
+  const second = join(cwd, "second", "git");
+  const install = (file: string, label: string) =>
+    writeFileSync(file, `#!/bin/sh\necho ${label}\n`, { mode: 0o755 });
+  const run = () => runGit(spawnUtf8Exec, [], { cwd, env: { PATH: "first:second" } });
+  try {
+    mkdirSync(join(cwd, "first"));
+    mkdirSync(join(cwd, "second"));
+    install(second, "second");
+    assert.equal(run().text, "second\n");
+    install(first, "first");
+    assert.equal(run().text, "first\n");
+
+    rmSync(second);
+    assert.equal(run().text, "first\n");
+    install(second, "second");
+    rmSync(first);
+    assert.equal(run().text, "second\n");
+    install(first, "first");
+    assert.equal(run().text, "first\n");
+
+    chmodSync(first, 0o644);
+    assert.equal(run().text, "second\n");
+    chmodSync(first, 0o755);
+    assert.equal(run().text, "first\n");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

@@ -7,7 +7,6 @@ import { accessSync, constants, statSync } from "node:fs";
 import type { Exec } from "./git-exec.ts";
 import { spawnOutcome } from "./git-outcome.ts";
 
-const gitPaths = new Map<string, number>();
 export const spawnTextExec: Exec = (request) => {
   if (request.input.length > 0) return { kind: "error", message: "this runner sends no input" };
   return spawnUtf8Exec(request);
@@ -15,10 +14,11 @@ export const spawnTextExec: Exec = (request) => {
 
 export const spawnUtf8Exec: Exec = (request) => {
   try {
+    const input = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(request.input);
     const spawn = (file: string) =>
       spawnSync(file, request.args, {
         cwd: request.cwd,
-        input: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(request.input),
+        input,
         env: request.env,
         // Zero disables the timeout; scriptc's native spawn cannot take undefined here.
         timeout: request.timeoutMs ?? 0,
@@ -31,29 +31,28 @@ export const spawnUtf8Exec: Exec = (request) => {
       return spawnOutcome(spawn(request.file));
     const dirs = (request.env.PATH ?? "/usr/bin:/bin").split(":");
     const cwd = request.cwd.startsWith("/") ? request.cwd : `${process.cwd()}/${request.cwd}`;
-    const key = JSON.stringify([dirs, dirs.some((dir) => !dir.startsWith("/")) ? cwd : ""]);
-    const run = (cached: number | undefined): ReturnType<Exec> => {
+    const run = (): ReturnType<Exec> => {
       let denied = false;
-      for (let i = cached ?? 0, dir = dirs[i]; dir !== undefined; dir = dirs[++i]) {
-        const file = dir.startsWith("/") ? `${dir}/git` : `${cwd}/${dir}/git`;
+      for (const dir of dirs) {
+        const file = dir === "" ? "./git" : `${dir}/git`;
+        const candidate = dir.startsWith("/") ? file : `${cwd}/${file}`;
         let code: string | undefined;
         try {
-          if (i !== cached) {
-            if (!statSync(file).isFile()) {
-              denied = true;
-              continue;
-            }
-            accessSync(file, constants.X_OK);
+          const info = statSync(candidate, { throwIfNoEntry: false });
+          if (info === undefined) continue;
+          if (!info.isFile()) {
+            denied = true;
+            continue;
           }
-          const result = spawn(file);
-          code = (result.error as NodeJS.ErrnoException | undefined)?.code;
-          if (!result.error || code === "ETIMEDOUT") {
-            gitPaths.set(key, i);
-            return spawnOutcome(result);
-          }
+          accessSync(candidate, constants.X_OK);
         } catch (error) {
           code = (error as NodeJS.ErrnoException).code;
           if (code === undefined) throw error;
+        }
+        if (code === undefined) {
+          const result = spawn(file);
+          code = (result.error as NodeJS.ErrnoException | undefined)?.code;
+          if (code === undefined || code === "ETIMEDOUT") return spawnOutcome(result);
         }
         if (code === "EACCES") denied = true;
         else if (code !== "ENOENT" && code !== "ENOTDIR")
@@ -61,7 +60,7 @@ export const spawnUtf8Exec: Exec = (request) => {
       }
       return { kind: "error", message: denied ? "spawnSync git EACCES" : "spawnSync git ENOENT" };
     };
-    return run(gitPaths.get(key));
+    return run();
   } catch (error) {
     return { kind: "error", message: error instanceof Error ? error.message : String(error) };
   }
