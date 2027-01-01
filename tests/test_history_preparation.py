@@ -214,6 +214,35 @@ class HistoryPreparation(ReceiptFixture):
         self.assertEqual(rows, self.view())
         self.assertEqual(len([row for _, row, _ in rows if row.get("ref") in ("PR-11", "PR-12")]), 10)
 
+    def test_a_rotation_during_the_wait_is_absorbed_like_a_fresh_preparation(self):
+        self.review_limit(9)
+        original = self.ledger.read_bytes()
+
+        def rotate():
+            self.ledger.rename(self.archive)
+            self.write(*self.others())
+
+        output = io.StringIO()
+        with redirect_stdout(output), self.command() as change, self.prepared(change, mutate=rotate):
+            rows, result, diagnostics = self.view(), self.read(), self.diagnostics(change)
+        self.assertEqual(self.attempts, 1)
+        self.assertEqual((result, output.getvalue(), diagnostics), self.frozen())
+        self.cold()
+        self.assertEqual(rows, self.view())
+        self.assertEqual(self.archive.read_bytes()[:len(original)], original)
+
+    def test_two_rotations_prepare_again(self):
+        self.review_limit(9)
+
+        def rotate():
+            for number in (1, 2):
+                self.ledger.rename(f"{self.path}.archive-{number:016d}")
+                self.write({"event": "usage"})
+
+        actual = self.run_prepared(mutate=rotate)
+        self.assertEqual(self.attempts, 2)
+        self.assert_parity(actual)
+
     def test_rows_of_this_subject_prepare_again(self):
         original = self.ledger.read_bytes()
         self.review_limit(9)
