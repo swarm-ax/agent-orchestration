@@ -683,7 +683,8 @@ def _prepare_round(core, a, root, stack, original):
 
     return stack.enter_context(admission.prepared_lock(
         core, path, inputs=inputs, prepare=prepare, reset=reset,
-        invalidates=None if a.cap else invalidates, retry="identity evidence changed; rerun review-round"))
+        invalidates=None if a.cap else invalidates,
+        retry="identity evidence changed before admission; repeat the original command"))
 
 
 def review_round_cmd(core, a):

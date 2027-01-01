@@ -429,7 +429,13 @@ class JsonlStore(StorageBackend):
         limit = settings.usage_rotate_bytes if split_usage else settings.rotate_bytes
         paths = (self.path,) if decisions_only else (self.path, self.usage)
         change = self.ledger._refs and self.ledger._refs.current_change()
-        if change and getattr(change, "prepared_guard", None) and change.args.cmd == "scope":
+        # Initializing split storage changes the pinned manifest. When no prior
+        # review evidence can be displaced, validate before our own mode switch.
+        guarded = change and getattr(change, "prepared_guard", None)
+        initialize = (guarded and change.args.cmd == "review-round" and not scan and not telemetry
+                      and (self._mode() or b"M") != desired and change._scope_state.bundle
+                      and not change._scope_state.bundle.snapshot.candidates)
+        if guarded and (change.args.cmd == "scope" or initialize):
             rows, result = prepare()
             with self.both_locks():
                 self._write(target, rows, None, limit, paired, switch=desired)

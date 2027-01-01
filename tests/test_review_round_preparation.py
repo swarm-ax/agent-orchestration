@@ -133,7 +133,7 @@ class ReviewRoundPreparation(ReceiptFixture):
     def test_policy_drift_does_not_retry_or_write(self):
         with self.competitor(lambda: self.review_limit(1)):
             out = self.record("mine", self.head, rc=1)
-        self.assertIn("rerun review-round", out)
+        self.assertIn("identity evidence changed before admission; repeat the original command", out)
         self.assertEqual(self.rounds(), [])
 
     def test_checkout_commit_disappears_before_use(self):
@@ -141,7 +141,7 @@ class ReviewRoundPreparation(ReceiptFixture):
         with self.competitor(lambda: self.enterContext(mock.patch.object(
                 locality, "batch_check_present_commits", return_value=frozenset()))):
             out = self.record("mine", self.head, rc=1)
-        self.assertIn("rerun review-round", out)
+        self.assertIn("identity evidence changed before admission; repeat the original command", out)
         self.assertEqual(self.rounds(), [])
 
     def test_failed_write_guard_does_not_restart(self):
@@ -155,20 +155,20 @@ class ReviewRoundPreparation(ReceiptFixture):
 
         with self.competitor(lambda: None), mock.patch.object(orch, "_append_ledger", write):
             out = self.record("mine", self.head, rc=1)
-        self.assertIn("rerun review-round", out)
+        self.assertIn("identity evidence changed before admission; repeat the original command", out)
         self.assertEqual(calls, ["review-round"])
         self.assertEqual(self.rounds(), [])
 
     def test_head_moves_while_waiting_even_with_explicit_head(self):
         with self.competitor(lambda: self.git("commit", "--allow-empty", "-qm", "new HEAD")):
             out = self.record("mine", self.head, rc=1)
-        self.assertIn("rerun review-round", out)
+        self.assertIn("identity evidence changed before admission; repeat the original command", out)
         self.assertEqual(self.rounds(), [])
 
     def test_supplied_range_becomes_dirty_while_waiting(self):
         with self.competitor(lambda: (self.checkout / "index.txt").write_text("changed\n")):
             out = self.record("mine", self.head, rc=1)
-        self.assertIn("rerun review-round", out)
+        self.assertIn("identity evidence changed before admission; repeat the original command", out)
         self.assertEqual(self.rounds(), [])
 
     def test_second_conflict_holds_before_admission(self):
@@ -186,7 +186,7 @@ class ReviewRoundPreparation(ReceiptFixture):
                 router, "admission_hold", wraps=router.admission_hold) as admit, self.competitor(
                     lambda: self.append(row), fallback=True):
             out = self.record("mine", self.head, rc=1)
-        self.assertIn("rerun review-round", out)
+        self.assertIn("identity evidence changed before admission; repeat the original command", out)
         admit.assert_not_called()
         self.assertEqual(self.rounds(), ["other", "other"])
 
@@ -201,3 +201,11 @@ class ReviewRoundPreparation(ReceiptFixture):
             out = self.record("mine", self.head, rc=1)
         self.assertIn("restore ledger access", out)
         self.assertEqual(self.rounds(), ["mine"])
+
+    def test_first_review_can_initialize_split_storage(self):
+        self.ledger.unlink()
+        Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text("preferences: {ledger: {layout: split}}\n")
+        with self.competitor(lambda: None):
+            self.record("mine", self.head)
+        self.assertEqual(self.rounds(), ["mine"])
+        self.assertTrue(Path(str(self.ledger) + ".order").read_bytes().endswith(b"S"))
