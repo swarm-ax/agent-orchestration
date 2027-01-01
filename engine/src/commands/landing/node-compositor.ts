@@ -23,6 +23,10 @@ export type NodeCompositorOptions = Partial<{
   onLockTimeout: () => void;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
 }>;
+function identityOnly(a: ld.LandArgs): boolean {
+  const issuingPlan = ld.named(a, "plan_ref") && ld.named(a, "write_receipt");
+  return ld.named(a, "target") && !issuingPlan;
+}
 export function nodeCompositorPorts(
   o: Env,
   opts: NodeCompositorOptions = {},
@@ -181,9 +185,7 @@ export function nodeCompositorPorts(
           ? nf.seen(file, o.env)
           : { text: file.text, map: ld.harnessAliases(file.map, o.env, named) };
       const sameAssets = assetsUnchanged(ap, as.text);
-      const issuingPlan = ld.named(a, "plan_ref") && ld.named(a, "write_receipt");
-      const identityOnly = ld.named(a, "target") && !issuingPlan;
-      verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, identityOnly, sameAssets);
+      verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, identityOnly(a), sameAssets);
       const lr = files.realpath(lp);
       nf.checkGlobalPools(as.map, ld.optStr(a, "available"));
       const env: Env = Object.assign({}, envO, { out: emit, assets: as.map });
