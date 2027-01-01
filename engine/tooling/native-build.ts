@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -143,17 +143,63 @@ function coverageDiagnostic(diagnostic: Diagnostic): Diagnostic {
   return diagnostic;
 }
 
-function compile(
+const MAX_OUTPUT = 16 * 1024 * 1024;
+
+type Compiled = { status: number | null; stdout: string; stderr: string; error?: Error };
+
+const compilerArgs = (command: "coverage" | "build", args: string[], entry: string) => [
+  command,
+  entry,
+  "--node-islands",
+  "off",
+  "--print",
+  "diagnostics",
+  ...args,
+];
+
+/** Runs without blocking the event loop, so the IR guard's time limit can fire during the run. */
+async function coverage(env: NodeJS.ProcessEnv, entry = nativeEntry): Promise<void> {
+  const args = compilerArgs("coverage", ["--fail-on", "divergences"], entry);
+  const result = await new Promise<Compiled>((done, failed) => {
+    // No stdin, as a compiler that reads it must see its end.
+    const child = spawn("scriptc", args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+    let size = 0;
+    let error: Error | undefined;
+    for (const name of ["stdout", "stderr"] as const)
+      child[name].on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size <= MAX_OUTPUT) return void chunks[name].push(chunk);
+        error = new Error(`scriptc coverage output is over ${MAX_OUTPUT} bytes (ENOBUFS)`);
+        // Closing both ends too: a descendant may keep them open after the child dies.
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.kill();
+      });
+    child.once("error", failed).once("close", (status) => {
+      const text = (name: keyof typeof chunks) => Buffer.concat(chunks[name]).toString("utf8");
+      done({ status, stdout: text("stdout"), stderr: text("stderr"), ...(error && { error }) });
+    });
+  });
+  compiled("coverage", entry, env, result);
+}
+
+function build(args: string[], env: NodeJS.ProcessEnv): string {
+  const result = spawnSync("scriptc", compilerArgs("build", args, nativeEntry), {
+    encoding: "utf8",
+    env,
+    maxBuffer: MAX_OUTPUT,
+  });
+  return compiled("build", nativeEntry, env, result);
+}
+
+/** Reports a finished compiler run and returns its stderr, or throws on any failure. */
+function compiled(
   command: "coverage" | "build",
-  args: string[],
+  entry: string,
   env: NodeJS.ProcessEnv,
-  entry = nativeEntry,
+  result: Compiled,
 ): string {
-  const result = spawnSync(
-    "scriptc",
-    [command, entry, "--node-islands", "off", "--print", "diagnostics", ...args],
-    { encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024 },
-  );
   if (result.error) throw result.error;
   const shown = timingAsked ? result.stderr : readLowering(result.stderr).messages;
   if (shown) process.stderr.write(shown);
@@ -330,11 +376,11 @@ async function main(): Promise<void> {
       } else {
         // Check ICU availability and scriptc#5798 on the same emitted IR.
         const guard = guardNativeIr([nativeEntry, ...extraEntries], env, state);
+        // The guard can fail during a coverage run; the await below reports it.
+        guard.catch(() => undefined);
         try {
-          compile("coverage", ["--fail-on", "divergences"], env);
-          if (coverageOnly)
-            for (const entry of extraEntries)
-              compile("coverage", ["--fail-on", "divergences"], env, entry);
+          await coverage(env);
+          if (coverageOnly) for (const entry of extraEntries) await coverage(env, entry);
         } finally {
           await guard.catch(() => undefined);
         }
@@ -351,8 +397,7 @@ async function main(): Promise<void> {
         const lowered = join(state, "lowered");
         if (emitLowered !== undefined) loweredArgs.push("--emit-lowered", lowered);
         withBuildOutput(cache, state, nativeEntry, target, (binary, compilerState) => {
-          const stderr = compile(
-            "build",
+          const stderr = build(
             [...stampDefines(stamp), ...loweredArgs, "--strip", "--no-keep-llvm", "-o", binary],
             { ...env, SCRIPTC_STATE_DIR: compilerState, SCRIPTC_TIMING: "1" },
           );
