@@ -25,6 +25,8 @@ function sandbox(t: TestContext): string {
 function baseEnv(home: string, extra?: Record<string, string | undefined>): Record<string, string> {
   const env: Record<string, string> = {
     HOME: home,
+    CODEX_HOME: join(home, ".codex"),
+    CLAUDE_CONFIG_DIR: join(home, ".claude"),
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     TZ: "UTC",
     LC_ALL: "C",
@@ -112,8 +114,8 @@ void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => 
       true,
     ],
     ["c-escaped-key.toml", "codex", '"service\\u005ftier" = "fast"\n', true],
-    ["c-multiline.toml", "codex", 'note = """hello"""\n', true],
-    ["c-dotted.toml", "codex", 'profiles.work.service_tier = "default"\n', true],
+    ["c-multiline.toml", "codex", 'note = """hello"""\n', false],
+    ["c-dotted.toml", "codex", 'profiles.work.service_tier = "default"\n', false],
     ["j-empty.json", "claude", "{}", false],
     ["j-false.json", "claude", '{"fastMode": false}', false],
     ["j-other.json", "claude", '{"theme": "dark"}', false],
@@ -132,6 +134,7 @@ void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => 
 
 void test("probe --capabilities handles non-fast config.toml and settings.json with Python parity", (t) => {
   const configs: readonly [string, string, string][] = [
+    [".codex/config.toml", 'prompt = """hi"""\n', "codex multiline TOML"],
     [".codex/config.toml", 'model = "gpt-5"\n', "codex model only"],
     [".codex/config.toml", 'service_tier = "default"\n', "codex default tier"],
     [".codex/config.toml", '[profiles.fast]\nservice_tier = "fast"\n', "unselected fast profile"],
@@ -197,7 +200,6 @@ void test("probe --capabilities still defers on active fast-tier or ambiguous TO
       'profile = "work"\nprofiles = { work = { "service\\u005ftier" = \'fast\' } }\n',
       "R6: codex inline profiles table with escaped service_tier",
     ],
-    [".codex/config.toml", 'prompt = """hi"""\n', "codex multiline TOML"],
     [".claude/settings.json", '{"fastMode": true}\n', "claude fastMode true"],
     [".claude/settings.json", '{"x": NaN, "fastMode": true}\n', "R5: claude NaN with fastMode"],
     [".claude/settings.json", '\uFEFF{"fastMode": true}\n', "R5: claude UTF-8 BOM with fastMode"],
