@@ -169,6 +169,8 @@ export function placeOf(
       : ledgerAt(assets, ledger);
   requireSafeWriteLock(target);
   const given = itemOf(forge, checked.root, checked.input, flags, repo, ref);
+  if (flags.has("--full") && forge !== undefined && !Object.hasOwn(given.item.own, "proof"))
+    deferNow("full attempt details need Python");
   const closed = attemptOf(target.real, flags, event, repo, given.item, given.keys, assets.repoKey);
   return { assets, repo, ts, target, ...closed };
 }
