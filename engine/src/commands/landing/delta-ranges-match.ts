@@ -5,7 +5,10 @@ import { mergeUpdate, preserves } from "./replay-probe.ts";
 
 type Git = rev.Git;
 /** What a walk reads. A class whose constructor takes an RC does not compile natively. */
-export type Source = Pick<RC, "o" | "pre" | "pol" | "git"> & { entries: RC["entries"] | undefined };
+export type Source = Pick<RC, "o" | "pre" | "pol" | "git"> & {
+  entries: RC["entries"] | undefined;
+  ledgerChanged: (() => boolean) | undefined;
+};
 export type Range = { readonly base: string; readonly head: string };
 export const keyOf = (r: Range): string => r.base + ".." + r.head;
 export const within = (inner: ReadonlySet<string>, outer: ReadonlySet<string>): boolean =>

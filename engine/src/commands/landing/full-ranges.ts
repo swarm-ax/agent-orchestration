@@ -173,6 +173,7 @@ export function fullRanges(
   base: string,
   head: string,
   probe = false,
+  moved?: () => boolean,
 ): Match {
   const rc: RC = { ...rawRc, git: deltas.strict(rawRc.git) };
   const target = { base, head };
@@ -231,7 +232,7 @@ export function fullRanges(
     )
       return stale(rc, rows, target, paths, open);
     const lines = reports(text, equiv, target, rc);
-    return deltas.landing(rc, rows, reviews, target, lines, probe);
+    return deltas.landing(rc, rows, reviews, target, lines, probe, moved);
   }
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
@@ -326,14 +327,15 @@ function checkRangeObjects(rc: RC, rows: Rows, base: string, head: string): void
   }
 }
 
+type CheckCtx = () => RC & { catalog: Catalog };
 // A stale rebase without a matching review still needs Python. Decide before reviews.lock.
-export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[], a: Row): void {
+export function checkRanges(ctx: CheckCtx, rows: Row[], a: Row, moved?: () => boolean): void {
   const exact = rows.every((r) => r.base === a.base && r.head === a.head);
   if (exact && !rows.some(deltas.hasEvidence)) {
     for (const r of rows) if (r.cap_decision === "land") rev.identifiedReviewRun(r);
     return;
   }
-  const rawRc = context();
+  const rawRc = ctx();
   // landingRows rejects legacy deltas and nonempty or malformed resolutions before classification.
   const legacy = rawRc.pol.lp.legacyItem;
   if (exact && legacy && rows.every((r) => r.ref === legacy.ref || !deltas.hasEvidence(r))) return;
@@ -355,7 +357,7 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   checkRangeObjects({ ...rc }, rows, base, head);
   try {
     const checked = classify(rc, rows);
-    const { reviews, inheritedFindings } = fullRanges({ ...rc }, checked, base, head, true);
+    const { reviews, inheritedFindings } = fullRanges({ ...rc }, checked, base, head, true, moved);
     checkRecovery({ ...rc, git: deltas.matcherGit(rc.git, checked) }, reviews, inheritedFindings, {
       base,
       head,

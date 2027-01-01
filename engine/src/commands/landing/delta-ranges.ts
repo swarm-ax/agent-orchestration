@@ -103,10 +103,12 @@ export function landing(
   target: DeltaWalk["target"],
   lines: string[],
   _probe: boolean,
+  ledgerChanged?: () => boolean,
 ): { reviews: Pair[]; inheritedFindings: Row[]; head: string; lines: string[] } {
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
-  const c = { rc, lines, walk: new DeltaWalk({ o, pre, pol, git, entries }, rows, target) };
+  const walk = new DeltaWalk({ o, pre, pol, git, entries, ledgerChanged }, rows, target);
+  const c = { rc, lines, walk };
   const authorPass = checkAuthors({ ...rc }, c.walk, matching, lines);
   if (matching.length === 0) defer("stale delta history");
   const findings = checkOpen(c.walk, matching, authorPass);
