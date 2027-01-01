@@ -271,3 +271,34 @@ void test("an input projection alone cannot prove shorthand", () => {
   const q = { ...snapshot, raw: "forge.example-org-demo#7" };
   assert.equal(classify(q, { ref: raw, ref_identity: identity })[0]?.relation, "unresolved");
 });
+
+for (const [raw, alternate] of [
+  ["my-topic", "my topic"],
+  ["feat-x", "feat/x"],
+] as const) {
+  for (const reverse of [false, true]) {
+    void test(`locality crosses item and spelling witnesses for ${raw}, reverse=${reverse}`, () => {
+      const local = (namespace: string, local_id: string) => ({
+        version: 1,
+        kind: "local",
+        namespace,
+        local_id,
+      });
+      const q = {
+        ...fixture("github.com").snapshot,
+        raw,
+        identity: asPyRow(local("candidate", raw)),
+      };
+      const row = { repo: "other", ref: raw };
+      const parent = { ...row, ref_identity: local("other", raw), head: sha, attempt_key: "one" };
+      const child = { ...row, ref_identity: local("other", alternate) };
+      const amendment_of = classify(q, parent)[0]?.digest;
+      const rows = [parent, child, { ...child, attempt_key: "two", amendment_of }];
+      const results = classify(q, ...(reverse ? rows.reverse() : rows));
+      assert.deepEqual(
+        results.map((r) => r.reason),
+        ["label_conflict", "label_conflict", "label_conflict"],
+      );
+    });
+  }
+}
