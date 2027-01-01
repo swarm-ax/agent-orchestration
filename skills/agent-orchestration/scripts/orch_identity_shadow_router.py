@@ -224,10 +224,8 @@ def ensure_bundle(
             catalog=core._opt_str(change.args, "catalog") or core.DEF_CATALOG,
             load_corrections=True, pre_derived_request=change.source_requests.get(eff_repo),
         )
-        if eff_repo_dir and rev[1] is not None:
-            state.effects["consulted"] = scope_io.consulted_commits(core, bundle.snapshot, core._repo_aliases(assets_view))
         state.effects["revision"] = eff_ledger, eff_repo_dir, eff_assets_path, rev
-        state.effects["policy"] = core._sibling_module("orch_identity_admission").policy_revision(eff_raw_assets)
+        core._sibling_module("orch_identity_admission").record_inputs(core, state, bundle, eff_raw_assets, assets_view)
         state.bundle = bundle
         state.projection_count += 1
         state.effects["transfers_valid"] = bool(getattr(bundle.transfers, "valid", True))

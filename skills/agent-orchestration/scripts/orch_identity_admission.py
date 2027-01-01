@@ -475,6 +475,14 @@ def revision(core, path, root, assets):
     return core._ledger.backend(path).stream_revision(path), checkout
 
 
+def record_inputs(core, state, bundle, raw_assets, assets_view):
+    state.effects["policy"] = policy_revision(raw_assets)
+    _, root, _, (_, checkout) = state.effects["revision"]
+    if root and checkout is not None:
+        scope_io = core._sibling_module("orch_identity_scope_io")
+        state.effects["consulted"] = scope_io.consulted_commits(core, bundle.snapshot, core._repo_aliases(assets_view))
+
+
 def refresh_revision(core, path, root, assets, original):
     current = revision(core, path, root, assets)
     if current[1] != original[1]:
