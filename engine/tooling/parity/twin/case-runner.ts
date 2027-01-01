@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -7,6 +6,7 @@ import { holdingLockDb } from "../../../src/commands/shared/lock-db.ts";
 import { acquireVerifySlot, lowerPriorityLocally } from "../../local-priority.ts";
 import { defaultScratchRoot } from "../../scratch-dir.ts";
 import { bwrapWorks, inBox, REFUSAL, type Boxed } from "./box.ts";
+import { command, GIT_CONFIG, PATH, PYTHON_PATHS, pythonVeto } from "./case-process.ts";
 import {
   compareRuns,
   type Expected,
@@ -36,8 +36,6 @@ interface Engine {
 const ROOT = resolve(import.meta.dirname, "../../../..");
 const SKILL = "skills/agent-orchestration";
 const LEDGER = "home/.config/agent-orchestration/ledger.jsonl";
-const PATH = `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`;
-const GIT_CONFIG = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const GH = `#!${process.execPath}
 const { appendFileSync, readFileSync } = require("node:fs");
 const { spawnSync } = require("node:child_process");
@@ -49,32 +47,6 @@ const reply = spawnSync("/bin/sh", [process.env.TWIN_FORGE_REPLY, ...process.arg
 });
 process.exitCode = reply.status ?? 1;
 `;
-const VETO = '#!/bin/sh\n: > "$TWIN_BRIDGE"\nexit 97\n';
-const PYTHON_PATHS = [
-  ...new Set(
-    PATH.split(":")
-      .flatMap((dir) => ["python", "python3"].map((name) => join(dir, name)))
-      .filter(fs.existsSync)
-      .map((path) => fs.realpathSync(path)),
-  ),
-];
-
-function command(exe: string, args: string[], cwd: string, home: string): string {
-  const date = "2026-01-01T00:00:00Z";
-  const env = {
-    PATH,
-    HOME: home,
-    LANG: "C.UTF-8",
-    GIT_AUTHOR_DATE: date,
-    GIT_COMMITTER_DATE: date,
-    ...GIT_CONFIG,
-  };
-  const out = spawnSync(exe, args, { cwd, env, encoding: "utf8", timeout: 25_000 });
-  if (out.status !== 0)
-    throw new Error(`${exe} ${args[0]}: ${out.error?.message ?? out.stderr.trim().split("\n")[0]}`);
-  return out.stdout.trim();
-}
-
 function fixture(row: TwinCase, dir: string) {
   const seed = join(dir, "fixture");
   const [home, work] = [join(seed, "home"), join(seed, "work")];
@@ -125,9 +97,6 @@ function fixture(row: TwinCase, dir: string) {
       holdingLockDb(path, () => undefined);
     }
   }
-  fs.mkdirSync(join(dir, "veto"));
-  fs.writeFileSync(join(dir, "veto/python3"), VETO, { mode: 0o700 });
-  fs.symlinkSync("python3", join(dir, "veto/python"));
   fs.writeFileSync(join(dir, "gh"), GH, { mode: 0o700 });
   fs.writeFileSync(join(dir, "forge-reply"), row.forge ?? "exit 1\n");
   fs.writeFileSync(
@@ -147,10 +116,13 @@ function runSide(dir: string, setup: Fixture, label: string, engine: Engine): Pa
   const log = join(tmp, "forge.jsonl");
   const mark = join(tmp, "bridge");
   const bridge = engine.source === undefined ? "" : join(engine.source, "engine/bridge.py");
-  const veto = label !== "python" && engine.source !== undefined;
+  const veto =
+    label !== "python" && engine.source !== undefined
+      ? pythonVeto(join(dir, `${label}-veto`), mark)
+      : undefined;
   const env = {
     HOME: setup.home,
-    PATH: `${veto ? join(dir, "veto") + ":" : ""}${dir}:${PATH}`,
+    PATH: `${veto === undefined ? "" : veto + ":"}${dir}:${PATH}`,
     LANG: "C.UTF-8",
     AO_HOST_ID: "case-fixture",
     ...(setup.ledgerCache === false ? { AO_LEDGER_CACHE: "0" } : {}),
@@ -172,8 +144,10 @@ function runSide(dir: string, setup: Fixture, label: string, engine: Engine): Pa
   const binds = [
     [setup.home, join(root, "home")],
     [setup.work, join(root, "work")],
-    ...(veto && fs.existsSync(bridge) ? [[bridge, join(dir, "bridge.py")] as const] : []),
-    ...(veto ? PYTHON_PATHS.map((at) => [at, join(dir, "veto/python3")] as const) : []),
+    ...(veto !== undefined && fs.existsSync(bridge)
+      ? [[bridge, join(dir, "bridge.py")] as const]
+      : []),
+    ...(veto === undefined ? [] : PYTHON_PATHS.map((at) => [at, join(veto, "python3")] as const)),
   ] as const;
   const capture = () => {
     const transient = snapshot(tmp);

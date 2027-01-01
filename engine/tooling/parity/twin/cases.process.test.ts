@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -174,7 +174,7 @@ void test("setup git ignores inherited settings and hooks", () => {
   }
 });
 
-void test("source CLI handoff and absolute Python both hit the veto", () => {
+void test("the CLI handoff and Python executables hit the veto", () => {
   if (!bwrapWorks()) return;
   const root = new URL("../../../../", import.meta.url).pathname;
   const entry = join(root, "engine/src/cli.ts");
@@ -182,6 +182,16 @@ void test("source CLI handoff and absolute Python both hit the veto", () => {
   const candidates = [
     { command: [process.execPath, entry], env: { AO_ALLOW_PYTHON: "1", AO_ENGINE: "ts" } },
     { command: ["/usr/bin/python3", "-c", "pass"] },
+    {
+      command: ["/bin/sh", "-c", 'exec /usr/bin/env -i HOME="$HOME" /usr/bin/python3 -V'],
+    },
+    {
+      command: [
+        "/bin/sh",
+        "-c",
+        'test "$(command -v python3)" = "${PATH%%:*}/python3" && exec python3 -V',
+      ],
+    },
   ];
   for (const candidate of candidates) {
     const { results } = runCases(
@@ -210,6 +220,31 @@ void test("source CLI handoff and absolute Python both hit the veto", () => {
     assert.deepEqual(
       results[0]?.phases.map(({ failure }) => failure),
       ["invoked the Python bridge", "invoked the Python bridge"],
+      candidate.command.join(" "),
     );
+  }
+});
+
+void test("the bridge file is vetoed independently of the Python executable", () => {
+  if (!bwrapWorks()) return;
+  const source = mkdtempSync(join(tmpdir(), "case-bridge-test-"));
+  try {
+    const python = join(source, "interpreter");
+    copyFileSync("/usr/bin/python3", python);
+    mkdirSync(join(source, "engine"));
+    const bridge = join(source, "engine/bridge.py");
+    writeFileSync(bridge, "");
+    const oracle = { command: ["/bin/true"] };
+    const { results } = runCases(
+      [{ name: "bridge-bind", argv: [], expected: "answer" }],
+      "fixture",
+      { python: oracle, base: oracle, candidate: { command: [python, "-IB", bridge], source } },
+    );
+    assert.deepEqual(
+      results[0]?.phases.map(({ failure }) => failure),
+      ["invoked the Python bridge", "invoked the Python bridge"],
+    );
+  } finally {
+    rmSync(source, { recursive: true, force: true });
   }
 });
