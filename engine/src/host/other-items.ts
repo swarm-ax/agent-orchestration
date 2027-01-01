@@ -1,4 +1,5 @@
 import { deferNow } from "../commands-dispatch/result.ts";
+import { unverified as unverifiedIdentity } from "../commands/ledger/attempt.ts";
 // Which rows under the pull request's number are another repository's own items. Anything that could
 // make Python count one for this pull request (a name the checkout declared before, commits it
 // holds, an advisory other than the round's) leaves the row to Python.
@@ -10,6 +11,8 @@ import {
   ambiguousPath,
   classifyOtherItem,
   isRecord,
+  safeShortLabel,
+  selectPullLabel,
   parseGithubForge,
   sameIdentity,
   UNVERIFIED_KEYS,
@@ -252,4 +255,47 @@ export function otherItems({
     });
     return workNotice(row, selecting, match);
   };
+}
+
+// Change.decorate records the first occurrence of each difference. The cap reader runs
+// before the shorthand receipt binds. Later dispatches do not replay these diagnostics.
+function shorthandShadow(raw: unknown): boolean {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 3) return false;
+  const dispatch = { reader: "dispatch", current: "same", shadow: "unresolved" };
+  if (!sameIdentity(raw.at(-1), dispatch)) return false;
+  const same = { ...dispatch, reader: "cap" };
+  const distinct = { ...same, current: "distinct" };
+  if (raw.length === 1) return true;
+  if (sameIdentity(raw[0], same)) return raw.length === 2 || sameIdentity(raw[1], distinct);
+  return sameIdentity(raw[0], distinct) && (raw.length === 2 || sameIdentity(raw[1], same));
+}
+
+export function unverifiedSelect(
+  row: Record<string, unknown>,
+  { repo, path, item }: { repo: string; path: string; item: string },
+): boolean {
+  const { ref, ref_identity: fact } = row;
+  if (row.event !== "select" || !safeShortLabel(ref) || !isRecord(fact)) return false;
+  if (Object.hasOwn(row, "ref_shadow"))
+    return (
+      ref === `#${item}` &&
+      row.exact_shorthand === true &&
+      row.exact_run === true &&
+      sameIdentity(fact, unverifiedIdentity(item)) &&
+      shorthandShadow(row.ref_shadow)
+    );
+  const remote = `github.com/${path}`;
+  const claim = fact.claim;
+  if (claim !== "" && claim !== repo && claim !== path && claim !== remote) return false;
+  const pull = selectPullLabel(ref, path, item);
+  const short = [item, `#${item}`, `pr-${item}`].includes(ref);
+  if (
+    !pull &&
+    !short &&
+    ref !== `${path}#${item}` &&
+    ![repo, path, remote].some((name) => ref === cleanRef(`${name}#${item}`))
+  )
+    return false;
+  const item_kind = pull && fact.item_kind === "pr" ? "pr" : "unknown";
+  return sameIdentity(fact, { ...unverifiedIdentity(item), claim, item_kind });
 }
