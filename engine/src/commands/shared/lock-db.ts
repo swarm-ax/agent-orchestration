@@ -17,10 +17,13 @@ const WAIT: Settings = { timeout: 30_000, min: 1_000, max: 10_000 };
 
 export const SIDECARS = ["-journal", "-wal", "-shm"];
 
+/** SQLite cannot name the sidecars of a lock this long, but the lock file itself can be created. */
+export const lockPathTooLong = (lock: string): boolean =>
+  Buffer.byteLength(lock) > 504 || Buffer.byteLength(basename(lock)) > 255 - 8;
+
 export function retroLockPath(real: string): string {
   const lock = `${real}.retro.lock.sqlite`;
-  if (Buffer.byteLength(lock) > 504 || Buffer.byteLength(basename(lock)) > 255 - 8)
-    deferNow("retro lock path too long");
+  if (lockPathTooLong(lock)) deferNow("retro lock path too long");
   return lock;
 }
 

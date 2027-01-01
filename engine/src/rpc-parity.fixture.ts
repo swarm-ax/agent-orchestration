@@ -148,12 +148,18 @@ export const log = (id: unknown, ...flags: string[]): Request =>
   mutate(id, "log", [...row, "--now", "2026-12-31T10:00:00Z", ...flags]);
 
 /** The batch changes nothing: it is handed on whole, or refused whole when Python is blocked. */
-export function assertBlocked(box: Box, prepare: Prepare, batch: unknown[], ids: unknown[]): void {
+export function assertBlocked(
+  box: Box,
+  prepare: Prepare,
+  batch: unknown[],
+  ids: unknown[],
+  { veto = "context", ...mode }: Mode = {},
+): void {
   reset(box, prepare);
   const before = files(box.root);
-  const open = runTs(box, batch);
+  const open = runTs(box, batch, mode);
   assert.deepEqual(open, { status: 0, stdout: DEFER, stderr: "", files: before });
-  const blocked = runTs(box, batch, { veto: "context" });
+  const blocked = runTs(box, batch, { ...mode, veto });
   assert.deepEqual({ ...blocked, stdout: "" }, { ...open, stdout: "" });
   assert.deepEqual(
     (JSON.parse(blocked.stdout) as Reply[]).map(({ id, error }) => [id, error?.code]),
