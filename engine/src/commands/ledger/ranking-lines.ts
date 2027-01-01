@@ -117,6 +117,8 @@ function projection(real: string, files: Map<string, SegmentState>, fail: Fail):
 // rotation can replace an archive or republish an index under the same name.
 export function* rankingLines(path: string, request: Request): Generator<LedgerLine> {
   const { fail } = request;
+  if (path.endsWith("/") || path.endsWith("/.") || path.endsWith("/.."))
+    fail("defer", "ledger needs a file path");
   const real = located(path, fail, true);
   if (real === undefined) return;
   const files = inventory(real, request);

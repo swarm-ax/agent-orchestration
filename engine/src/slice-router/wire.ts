@@ -88,7 +88,6 @@ export interface WireOptions extends Hosting, RuntimeOptions {
   /** Release exclusions: commands whose native build has a compiler gap. Defaults to `NODE_SLICES`. */
   nodeSlices?: readonly string[];
   beforeRun?: BridgeHook;
-  probeIdentity?: RouteContext["probeIdentity"];
   selectCapture?: RouteContext["selectCapture"];
 }
 

@@ -141,6 +141,19 @@ void test("untargeted probe uses the supplied absolute cwd", (t) => {
   compare(() => fixture(t, { "work/assets.yaml": MANUAL }), ["--assets", "assets.yaml"], 0);
 });
 
+void test("capabilities do not read a ledger file through a directory spelling", (t) => {
+  const f = fixture(t, {
+    "work/assets.yaml": MANUAL,
+    "work/ledger.jsonl": jsonl(quarantine("manual")),
+  });
+  const before = tree(f);
+  for (const suffix of ["/", "/.", "/.."]) {
+    const argv = ["--capabilities", "--assets", "assets.yaml", "--ledger", `ledger.jsonl${suffix}`];
+    assert.equal(native(f, argv).status, "defer", suffix);
+  }
+  assert.deepEqual(tree(f), before);
+});
+
 void test("an RPC worker does not borrow missing caller paths from its process", (t) => {
   const f = fixture(t, { "work/assets.yaml": MANUAL });
   const before = tree(f);

@@ -135,8 +135,7 @@ export function routeContext(
 ): RouteContext {
   const { defaultEngine, allowPython, lastPython, selectCapture } = options;
   const probeIdentity =
-    options.probeIdentity ??
-    (options.env === undefined && options.cwd === undefined ? localProbeAccount : undefined);
+    options.env === undefined && options.cwd === undefined ? localProbeAccount : undefined;
   return {
     assets,
     env,
