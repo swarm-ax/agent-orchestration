@@ -165,7 +165,10 @@ function checkBudget(estimate: number, scratch: string): void {
 /** Enforces `AO_SCRATCH_MAX_BYTES` (and the 2 GiB RAM cap) before copying real folders. */
 function checkScratchBudget(real: Real, scratch: string): void {
   const estimate =
-    sizeOf(real.config, true) + sizeOf(real.config, false) + 2 * sizeOf(real.state, true);
+    sizeOf(real.config, true) +
+    sizeOf(real.config, false) +
+    2 * sizeOf(real.state, true) +
+    (real.work !== undefined ? 2 * sizeOf(real.work, true) : 0);
   checkBudget(estimate, scratch);
 }
 
@@ -196,9 +199,11 @@ export function workdir(real: Real, scratch: string): Workdir {
     mkdirSync(python.root);
     copied(real.config, join(python.root, "config"));
     copied(real.state, join(python.root, "state"));
+    if (real.work !== undefined) copied(real.work, join(python.root, "work"));
     mkdirSync(engine.root);
     copyWithArchiveLinks(join(python.root, "config"), join(engine.root, "config"));
     copied(join(python.root, "state"), join(engine.root, "state"));
+    if (real.work !== undefined) copied(join(python.root, "work"), join(engine.root, "work"));
     return { root, python, engine, again, watcher: watching, ownerLock };
   } catch (error) {
     ownerLock?.close();
@@ -215,14 +220,17 @@ export function ensureAgain(work: Workdir, source = work.python.root): Copy {
   if (existsSync(work.again.root)) return work.again;
   const fromConfig = join(source, "config");
   const fromState = join(source, "state");
+  const fromWork = join(source, "work");
+  const hasWork = existsSync(fromWork);
   const estimate =
     uniqueInodeBytes([work.python.root, work.engine.root]) +
-    uniqueInodeBytes([fromConfig, fromState]);
+    uniqueInodeBytes([fromConfig, fromState, ...(hasWork ? [fromWork] : [])]);
   checkBudget(estimate, dirname(work.root));
   mkdirSync(work.again.tmp, { recursive: true });
   mkdirSync(work.again.root);
   copied(fromConfig, join(work.again.root, "config"));
   copied(fromState, join(work.again.root, "state"));
+  if (hasWork) copied(fromWork, join(work.again.root, "work"));
   return work.again;
 }
 

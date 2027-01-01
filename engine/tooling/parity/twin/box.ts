@@ -18,10 +18,12 @@ export interface Copy {
   readonly tmp: string;
 }
 
-/** The real folders a copy is mounted over. */
+/** The real folders a copy is mounted over (and optional read-only paths under /tmp). */
 export interface Real {
   readonly config: string;
   readonly state: string;
+  readonly work?: string;
+  readonly ro?: readonly string[];
 }
 
 /** Each real folder a box binds a copy's folder over, with that folder, in the order bwrap mounts
@@ -31,6 +33,9 @@ export type Binds = readonly (readonly [string, string])[];
 export const bound = (copy: Copy, real: Real): Binds => [
   [real.config, join(copy.root, "config")],
   [real.state, join(copy.root, "state")],
+  ...(real.work !== undefined && existsSync(join(copy.root, "work"))
+    ? ([[real.work, join(copy.root, "work")]] as const)
+    : []),
 ];
 
 export interface Boxed {
@@ -61,7 +66,7 @@ export const REFUSAL =
 export function boxArgs(copy: Copy, real: Real, call: Boxed): string[] {
   const runtime = `/run/user/${process.getuid?.() ?? 0}`;
   const words = (call.words ?? []).flatMap((word) => [word, word.slice(word.indexOf("=") + 1)]);
-  const named = [call.cwd, ...call.command, ...words]
+  const named = [call.cwd, ...call.command, ...words, ...(real.ro ?? [])]
     .filter((at) => at.startsWith("/"))
     .map((at) => resolve(at))
     .filter((at) => (existsSync(at) ? realpathSync(at) : at).startsWith("/tmp/"));
