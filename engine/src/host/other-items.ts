@@ -257,17 +257,67 @@ export function otherItems({
   };
 }
 
+const CHECK_FIELDS = [
+  "event",
+  "harness",
+  "host_id",
+  "idempotency_key",
+  "mismatches",
+  "missing",
+  "provider",
+  "provider_instance",
+  "ref",
+  "ref_identity",
+  "ref_shadow",
+  "repo",
+  "result",
+  "skill_version",
+  "ts",
+];
+const VERIFIED_FIELDS = [...CHECK_FIELDS, "effective", "exact_run", "run_id"];
+
+function unresolvedMark(mark: unknown, reader: string, current: string): boolean {
+  return (
+    isRecord(mark) &&
+    Object.keys(mark).length === 3 &&
+    mark.reader === reader &&
+    mark.current === current &&
+    mark.shadow === "unresolved"
+  );
+}
+
+// _dispatch_result only stores a turn and effective settings on a successful check.
+export function unverifiedCheck(row: Record<string, unknown>, item: string): boolean {
+  if (row.event !== "dispatch-check" || row.ref !== `#${item}`) return false;
+  const marks = row.ref_shadow;
+  if (!Array.isArray(marks) || marks.length !== 1 || !unresolvedMark(marks[0], "dispatch", "same"))
+    return false;
+  if (!sameIdentity(row.ref_identity, unverifiedIdentity(item))) return false;
+  const verified = row.result === "ok";
+  if (
+    verified
+      ? row.exact_run !== true || typeof row.effective !== "string"
+      : row.result !== "unverified" && row.result !== "mismatch"
+  )
+    return false;
+  const fields = verified ? VERIFIED_FIELDS : CHECK_FIELDS;
+  return (
+    Object.keys(row).length === fields.length && fields.every((field) => Object.hasOwn(row, field))
+  );
+}
+
 // Change.decorate records the first occurrence of each difference. The cap reader runs
 // before the shorthand receipt binds. Later dispatches do not replay these diagnostics.
 function shorthandShadow(raw: unknown): boolean {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 3) return false;
-  const dispatch = { reader: "dispatch", current: "same", shadow: "unresolved" };
-  if (!sameIdentity(raw.at(-1), dispatch)) return false;
-  const same = { ...dispatch, reader: "cap" };
-  const distinct = { ...same, current: "distinct" };
+  if (!unresolvedMark(raw[raw.length - 1], "dispatch", "same")) return false;
   if (raw.length === 1) return true;
-  if (sameIdentity(raw[0], same)) return raw.length === 2 || sameIdentity(raw[1], distinct);
-  return sameIdentity(raw[0], distinct) && (raw.length === 2 || sameIdentity(raw[1], same));
+  if (unresolvedMark(raw[0], "cap", "same"))
+    return raw.length === 2 || unresolvedMark(raw[1], "cap", "distinct");
+  return (
+    unresolvedMark(raw[0], "cap", "distinct") &&
+    (raw.length === 2 || unresolvedMark(raw[1], "cap", "same"))
+  );
 }
 
 export function unverifiedSelect(
