@@ -1,11 +1,9 @@
 import { invalidateUnavailableDiscovery } from "../../host/discovery-invalidate.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { readRegularFile } from "../../regular-file.ts";
 import { ledgerAt, ledgerBeside } from "../ledger/common.ts";
 import { failureAssets, hasConfiguredCaps, namedLedger } from "../ledger/log-assets.ts";
 import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
 import * as res from "../shared/result.ts";
-import { severityGuidance } from "../shared/severity-guidance.ts";
 import * as fa from "./failure-args.ts";
 import * as fl from "./failure-ledger.ts";
 import * as fp from "./failure-policy.ts";
@@ -71,9 +69,7 @@ const prependSkip = (out: res.CommandResult, s: string | undefined): res.Command
 
 export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): res.CommandResult {
   return fa.withFailureRefs(argv, (safeArgv) => {
-    const p = fa.parseArgs(safeArgv, () =>
-      severityGuidance(safeArgv, env.env, env.cwd, env.assetsPath, readRegularFile),
-    );
+    const p = fa.parseArgs(safeArgv, env);
     const [now, text, ref] = [
       fa.nowOf(p.now, env),
       p.message.split(fp.WS_RE).filter(Boolean).join(" "),

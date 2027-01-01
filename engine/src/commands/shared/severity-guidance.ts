@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { loadAssets, type ReadBytes } from "../../core/entry.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { DEFAULT_SEVERITY_LINES, scaleLines } from "../selection/severity.ts";
 import { canonicalHelp } from "./canonical-help.ts";
 import { helpText, mayColourUsage } from "./help.ts";
@@ -9,7 +9,7 @@ import { helpText, mayColourUsage } from "./help.ts";
 type Vars = Readonly<Record<string, string | undefined>>;
 const defaultRead: ReadBytes = (path) => {
   try {
-    return readFileSync(path);
+    return readRegularFile(path);
   } catch (e) {
     if (e instanceof Error && "code" in e && e.code === "ENOENT") return undefined;
     throw e;

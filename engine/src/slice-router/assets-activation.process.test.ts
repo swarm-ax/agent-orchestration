@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { canonicalHelp } from "../commands/shared/canonical-help.ts";
 import { parseYaml } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { dispatchSliceC } from "./entry.ts";
@@ -153,10 +152,11 @@ void test("routed failure help includes the configured severity scale with --ful
       [0, 1, 2, 3, 4].map((level) => `    P${level}: Level ${level}\n`).join(""),
   );
   const initial = tree(home);
-  const help = canonicalHelp("failure", ["--help"]);
-  assert.ok(help);
+  const help = dispatchSliceC("failure", ["--help"], ctx);
+  assert.equal(help.status, "handled");
+  assert.equal(help.exitCode, 0);
+  assert.equal(help.stdout.includes("\nP0:"), false);
   for (const argv of [
-    ["--help"],
     ["--full", "--help"],
     ["--full", "--help", "--assets", custom],
     ["--help", "--full", "--assets", custom],
@@ -173,7 +173,7 @@ void test("routed failure help includes the configured severity scale with --ful
     assert.deepEqual(dispatchSliceC("failure", argv, ctx), {
       status: "handled",
       exitCode: 0,
-      stdout: help + scale,
+      stdout: help.stdout + scale,
       stderr: "",
     });
     assert.deepEqual(tree(home), initial);

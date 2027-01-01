@@ -7,6 +7,7 @@ import { closestMatch } from "../ledger/log-refusals.ts";
 import { usageError } from "../shared/argv.ts";
 import { helpText } from "../shared/help.ts";
 import { finish, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { severityGuidance } from "../shared/severity-guidance.ts";
 import { originalSelect, pyStrip } from "./failure-select.ts";
 
 export type Parsed = {
@@ -225,9 +226,15 @@ function isUnknownOption(token: string): boolean {
   return token.startsWith("-") && token !== "-" && !NEGATIVE.test(token) && !token.includes(" ");
 }
 
-export function parseArgs(input: readonly string[], severityScale?: () => string): Parsed {
+export function parseArgs(
+  input: readonly string[],
+  scope?: { cwd: string; assetsPath: string; env: NodeJS.ProcessEnv },
+): Parsed {
   const argv = safeFailureArgs(input);
-  const scale = argv.includes("--full") ? severityScale : undefined;
+  const scale =
+    scope !== undefined && argv.includes("--full")
+      ? () => severityGuidance(argv, scope.env, scope.cwd, scope.assetsPath)
+      : undefined;
   const vals = new Map<string, string>();
   const [known, flags, pos]: [string[], Set<string>, string[]] = [[], new Set(), []];
   const [extras, unknownLongs]: [string[], string[]] = [[], []];
