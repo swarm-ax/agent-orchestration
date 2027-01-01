@@ -144,6 +144,96 @@ const raw = (id: number, name: string, conclusion: string | null) => ({
 });
 const jobList = (jobs: unknown[], total = jobs.length) =>
   Response.json({ total_count: total, jobs });
+const INSTALL = "Run bash scripts/worktree-setup.sh";
+const NETWORK = [
+  "Error: ERR_PNPM_META_FETCH_FAIL",
+  "  × installing dependencies",
+  "  ╰─▶ ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR: Failed to fetch metadata: Connection reset by peer",
+].join("\n");
+const CACHE_MISS = [
+  "Error: ERR_PNPM_META_FETCH_FAIL",
+  "  ╰─▶ ERR_PNPM_NO_OFFLINE_META: Failed to resolve metadata in package mirror",
+  "Offline install failed. Retrying with --prefer-offline.",
+].join("\n");
+
+async function dependencyJob(
+  diagnostic: string,
+  step = INSTALL,
+  notes = ["Process completed with exit code 1."],
+) {
+  const fetched: string[] = [];
+  const actions = createActions("o/r", "secret-token", (url) => {
+    if (url.endsWith("/logs")) {
+      fetched.push(url);
+      const lines = [
+        `##[group]${INSTALL}`,
+        "bash scripts/worktree-setup.sh",
+        "##[endgroup]",
+        diagnostic,
+        ...(step === INSTALL
+          ? []
+          : ["##[group]Run node tooling/parity/must-native.ts", "##[endgroup]"]),
+        "##[error]Process completed with exit code 1.",
+        "Post job cleanup.",
+      ];
+      return Promise.resolve(
+        new Response(lines.join("\n").replaceAll(/^/gmu, "2027-01-01T11:45:54.4923706Z ")),
+      );
+    }
+    if (url.includes("/annotations"))
+      return Promise.resolve(Response.json(notes.map((message) => ({ message }))));
+    return Promise.resolve(
+      jobList([
+        {
+          ...raw(2, "native-engine / native-linux-must-answer", "failure"),
+          steps: [{ name: step, conclusion: "failure" }],
+        },
+      ]),
+    );
+  });
+  return { jobs: await actions.badJobs(7), fetched };
+}
+
+void test("retries terminal pnpm network errors in a failed dependency install once", async () => {
+  const results = { ...GREEN, "native-engine": "failure" } as const;
+  for (const message of [
+    NETWORK,
+    " ERR_PNPM_FETCH_503",
+    "Error: ERR_PNPM_META_FETCH_FAIL GET https://registry.example/pkg: ETIMEDOUT",
+  ]) {
+    const { jobs, fetched } = await dependencyJob(`${CACHE_MISS}\n${message}`);
+    assert.equal(decide(results, jobs), "retry-failed-jobs:infrastructure", message);
+    assert.equal(decide(results, jobs, 1), "backoff:infrastructure", message);
+    assert.equal(fetched.length, 1);
+  }
+  const { jobs, fetched } = await dependencyJob("", INSTALL, [NETWORK]);
+  assert.equal(decide(results, jobs), "retry-failed-jobs:infrastructure");
+  assert.equal(fetched.length, 0);
+});
+
+void test("bisects install defects and ignores pnpm diagnostics from a successful setup", async () => {
+  const results = { ...GREEN, "native-engine": "failure" } as const;
+  for (const message of [
+    "Error: ERR_PNPM_META_FETCH_FAIL",
+    "ERR_PNPM_OUTDATED_LOCKFILE",
+    "ERR_PNPM_NO_MATCHING_VERSION",
+    "ERR_PNPM_FETCH_404",
+    "ERR_PNPM_META_FETCH_FAIL GET https://registry.example/pkg: 404 Not Found",
+    `${NETWORK}\nERR_PNPM_FETCH_404`,
+    "WARN GET https://registry.example/pkg error (ECONNRESET). Will retry in 10 seconds.",
+  ]) {
+    const { jobs } = await dependencyJob(`${CACHE_MISS}\n${message}`);
+    assert.equal(decide(results, jobs), "bisect:functional-defect", message);
+  }
+  const { jobs, fetched } = await dependencyJob(
+    `${CACHE_MISS}\n${NETWORK}\nDone in 626ms using pnpm v12.29.0`,
+    "Answer must-answer rows natively",
+    [NETWORK, "Process completed with exit code 1."],
+  );
+  assert.equal(decide(results, jobs), "bisect:functional-defect");
+  assert.equal(fetched.length, 0);
+});
+
 const next = (url: string, body: unknown[] = []) =>
   Response.json(body, { headers: { link: `<${url}>; rel="next", <${url}>; rel="last"` } });
 const PAGE_2 = "https://api.github.com/repositories/1/check-runs/2/annotations?page=2";
