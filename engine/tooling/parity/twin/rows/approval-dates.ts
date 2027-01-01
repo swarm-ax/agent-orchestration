@@ -1,3 +1,5 @@
+// Run against both supported endpoints. A single oracle flags a clean deferral when the
+// base happens to agree with that interpreter. Compare that phase with the other oracle.
 import type { TwinCase } from "../case-runner.ts";
 
 const now = "2026-06-01T12:00:00Z";
@@ -8,6 +10,7 @@ const dates = {
   comma: "2026-06-01T12:00:01,123Z",
   short: "2026-06-01T12:00:01.1Z",
   long: "2026-06-01T12:00:01.1234567Z",
+  noSeconds: "2026-06-01T12:00.123Z",
   week: "2026-W23-1T12:00:01Z",
   midnight: "2026-06-01T24:00:00Z",
 };
@@ -21,7 +24,7 @@ const shared = {
 };
 
 function row(command: string, name: string, date: string, fast = false, field = "until"): TwinCase {
-  const target = fast ? "codex" : "claude-fable-5-2";
+  const target = fast ? "codex" : field === "until" ? "claude-fable-5-2" : "codex:*";
   const reset = field === "resets_at" ? `resets_at: "${date}"` : "used_percent: 80";
   const bound = `bound: [{scope: "('codex', None, '')", ${reset}}]`;
   const limit =
@@ -46,6 +49,7 @@ function row(command: string, name: string, date: string, fast = false, field = 
     expected: Object.hasOwn(dates, name)
       ? { exit: 1, reason: "approval deadline needs Python" }
       : "answer",
+    // A fresh home has no ledger. An empty file would cache copy-specific inode metadata.
     files: {
       "home/.config/agent-orchestration/assets.yaml": `version: 1
 providers:
@@ -55,9 +59,8 @@ providers:
     status: ok
 preferences:
   ${key}:
-    - {target: ${target}, ${limit}}
+    - {target: "${target}", ${limit}}
 `,
-      "home/.config/agent-orchestration/ledger.jsonl": "",
     },
   };
 }
