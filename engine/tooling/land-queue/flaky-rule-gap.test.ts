@@ -51,4 +51,10 @@ void test("one rejected batch meets the threshold and a production-only fix bypa
     }),
     "prod-fix",
   );
+  for (const path of ["engine/src/another.test.ts", "engine/src/fixtures/sample.ts"]) {
+    assert.equal(
+      evaluateGap(issue, [pair], new Set([path]), true, now, () => true),
+      undefined,
+    );
+  }
 });

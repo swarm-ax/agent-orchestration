@@ -21,6 +21,12 @@ export type Issue = Message & {
   pull_request?: unknown;
 };
 
+const productionSource = (path: string) =>
+  path.startsWith("engine/src/") &&
+  /\.[cm]?tsx?$/u.test(path) &&
+  !TEST_FILE.test(path) &&
+  !/(?:^|\/)(?:fixtures?|test-helpers)(?:\/|\.)/u.test(path);
+
 const bot = ({ user }: Message) => user?.login === BOT;
 function issueFile({ title }: Issue): string {
   const path = title.replace(/^Flaky test: (?:engine\/)?/u, "engine/");
@@ -36,7 +42,12 @@ export function evaluateGap(
   passesLint: () => boolean | undefined,
 ): "rule-gap" | "covered" | "prod-fix" | undefined {
   if (!paths.has(issueFile(issue))) {
-    if (closing && [...paths].some((path) => path.startsWith("engine/src/"))) return "prod-fix";
+    if (
+      closing &&
+      [...paths].some(productionSource) &&
+      ![...paths].some((path) => TEST_FILE.test(path))
+    )
+      return "prod-fix";
     return;
   }
   const runs = new Set<string>();
@@ -99,7 +110,12 @@ function forge(repo: string, token: string) {
   };
 }
 
-async function record(repo: string, token: string, pair: GreenPair, now: number) {
+export async function record(
+  repo: string,
+  token: string,
+  pair: GreenPair,
+  root = ".",
+): Promise<void> {
   const { run, attempt, base } = pair;
   if (!/^[1-9]\d*$/u.test(run) || !/^[1-9]\d*$/u.test(attempt) || !isSha(base))
     throw new Error("Invalid green bisection evidence");
@@ -109,11 +125,15 @@ async function record(repo: string, token: string, pair: GreenPair, now: number)
     parent?.status !== "completed" ||
     parent.run_attempt !== Number(attempt) ||
     !["failure", "cancelled", "timed_out"].includes(parent.conclusion ?? "")
-  )
+  ) {
+    console.log(
+      `bisect-both-halves-green: run ${run} no longer matches rejected attempt ${attempt}`,
+    );
     return;
+  }
   const jobs = failedJobs(await actions.badJobs(Number(run)));
   const tests = new Set(
-    git(".", ["ls-tree", "-r", "--name-only", "-z", base])
+    git(root, ["ls-tree", "-r", "--name-only", "-z", base])
       .split("\0")
       .filter((path) => TEST_FILE.test(path)),
   );
@@ -141,7 +161,7 @@ async function record(repo: string, token: string, pair: GreenPair, now: number)
   const matching = issues.filter((issue) => issueFile(issue) === file);
   const issue = matching.find(({ state }) => state === "open") ?? matching[0];
   const marker = `<!-- bisect-both-halves-green:${run}:${attempt} -->`;
-  const body = `${marker}\n\nThe batch failed in Actions run ${run}, attempt ${attempt}. Both halves subsequently passed against the same base.`;
+  const body = `${marker}\n\nThe batch failed in Actions run ${run}, attempt ${attempt}. Both follow-up probes passed validation. The failure may depend on how the full batch was combined.`;
   if (issue === undefined) {
     if (issues.filter(({ state }) => state === "open").length >= 10) {
       console.log("Flaky test pilot has 10 open issues. Triage them before creating more.");
@@ -157,14 +177,6 @@ async function record(repo: string, token: string, pair: GreenPair, now: number)
   }
   const messages = [issue, ...(await api.comments(issue))].filter(bot);
   if (messages.some((item) => item.body?.includes(marker) === true)) return;
-  if (
-    messages.some(
-      (item) =>
-        Date.parse(item.created_at) > now - DAY &&
-        /<!-- (?:bisect-both-halves-green|flaky-occurrence):/u.test(item.body ?? ""),
-    )
-  )
-    return;
   if (issue.state === "closed") await api.get(`issues/${issue.number}`, "PATCH", { state: "open" });
   await api.comment(issue, body);
 }
@@ -199,12 +211,17 @@ export function lintBefore(root: string, before: string, file: string): boolean 
     );
     if (result.error) throw result.error;
     const parsed = JSON.parse(result.stdout) as {
-      diagnostics?: unknown[];
+      diagnostics?: { code?: string }[];
       number_of_files?: number;
     };
     if (parsed.number_of_files !== 1) throw new Error(`Oxlint did not check ${file}`);
     if (result.status === 0 && parsed.diagnostics?.length === 0) return true;
-    if (result.status === 1 && (parsed.diagnostics?.length ?? 0) > 0) return false;
+    if (result.status === 1 && (parsed.diagnostics?.length ?? 0) > 0) {
+      // The old test may refer to symbols removed by the fix. Compiler errors do not prove lint coverage.
+      if (parsed.diagnostics?.some(({ code }) => /(?:^|\()TS\d+\b/u.test(code ?? "")) === true)
+        return undefined;
+      return false;
+    }
     throw new Error(`Oxlint could not evaluate ${file}`);
   } finally {
     writeFileSync(full, current);
@@ -221,14 +238,15 @@ function closingRefs(text: string): Set<number> {
 
 async function pushClosures(
   api: ReturnType<typeof forge>,
+  root: string,
   range: string,
   issues: readonly Issue[],
 ): Promise<Set<number>> {
-  const closing = closingRefs(git(".", ["log", "--format=%B", range]));
+  const closing = closingRefs(git(root, ["log", "--format=%B", range]));
   if (!issues.some((issue) => issue.state === "closed" && !closing.has(issue.number)))
     return closing;
 
-  for (const line of git(".", ["log", "--first-parent", "--format=%H %s", range]).split("\n")) {
+  for (const line of git(root, ["log", "--first-parent", "--format=%H %s", range]).split("\n")) {
     const match = /^([a-f0-9]{40}) .* \(#([1-9]\d*)\)$/u.exec(line);
     if (match?.[2] === undefined) continue;
     const response = await api.get(`pulls/${match[2]}`, "GET", undefined, 404);
@@ -240,35 +258,42 @@ async function pushClosures(
   return closing;
 }
 
-async function checkPush(repo: string, token: string, before: string, after: string, now: number) {
+export async function checkPush(
+  repo: string,
+  token: string,
+  before: string,
+  after: string,
+  now: number,
+  root = ".",
+): Promise<void> {
   if (!isSha(before) || !isSha(after)) throw new Error("Expected both GitHub push endpoints");
-  if (before === "0".repeat(40) || !hasCommit(".", before)) {
+  if (before === "0".repeat(40) || !hasCommit(root, before)) {
     console.log(
       "Previous main commit unavailable; check the push history before evaluating rule gaps.",
     );
     return;
   }
   const paths = new Set(
-    git(".", ["diff", "--no-renames", "--name-only", "-z", before, after]).split("\0"),
+    git(root, ["diff", "--no-renames", "--name-only", "-z", before, after]).split("\0"),
   );
-  const production = [...paths].some((path) => path.startsWith("engine/src/"));
+  const production = [...paths].some(productionSource);
   if (!production && ![...paths].some((path) => TEST_FILE.test(path))) return;
   const api = forge(repo, token);
   const issues = await api.issues(new Date(now - 30 * DAY).toISOString());
   if (issues.length === 0) return;
   const range = `${before}..${after}`;
-  const closing = await pushClosures(api, range, issues);
+  const closing = await pushClosures(api, root, range, issues);
   for (const issue of issues) {
     const file = issueFile(issue);
     const closes = closing.has(issue.number);
     if (!closes && (issue.state !== "open" || !paths.has(file))) continue;
-    if (issue.labels.some(({ name }) => name === "rule-gap" || name === "prod-fix")) continue;
+    if (issue.labels.some(({ name }) => name === "rule-gap")) continue;
     const comments = await api.comments(issue);
     const marker = `<!-- flaky-fix:${after} -->`;
     if (comments.some((message) => bot(message) && message.body?.includes(marker) === true))
       continue;
     const result = evaluateGap(issue, comments, paths, closes, now, () =>
-      lintBefore(".", before, file),
+      lintBefore(root, before, file),
     );
     if (result === undefined) continue;
     await publishGap(api, issue, result, before, after, marker);
@@ -286,8 +311,12 @@ async function publishGap(
   if (result === "rule-gap" || result === "prod-fix") {
     const labels = result === "rule-gap" ? ["rule-gap", "ready"] : ["prod-fix"];
     for (const label of labels) await api.label(label, "ededed");
-    if (result === "rule-gap" && issue.state === "closed")
-      await api.get(`issues/${issue.number}`, "PATCH", { state: "open" });
+    if (result === "rule-gap") {
+      if (issue.state === "closed")
+        await api.get(`issues/${issue.number}`, "PATCH", { state: "open" });
+      if (issue.labels.some(({ name }) => name === "prod-fix"))
+        await api.get(`issues/${issue.number}/labels/prod-fix`, "DELETE", undefined, 404);
+    }
     await api.get(`issues/${issue.number}/labels`, "POST", { labels });
   }
   const note = result === "covered" ? "The pre-fix test failed blocking lint." : result;
@@ -299,6 +328,6 @@ if (import.meta.main) {
   if (repo === undefined || repo === "" || token === undefined || token === "")
     throw new Error("Set GITHUB_REPOSITORY and GH_TOKEN");
   if (GREEN_PAIR !== undefined && GREEN_PAIR !== "")
-    await record(repo, token, JSON.parse(GREEN_PAIR) as GreenPair, Date.now());
+    await record(repo, token, JSON.parse(GREEN_PAIR) as GreenPair);
   else await checkPush(repo, token, BEFORE ?? "", AFTER ?? "", Date.now());
 }

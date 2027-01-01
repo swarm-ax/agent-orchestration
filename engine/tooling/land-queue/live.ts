@@ -364,8 +364,8 @@ export async function finalizeLiveCycle(
     verdict.failed.push("- the engine sources cannot be hashed; the plan job names the error");
   }
   if (decision.action === "pass") {
-    await probes.recordGreenProbe(cycle, wal);
     unpublished = await certify(cycle, wal, refSha, certification(cycle, wal));
+    await probes.recordGreenProbe(cycle, wal);
     if (unpublished !== undefined) {
       // The publication takes minutes: a backoff counts from the failure, not from the verdict.
       nowMs = deps.now();
