@@ -194,7 +194,7 @@ const REASONS: ReadonlySet<string> = new Set([
 let staticReasons: ReadonlySet<string> | undefined;
 const WRAPPERS = ["capacity cooldowns: ", "follow-ups: ", "reviewer selection: "];
 
-function bucket(reason: string): string {
+export function recordedDeferReason(reason: string): string {
   if (reason.startsWith("handler failed:")) return "handler failed";
   if (reason.endsWith("; Node 26 runtime unavailable")) return "Node 26 unavailable";
   if (reason.startsWith("reviewer selection: cannot read ")) return "catalog-unreadable";
@@ -331,7 +331,7 @@ export function recordCall(
     const [command = "", ...args] = argv;
     const waited = Math.round(meter?.waitMs ?? 0);
     const attempts = meter?.attempts ?? 0;
-    const defer = "defer" in outcome ? bucket(outcome.defer) : undefined;
+    const defer = "defer" in outcome ? recordedDeferReason(outcome.defer) : undefined;
     const row: Row = {
       v: 1,
       at: new Date().toISOString(),
