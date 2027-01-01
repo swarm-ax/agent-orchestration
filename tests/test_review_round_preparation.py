@@ -209,3 +209,18 @@ class ReviewRoundPreparation(ReceiptFixture):
             self.record("mine", self.head)
         self.assertEqual(self.rounds(), ["mine"])
         self.assertTrue(Path(str(self.ledger) + ".order").read_bytes().endswith(b"S"))
+
+    def test_adjudication_is_guarded_before_the_first_effect(self):
+        from tests.test_review_adjudicate import Adjudications, SPEC
+
+        before = self.ledger.read_bytes()
+        append = orch._append_ledger
+
+        def change_policy(*args, **kwargs):
+            self.review_limit(1)
+            return append(*args, **kwargs)
+
+        with mock.patch.object(orch, "_append_ledger", change_policy), self.competitor(lambda: None):
+            out = Adjudications.report(self, spec=SPEC, rc=1)
+        self.assertIn("identity evidence changed before admission", out)
+        self.assertEqual(self.ledger.read_bytes(), before)

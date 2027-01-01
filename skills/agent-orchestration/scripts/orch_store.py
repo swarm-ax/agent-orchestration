@@ -471,6 +471,8 @@ class JsonlStore(StorageBackend):
     def _write(self, target, rows, mode, limit, paired, *, switch=None):
         change = self.ledger._refs and self.ledger._refs.current_change()
         guarded = ("review-round", "review-cap", "implementation", "escalate", "select", "select-receipt", "dispatch-check")
+        if change and change.args.cmd == "review-round" and getattr(change, "prepared_guard", None):
+            guarded += ("ReviewFindingAdjudicated", "self-review")
         binding = change and change.args.cmd == "dispatch-check" and any(
             r.get("event") in ("select", "review-cap", "gate") for r in rows)
         if binding or (change and change.admission and any(r.get("event") in guarded for r in rows)):
