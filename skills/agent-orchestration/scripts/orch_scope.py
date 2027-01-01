@@ -168,7 +168,7 @@ def _scope_author(core, a, root, base, head):
         vars(change).pop("remotes", None)
 
     def invalidates(entry):
-        return (entry.get("event") != "usage" or entry.get("repo") not in (None, repo)
+        return (entry.get("event") != "usage" or entry.get("repo") is not None
                 or core._sibling_module("orch_identity_locality_io").extract_row_commits(entry))
 
     with admission.prepared_lock(core, path, inputs=inputs, prepare=prepare, reset=reset, retry=retry,

@@ -309,7 +309,7 @@ def prepared_lock(core, path, *, inputs, prepare, reset, retry, invalidates=None
 
     for attempt in range(8):
         if attempt:
-            del result
+            result = None
             reset()
         before = manifest()
         active = dict(before[0]).get(store.path) is not None

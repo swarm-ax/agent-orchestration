@@ -113,7 +113,7 @@ class ScopePreparation(ReceiptFixture):
                 if kind == "remove":
                     self.archive.write_bytes(other)
 
-                def mutate():
+                def mutate(kind=kind):
                     if kind == "replace":
                         self.archive.write_bytes(other)
                         self.archive.replace(self.ledger)
@@ -144,7 +144,7 @@ class ScopePreparation(ReceiptFixture):
             with self.subTest(size=len(line), rc=rc):
                 self.ledger.write_bytes(b'{"event":"usage"}\n')
 
-                def append():
+                def append(line=line):
                     with self.ledger.open("ab") as stream:
                         stream.write(line)
 
@@ -176,7 +176,7 @@ class ScopePreparation(ReceiptFixture):
                 if kind == "disappear":
                     self.ledger.touch()
 
-                def mutate():
+                def mutate(kind=kind):
                     if kind == "appear":
                         self.ledger.touch()
                     elif kind == "disappear":
