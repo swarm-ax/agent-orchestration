@@ -26,6 +26,7 @@ type TierGroup = { shape: TierShape; threads: Map<string, number> };
 export type TierEntry = undefined | true | null | { sig: string; shape: TierShape; thread: string };
 export type FastTierState = {
   disabled: boolean;
+  deferForPolicy: boolean;
   matcher: TierMatcher | undefined;
   tiered: boolean;
   needsPython: boolean;
@@ -38,6 +39,7 @@ export function createFastTierState({ tierSource: source }: TierCheckContext): F
   const flag = source?.policyErrors === false ? source.flagUnapprovedFast : undefined;
   return {
     disabled: flag === false,
+    deferForPolicy: source !== undefined && flag === undefined,
     matcher: source !== undefined && flag === true ? loadFastTierMatcher(source) : undefined,
     tiered: false,
     needsPython: false,
@@ -79,6 +81,7 @@ function tierShape(row: Row, tier: string): TierShape {
 /** Captures the compact tier context of one usage row without retaining raw rows or hashing. */
 export function captureTierRow(row: Row, state: FastTierState, eager: boolean): TierEntry {
   if (state.disabled || !Object.hasOwn(row, "service_tier")) return undefined;
+  if (state.deferForPolicy) return true;
   const { service_tier: tier, tier_thread: thread, provider: rawProv } = row;
   if (typeof tier !== "string" || typeof thread !== "string" || !RUN_ID.test(thread)) return true;
   if (!ASCII.test(tier)) return null;

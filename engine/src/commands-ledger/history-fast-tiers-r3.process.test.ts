@@ -220,6 +220,12 @@ for (const [caseName, count, rowFields, windows] of [
         assert.equal(actual.stderr, "");
         assert.equal(actual.stdout.includes("note:"), false);
         assert.equal(readdirSync(box.cfg).includes(LOCK_NAME), false);
+        if (caseName === "distinct standard signatures") {
+          writeFileSync(box.assets, BASE_ASSETS.replace("true", "notbool"));
+          const deferred = runCapped([...window], box.cwd, box.assets, box.env);
+          assert.equal(deferred.status, "defer", JSON.stringify(deferred));
+          assert.equal(readdirSync(box.cfg).includes(LOCK_NAME), false);
+        }
       });
     });
   }
