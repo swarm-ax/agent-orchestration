@@ -571,7 +571,11 @@ def _round_revision(core, a, root):
     """Pin local review inputs without repeating target discovery or contacting a remote."""
     admission = core._sibling_module("orch_identity_admission")
     assets = core._opt_str(a, "assets") or core.def_assets()
-    checkout = admission.checkout_revision(core, a, root, assets)
+    checkout = admission.checkout_revision(core, a, root, assets, {}, tips=True)
+    files = (assets, core._opt_str(a, "catalog") or core.DEF_CATALOG,
+             os.path.join(os.path.dirname(assets), "catalog.local.yaml"),
+             os.path.join(root, "AGENTS.md"), os.path.join(root, ".agents/orchestration.md"))
+    checkout = checkout, tuple(map(admission._identity_file_stamp, files))
     request = (a.ref, a.repo, a.repo_dir, a.ledger, a.selection, a.cap, a.self_review, tuple(a.resolves or ()),
                a.delta_from, a.rebase_from, a.merge_from, a.dirty, None if a.selection else a.run_id)
     if not a.base:
@@ -619,7 +623,7 @@ def _prepare_round(core, a, root, stack, original):
             router._state(change).context["prepared_failure"] = True
             return None
         if bundle:
-            commits = frozenset(sha for item in bundle.snapshot.items for sha in item.entry.commits)
+            commits, _ = router.prepared_evidence(core, change, aliases)
             objects["bundle"] = commits, bundle.present_commits & commits
         cap = core._sibling_module("orch_review_cap")
         if a.cap:

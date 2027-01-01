@@ -243,6 +243,10 @@ def ensure_bundle(
         return None
 
 
+def prepared_evidence(core, change, aliases):
+    return core._sibling_module("orch_identity_scope_io").prepared_evidence(core, change, _state(change).bundle.snapshot, aliases)
+
+
 def compare_row(
     change, row: Mapping, admitted: bool, reader: str, repo: str | None, *,
     aliases=None, pre_derived_candidate=None, decoded_prior=None,

@@ -487,7 +487,7 @@ class _RankingRows(list):
                             if segments and len(self) == sum(count for count, _ in segments) else None)
         self.shadow_rows = tuple(summary.shadow_rows)
         self.shadow_strict_invalid = bool(summary.strict_invalid)
-        self.end = summary.end
+        self.end, self.line_count = summary.end, summary.line_count
 
 
 def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False, path=None):
@@ -529,14 +529,19 @@ def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False, path
     return rows
 
 
-def extend_rows(core, rows, appended):
-    """Add what a fresh default strict read would add for rows appended after `rows` was read."""
-    for row in appended:
-        if (compact := _compact(core, row)) is not None:
-            if "_source_digest" in compact and compact["event"] not in _MODEL_VIEW_EVENTS:
-                compact = _restore_projection(core, compact)
-            rows.append((len(rows), compact))
-            rows.fingerprint = None
+def extend_rows(core, rows, lines):
+    """Add what a fresh default strict read would add for `lines` appended after `rows` was read."""
+    summary = _LedgerSummary(None)
+    summary.line_count = rows.line_count
+    _summarize(core, lines, summary)
+    for row in summary.rows:
+        if "_source_digest" in row and row["event"] not in _MODEL_VIEW_EVENTS:
+            row = _restore_projection(core, row)
+        rows.append((len(rows), row))
+        rows.fingerprint = None
+    rows.shadow_rows += tuple(summary.shadow_rows)
+    rows.shadow_strict_invalid |= bool(summary.strict_invalid)
+    rows.line_count = summary.line_count
 
 
 def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlog=False, cache_writes=True, strict=False, model_views=False, identity_only=False):

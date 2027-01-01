@@ -111,42 +111,11 @@ def _implementation_receipts(core, path, repo, ref, aliases, *, legacy=False, re
     return author_for
 
 
-def _scope_tail(core, change, snapshot, aliases):
-    """A new witness, plan, correction or parent can reclassify existing rows."""
-    scope = core._sibling_module("orch_gate_identity_scope")
-    io = core._sibling_module("orch_identity_scope_io")
-    modules = io.load_scope_modules(core)
-    request = snapshot.request.row
-    parents = {item.entry.parent_row_id for item in snapshot.items if item.entry.parent_row_id}
-    tokens = set(scope._extract_keys(request)[0])
-    for item in snapshot.candidates:
-        tokens.update(scope._direct_spelling_witness(request, item.entry.row)[2])
-    forge = modules.plan_edges._plan_is_forge_shaped(modules.contract, request)
-
-    def invalidates(row):
-        event = row.get("event")
-        if event in ("usage", "gate", "quota-sample"):
-            return False
-        if (not isinstance(event, str) or event == "identity-correction" or not isinstance(row.get("ref"), str)
-                or not row["ref"] or row.get("linked_issues") or row.get("parent_conflict")
-                or row.get("component") == core._ledger.SKILL_COMPONENT):
-            return True
-        entry = io.build_scope_entry(core, 0, row, aliases=aliases)
-        if (entry.parent_row_id or entry.digest in parents or entry.digest in snapshot.by_digest
-                or tokens.intersection(scope._extract_keys(entry.row)[0])
-                or scope._direct_spelling_witness(request, entry.row)[0]):
-            return True
-        if event in ("implementation", "review-round") and forge and entry.base and entry.head:
-            if modules.plan_edges._plan_local_identity(modules.contract, entry.row, aliases):
-                return True
-        if event == "implementation":
-            prior = core._refs._decode(core, row)
-            target, number = change.target(snapshot.request.project)
-            relation = core._refs._compare_refs(core, prior, target, aliases)
-            return relation == "same" or (relation == "unresolved" and number and number == core._refs._candidate_number(core, row))
-        return False
-
-    return invalidates
+def _effective_author(core, a, ap):
+    catalog = core.load_catalog_with_local(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap)
+    effective = core._parse_pme(a.author, allow_slash=True)
+    model = core.resolve_implementer(catalog, effective[1]) if effective else None
+    return effective, model and (model["id"], core.review_family(model))
 
 
 def _scope_author(core, a, root, base, head):
@@ -154,21 +123,28 @@ def _scope_author(core, a, root, base, head):
     admission = core._sibling_module("orch_identity_admission")
     router = core._sibling_module("orch_identity_shadow_router")
     change = core._refs.current_change()
-    original = admission.checkout_revision(core, a, root, ap)
-    catalog = core.load_catalog_with_local(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap)
+    asset_stamps = {}
+    original = admission.checkout_revision(core, a, root, ap, asset_stamps, tips=False)
+    catalogs = (core._opt_str(a, "catalog") or core.DEF_CATALOG,
+                os.path.join(os.path.dirname(os.path.abspath(ap)), "catalog.local.yaml"))
+
+    def catalog_stamps():
+        return tuple(map(admission._identity_file_stamp, catalogs))
+
+    catalog_original = catalog_stamps()
+    author = effective, model = _effective_author(core, a, ap)
     aliases = core._repo_aliases(core._assets_at(ap))
     repo = core._log_repo(None, aliases, root)
-    effective = core._parse_pme(a.author, allow_slash=True)
-    model = core.resolve_implementer(catalog, effective[1]) if effective else None
     if not model or not repo or not a.ref or not a.author_role or not head:
         raise ValueError("pass --ref, --author P:M@E and --author-role from the effective author of the committed range")
-    if not core.review_family(model):
-        raise ValueError(f"set a non-empty family for {model['id']} in the catalog and rerun scope")
+    model_id, family = model
+    if not family:
+        raise ValueError(f"set a non-empty family for {model_id} in the catalog and rerun scope")
     ref = core._review_checkout_ref(root, a.ref)
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
     row = {"event": "implementation", "repo": repo, "ref": ref, "base": base, "head": head,
-           "role": a.author_role, "provider": effective[0], "model": model["id"],
-           "effort": effective[2], "family": core.review_family(model)}
+           "role": a.author_role, "provider": effective[0], "model": model_id,
+           "effort": effective[2], "family": family}
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
 
     retry = "identity evidence changed; rerun " + core._orch_command(
@@ -178,7 +154,8 @@ def _scope_author(core, a, root, base, head):
     commits = present = frozenset()
 
     def inputs():
-        return (vars(a) == request and admission.checkout_revision(core, a, root, ap) == original
+        return (vars(a) == request and admission.checkout_revision(core, a, root, ap, asset_stamps, tips=False) == original
+                and (catalog_stamps() == catalog_original or _effective_author(core, a, ap) == author)
                 and locality.batch_check_present_commits(root, commits) == present
                 and core._review_commit(root, core._opt_str(a, "head") or "HEAD") == head
                 and core._git(root, "--no-replace-objects", "merge-base", "--", a.base, head) == (0, base + "\n")
@@ -193,9 +170,8 @@ def _scope_author(core, a, root, base, head):
             router._state(change).context["prepared_failure"] = True
             return None
         bundle = router._state(change).bundle
-        commits = frozenset(sha for item in bundle.snapshot.items for sha in item.entry.commits)
+        commits, tail = router.prepared_evidence(core, change, aliases)
         present = bundle.present_commits & commits
-        tail = _scope_tail(core, change, bundle.snapshot, aliases)
         output = io.StringIO()
         with core._refs.change_input(core, a), redirect_stdout(output):
             lookup = core._refs.current_change()

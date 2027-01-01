@@ -25,8 +25,8 @@ SCRIPTS = Path(orch.__file__).parent
 SUFFIX = ".reviews.lock.sqlite"
 # The sites that took `<realpath(ledger)>.reviews.lock` with `flock` (#617 B5); each now waits through `reviews_lock`,
 # and `orch_landing_base` names the lock for its two `bounded_file_lock` sites and for `reviews_lock` itself.
-SITES = {"orch_dispatch_check.py": 1, "orch_dispatch_select.py": 1, "orch_landing_base.py": 3, "orch_landing_check.py": 1,
-         "orch_review_cap.py": 3, "orch_review_rounds.py": 1, "orch_scope.py": 1}
+SITES = {"orch_dispatch_check.py": 1, "orch_dispatch_select.py": 1, "orch_identity_admission.py": 1, "orch_landing_base.py": 3,
+         "orch_landing_check.py": 1, "orch_review_cap.py": 3, "orch_review_rounds.py": 1}
 
 
 class ReviewsLockPaths(unittest.TestCase):

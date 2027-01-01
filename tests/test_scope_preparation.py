@@ -1,6 +1,7 @@
 """Race barriers for command-local author evidence."""
 
 from contextlib import contextmanager
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -173,9 +174,11 @@ class ScopePreparation(ReceiptFixture):
         self.assertEqual(len(self.implementations()), 1)
 
     def test_guarded_write_rejects_active_change_and_configuration_drift(self):
+        policy = self.policy.read_text()
         for kind in ("appear", "disappear", "assets", "policy", "remote", "head", "target"):
             with self.subTest(kind=kind):
                 self.ledger.unlink(missing_ok=True)
+                self.range[1] = "origin/main" if kind == "target" else self.base
                 if kind == "disappear":
                     self.ledger.touch()
 
@@ -185,9 +188,10 @@ class ScopePreparation(ReceiptFixture):
                     elif kind == "disappear":
                         self.ledger.unlink()
                     elif kind == "assets":
-                        Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text("{}\n")
+                        Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text(
+                            "preferences: {ledger: {repo_aliases: {example: renamed}}}\n")
                     elif kind == "policy":
-                        self.policy.touch()
+                        self.policy.write_text("- Repo-name: another\n")
                     elif kind == "remote":
                         self.git("remote", "add", "extra", "https://forge.example/test/app")
                     elif kind == "head":
@@ -198,31 +202,143 @@ class ScopePreparation(ReceiptFixture):
                 with self.barrier(mutate, phase="write"):
                     self.assertIn("rerun orch.py scope", self.author(rc=1))
                 self.assertFalse(self.ledger.exists() and self.ledger.stat().st_size)
+                self.policy.write_text(policy)
+                Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).unlink(missing_ok=True)
+
+    def unrelated_activity(self):
+        """Yield each name and mutation that another worktree can make while `scope` runs."""
+        clone = self.root / "clone"
+        self.git("clone", "-q", "--no-hardlinks", str(self.checkout), str(clone))
+        self.git("-C", str(clone), "commit", "--allow-empty", "-qm", "elsewhere")
+        fetched = self.git("-C", str(clone), "rev-parse", "HEAD")
+        lane = self.root / "lane"
+
+        def commit():
+            commit = self.git("commit-tree", "HEAD^{tree}", "-p", self.head, "-m", "other checkout")
+            self.git("update-ref", "refs/heads/other", commit)
+
+        def assets():
+            Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text("updated: 2027-01-01\n")
+
+        def catalog():
+            (self.root / "catalog.local.yaml").write_text("models: []\n")
+
+        yield "commit", commit
+        yield "repack", lambda: self.git("pack-refs", "--all", "--prune")
+        yield "config", lambda: self.git("config", "branch.zz.remote", "origin")
+        yield "track", lambda: self.git("branch", "--track", "tracked", "origin/main")
+        yield "fetch", lambda: self.git("fetch", "-q", str(clone), "+HEAD:refs/remotes/origin/main")
+        yield "worktree", lambda: self.git("worktree", "add", "-q", "-b", "lane", str(lane), self.base)
+        yield "lane commit", lambda: self.git("-C", str(lane), "commit", "--allow-empty", "-qm", "lane")
+        yield "lane config", lambda: self.git("config", "extensions.worktreeConfig", "true")
+        yield "gc", lambda: self.git("gc", "-q")
+        yield "policy rewrite", self.policy.touch
+        yield "assets", assets
+        yield "catalog", catalog
+        self.assertEqual(self.git("rev-parse", "origin/main"), fetched)
 
     def test_unrelated_refs_repack_and_other_checkout_do_not_invalidate(self):
-        def other_commit():
-            tree = self.git("rev-parse", "HEAD^{tree}")
-            commit = self.git("commit-tree", tree, "-p", self.head, "-m", "other checkout")
-            self.git("update-ref", "refs/heads/other", commit)
-            self.git("pack-refs", "--all", "--prune")
+        for count, (kind, mutate) in enumerate(self.unrelated_activity()):
+            for phase in ("wait", "write"):
+                if phase == "write" and kind in ("track", "worktree"):
+                    continue
+                with self.subTest(kind=kind, phase=phase):
+                    self.ref = f"EX-{count}-{phase}"
+                    with self.barrier(mutate, phase=phase) as scans:
+                        self.author()
+                    self.assertEqual(scans.call_count, 1)
+                    self.assertEqual(self.implementations()[-1]["ref"], self.ref)
 
-        with self.barrier(other_commit, phase="write") as scans:
+    def test_branch_tracking_at_write_does_not_invalidate(self):
+        with self.barrier(lambda: self.git("branch", "--track", "tracked", "origin/main"), phase="write"):
             self.author()
-        self.assertEqual(scans.call_count, 1)
         self.assertEqual(len(self.implementations()), 1)
 
-    def test_supplied_tip_changes_even_with_same_merge_base(self):
-        self.git("update-ref", "refs/heads/topic-base", self.base)
-        self.range[1] = "topic-base"
+    def test_fetched_commit_matters_only_to_consulted_rows(self):
+        self.ref = "PR-7"
+        clone = self.root / "clone"
+        for ref, rc in (("PR-8", 0), ("PR-7", 1)):
+            with self.subTest(ref=ref):
+                self.git("clone", "-q", "--no-hardlinks", str(self.checkout), str(clone / ref))
+                self.git("-C", str(clone / ref), "commit", "--allow-empty", "-qm", ref)
+                head = self.git("-C", str(clone / ref), "rev-parse", "HEAD")
+                self.ledger.write_text(json.dumps(
+                    dict(event="review-round", repo="another", ref=ref, base=head, head=head)) + "\n")
+                with self.barrier(partial(self.git, "fetch", "-q", str(clone / ref), "HEAD"), phase="write"):
+                    self.author(rc=rc)
+                self.assertEqual(len(self.implementations()), 1 - rc)
 
-        def advance():
-            tip = self.git("commit-tree", self.base + "^{tree}", "-p", self.base, "-m", "advance")
-            self.git("update-ref", "refs/heads/topic-base", tip)
-            self.assertEqual(self.git("merge-base", tip, self.head), self.base)
+    def test_consulted_remote_url_changes_are_rejected(self):
+        self.policy.write_text("- High risk: index.txt\n")
+        config = self.checkout / ".git/config"
+        original = config.read_bytes()
+        for old, new, rc in (
+            ("https://forge.example/test/app", "git@forge.example:test/app.git", 0),
+            ("https://forge.example/test/app", "https://forge.example/test/other", 1),
+            ("/srv/app", "/srv/other", 1),
+        ):
+            for include in (False, True):
+                with self.subTest(old=old, new=new, include=include):
+                    self.ledger.unlink(missing_ok=True)
+                    config.write_bytes(original)
+                    self.git("remote", "set-url", "origin", old)
+                    extra = self.root / "extra.config"
+                    extra.write_text("")
+                    self.git("config", "include.path", str(extra))
 
-        with self.barrier(advance):
+                    def mutate(new=new, old=old, include=include, extra=extra):
+                        if include:
+                            extra.write_text(f'[url "{new}"]\n\tinsteadOf = {old}\n'
+                                             f'[remote "origin"]\n\turl = {new}\n')
+                            self.git("config", "--unset", "remote.origin.url")
+                        else:
+                            self.git("remote", "set-url", "origin", new)
+
+                    with self.barrier(mutate, phase="write"):
+                        out = self.author(rc=rc)
+                    if rc:
+                        self.assertIn("rerun orch.py scope", out)
+                    self.assertEqual(self.ledger.exists(), not rc)
+
+    def test_policy_that_becomes_unreadable_is_rejected(self):
+        self.policy.write_text("- High risk: index.txt\n")
+        with self.barrier(lambda: self.policy.write_bytes(b"") or self.policy.chmod(0), phase="write"):
             self.assertIn("rerun orch.py scope", self.author(rc=1))
         self.assertFalse(self.ledger.exists())
+
+    def test_author_model_change_is_rejected(self):
+        local = self.root / "catalog.local.yaml"
+        with self.barrier(lambda: local.write_text("models: [{id: engine-a, family: changed}]\n"), phase="write"):
+            self.assertIn("rerun orch.py scope", self.author(rc=1))
+        self.assertFalse(self.ledger.exists())
+
+    def test_supplied_tip_invalidates_only_when_the_merge_base_moves(self):
+        self.range[1] = "origin/main"
+        clone = self.root / "clone"
+        self.git("clone", "-q", str(self.checkout), str(clone))
+        self.git("-C", str(clone), "checkout", "-q", "--detach", self.base)
+        self.git("-C", str(clone), "commit", "--allow-empty", "-qm", "advance")
+        for phase in ("wait", "write"):
+            for source, moved in ((str(clone), False), (".", True)):
+                with self.subTest(phase=phase, moved=moved):
+                    self.ledger.unlink(missing_ok=True)
+                    self.git("update-ref", "refs/remotes/origin/main", self.base)
+
+                    def fetch(source=source, moved=moved):
+                        self.git("fetch", "-q", source, "+HEAD:refs/remotes/origin/main")
+                        self.assertNotEqual(self.git("rev-parse", "origin/main"), self.base)
+                        self.assertEqual(self.git("merge-base", "origin/main", self.head) != self.base, moved)
+
+                    with self.barrier(fetch, phase=phase):
+                        out = self.author(rc=int(moved))
+                    if moved:
+                        self.assertIn("rerun orch.py scope", out)
+                    self.assertEqual(self.ledger.exists(), not moved)
+
+    def test_new_branch_at_the_same_head_does_not_invalidate(self):
+        with self.barrier(lambda: self.git("switch", "-q", "-c", "renamed"), phase="write"):
+            self.author()
+        self.assertEqual(len(self.implementations()), 1)
 
     def test_rotated_prefix_and_fresh_tail(self):
         self.ref = "PR-7"
