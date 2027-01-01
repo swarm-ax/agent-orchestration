@@ -19,6 +19,7 @@ export { namedLedger } from "./log-assets.ts";
 
 export type TierSource = {
   readonly host: { cwd: string; assetsPath: string; env: Env };
+  readonly folder: string;
   readonly policyErrors: boolean;
   readonly flagUnapprovedFast: boolean | undefined;
   readonly hasApprovedFast: boolean;
@@ -34,8 +35,6 @@ export type HistoryAssets = {
   snapshotRepo(name: string): string;
   /** For a ledger with `service_tier` rows: what Python then loads, which may warn or fail. */
   checkTiers(): void;
-  /** Caller environment and pre-catalog policy state for recorded fast-tier resolution. */
-  env?: Env | undefined;
   tierSource?: TierSource | undefined;
 };
 
@@ -98,13 +97,6 @@ function followupsOf(assets: YamlMap, source: string): HistoryAssets["followups"
   });
 }
 
-function hasApprovedFastGrants(assets: YamlMap): boolean {
-  const approved = preference(assets, "approved_fast");
-  if (approved === undefined || approved === null) return false;
-  return !Array.isArray(approved) || approved.length > 0;
-}
-
-/** `_flag_unapproved_fast`: repo policy `Usage.flag_unapproved_fast` overrides `assets.yaml`. */
 function resolveFlagUnapprovedFast(
   fields: ReadonlyMap<string, string>,
   assets: YamlMap,
@@ -182,11 +174,13 @@ export function historyAssets(
     loadView();
     requireStandardTiers(host);
   };
+  const approved = preference(assets, "approved_fast");
   const tierSource: TierSource = {
     host,
+    folder: dirname(path),
     policyErrors: errors.length > 0,
     flagUnapprovedFast: resolveFlagUnapprovedFast(fields, assets),
-    hasApprovedFast: hasApprovedFastGrants(assets),
+    hasApprovedFast: approved != null && (!Array.isArray(approved) || approved.length > 0),
     loadView,
   };
   return {
@@ -195,7 +189,6 @@ export function historyAssets(
     repoKey: view === undefined ? repoKey : (name) => view.repoKey(name),
     snapshotRepo,
     checkTiers,
-    env,
     tierSource,
     assets,
     rotateAt,

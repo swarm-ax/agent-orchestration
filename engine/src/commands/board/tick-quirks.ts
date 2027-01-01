@@ -24,7 +24,7 @@ const WORDS = new Set(
 );
 
 /** `_provider_config(assets, provider)`, undefined where it is `{}`. */
-function configOf(
+export function configOf(
   view: AssetsView | undefined,
   provider: string,
 ): YamlMap | undefined | typeof UNPROVEN {

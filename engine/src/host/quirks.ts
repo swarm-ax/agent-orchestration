@@ -4,6 +4,8 @@
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { truthy } from "../reviewer-selection/catalog.ts";
 
+const PLAIN_KEY = /^[A-Za-z][A-Za-z0-9._/-]*(?![\s\S])/u;
+const YAML_WORDS = new Set(["yes", "no", "true", "false", "on", "off", "null"]);
 const NATIVE = new Set(["antigravity", "claude", "codex"]);
 
 /** A value or key this cannot spell as Python would. */
@@ -66,6 +68,7 @@ export function providerQuirk(
   field: string,
   backend?: string,
   family?: string,
+  guardKeys = false,
 ): YamlValue | undefined | typeof UNPROVEN {
   const pool = config ?? new Map([["id", provider]]);
   const id = pool.get("id");
@@ -90,6 +93,13 @@ export function providerQuirk(
   if (!(quirks instanceof Map)) return undefined;
   for (const key of keys) {
     if (key === UNPROVEN) return UNPROVEN;
+    if (
+      guardKeys &&
+      key !== null &&
+      quirks.has(key) &&
+      (!PLAIN_KEY.test(key) || YAML_WORDS.has(key.toLowerCase()))
+    )
+      return UNPROVEN;
     // Both YAML readers keep mapping keys as strings, including quoted and scalar-looking keys.
     const values = key === null ? undefined : quirks.get(key);
     if (values instanceof Map && values.has(field)) return values.get(field);

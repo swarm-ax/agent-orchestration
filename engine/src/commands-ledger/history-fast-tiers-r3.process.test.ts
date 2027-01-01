@@ -97,73 +97,60 @@ function runCapped(args: string[], cwd: string, assets: string, env: Record<stri
   };
 }
 
-// R2-1: evicted-row invariant (before, boundary, inside) in both history and history --usage.
-// 1024 leading standard rows trigger eager matcher loading before the problematic `1pool` row.
-for (const viewArgs of [[], ["--usage"]] as string[][]) {
+// Large windows exercise in-scan pruning. Only surviving rows may cause a tier deferral.
+for (const viewArgs of [[], ["--usage"]]) {
   const label = viewArgs.length === 0 ? "history" : "history --usage";
-  const cases: [string, string, boolean][] = [
-    // Problematic row well before the --last 1025 window (evicted).
-    ["evicted before window", stdRow().repeat(1024) + badRow() + stdRow().repeat(1100), false],
-    // Problematic row at the exact eviction boundary (position 1025 from the end of 2025 -> evicted).
-    ["evicted at boundary", stdRow().repeat(1024) + badRow() + stdRow().repeat(1025), false],
-    // Problematic row just inside the window (position 1024 from the end -> survives).
-    ["surviving inside window", stdRow().repeat(1024) + badRow() + stdRow().repeat(1024), true],
-  ];
-  for (const [name, ledger, expectDefer] of cases) {
-    void test(`R2-1 ${label}: problematic row ${name}`, () => {
-      withBox({ "catalog.local.yaml": BAD_QUIRK_CATALOG, "ledger.jsonl": ledger }, (box) => {
-        const args = [...viewArgs, "--last", "1025"];
-        const actual = runLedgerCommand("history", args, {
-          cwd: box.cwd,
-          assetsPath: box.assets,
-          env: box.env,
-        });
-        if (expectDefer) {
-          assert.equal(actual.status, "defer", JSON.stringify(actual));
-        } else {
-          assert.equal(actual.status, "handled", JSON.stringify(actual));
-          const py = spawnSync("python3", [orch.pathname, "history", ...args], {
+  for (const [position, tail, survives] of [
+    ["before window", 1100, false],
+    ["at eviction boundary", 1025, false],
+    ["inside window", 1024, true],
+  ] as const) {
+    for (const malformed of ["none", "before", "after"]) {
+      void test(`R2-1 ${label}: problematic row ${position}, malformed JSON ${malformed}`, () => {
+        const ledger =
+          stdRow().repeat(1024) +
+          (malformed === "before" ? "{bad\n" : "") +
+          badRow() +
+          stdRow().repeat(tail) +
+          (malformed === "after" ? "{bad\n" : "");
+        withBox({ "catalog.local.yaml": BAD_QUIRK_CATALOG, "ledger.jsonl": ledger }, (box) => {
+          const args = [...viewArgs, "--last", "1025"];
+          const actual = runLedgerCommand("history", args, {
             cwd: box.cwd,
+            assetsPath: box.assets,
             env: box.env,
-            encoding: "utf8",
-            timeout: 15_000,
           });
-          assert.ifError(py.error);
-          assert.deepEqual(
-            [actual.exitCode, actual.stdout, actual.stderr],
-            [py.status, py.stdout, py.stderr],
-          );
+          if (malformed !== "none") {
+            assert.equal(actual.status, "defer", JSON.stringify(actual));
+            assert.equal(actual.reason, "ledger row needs Python");
+          } else if (survives) {
+            assert.equal(actual.status, "defer", JSON.stringify(actual));
+          } else {
+            assert.equal(actual.status, "handled", JSON.stringify(actual));
+            const py = spawnSync("python3", [orch.pathname, "history", ...args], {
+              cwd: box.cwd,
+              env: box.env,
+              encoding: "utf8",
+              timeout: 15_000,
+            });
+            assert.ifError(py.error);
+            assert.deepEqual(
+              [actual.exitCode, actual.stdout, actual.stderr],
+              [py.status, py.stdout, py.stderr],
+            );
+          }
           assert.equal(readdirSync(box.cfg).includes(LOCK_NAME), false);
-        }
+          assert.deepEqual(readdirSync(join(box.root, "state", "agent-orchestration")), [
+            "host-id",
+          ]);
+        });
       });
-    });
+    }
   }
 }
 
-// R2-1: malformed JSON before and after the problematic row must keep error ordering intact.
-for (const [name, ledger] of [
-  ["before problematic row", stdRow().repeat(1024) + "{bad\n" + badRow() + stdRow().repeat(1025)],
-  [
-    "after evicted problematic row",
-    stdRow().repeat(1024) + badRow() + stdRow().repeat(1025) + "{bad\n",
-  ],
-  ["after surviving problematic row", stdRow().repeat(1024) + badRow() + "{bad\n"],
-] as [string, string][]) {
-  void test(`R2-1 history --usage: malformed JSON ${name} keeps decoder error priority`, () => {
-    withBox({ "catalog.local.yaml": BAD_QUIRK_CATALOG, "ledger.jsonl": ledger }, (box) => {
-      const actual = runLedgerCommand("history", ["--usage", "--last", "1025"], {
-        cwd: box.cwd,
-        assetsPath: box.assets,
-        env: box.env,
-      });
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.equal(actual.reason, "ledger row needs Python");
-    });
-  });
-}
-
 // R2-2: 230,000 distinct standard signatures with --last 1025 under a 64 MB heap cap.
-void test("R2-2 history --usage --last 1025 bounds sigFast for 230000 distinct standard signatures", () => {
+void test("R2-2 history --usage --last 1025 streams 230000 distinct standard signatures", () => {
   const pad = "x".repeat(180);
   withBox({}, (box) => {
     const file = join(box.cfg, "ledger.jsonl");

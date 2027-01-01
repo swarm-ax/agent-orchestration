@@ -1,6 +1,5 @@
 // Fast service-tier notes for `history` and `history --usage` (`_history_tier_actions` and
 // `_tier_run_actions(..., history=True)` in orch_ledger_reports.py and orch_usage_tiers.py).
-// Loads the effective catalog ONCE after policy precedence, locking strictly last.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
@@ -9,11 +8,15 @@ import type { Row } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { tryLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
-import type { TierSource } from "./history-assets.ts";
-import { loadFastTierMatcher, type TierShape } from "./history-fast-tier-resolve.ts";
+import type { HistoryAssets, TierSource } from "./history-assets.ts";
+import {
+  loadFastTierMatcher,
+  type TierMatcher,
+  type TierShape,
+} from "./history-fast-tier-resolve.ts";
 import { LEDGER_LOCK, readExistingHostIdValue } from "./store.ts";
 
-export { loadFastTierMatcher, type TierShape };
+export { loadFastTierMatcher, type TierMatcher };
 
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
 const SIMPLE_ID = pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z`);
@@ -30,12 +33,7 @@ export type FastTierState = {
   seenThreads: Set<string>;
   groups: Map<string, TierGroup>;
 };
-export type TierCheckContext = {
-  readonly folder?: string | undefined;
-  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
-  readonly tierSource?: TierSource | undefined;
-  checkTiers: () => void;
-};
+export type TierCheckContext = Pick<HistoryAssets, "tierSource" | "checkTiers">;
 
 export const createFastTierState = (): FastTierState => ({
   tiered: false,
@@ -44,7 +42,6 @@ export const createFastTierState = (): FastTierState => ({
   groups: new Map(),
 });
 
-/** Records an `unapproved-fast-tier` friction row with a valid SHA-256 `thread_key`. */
 export function recordTierFriction(row: Row, state: FastTierState): void {
   if (
     row.event === "friction" &&
@@ -109,25 +106,20 @@ function collectAffected(state: FastTierState, isFast: (s: TierShape) => boolean
   const affected = new Map<string, number>();
   for (const { shape, threads } of state.groups.values()) {
     if (!isFast(shape)) continue;
-    for (const thread of threads.keys()) {
+    for (const [thread, count] of threads) {
       const key = createHash("sha256").update(thread).digest("hex");
-      affected.set(key, (affected.get(key) ?? 0) + (threads.get(thread) ?? 0));
+      affected.set(key, (affected.get(key) ?? 0) + count);
     }
   }
   return affected;
 }
 
-function probeWriteLock(folder: string, env: TierCheckContext["env"], reason: string): void {
-  if (env !== undefined) readExistingHostIdValue(env);
-  let handle: ReturnType<typeof tryLockDb>;
-  try {
-    handle = tryLockDb(join(folder, `ledger.jsonl${LEDGER_LOCK}`));
-  } catch {
-    return deferNow(reason);
-  }
+function probeWriteLock({ folder, host }: TierSource, reason: string): void {
+  readExistingHostIdValue(host.env);
+  const handle = tryLockDb(join(folder, `ledger.jsonl${LEDGER_LOCK}`));
   if (handle === undefined) return deferNow(reason);
   try {
-    // Validated: Python's commit will succeed without writing.
+    // The recorded runs need no ledger writes.
   } finally {
     handle.release();
   }
@@ -139,7 +131,7 @@ export function resolveFastTierNotes(
   state: FastTierState,
   beforeLock?: () => void,
   reason = "a fast service tier needs Python",
-  loadedMatcher?: (shape: TierShape) => boolean,
+  loadedMatcher?: TierMatcher,
 ): string[] {
   const skip = (): string[] => (beforeLock?.(), []);
   if (!state.tiered) return skip();
@@ -149,20 +141,23 @@ export function resolveFastTierNotes(
     return state.needsPython || state.groups.size > 0 ? deferNow(reason) : skip();
   }
   if (source.policyErrors) deferNow("policy errors may warn");
-  // Check policy precedence BEFORE opening the catalog.
   if (source.flagUnapprovedFast === false) return skip();
   if (source.flagUnapprovedFast === undefined) deferNow("usage.flag_unapproved_fast");
-  const isFast = loadedMatcher ?? loadFastTierMatcher(source.host, source.loadView());
+  const isFast = (loadedMatcher ?? loadFastTierMatcher(source))();
   if (state.needsPython) deferNow(reason);
   const affected = collectAffected(state, isFast);
   if (affected.size === 0) return skip();
   if (source.hasApprovedFast) deferNow(reason);
   let runs = 0;
-  for (const key of affected.keys()) {
+  for (const [key, count] of affected) {
     if (!state.seenThreads.has(key)) deferNow(reason);
-    runs += affected.get(key) ?? 0;
+    runs += count;
   }
   beforeLock?.();
-  if (context.folder !== undefined) probeWriteLock(context.folder, context.env, reason);
+  try {
+    probeWriteLock(source, reason);
+  } catch {
+    deferNow(reason);
+  }
   return [`note: ${runs} past unapproved fast run(s) on ${affected.size} thread(s)`];
 }

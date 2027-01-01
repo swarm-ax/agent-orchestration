@@ -158,25 +158,6 @@ function applyRow(run: Run, row: Row, chars: number, keep: (chars: number) => vo
   }
 }
 
-function pushTierWindow(
-  ring: TierEntry[],
-  entry: TierEntry,
-  last: number | null,
-  oldest: number,
-  state: FastTierState,
-): number {
-  if (last === null) {
-    applyTierEntry(entry, state);
-    return oldest;
-  }
-  if (ring.length < last) {
-    ring.push(entry);
-    return oldest;
-  }
-  ring[oldest] = entry;
-  return (oldest + 1) % last;
-}
-
 /** `read_ledger_refs`, and the fast-tier state of the matching usage window (`--last`). */
 function readRefs(folder: string, want: string, only: string, last: number | null): Runs {
   const found: Runs = {
@@ -194,8 +175,14 @@ function readRefs(folder: string, want: string, only: string, last: number | nul
     if (event === "usage") {
       const matched = matchesUsage(row, want, only);
       if (want !== "" && matched) found.used = true;
-      if (matched && last !== 0)
-        oldest = pushTierWindow(ring, captureTierRow(row), last, oldest, found.tiers);
+      if (matched && last !== 0) {
+        const entry = captureTierRow(row);
+        if (last === null) applyTierEntry(entry, found.tiers);
+        else {
+          ring[oldest] = entry;
+          oldest = (oldest + 1) % last;
+        }
+      }
     }
     if (typeof event === "string" && NON_ATTEMPTS.includes(event)) continue;
     if (typeof row.ref !== "string" || pyStrip(row.ref) === "") {
@@ -279,9 +266,6 @@ export function listHistory(
   const waiting = [...shown].reduce((sum, ref) => sum + (pending.get(ref)?.length ?? 0), 0);
   out.push(closingLine(shown.size, waiting, want === "" ? unreferenced : 0));
   if (!out.every((line) => line.isWellFormed())) deferNow("lone surrogate");
-  // Resolve fast-tier notes (and `tryLockDb`) strictly after all formatting checks succeed.
   const tierNotes = resolveFastTierNotes(assets, tiers);
-  const finalLines = [...tierNotes, ...out];
-  if (!finalLines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
-  return { code: 0, lines: finalLines };
+  return { code: 0, lines: [...tierNotes, ...out] };
 }
