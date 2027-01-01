@@ -4,36 +4,42 @@ import { PyValueError } from "./forge/errors.ts";
 import type { Target } from "./ports.ts";
 import type { ReceiptRequest } from "./receipt-publication.ts";
 
-/** `check_receipt_target` in two steps: before the writer locks the ref must be at `expected`, by
- * default where it is now; under them, file reads alone must find the same tip. Git is asked only to
- * peel a tip that differs. */
+/** `check_receipt_target`: before the writer locks the ref must be at `expected`, by default where it
+ * is now; under them, file reads alone must find the same tip. A ref that is unreadable never passes. */
 export function watchRef(
   git: Git,
   root: string,
   ref: string,
-  expected: string | null = trackingRef(root, ref) ?? null,
+  expected?: string | null,
 ): ReceiptRequest["prepareTarget"] {
-  const check = (same: () => boolean) => {
+  const read = (): string | null | undefined => {
     try {
-      if (same()) return true;
+      return trackingRef(root, ref) ?? null;
     } catch {
-      // A ref that cannot be read cannot confirm the decision.
+      return undefined;
     }
+  };
+  const approved = expected === undefined ? read() : expected;
+  const peels = (): boolean => {
+    const out = git(["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"]);
+    return out.code === 0 && out.text.trim() === approved;
+  };
+  const check = (same: boolean) => {
+    if (same) return true;
     throw new PyValueError(`${ref} changed before writing the landing receipt`);
   };
   return () => {
-    let tip: string | undefined;
-    check(() => {
-      tip = trackingRef(root, ref);
-      if ((tip ?? null) === expected) return true;
-      const peel = ["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"];
-      const out = git(peel);
-      return out.code === 0 && out.text.trim() === expected;
-    });
-    return () => check(() => trackingRef(root, ref) === tip);
+    const tip = read();
+    check(tip !== undefined && (tip === approved || peels()));
+    return () => check(read() === tip);
   };
 }
 
-/** The target the decision read; a tip that was never read matches nothing. */
+/** The target the decision read; without a remote it has no ref, and nothing confirms it. */
 export const watchTarget = (git: Git, root: string, t: Target): ReceiptRequest["prepareTarget"] =>
-  watchRef(git, root, `refs/remotes/${t.remote}/${t.branch}`, t.receiptLocalTip ?? "");
+  watchRef(
+    git,
+    root,
+    `refs/remotes/${t.remote}/${t.branch}`,
+    t.remote === null ? "" : t.receiptLocalTip,
+  );

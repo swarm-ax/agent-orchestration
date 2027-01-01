@@ -16,9 +16,9 @@ const setting = pythonRegex(
   String.raw`^[A-Za-z][A-Za-z0-9-]*(?:[ \t]*=[ \t]*(?:[^"\\#;]|"[^"\\]*")*)?(?:[#;].*)?\Z`,
 );
 const packedLine = pythonRegex(
-  String.raw`^([0-9a-f]{40}(?:[0-9a-f]{24})?) (refs/[^\x00-\x20\x7f]+)\Z`,
+  String.raw`^([0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?) (refs/[^\x00-\x20\x7f]+)\Z`,
 );
-const peeled = pythonRegex(String.raw`^\^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
+const peeled = pythonRegex(String.raw`^\^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?\Z`);
 const indent = pythonRegex(String.raw`^[ \t]+`);
 const newline = pythonRegex(String.raw`\r?\n`);
 
@@ -63,26 +63,35 @@ export function watchGitConfigSemantic(
   return [...(expected === undefined ? [] : [path]), ...(hash === undefined ? [] : [worktree])];
 }
 
-function packedRefs(file: ReturnType<typeof plain>, targets: ReadonlySet<string>) {
+/** The values of `targets` in a packed-refs file; a file that Git refuses is refused. With `ordered`,
+ * so is one out of its claimed order: Git searches it by halves, so its answer is not sure. */
+export function packedRefs(
+  bytes: Buffer | undefined,
+  targets: ReadonlySet<string>,
+  ordered = false,
+): Map<string, string> {
   const result = new Map<string, string>();
-  if (!file) return result;
-  const text = utf8.decode(file.bytes);
-  if (text.includes("\r")) deferNow("invalid packed refs");
-  const lines = text.split("\n");
+  if (bytes === undefined || bytes.length === 0) return result;
+  // A name may not be UTF-8. Latin-1 keeps each byte, and so the order of the names.
+  const wanted = new Map(Array.from(targets, (ref) => [Buffer.from(ref).toString("latin1"), ref]));
+  const lines = bytes.toString("latin1").split("\n");
   if (lines.pop() !== "") deferNow("truncated packed refs");
-  if (lines[0]?.startsWith("# pack-refs with: ") === true) lines.shift();
-  let canPeel = false;
+  let [sorted, canPeel, last] = [false, false, ""];
+  if (lines[0]?.startsWith("# pack-refs with:") === true)
+    sorted = ` ${lines.shift() ?? ""} `.includes(" sorted ") && ordered;
   for (const line of lines) {
     if (canPeel && peeled.test(line)) {
       canPeel = false;
       continue;
     }
-    const match = packedLine.exec(line);
-    const ref = match?.[2];
-    if (match === null || ref === undefined || match[1] === undefined || result.has(ref))
-      deferNow("invalid packed refs");
-    canPeel = true;
-    if (targets.has(ref)) result.set(ref, match[1]);
+    const [, hex, name] = packedLine.exec(line) ?? [];
+    if (hex === undefined || name === undefined || (sorted && name < last))
+      return deferNow("invalid packed refs");
+    [canPeel, last] = [true, name];
+    const [ref, id] = [wanted.get(name), hex.toLowerCase()];
+    if (ref === undefined) continue;
+    if ((result.get(ref) ?? id) !== id) deferNow("invalid packed refs");
+    result.set(ref, id);
   }
   return result;
 }
@@ -110,7 +119,7 @@ export function watchScopedRefs(
   const initial = chains();
   for (const chain of initial)
     for (const ref of chain) if (ref.startsWith("refs/")) targets.add(ref);
-  const packed = packedRefs(before, targets);
+  const packed = packedRefs(before?.bytes, targets);
   const resolve = (refs: string[][], ids: ReadonlyMap<string, string>) =>
     JSON.stringify(
       refs.map((chain) => {
@@ -120,7 +129,8 @@ export function watchScopedRefs(
     );
   const expected = resolve(initial, packed);
   journal.addCheck(() => {
-    const next = before && fastFileMatch(path, before) ? packed : packedRefs(plain(path), targets);
+    const next =
+      before && fastFileMatch(path, before) ? packed : packedRefs(plain(path)?.bytes, targets);
     return resolve(chains(), next) === expected;
   });
 }

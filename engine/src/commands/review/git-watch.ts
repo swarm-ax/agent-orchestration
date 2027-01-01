@@ -39,11 +39,12 @@ const GITFILE = pythonRegex(String.raw`^gitdir: ([^\x00\r\n]+)\r?\n?\Z`);
 const COMMONDIR = pythonRegex(String.raw`^([^\x00\r\n]+)\r?\n?\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\r?\n?\Z`);
 const SYMREF = pythonRegex(String.raw`^ref: (refs/[^\x00-\x20\x7f~^:?*\[\\]+)\r?\n?\Z`);
+const REF_NAME = pythonRegex(String.raw`^refs/[^\x00-\x20\x7f~^:?*\[\\]+\Z`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const realpath = (path: string): string => fs.realpathSync.native(path);
 const unsupported = (): never => deferNow("unsupported or changed Git checkout");
 
-function lstat(path: string): fs.BigIntStats | null {
+export function lstat(path: string): fs.BigIntStats | null {
   try {
     return fs.lstatSync(path, BIG);
   } catch (error) {
@@ -64,13 +65,13 @@ function dirIdentity(path: string, allowLink: boolean): [string, string] {
   return [real, `${identity(before)}\0${link}\0${identity(target)}\0${real}`];
 }
 
-function watchDir(journal: ReadJournal, path: string, allowLink = false): string {
+export function watchDir(journal: ReadJournal, path: string, allowLink = false): string {
   const [real, signature] = dirIdentity(path, allowLink);
   journal.addCheck(() => dirIdentity(path, allowLink)[1] === signature);
   return real;
 }
 
-function watchAbsent(journal: ReadJournal, path: string): void {
+export function watchAbsent(journal: ReadJournal, path: string): void {
   if (lstat(path) !== null) unsupported();
   journal.addCheck(() => lstat(path) === null);
 }
@@ -82,7 +83,7 @@ function readPlain(journal: ReadJournal, path: string): Buffer | undefined {
   return read.bytes;
 }
 
-function gitDirs(journal: ReadJournal, rootReal: string): [string, string] {
+export function gitDirs(journal: ReadJournal, rootReal: string): [string, string] {
   const dot = join(rootReal, ".git");
   if (lstat(dot)?.isDirectory() === true) return [dot, dot];
   const pointer = utf8.decode(readPlain(journal, dot) ?? unsupported());
@@ -206,13 +207,17 @@ function validateConfig(
   }
 }
 
-/** As `readPlain`, sealing a link too. Git reads a link to `refs/...` as a symbolic ref. */
-function readLinked(journal: ReadJournal, path: string): Buffer | undefined {
-  const read = journal.readFile(path);
-  if (read.kind === "absent") return undefined;
-  const link = read.kind === "dangling" ? read.link : read.symlink ? fs.readlinkSync(path) : "";
-  if (link.startsWith("refs/")) return Buffer.from("ref: " + link);
-  return read.kind === "file" ? read.bytes : undefined;
+/** A valid name of a ref that every worktree shares. */
+export function plainRef(ref: string): boolean {
+  const parts = ref.split("/");
+  return (
+    REF_NAME.test(ref) &&
+    !ref.includes("..") &&
+    !ref.includes("@{") &&
+    !ref.endsWith(".") &&
+    !parts.some((part) => part === "" || part.startsWith(".") || part.endsWith(".lock")) &&
+    !["worktree", "bisect", "rewritten"].includes(parts[1] ?? "")
+  );
 }
 
 function followSymrefChain(
@@ -220,23 +225,13 @@ function followSymrefChain(
   commonDir: string,
   bytes: Buffer,
   chain?: string[],
-  links = false,
 ): void {
   const visited = new Set<string>();
   let text = utf8.decode(bytes);
   while (!SHA.test(text)) {
     const ref = SYMREF.exec(text)?.[1] ?? unsupported();
     const parts = ref.split("/");
-    if (
-      visited.size >= 8 ||
-      visited.has(ref) ||
-      ref.includes("..") ||
-      ref.includes("@{") ||
-      ref.endsWith(".") ||
-      parts.some((part) => part === "" || part.startsWith(".") || part.endsWith(".lock")) ||
-      ["worktree", "bisect", "rewritten"].includes(parts[1] ?? "")
-    )
-      unsupported();
+    if (visited.size >= 8 || visited.has(ref) || !plainRef(ref)) unsupported();
     visited.add(ref);
     chain?.push(ref);
     let dir = commonDir;
@@ -244,38 +239,14 @@ function followSymrefChain(
     for (const part of parts) {
       dir = join(dir, part);
       if (lstat(dir) === null) return watchAbsent(journal, dir);
-      watchDir(journal, dir, links);
+      watchDir(journal, dir);
     }
-    const path = join(dir, leaf);
-    const target = links ? readLinked(journal, path) : readPlain(journal, path);
+    const target = readPlain(journal, join(dir, leaf));
     if (target === undefined) return;
 
     text = utf8.decode(target);
   }
   chain?.push(text.trim());
-}
-
-// A large repository's packed refs pass the journal's default limit.
-const MAX_PACKED_REFS_BYTES = 256 * 1024 * 1024;
-
-/** The ref's tip, if it has one, by file reads alone. Git follows linked ref directories and files, so
- * these may be links. A file that changes during the reads is unsupported. */
-export function trackingRef(root: string, ref: string): string | undefined {
-  const journal = createReadJournal({ maxFileBytes: MAX_PACKED_REFS_BYTES });
-  const [, common] = gitDirs(journal, realpath(root));
-  const chain: string[] = [];
-  followSymrefChain(journal, common, Buffer.from("ref: " + ref), chain, true);
-  const last = chain.at(-1) ?? unsupported();
-  let tip: string | undefined;
-  if (last.startsWith("refs/")) {
-    const packed = readLinked(journal, join(common, "packed-refs")) ?? Buffer.alloc(0);
-    const end = packed.indexOf(Buffer.from(` ${last}\n`));
-    if (end > 0) {
-      const start = packed.lastIndexOf(Buffer.from("\n"), end - 1) + 1;
-      tip = packed.subarray(start, end).toString("latin1");
-    }
-  } else tip = last;
-  return journal.verify() ? tip : unsupported();
 }
 
 function watchRemotes(journal: ReadJournal, commonDir: string, limit: number): void {
