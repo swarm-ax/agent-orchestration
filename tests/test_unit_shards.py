@@ -41,10 +41,14 @@ class ValidateMatrix(unittest.TestCase):
                      AO_PLAN=json.dumps(plan), AO_RUN_PYTHON_FLOOR="false"),
         )
 
-    def test_validate_runs_in_a_single_job_with_conditional_python_floor(self):
+    def test_unit_validation_stays_in_one_job_with_conditional_python_floor(self):
         jobs = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
         sections = dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)*)", jobs, re.MULTILINE))
-        self.assertEqual(set(sections), {"validate"})
+        # Preserve the validation pipeline without runner handoffs from PR #2485.
+        self.assertEqual(set(sections), {"validate", "behaviour", "require-behaviour"})
+        for job in ("validate", "behaviour"):
+            self.assertNotRegex(sections[job], r"(?m)^    (needs|strategy):")
+        self.assertRegex(sections["require-behaviour"], r"(?m)^    needs: behaviour$")
         body = sections["validate"]
         self.assertIn(
             "if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
