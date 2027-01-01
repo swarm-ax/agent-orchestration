@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { getPriority } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { scratchRoot } from "../scratch-root.ts";
 
@@ -18,20 +19,34 @@ const cli = resolve(import.meta.dirname, "../local-priority.ts");
 const workers = {
   node: `
     import { spawn } from "node:child_process";
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
     import { existsSync, readdirSync, readFileSync, readlinkSync, readSync, writeSync } from "node:fs";
     import { acquireVerifySlot } from ${JSON.stringify(cli)};
+    if (process.env.TEST_QUEUE_FULL === "1") {
+      const mkdir = fs.mkdirSync;
+      fs.mkdirSync = (path, options) => {
+        if (String(path).includes("/.queue-verify")) {
+          throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+        }
+        return mkdir(path, options);
+      };
+      syncBuiltinESMExports();
+    }
     let said = false;
     let reported = false;
     const host = { readHostFile: (path) => path === "/proc/meminfo"
       ? "MemAvailable: " + process.env.TEST_HOST_MEM_KIB + " kB" : "0.01 0 0",
-      now: () => said ? 5000 : 0, memory: () => ({ share: 0, full: 0 }), headroom: () => Infinity, sleep: () => {
+      now: () => said ? 5000 : 0,
+      memory: () => ({ share: process.env.TEST_MEMORY_READY && !existsSync(process.env.TEST_MEMORY_READY) ? 1 : 0, full: 0 }),
+      headroom: () => Infinity, sleep: (ms) => {
       if (said && !reported && process.env.TEST_FULL_STDERR === "1") {
         writeSync(1, "noticed\\n");
         reported = true;
       }
       if (!said) writeSync(1, "busy\\n");
       said = true;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(Number(process.env.TEST_POLL_MS ?? 20), process.env.TEST_REAL_POLL === "1" || ms >= 350 ? ms : 0));
     } };
     const [, kind, mode] = process.argv;
     const slot = acquireVerifySlot(kind, host);
@@ -65,14 +80,17 @@ local_slot.read_text = lambda path: (
     if path.name == "meminfo" else "0.01 0 0"
 )
 said = False
-def pause(_):
+def pause(seconds):
     global said
     if not said:
         print("busy", flush=True)
     said = True
-    time.sleep(0.02)
+    time.sleep(max(float(os.environ.get("TEST_POLL_MS", "20")) / 1000, seconds if os.environ.get("TEST_REAL_POLL") == "1" or seconds >= 0.35 else 0))
 kind, mode = sys.argv[1:]
-host = {"sleep": pause, "memory": lambda: (0, 0), "headroom": lambda: float("inf")}
+def memory():
+    path = os.environ.get("TEST_MEMORY_READY")
+    return (1 if path and not os.path.exists(path) else 0, 0)
+host = {"sleep": pause, "memory": memory, "headroom": lambda: float("inf")}
 with verify_slot(kind, **host):
     if mode == "orphan":
         table = "/proc/self/fd"
@@ -255,21 +273,24 @@ void test(
   limit,
   async (t) => {
     const { dir, env } = sandbox(t, 2);
-    const contenders = Array.from({ length: 6 }, (_, i) =>
+    const holding = [];
+    for (const language of languages) {
+      const holder = start(t, env, language, "verify");
+      assert.equal(await next(holder), "held");
+      holding.push(holder);
+    }
+    let waiting = Array.from({ length: 4 }, (_, i) =>
       start(t, env, languages[i % 2] ?? "node", "verify"),
     );
-    const first = await Promise.all(contenders.map(next));
-    const holding = contenders.filter((_, i) => first[i] === "held");
-    let waiting = contenders.filter((_, i) => first[i] === "busy");
-    assert.deepEqual([holding.length, waiting.length], [2, 4]);
+    assert.deepEqual(await Promise.all(waiting.map(next)), Array(4).fill("busy"));
     assert.deepEqual(
       readdirSync(dir)
-        .filter((name) => !name.endsWith("-journal"))
+        .filter((name) => name.endsWith(".lock.sqlite"))
         .toSorted(),
       ["slot-0.lock.sqlite", "slot-1.lock.sqlite"],
     );
     const pending = new Map(waiting.map((worker) => [worker, next(worker)]));
-    for (let done = 0; done < contenders.length; done += 1) {
+    for (let done = 0; done < 6; done += 1) {
       const worker = holding.shift();
       assert.ok(worker, "a free slot must reach a waiting contender");
       worker.child.stdin.end();
@@ -445,3 +466,135 @@ for (const [name, script, stop, status] of [
     await exited(child);
     assert.equal(child.exitCode, status);
   });
+
+for (const kind of ["verify", "native-build", "replay"])
+  void test(`N1: the first ${kind} waiter gets the slot when memory clears`, limit, async (t) => {
+    const { dir, env } = sandbox(t, 1);
+    const ready = join(dir, "memory-ready");
+    env["TEST_MEMORY_READY"] = ready;
+    const first = start(t, { ...env, TEST_POLL_MS: "180" }, "python", kind);
+    assert.equal(await next(first), "busy");
+    const second = start(t, env, "node", kind);
+    assert.equal(await next(second), "busy");
+    writeFileSync(ready, "");
+    await finishInOrder(first, second);
+  });
+
+async function finishInOrder(first: ReturnType<typeof start>, second: ReturnType<typeof start>) {
+  const winner = await Promise.race([
+    next(first).then(() => first),
+    next(second).then(() => second),
+  ]);
+  assert.equal(winner.child.pid, first.child.pid, "the older waiter should win");
+  first.child.stdin.end();
+  assert.equal(await next(first), "released");
+  second.child.stdin.end();
+  assert.equal(await next(second), "released");
+}
+
+void test(
+  "F1: a later waiter can use a slot outside the first waiter's limit",
+  limit,
+  async (t) => {
+    const { env } = sandbox(t, 1);
+    const holder = start(t, env, "python", "verify");
+    assert.equal(await next(holder), "held");
+    const first = start(t, env, "node", "verify", "", true);
+    assert.equal(await next(first), "busy");
+    const notice = createInterface({ input: first.child.stderr })[Symbol.asyncIterator]();
+    assert.match(await next({ lines: notice }), /; 1 waiting; holders:/u);
+    const second = start(t, { ...env, AO_VERIFY_SLOTS: "2" }, "python", "verify");
+    let line = await next(second);
+    if (line === "busy") line = await next(second);
+    assert.equal(line, "held");
+    holder.child.stdin.end();
+    assert.equal(await next(first), "held");
+  },
+);
+
+void test("F2: a stopped waiter can be passed and keeps its place on resume", limit, async (t) => {
+  const { env } = sandbox(t, 1);
+  const holder = start(t, env, "python", "verify");
+  assert.equal(await next(holder), "held");
+  const first = start(t, { ...env, TEST_POLL_MS: "180" }, "python", "verify");
+  assert.equal(await next(first), "busy");
+  first.child.kill("SIGSTOP");
+  const second = start(t, env, "node", "verify");
+  assert.equal(await next(second), "busy");
+  holder.child.stdin.end();
+  const deadline = new AbortController();
+  try {
+    assert.equal(
+      await Promise.race([next(second), delay(1500, "still waiting", { signal: deadline.signal })]),
+      "held",
+    );
+  } finally {
+    deadline.abort();
+  }
+  const third = start(t, env, "node", "verify");
+  assert.equal(await next(third), "busy");
+  first.child.kill("SIGCONT");
+  second.child.stdin.end();
+  await finishInOrder(first, third);
+});
+
+for (const state of ["file", "corrupt", "full"])
+  void test(`R1: a ${state} queue preserves slot and memory admission`, limit, async (t) => {
+    const { dir, env } = sandbox(t, 1);
+    const queue = join(dir, ".queue-verify");
+    if (state === "file") writeFileSync(queue, "");
+    else if (state === "corrupt") {
+      mkdirSync(queue);
+      writeFileSync(join(queue, "invalid"), "");
+    }
+    const ready = join(dir, "memory-ready");
+    const holder = start(t, env, "python", "verify");
+    assert.equal(await next(holder), "held");
+    const waiter = start(
+      t,
+      { ...env, TEST_MEMORY_READY: ready, TEST_QUEUE_FULL: state === "full" ? "1" : "" },
+      "node",
+      "verify",
+    );
+    assert.equal(await next(waiter), "busy");
+    const probe = start(t, env, "node", "verify");
+    assert.equal(await next(probe), "busy");
+    holder.child.stdin.end();
+    assert.equal(await next(probe), "held");
+    probe.child.stdin.end();
+    writeFileSync(ready, "");
+    assert.equal(await next(waiter), "held");
+  });
+
+void test("S1: 40 waiters on four slots stay close to unordered throughput", limit, async (t) => {
+  const measure = async (unordered: boolean): Promise<number> => {
+    const { dir, env } = sandbox(t, 4);
+    env["TEST_REAL_POLL"] = "1";
+    if (unordered) writeFileSync(join(dir, ".queue-verify"), "");
+    const holders = [];
+    for (let i = 0; i < 4; i++) {
+      const holder = start(t, env, "python", "verify");
+      assert.equal(await next(holder), "held");
+      holders.push(holder);
+    }
+    const waiters = Array.from({ length: 40 }, (_, i) =>
+      start(t, env, languages[i % 2] ?? "node", "verify"),
+    );
+    assert.deepEqual(await Promise.all(waiters.map(next)), Array(40).fill("busy"));
+    const started = performance.now();
+    for (const holder of holders) holder.child.stdin.end();
+    await Promise.all(
+      waiters.map(async (waiter) => {
+        assert.equal(await next(waiter), "held");
+        await delay(1500);
+        waiter.child.stdin.end();
+        assert.equal(await next(waiter), "released");
+      }),
+    );
+    return performance.now() - started;
+  };
+  const ordered = await measure(false);
+  const baseline = await measure(true);
+  t.diagnostic(`unordered ${Math.round(baseline)}ms, ordered ${Math.round(ordered)}ms`);
+  assert.ok(ordered < baseline * 1.3, "ordering should add less than 30% elapsed time");
+});

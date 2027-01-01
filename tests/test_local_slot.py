@@ -293,7 +293,7 @@ class LocalSlot(unittest.TestCase):
                 with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 14.9)):
                     pass
                 for wakes, expected in (
-                        (5, ""), (6, f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override\n")):
+                        (5, ""), (6, f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override; 1 waiting\n")):
                     self.stderr.seek(0)
                     self.stderr.truncate()
                     clock = Clock(self.lock(name), wakes)
@@ -336,7 +336,7 @@ class LocalSlot(unittest.TestCase):
                                             short if len(sleeps) < 7 else enough) as waited:
                     self.assertEqual(waited, 7)
                 self.assertEqual(stderr.getvalue(), f"[verify-slot] waiting for memory (cgroup at {text}); "
-                                                    "set AO_VERIFY_SLOT=0 to override\n")
+                                                    "set AO_VERIFY_SLOT=0 to override; 1 waiting\n")
 
     def test_memory_thresholds_have_overrides(self):
         os.environ.update(AO_VERIFY_MEM_MAX_RATIO="0.9", AO_VERIFY_MEM_PSI_FULL="30")

@@ -188,10 +188,11 @@ class EngineUnitInputs(unittest.TestCase):
             + ", ".join(unclassified),
         )
 
-    def test_native_build_tracks_local_slot_holder_module(self):
+    def test_native_build_tracks_local_slot_support_modules(self):
         workflow = (ROOT / ".github/workflows/native-engine.yml").read_text()
         native_build = workflow.split("native_build=(", 1)[1].split("\n            )", 1)[0]
         self.assertIn("'engine/tooling/slot-holders.ts'", native_build)
+        self.assertIn("'engine/tooling/local-slot-queue.ts'", native_build)
         self.assertNotIn(".ts", (ROOT / "tools/slot_holders.py").read_text())
 
     def test_python_engine_paths_are_classified(self):
