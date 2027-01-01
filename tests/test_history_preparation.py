@@ -173,8 +173,43 @@ class HistoryPreparation(ReceiptFixture):
         self.assertEqual(self.attempts, 2)
         self.assert_parity(actual)
 
-    def test_a_caller_filter_never_keeps_prepared_history(self):
-        actual = self.run_prepared(mutate=lambda: self.write({"event": "usage"}), invalidates=lambda row: False)
+    def ranking(self):
+        return list(self.reader.ranking_rows(orch, self.path, strict=True))
+
+    def test_rows_no_consumer_reads_keep_the_attempt(self):
+        cleared = ({"event": "usage"}, {"event": "gate", "ref": "PR-7"}, {"event": "usage", "repo": "example"})
+        for row in cleared:
+            with self.subTest(row=row):
+                actual = self.run_prepared(mutate=lambda row=row: self.write(row), repeat=True)
+                self.assertEqual(self.attempts, 1)
+                self.assert_parity(actual)
+
+    def test_another_project_is_cleared_only_in_a_ledger_that_already_names_one(self):
+        row = {"event": "usage", "repo": "another"}
+        self.assert_parity(self.run_prepared(mutate=lambda: self.write(row)))
+        self.assertEqual(self.attempts, 2)
+        self.write(dict(review("elsewhere", ref="PR-1"), repo="another"))
+        actual = self.run_prepared(mutate=lambda: self.write(row), repeat=True)
+        self.assertEqual(self.attempts, 1)
+        self.assert_parity(actual)
+
+    def test_a_cleared_tail_leaves_ranking_rows_as_a_fresh_read(self):
+        with self.command() as change, self.prepared(change, mutate=lambda: self.write({"event": "usage"})):
+            prepared = list(self.reader.ranking_rows(orch, self.path, strict=True))
+        self.assertEqual((self.attempts, prepared), (1, self.ranking()))
+
+    def test_rows_a_consumer_can_read_prepare_again(self):
+        original = self.ledger.read_bytes()
+        for row in ({"event": "quota-sample"}, {"event": "usage", "head": "a" * 40}, {"event": "friction"},
+                    {"event": "review-round", "repo": "another", "ref": "PR-1", "run_id": "x"},
+                    {"event": "dispatch", "repo": "another"}):
+            with self.subTest(row=row):
+                self.ledger.write_bytes(original)
+                self.run_prepared(mutate=lambda row=row: self.write(row))
+                self.assertEqual(self.attempts, 2)
+
+    def test_a_caller_filter_still_applies_to_cleared_rows(self):
+        actual = self.run_prepared(mutate=lambda: self.write({"event": "usage"}), invalidates=lambda row: True)
         self.assertEqual(self.attempts, 2)
         self.assert_parity(actual)
 
@@ -196,12 +231,17 @@ class HistoryPreparation(ReceiptFixture):
         self.assertIn("repair malformed review ledger row", expected[0])
         self.assert_parity(actual, expected)
 
-    def test_churn_exhausts_without_output(self):
+    def test_churn_exhausts_without_output_and_leaves_the_original_read(self):
         output = io.StringIO()
-        with redirect_stdout(output), self.command() as change, self.assertRaisesRegex(ValueError, "rerun it"):
-            with self.prepared(change, mutate=lambda: self.write({"event": "usage"}), repeat=True):
-                self.fail("an unstable ledger must not be accepted")
-        self.assertEqual((self.attempts, output.getvalue()), (8, ""))
+        with redirect_stdout(output), self.command() as change:
+            with self.assertRaisesRegex(ValueError, "rerun it"):
+                with self.prepared(change, mutate=lambda: self.write({"event": "quota-sample"}), repeat=True):
+                    self.fail("an unstable ledger must not be accepted")
+            self.assertEqual((self.attempts, output.getvalue(), change.prepared_history), (8, "", None))
+            change._scope_state = None
+            with orch._reviews_lock(self.path):
+                original = self.read()
+        self.assertEqual(original, self.frozen()[0])
 
     def test_nested_strict_reads_use_the_prepared_rows(self):
         with self.command() as change, self.prepared(change):
@@ -240,10 +280,8 @@ class HistoryPreparation(ReceiptFixture):
         with self.command() as change, self.prepared(change):
             self.assertEqual(caps(), [])
             orch._append_ledger(self.path, cap("final-review"))
-            # With the prepared rows dropped, the next read is a full one under the lock.
             self.locked = False
             self.assertEqual(caps(), ["final-review"])
-            # The guard moved its baseline: a second protected write passes.
             orch._append_ledger(self.path, cap("close-and-redesign"))
             self.assertEqual(caps(), ["final-review", "close-and-redesign"])
 
@@ -253,6 +291,6 @@ class HistoryPreparation(ReceiptFixture):
         with self.assertRaisesRegex(ValueError, "rerun it"):
             with self.command() as change, self.prepared(change):
                 orch._append_ledger(self.path, row)
-                self.write({"event": "usage"})
+                self.write({"event": "quota-sample"})
                 orch._append_ledger(self.path, row)
         self.assertEqual(self.ledger.read_text().count('"review-cap"'), 1)
