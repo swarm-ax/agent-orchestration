@@ -96,6 +96,33 @@ def prepare_history(core, path, repo, ref, assets):
     change.prepared_history = held
 
 
+def _appended(core, path, end):
+    """Bytes appended since `end`, across at most one rotation, and the new end. None when they are unknown."""
+    device, inode, offset = end
+    chunks, left = [], 262144
+    with open(path, "rb") as active:
+        info = os.fstat(active.fileno())
+        if (info.st_dev, info.st_ino) != (device, inode):
+            archives = core._ledger._ledger_archives(path)
+            if not archives:
+                return None
+            with open(archives[-1], "rb") as rotated:
+                old = os.fstat(rotated.fileno())
+                if (old.st_dev, old.st_ino) != (device, inode) or not 0 <= old.st_size - offset <= left:
+                    return None
+                rotated.seek(offset)
+                chunks.append(rotated.read(old.st_size - offset))
+            left -= len(chunks[0])
+            offset = 0
+        if not 0 <= info.st_size - offset <= left:
+            return None
+        active.seek(offset)
+        chunks.append(active.read(info.st_size - offset))
+    if any(chunk and (not chunk.endswith(b"\n") or b"\r" in chunk) for chunk in chunks):
+        return None
+    return b"".join(chunks), (info.st_dev, info.st_ino, offset + len(chunks[-1]))
+
+
 def _extend_prepared(core, held):
     """Add appended rows to the prepared view. False means a fresh preparation could differ, so prepare again.
 
@@ -104,17 +131,12 @@ def _extend_prepared(core, held):
     """
     if held.end is None or held.error is not None or core._ledger.backend(held.path).ordered():
         return False
-    device, inode, offset = held.end
-    with open(held.path, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (info.st_dev, info.st_ino) != (device, inode) or not 0 <= info.st_size - offset <= 262144:
-            return False
-        stream.seek(offset)
-        delta = stream.read(info.st_size - offset)
-    if not delta:
-        return True
-    if not delta.endswith(b"\n") or b"\r" in delta:
+    if not (tail := _appended(core, held.path, held.end)):
         return False
+    delta, end = tail
+    if not delta:
+        held.end = end
+        return True
     try:
         lines = ((held.path, n, line) for n, line in enumerate(delta.decode("utf-8").split("\n")[:-1], 1))
         appended = [row for _, row in core._ledger._decode_lines(lines, True, True)]
@@ -123,7 +145,7 @@ def _extend_prepared(core, held):
     if any(row.get("event") == "ReviewFindingAdjudicated" for row in appended):
         return False
     core._sibling_module("orch_selection_history").extend_rows(core, held.rows, appended)
-    held.end = device, inode, offset + len(delta)
+    held.end = end
     return True
 
 
