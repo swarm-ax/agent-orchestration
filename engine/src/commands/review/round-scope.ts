@@ -4,6 +4,7 @@ import { isPrintableText } from "../landing/forge/forge-text.ts";
 import { sortedCompactDigest } from "../landing/forge/markers.ts";
 import { repository } from "../ledger/forge-ref.ts";
 import { complete, derive, type Decoded, type SourceRow } from "../shared/identity-sources.ts";
+import { exactUnverified } from "./exact-unverified-ref.ts";
 import { foreignEvidence, recordedCommits, type Evidence } from "./foreign-rows.ts";
 import { localPr, ownLabel } from "./identity-witnesses.ts";
 import * as ad from "./round-adapters.ts";
@@ -283,7 +284,8 @@ function preGitCheck(q: Req, d: Deps, scan: ScopeScan, isPr: boolean, forge: boo
 function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
   if (q.raw !== q.trimmed && scan.n > 0) d.defer("unported review history");
   const [forge, isPr] = [Boolean(claim?.[0].includes("/")), localPr.test(q.trimmed)];
-  preGitCheck(q, d, scan, isPr, forge);
+  const unv = exactUnverified(q, d.aliases, scan, isPr, forge, claim);
+  if (!unv) preGitCheck(q, d, scan, isPr, forge);
   const bareReq = new Map<string, ad.PyJson>([["repo", q.repo]]);
   bareReq.set("ref", cleanRef(q.raw) ?? "item");
   const reqId = d.reqId(q.repo);
@@ -322,7 +324,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     const own = ownForge(e, q);
     if (own && !(same && sameDecoded(reqDec, e.decoded))) d.defer(deferWhy(q, e.rv, forge));
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
-    const hitSame = own || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
+    const hitSame = own || unv || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
     const res = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
     if (res === undefined) d.defer(deferWhy(q, e.rv, forge));
     if (res === "same" && e.rv !== q.label) hasMixed = true;
