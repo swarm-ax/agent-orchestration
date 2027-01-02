@@ -105,7 +105,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             process,
         )
         self.assertNotIn("github.event_name != 'pull_request'", process)
-        self.assertIn("timeout-minutes: 15\n", process)
+        self.assertIn("timeout-minutes: 20\n", process)
         self.assertIn(
             "    strategy:\n      fail-fast: false\n      matrix:\n"
             "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '[\"1/8\",\"2/8\",\"3/8\",\"4/8\",\"5/8\",\"6/8\",\"7/8\",\"8/8\"]') }}\n",
