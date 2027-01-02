@@ -81,7 +81,7 @@ export function parsePyInt(value: string): PyIntResult {
 /** Argparse checks registered options before treating a token containing a space as a value. */
 export function isOptionToken(token: string, candidates: Iterable<string>): boolean {
   if (!token.startsWith("-") || token === "-") return false;
-  if (token.startsWith("-h")) return true;
+  if (token.startsWith("-h") || token.startsWith("-=")) return true;
   if (NEG_NUM_RE.test(token)) return false;
   if (!token.includes(" ") || token === "--") return true;
   return resolvePrefix(token.split("=", 1)[0] ?? "", candidates).status !== "none";

@@ -28,17 +28,27 @@ export const cases = [
       "--risk",
       "lowest",
     ],
-    expected: { exit: 1, reason: "flag needs argparse" },
+    expected: { exit: 2, reason: "invalid arguments for orch select" },
   },
   {
     name: "abbreviated equals harness unknown option defers to argparse",
     argv: ["--ha=codex", ...INVALID_BASE, "--not-a-real-option"],
-    expected: { exit: 1, reason: "flag needs argparse" },
+    expected: { exit: 2, reason: "invalid arguments for orch select" },
   },
   {
     name: "end-of-options prefix invalid choice defers to argparse",
     argv: ["--", ...INVALID_BASE, "--available", "fixture:model", "--risk", "lowest"],
+    expected: { exit: 2, reason: "invalid arguments for orch select" },
+  },
+  {
+    name: "end-of-options prefix without offers defers to argparse",
+    argv: ["--", ...INVALID_BASE, "--complexity", "standard", "--risk", "low", "--run-id", "auto"],
     expected: { exit: 1, reason: "flag needs argparse" },
+  },
+  {
+    name: "short help spelling as global harness value defers to base",
+    argv: ["--harness", "-=a b", ...REVIEW_BASE, "--ref", "#7"],
+    expected: { exit: 1, reason: "--harness" },
   },
   {
     name: "missing global harness value matches Python usage error",
