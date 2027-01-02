@@ -438,10 +438,13 @@ void test("R6 (C20): --full unresolved ref retry advisory preserves --idempotenc
   rmSync(store, { recursive: true, force: true });
   writeFileSync(ledger, "");
   const keyedRpc = JSON.parse(
-    callRpc(false, "scope", [...recFor("#12"), "--idempotency-key", "a1"]) ?? "",
+    callRpc(false, "scope", [...recFor("#12"), "--idempotency-key", "scope-key-z9"]) ?? "",
   ) as { result: { status: number; stdout: string } };
   assert.equal(keyedRpc.result.status, 0);
-  assert.ok(keyedRpc.result.stdout.includes("--idempotency-key a1"), keyedRpc.result.stdout);
+  assert.ok(
+    keyedRpc.result.stdout.includes("--idempotency-key scope-key-z9"),
+    keyedRpc.result.stdout,
+  );
   const unkeyedRpc = JSON.parse(callRpc(false, "scope", recFor("#9")) ?? "") as {
     result: { status: number; stdout: string };
   };
@@ -451,5 +454,5 @@ void test("R6 (C20): --full unresolved ref retry advisory preserves --idempotenc
     false,
     unkeyedRpc.result.stdout,
   );
-  assert.equal(unkeyedRpc.result.stdout.includes("a1"), false, unkeyedRpc.result.stdout);
+  assert.equal(unkeyedRpc.result.stdout.includes("scope-key-z9"), false, unkeyedRpc.result.stdout);
 });
