@@ -33,8 +33,12 @@ async function slices(command?: string): Promise<Dispatch> {
   };
 }
 
-/** Node only: the native compiler cannot pass the receipt lock's descriptor to `flock`. */
+/** Node only: the native compiler cannot pass a lock's descriptor to `flock`. */
 async function load(command?: string, argv: readonly string[] = []): Promise<Dispatch> {
+  if (command === "land-check") {
+    const { useFileLock } = await import("../commands/landing/forge/node-locks.ts");
+    useFileLock((await import("../commands/landing/forge/file-lock.ts")).holdFile);
+  }
   const { holdingIdentity } = await import("./identity-holds.ts");
   const plain = await slices(command);
   if (!argv.some((arg) => arg.split("=")[0] === "--idempotency-key")) return holdingIdentity(plain);

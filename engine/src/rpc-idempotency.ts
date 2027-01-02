@@ -75,8 +75,7 @@ function capture(
       };
     }
     if (status === 0) {
-      const files = recordedOutputs().map((path) => ({ path, transient: false }));
-      return { result: { status, stdout, stderr }, streams: [ledger], files };
+      return { result: { status, stdout, stderr }, streams: [ledger], files: recordedOutputs() };
     }
     if (writeGuard([command, ...args]) !== undefined) return;
     return { result: { status, stdout: askNewKey(stdout), stderr }, streams: [], files: [] };

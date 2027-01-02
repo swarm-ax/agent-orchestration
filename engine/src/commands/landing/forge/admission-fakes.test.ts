@@ -62,7 +62,8 @@ export function setup(script: Script = {}): Fakes {
       events.push(["read", path]);
       return call("read", dict({ head: H, base_ref: "main" }))() as PyJson;
     },
-    atomicText: (path, text) => {
+    atomicText: (path, text, kept) => {
+      assert.equal(kept, true, "a replay needs the admission to be there");
       events.push(["write", path, text]);
       call("write", undefined)();
     },

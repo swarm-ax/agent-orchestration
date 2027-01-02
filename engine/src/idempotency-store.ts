@@ -3,9 +3,9 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { join } from "node:path";
 
+import { flock } from "./commands/landing/forge/file-lock.ts";
 import {
   admission,
-  flock,
   isExpired,
   isFinished,
   readReceipt,
