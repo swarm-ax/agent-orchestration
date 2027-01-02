@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 
 import type { AssetsLoad } from "../../core/assets.ts";
 import {
-  hasNegZero,
+  hasLossyNumber,
   loadArchiveReduced,
   persistReducedWrites,
   scanArchiveLines,
@@ -327,10 +327,10 @@ function reduceOwnershipArchive(fd: number): OwnershipArchiveSummary {
 
 const OWNERSHIP_ARCHIVE_SPEC: ReducedArchiveSpec<OwnershipArchiveSummary> = {
   id: `worktree-ownership-ledger:${[...events].sort().join(",")}:${projectedFields.join(",")}`,
-  version: 1,
+  version: 2,
   reduce: reduceOwnershipArchive,
   parse: parseOwnershipSummary,
-  canPersist: (summary) => summary.error === null && !hasNegZero(summary.entries),
+  canPersist: (summary) => summary.error === null && !hasLossyNumber(summary.entries),
 };
 
 export function ledgerClaims(
@@ -380,8 +380,6 @@ export function ledgerClaims(
     const at = `${segment}:${number}`;
     atLine(at, () => applyRow(ledger, object(JSON.parse(line)), context, { at, pos }));
   }
-  options.onCacheResult?.({ hits, misses });
-  if (pending.length > 0) persistReducedWrites(pending, env, cacheOptions);
   const since = Date.now() - recent;
   let omitted = 0;
   let recentUnlocated = 0;
@@ -396,6 +394,8 @@ export function ledgerClaims(
     }
     return usable.flatMap(({ at, row }) => atLine(at, () => activeClaims([row], id, repo)));
   });
+  options.onCacheResult?.({ hits, misses });
+  if (pending.length > 0) persistReducedWrites(pending, env, cacheOptions);
   if (omitted > 0) note(`ledger: unlocated_omitted=${omitted} (recent open: ${recentUnlocated})`);
   return claims;
 }

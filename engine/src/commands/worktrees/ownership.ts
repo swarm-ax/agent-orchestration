@@ -1,4 +1,4 @@
-import { basename, resolve } from "node:path";
+import { basename, isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 // Keep the exporter runner out of the forge entry's import graph to preserve blocking stdin.
@@ -96,7 +96,44 @@ type SessionSnapshot = {
   rows: Map<string, string>;
   children: Map<string, string>;
   parents: Map<string, string[]>;
+  locators: Map<string, string[]>;
+  byLocator: Map<string, string[]>;
 };
+
+const scalar = (value: unknown): string =>
+  typeof value === "string" || typeof value === "number" ? String(value) : "";
+
+function rowLocatorKeys(row: Row, claims: readonly Claim[]): string[] {
+  const keys = new Set<string>();
+  if (text(row.path) && isAbsolute(row.path)) keys.add(`path:${resolve(row.path)}`);
+  if (text(row.admin_dir) && isAbsolute(row.admin_dir)) keys.add(`admin:${resolve(row.admin_dir)}`);
+  if (text(row.branch)) {
+    const branch = row.branch.startsWith("refs/heads/") ? row.branch : `refs/heads/${row.branch}`;
+    keys.add(`branch:${branch}`);
+  }
+  if (typeof row.pr === "object" && row.pr !== null && !Array.isArray(row.pr)) {
+    const pr = row.pr as Row;
+    keys.add(
+      `pr:${scalar(pr.forge).toLowerCase()}\0${scalar(pr.repo).toLowerCase()}\0${scalar(pr.id)}\0${scalar(pr.head_sha).toLowerCase()}`,
+    );
+  }
+  for (const claim of claims) {
+    if ("path" in claim) keys.add(`path:${claim.path}`);
+    else if ("admin_dir" in claim) keys.add(`admin:${claim.admin_dir}`);
+    else if ("branch" in claim) keys.add(`branch:${claim.branch}`);
+    else
+      keys.add(
+        `pr:${claim.pr.forge.toLowerCase()}\0${claim.pr.repo.toLowerCase()}\0${String(claim.pr.id)}\0${claim.pr.head_sha.toLowerCase()}`,
+      );
+  }
+  return [...keys];
+}
+
+function pushMapList(map: Map<string, string[]>, key: string, value: string): void {
+  const list = map.get(key);
+  if (list === undefined) map.set(key, [value]);
+  else list.push(value);
+}
 
 function relevantThreads(
   seeds: readonly string[],
@@ -111,12 +148,20 @@ function relevantThreads(
       queue.push(id);
     }
   };
+  const pushShared = (id: string, snapshot: SessionSnapshot) => {
+    for (const loc of snapshot.locators.get(id) ?? []) {
+      for (const peer of before.byLocator.get(loc) ?? []) push(peer);
+      for (const peer of after.byLocator.get(loc) ?? []) push(peer);
+    }
+  };
   for (let i = 0; i < queue.length; i++) {
     const id = queue[i] ?? "";
     push(before.children.get(id));
     push(after.children.get(id));
     for (const parent of before.parents.get(id) ?? []) push(parent);
     for (const parent of after.parents.get(id) ?? []) push(parent);
+    pushShared(id, before);
+    pushShared(id, after);
   }
   return relevant;
 }
@@ -129,6 +174,8 @@ function sessionClaims(snapshot: Row, repo: string): SessionSnapshot {
   const seen = new Set<string>();
   const children = new Map<string, string>();
   const parents = new Map<string, string[]>();
+  const locatorsById = new Map<string, string[]>();
+  const byLocator = new Map<string, string[]>();
   const rows = snapshot.sessions.map((entry: unknown) => {
     const row = object(entry);
     const { id, state } = row;
@@ -136,9 +183,7 @@ function sessionClaims(snapshot: Row, repo: string): SessionSnapshot {
     seen.add(id);
     if (typeof row.child_thread_id === "string" && row.child_thread_id !== "") {
       children.set(id, row.child_thread_id);
-      const list = parents.get(row.child_thread_id);
-      if (list === undefined) parents.set(row.child_thread_id, [id]);
-      else list.push(id);
+      pushMapList(parents, row.child_thread_id, id);
     }
     return { row, id, state };
   });
@@ -151,7 +196,13 @@ function sessionClaims(snapshot: Row, repo: string): SessionSnapshot {
       (!text(child) || child === id || !seen.has(child))
     )
       throw new Error("unresolved running subagent");
-    return sessionLocators(row, id, state, running, repo);
+    const rowClaims = sessionLocators(row, id, state, running, repo);
+    const keys = rowLocatorKeys(row, rowClaims);
+    if (keys.length > 0) {
+      locatorsById.set(id, keys);
+      for (const key of keys) pushMapList(byLocator, key, id);
+    }
+    return rowClaims;
   });
   return {
     claims,
@@ -159,6 +210,8 @@ function sessionClaims(snapshot: Row, repo: string): SessionSnapshot {
     rows: new Map(rows.map(({ id, row }) => [id, ownershipRowKey(row)])),
     children,
     parents,
+    locators: locatorsById,
+    byLocator,
   };
 }
 const passed = [

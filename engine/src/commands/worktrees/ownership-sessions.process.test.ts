@@ -305,6 +305,84 @@ for (const [label, kind, moves, complete, calls] of [
   });
 }
 
+for (const [label, locatorKind, expectsReread] of [
+  ["shared checkout path disappearing", "path", true],
+  ["shared branch disappearing", "branch", true],
+  ["shared admin_dir disappearing", "admin_dir", true],
+  ["shared pr disappearing", "pr", true],
+  ["different checkout path and branch churning", "different", false],
+] as const) {
+  void test(`sessions sharing a locator with a relevant thread: ${label}`, (t) => {
+    const fx = fixture(t);
+    const wt = join(fx.root, "wt");
+    const otherWt = join(fx.root, "other-wt");
+    fx.git("worktree", "add", "-b", "topic", wt);
+    fx.git("worktree", "add", "-b", "other", otherWt);
+    const admin = fx.git("-C", wt, "rev-parse", "--absolute-git-dir");
+    const head = fx.git("rev-parse", "HEAD");
+    const pr = { forge: "example.test", repo: fx.repo, id: 7, head_sha: head };
+    const stub = join(fx.root, "shared-loc.cjs");
+    const log = join(fx.root, "calls");
+    writeFileSync(
+      stub,
+      `
+      const fs = require("node:fs");
+      const [log, locatorKind, wt, otherWt, admin, prJson, , repo] = process.argv.slice(2);
+      const call = fs.existsSync(log) ? fs.readFileSync(log, "utf8").length + 1 : 1;
+      fs.appendFileSync(log, "x");
+      const expanded = process.argv.includes("--thread-id");
+      const pr = JSON.parse(prJson);
+      const locator =
+        locatorKind === "path" ? { path: wt }
+        : locatorKind === "branch" ? { branch: "topic" }
+        : locatorKind === "admin_dir" ? { admin_dir: admin }
+        : locatorKind === "pr" ? { pr }
+        : { path: wt, branch: "topic" };
+      const rows = [{ id: "t2", state: "completed", settled: true, ...locator }];
+      if (locatorKind === "different") {
+        rows.push({
+          id: "other",
+          state: "running",
+          path: otherWt,
+          branch: call === 1 ? "other" : "other-2",
+        });
+      } else if (!expanded) {
+        rows.push({ id: "local", state: "running", ...locator });
+      }
+      if (expanded) rows.push({ id: "t3", state: "running", checkout: "none" });
+      console.log(JSON.stringify({
+        repo, complete: true, observed_at: new Date().toISOString(), sessions: rows,
+      }));
+    `,
+    );
+    writeFileSync(
+      join(fx.plans, "p.md"),
+      "## Current state\n| ID | State | Threads |\n| --- | --- | --- |\n| a | in progress | t2, t3 |\n",
+    );
+    const { snapshot, stderr } = probe(
+      fx,
+      [],
+      JSON.stringify([
+        process.execPath,
+        stub,
+        log,
+        locatorKind,
+        wt,
+        otherWt,
+        admin,
+        JSON.stringify(pr),
+      ]),
+    );
+    assert.equal(snapshot.complete, !expectsReread, stderr);
+    assert.equal(readFileSync(log, "utf8").length, expectsReread ? 4 : 2, stderr);
+    if (expectsReread) {
+      assert.deepEqual(snapshot.sources[0], { id: "plans", status: "failed" });
+      assert.deepEqual(snapshot.sources.at(-1), { id: "sessions", status: "failed" });
+      assert.ok(stderr.includes("sessions changed during thread lookup"), stderr);
+    }
+  });
+}
+
 for (const [label, found, complete] of [
   ["is asked for again", true, true],
   ["that is gone stays incomplete", false, false],

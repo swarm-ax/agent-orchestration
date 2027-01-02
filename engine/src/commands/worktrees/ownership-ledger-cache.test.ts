@@ -350,3 +350,123 @@ void test("cached ledgerClaims matches uncached output identically across multip
   assert.deepEqual(cold.claims, uncached.claims);
   assert.deepEqual(warm.claims, uncached.claims);
 });
+
+void test("R2: non-finite numbers in archive rows are never persisted to cache", (t) => {
+  const fx = fixture(t);
+  const cacheHome = join(fx.root, "xdg-cache");
+  const env = { HOME: fx.root, XDG_CACHE_HOME: cacheHome };
+  const archive = fx.ledger + ".archive-0000000000000001";
+
+  // (a) ref_identity.item_id: 1e400 must not turn into null on a warm hit.
+  writeFileSync(
+    archive,
+    '{"event":"select","role":"reviewer","repo":"repo","branch":"foo","run_id":"r","head":"h","ref":"A","ref_identity":{"kind":"pr","item_id":1e400}}\n',
+  );
+  writeFileSync(
+    fx.ledger,
+    '{"event":"review-round","repo":"repo","head":"h","ref":"A","ref_identity":{"kind":"pr","item_id":42}}\n',
+  );
+  const nowNs = settledClock(archive);
+  const expected = [{ owner_ref: "r", state: "active", branch: "refs/heads/foo" }];
+  const uncached = runCached(fx, { ...env, AO_LEDGER_CACHE: "0" }, nowNs);
+  const cold = runCached(fx, env, nowNs);
+  const second = runCached(fx, env, nowNs);
+  assert.deepEqual(uncached.claims, expected);
+  assert.deepEqual(cold.claims, expected);
+  assert.deepEqual(second.claims, expected);
+  assert.deepEqual(second.stats, { hits: 0, misses: 1 });
+  assert.equal(existsSync(cacheDirOf(env)), false);
+
+  // (b) path: 1e400 + worktree_path: "/tmp" must keep rejecting on both reads.
+  writeFileSync(
+    archive,
+    '{"event":"dispatch-check","result":"ok","repo":"repo","run_id":"r","path":1e400,"worktree_path":"/tmp"}\n',
+  );
+  writeFileSync(fx.ledger, "");
+  const nowNs2 = settledClock(archive);
+  assert.throws(
+    () => runCached(fx, env, nowNs2),
+    (e: unknown) => e instanceof Error && e.message.includes("invalid ownership path"),
+  );
+  assert.throws(
+    () => runCached(fx, env, nowNs2),
+    (e: unknown) => e instanceof Error && e.message.includes("invalid ownership path"),
+  );
+  assert.equal(existsSync(cacheDirOf(env)), false);
+});
+
+void test("R3: invalid ownership locators fail closed without persisting any cache files", (t) => {
+  const fx = fixture(t);
+  const cacheHome = join(fx.root, "xdg-cache");
+  const env = { HOME: fx.root, XDG_CACHE_HOME: cacheHome };
+  const archive = fx.ledger + ".archive-0000000000000001";
+
+  // (a) Invalid branch in archive.
+  writeFileSync(
+    archive,
+    row({ event: "select", repo: "repo", run_id: "r-bad", branch: "bad branch" }),
+  );
+  writeFileSync(fx.ledger, "");
+  assert.throws(
+    () => runCached(fx, env, settledClock(archive)),
+    (e: unknown) => e instanceof Error && e.message.includes("invalid ownership branch"),
+  );
+  assert.equal(existsSync(cacheDirOf(env)), false);
+
+  // (b) Valid archive + invalid branch in active ledger.jsonl.
+  writeFileSync(
+    archive,
+    row({ event: "dispatch-check", result: "ok", repo: "repo", run_id: "r-good", path: fx.repo }),
+  );
+  writeFileSync(
+    fx.ledger,
+    row({ event: "select", repo: "repo", run_id: "r-live-bad", branch: "bad branch" }),
+  );
+  assert.throws(
+    () => runCached(fx, env, settledClock(archive)),
+    (e: unknown) => e instanceof Error && e.message.includes("invalid ownership branch"),
+  );
+  assert.equal(existsSync(cacheDirOf(env)), false);
+});
+
+void test("R4: pre-existing world-writable or symlink cache directory is bypassed without writes or hits", (t) => {
+  const fx = fixture(t);
+  const archive = fx.ledger + ".archive-0000000000000001";
+  writeFileSync(
+    archive,
+    row({ event: "dispatch-check", result: "ok", repo: "repo", run_id: "r-dir", path: fx.repo }),
+  );
+  writeFileSync(fx.ledger, "");
+  const expected = [{ owner_ref: "r-dir", state: "active", path: fx.repo }];
+  const nowNs = settledClock(archive);
+
+  // (a) Pre-existing 0777 ledger-summary directory.
+  const openXdg = join(fx.root, "open-xdg");
+  const openDir = join(openXdg, "agent-orchestration", "ledger-summary");
+  mkdirSync(openDir, { recursive: true, mode: 0o700 });
+  chmodSync(openDir, 0o777);
+  const openEnv = { HOME: fx.root, XDG_CACHE_HOME: openXdg };
+  const openFirst = runCached(fx, openEnv, nowNs);
+  const openSecond = runCached(fx, openEnv, nowNs);
+  assert.deepEqual(openFirst.claims, expected);
+  assert.deepEqual(openSecond.claims, expected);
+  assert.deepEqual(openFirst.stats, { hits: 0, misses: 1 });
+  assert.deepEqual(openSecond.stats, { hits: 0, misses: 1 });
+  assert.deepEqual(readdirSync(openDir), []);
+
+  // (b) Pre-existing symlink ledger-summary directory.
+  const linkXdg = join(fx.root, "link-xdg");
+  const linkParent = join(linkXdg, "agent-orchestration");
+  const realTarget = join(fx.root, "real-target");
+  mkdirSync(linkParent, { recursive: true, mode: 0o700 });
+  mkdirSync(realTarget, { recursive: true, mode: 0o700 });
+  symlinkSync(realTarget, join(linkParent, "ledger-summary"));
+  const linkEnv = { HOME: fx.root, XDG_CACHE_HOME: linkXdg };
+  const linkFirst = runCached(fx, linkEnv, nowNs);
+  const linkSecond = runCached(fx, linkEnv, nowNs);
+  assert.deepEqual(linkFirst.claims, expected);
+  assert.deepEqual(linkSecond.claims, expected);
+  assert.deepEqual(linkFirst.stats, { hits: 0, misses: 1 });
+  assert.deepEqual(linkSecond.stats, { hits: 0, misses: 1 });
+  assert.deepEqual(readdirSync(realTarget), []);
+});
