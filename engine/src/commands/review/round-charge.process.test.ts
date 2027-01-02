@@ -30,6 +30,14 @@ const rows = (path: string) =>
       return row;
     });
 
+function reviewFlags(second: string, links: string) {
+  return [
+    ...(second === "findings" ? ["--finding-class", "other=1"] : []),
+    ...(links === "delta" || links === "both" ? ["--delta-from", head] : []),
+    ...(links === "resolves" || links === "both" ? ["--resolves", "r1"] : []),
+  ];
+}
+
 for (const [
   ref,
   first,
@@ -129,9 +137,7 @@ for (const [
       tip,
       "--result",
       second,
-      ...(second === "findings" ? ["--finding-class", "other=1"] : []),
-      ...(links === "delta" || links === "both" ? ["--delta-from", head] : []),
-      ...(links === "resolves" || links === "both" ? ["--resolves", "r1"] : []),
+      ...reviewFlags(second, links),
       "--evidence",
       "ev2",
     ];
