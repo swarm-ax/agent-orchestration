@@ -1,6 +1,7 @@
 import { normalizeObserved } from "../../commands-dispatch/observed.ts";
 import {
   type Accepted,
+  isRunId,
   openDispatchJournal,
   prepareReceiptInput,
   readReceipt,
@@ -16,6 +17,7 @@ import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import {
   buildDispatchInvalidates,
   checkRetroEntries,
+  cleanRef,
   finalSlot,
   isThreadId,
   precheckDispatchGate,
@@ -51,6 +53,61 @@ export type PreparedSelection = {
 function deferOnOtherWorker(bound: { worker?: unknown } | undefined, thread: string): void {
   if (typeof bound?.worker === "string" && bound.worker !== "" && bound.worker !== thread)
     deferNow("bound receipt carries a different worker");
+}
+
+function countBoundSelects(found: Accepted, selection: string): number {
+  let count = 0;
+  for (const entry of found.view.entries) {
+    if (
+      entry.row.run_id === selection &&
+      entry.row.event === "select" &&
+      Object.hasOwn(entry.row, "worker_run")
+    )
+      count++;
+  }
+  return count;
+}
+
+function deferOnBoundWorkerMismatch(
+  bound: Readonly<Record<string, unknown>> | undefined,
+  thread: string,
+): void {
+  if (bound === undefined) return;
+  const worker = Object.hasOwn(bound, "worker") ? bound.worker : undefined;
+  if (thread !== "" && worker !== undefined && worker !== null && worker !== thread)
+    deferNow("bound receipt carries a different worker");
+}
+
+function verifyReceiptBeforeStdin(
+  found: Accepted,
+  item: string,
+  selection: string,
+  thread: string,
+  workerRun: string | undefined,
+  dEnv: DispatchEnv,
+): void {
+  if (found.view.malformed !== 0) deferNow("ledger line needs Python");
+  if (countBoundSelects(found, selection) > 1) deferNow("multiple bindings for selection");
+  if (shorthandScope(item, found, dEnv).status !== "allow")
+    deferNow("selection scope needs Python");
+  if (typeof found.row.repo !== "string") deferNow("receipt repository");
+  const repo = found.row.repo;
+  const refKey = cleanRef(item);
+  if (
+    found.bound !== undefined &&
+    (found.bound.row.ref !== refKey || found.bound.row.repo !== repo)
+  )
+    deferNow("receipt already bound");
+  if (found.row.ref !== null && found.row.ref !== "" && found.row.ref !== refKey)
+    deferNow("the receipt names another ref");
+  if (workerRun !== undefined && !isRunId(workerRun)) deferNow("worker run");
+  deferOnBoundWorkerMismatch(found.bound?.row, thread);
+  if (!isThreadId(thread)) deferNow("selection settings need Python");
+  if (item.length > 160) deferNow("an advisory would shorten the ref");
+  if (found.row.role === "implementer")
+    checkRetroEntries(found.view.entries, found.view.real, repo, item, found.assets);
+  watchGatesIndex(found.journal, found.view.real, { gate: "dispatch-check", repo, ref: item });
+  precheckDispatchGate(found.view.real, repo, item);
 }
 
 export function checkSelectionDispatch(
@@ -91,12 +148,27 @@ export function checkSelectionDispatch(
   const prepared = prepareReceiptInput(input, dEnv);
   const journal = openDispatchJournal(prepared, dEnv, observed === "-" ? undefined : observed);
   const assets = receiptAssets(dEnv, prepared.assetsPath);
-  const file = normalizeObserved(args, dEnv, assets, prepared.assetsPath);
-  const found = readReceipt(input, prepared, assets, journal, dEnv, false);
-  if (typeof found === "string" || found.row.role === "orchestrator")
-    deferNow("selection check needs Python");
-  if (shorthandScope(item, found, dEnv).status !== "allow")
-    deferNow("selection scope needs Python");
+  let file: ReturnType<typeof normalizeObserved>;
+  let found: Accepted;
+  if (observed === "-") {
+    // Match Python's dispatch_check_cmd -> _check_receipt_dispatch -> _dispatch_observed order
+    // before reading stdin so `--observed -` never drains a shared fd or blocks on an open FIFO.
+    const loaded = readReceipt(input, prepared, assets, journal, dEnv, false);
+    if (typeof loaded === "string" || loaded.row.role === "orchestrator")
+      deferNow("selection check needs Python");
+    verifyReceiptBeforeStdin(loaded, item, selection, thread, workerRun, dEnv);
+    found = loaded;
+    file = normalizeObserved(args, dEnv, assets, prepared.assetsPath);
+  } else {
+    // Preserve BASE order for `--observed FILE`: validate observation before receipt/retro checks.
+    file = normalizeObserved(args, dEnv, assets, prepared.assetsPath);
+    const loaded = readReceipt(input, prepared, assets, journal, dEnv, false);
+    if (typeof loaded === "string" || loaded.row.role === "orchestrator")
+      deferNow("selection check needs Python");
+    if (shorthandScope(item, loaded, dEnv).status !== "allow")
+      deferNow("selection scope needs Python");
+    found = loaded;
+  }
   const checked = requireAttempt(args, found, dEnv);
   deferOnOtherWorker(checked.bound, thread);
   if (file?.worker !== undefined && file.worker !== thread)
@@ -124,22 +196,24 @@ export function checkSelectionDispatch(
   );
   if (settings.missing.length > 0 || !isThreadId(thread))
     deferNow("selection settings need Python");
-  if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
-  if (found.view.malformed !== 0) deferNow("ledger line needs Python");
-  if (checked.role === "implementer")
-    checkRetroEntries(
-      found.view.entries,
-      found.view.real,
-      checked.subject.repo,
-      checked.subject.ref,
-      assets,
-    );
-  watchGatesIndex(journal, found.view.real, {
-    gate: "dispatch-check",
-    repo: checked.subject.repo,
-    ref: checked.subject.ref,
-  });
-  precheckDispatchGate(found.view.real, checked.subject.repo, checked.subject.ref);
+  if (observed !== "-") {
+    if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
+    if (found.view.malformed !== 0) deferNow("ledger line needs Python");
+    if (checked.role === "implementer")
+      checkRetroEntries(
+        found.view.entries,
+        found.view.real,
+        checked.subject.repo,
+        checked.subject.ref,
+        assets,
+      );
+    watchGatesIndex(journal, found.view.real, {
+      gate: "dispatch-check",
+      repo: checked.subject.repo,
+      ref: checked.subject.ref,
+    });
+    precheckDispatchGate(found.view.real, checked.subject.repo, checked.subject.ref);
+  }
   const { slot } = finalSlot(args, checked.run, found, dEnv, checked.ancestryTip);
   const invalidates = buildDispatchInvalidates(
     assets,
