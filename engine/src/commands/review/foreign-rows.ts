@@ -1,16 +1,19 @@
 // #617 RR-1: a same-ref row of another project that Python's admission provably leaves out. Python
 // judges projects by identity projection, and commits shared with the checkout make it hold; only a
-// bare local label with no such evidence is admitted here. Every other shape stays Python's.
+// provably disjoint local, PR, or unverified row with no such evidence is admitted here. Every
+// other shape stays Python's.
 import { pythonRegex } from "../../parity/regex.ts";
 import { repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
+import {
+  crossProjectRequest,
+  disjointCrossProject,
+  type CrossProjectDeps,
+  type CrossProjectRequest,
+  type RowFields,
+} from "./foreign-pr-rows.ts";
 import { policyAtCommit } from "./policy-at-commit.ts";
 import { isCommitSha } from "./refs.ts";
 import type { Git } from "./refs.ts";
-
-interface Fields {
-  get(key: string): unknown;
-  keys(): Iterable<unknown>;
-}
 
 const EVENTS = ["review-round", "self-review", "select", "complete", "dispatch-check"];
 // No commit, shadow, link, obligation or cap field: an unknown key is evidence Python might read.
@@ -21,10 +24,10 @@ const KEYS = (
 
 const FORGE_LIKE = pythonRegex(String.raw`[#/]|\A(?:pr[-_ ]*)?\d+\Z`, "i");
 
-const isFields = (value: unknown): value is Fields => value instanceof Map;
+const isFields = (value: unknown): value is RowFields => value instanceof Map;
 
 /** Whether `row`'s stored identity is the local label of its own project, or absent. */
-function ownLocal(row: Fields, repo: string, label: string): boolean {
+function ownLocal(row: RowFields, repo: string, label: string): boolean {
   if (![...row.keys()].includes("ref_identity")) return true;
   const id = row.get("ref_identity");
   return (
@@ -38,7 +41,7 @@ function ownLocal(row: Fields, repo: string, label: string): boolean {
 }
 
 /** The row's project when nothing but its label links it to another one, else undefined. */
-function isolated(row: Fields, label: string, allowed: string[]): string | undefined {
+function isolated(row: RowFields, label: string, allowed: string[]): string | undefined {
   const repo = row.get("repo");
   if (typeof repo !== "string" || !validRepoName(repo)) return undefined;
   // A numbered or qualified label can name a forge item, which Python compares across projects.
@@ -50,7 +53,7 @@ function isolated(row: Fields, label: string, allowed: string[]): string | undef
   return ownLocal(row, repo, label) ? repo : undefined;
 }
 
-export const isolatedProject = (row: Fields, label: string): string | undefined =>
+export const isolatedProject = (row: RowFields, label: string): string | undefined =>
   isolated(row, label, KEYS);
 
 const LOG = "--no-replace-objects log --all -m --root --no-textconv --format=%H%x20%P -GRepo-name";
@@ -111,7 +114,7 @@ const COMMITS = ["base", "head", "old_base", "old_head", "delta_from", "candidat
 const REVIEW_KEYS = [...KEYS, ...COMMITS];
 const REASON = "cross-project ref requires Python admission";
 
-export function recordedCommits(row: Fields): string[] {
+export function recordedCommits(row: RowFields): string[] {
   return COMMITS.flatMap((field) => {
     const value = row.get(field);
     if (typeof value !== "string" || !isCommitSha(value.toLowerCase())) return [];
@@ -128,36 +131,48 @@ export interface Evidence {
   defer(reason: string): never;
 }
 
-/** Collect only formerly deferred, exact local reviews. Python compares checkout labels
- * in the candidate's own namespace, so these distinct rows need no checkout advisory. */
+type ForeignDeps = Evidence & CrossProjectDeps;
+
+/** Collect formerly deferred foreign rows whose commits can be ruled out locally. Local rows
+ * suppress TS-only checkout advisories; PR/unverified rows keep Python's shadow advisories. */
 function collectEvidence(
   q: { raw: string; label: string; repo: string },
-  d: Evidence,
+  d: ForeignDeps,
   forge: boolean,
 ) {
   const ids = new Set<string>();
   const projects = new Set<string>();
   const digests = new Set<string>();
+  let reqLoaded = false;
+  let req: CrossProjectRequest | undefined;
+  const loadReq = () => {
+    if (!reqLoaded) {
+      reqLoaded = true;
+      req = crossProjectRequest(q, d);
+    }
+    return req;
+  };
   return {
-    add(row: Fields, digest: string) {
+    add(row: RowFields, digest: string) {
       const event = row.get("event");
-      const project = isolated(row, q.raw, REVIEW_KEYS);
-      if (
-        forge ||
-        q.raw !== q.label ||
-        project === undefined ||
-        (event !== "review-round" && event !== "self-review")
-      )
-        return d.defer(REASON);
-      projects.add(project);
-      digests.add(digest);
+      const found = forge
+        ? disjointCrossProject(row, q, d, loadReq())
+        : q.raw === q.label && (event === "review-round" || event === "self-review")
+          ? (() => {
+              const project = isolated(row, q.raw, REVIEW_KEYS);
+              return project === undefined ? undefined : [project];
+            })()
+          : undefined;
+      if (found === undefined) return d.defer(REASON);
+      for (const project of found) projects.add(project);
+      if (!forge) digests.add(digest);
       for (const id of recordedCommits(row)) ids.add(id);
     },
     has: (digest: () => string) => digests.size > 0 && digests.has(digest()),
     conflict(): boolean {
       if (projects.size === 0) return false;
       const result = d.shared(ids, projects, q.repo);
-      if (result === undefined) return d.defer(REASON);
+      if (result === undefined || (result && forge)) return d.defer(REASON);
       return result;
     },
   };

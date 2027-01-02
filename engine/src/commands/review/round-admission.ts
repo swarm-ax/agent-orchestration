@@ -249,20 +249,22 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     isDisjoint: (other: string | undefined, repo: string) =>
       io.disjointFrom(other, repo, aliases, names),
     shared: (ids: ReadonlySet<string>, projects: ReadonlySet<string>, repo: string) => {
+      if (a.cmd !== "review-round") return undefined;
+      const past = names();
+      if (past === undefined) return undefined;
+      const declared = new Set(past.map((name) => ad.aliasRepo(name, aliases)));
+      for (const other of projects)
+        if (declared.has(ad.aliasRepo(other, aliases))) return undefined;
+      const hit = io.sharedCommit(inputGit(root, env), ids);
+      if (hit !== true) return hit;
       if (
-        a.cmd !== "review-round" ||
         a.brief === true ||
         h.isSet(a.selection) ||
         verified === undefined ||
         ad.aliasRepo(verified, aliases) !== repo
       )
         return undefined;
-      const past = names();
-      if (past === undefined) return undefined;
-      const declared = new Set(past.map((name) => ad.aliasRepo(name, aliases)));
-      for (const other of projects)
-        if (declared.has(ad.aliasRepo(other, aliases))) return undefined;
-      return io.sharedCommit(inputGit(root, env), ids);
+      return true;
     },
     defer: h.defer,
   };
