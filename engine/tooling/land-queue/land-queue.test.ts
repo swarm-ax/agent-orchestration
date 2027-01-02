@@ -172,6 +172,11 @@ void test("isolates urgent units into urgent-only batches", () => {
     order(normalOnly),
     Array.from({ length: DEFAULT_CONFIG.maxBatch }, (_, index) => index + 1),
   );
+
+  // F2: normal descendants and normal siblings are excluded from urgent batches
+  assert.deepEqual(order([pull(5, urgent), pull(6, on(5)), pull(8, on(6))]), [5]);
+  assert.deepEqual(order([pull(1), pull(2, { ...on(1), ...urgent }), pull(3, on(1))]), [1, 2]);
+  assert.deepEqual(order([pull(1), pull(2, on(1)), pull(3, { ...on(2), ...urgent })]), [1, 2, 3]);
 });
 
 void test("caps batches without splitting a stack unless it exceeds the cap", () => {
@@ -485,9 +490,21 @@ void test("keeps a fitting stack whole when only its base is urgent", () => {
     pull(11, on(10)),
     ...Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch - 1 }, (_, i) => pull(12 + i, urgent)),
   ];
+  assert.deepEqual(order(pulls), [
+    10,
+    ...Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch - 1 }, (_, i) => 12 + i),
+  ]);
+  // Bisect/subset probe replans disable urgent isolation so requested mixed subsets stay intact.
+  const admitted = admit(pulls).admitted;
+  const full = selectBatch(admitted, DEFAULT_CONFIG, { isolateUrgent: false });
   assert.deepEqual(
-    order(pulls),
+    full.map((item) => item.pull.number),
     Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch }, (_, i) => 10 + i),
+  );
+  const mixed = admit([pull(7, { ...urgent, queuedAt: 1 }), pull(1, { queuedAt: 2 })]).admitted;
+  assert.deepEqual(
+    selectBatch(mixed, DEFAULT_CONFIG, { isolateUrgent: false }).map((item) => item.pull.number),
+    [7, 1],
   );
 });
 

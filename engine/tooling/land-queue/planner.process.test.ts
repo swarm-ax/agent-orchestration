@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { planBisect } from "./bisect.ts";
+import { sharedSteps } from "./coordinator.ts";
 import { planBatch } from "./planner.ts";
 import { DEFAULT_CONFIG, type PullSnapshot, type QueueConfig } from "./types.ts";
 
@@ -187,7 +188,14 @@ void test("lists admitted pulls left out by the batch cap", (t) => {
     result.entries.map((entry) => entry.number),
     [10],
   );
-  assert.deepEqual(result.overCap, [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(result.overCap, []);
+  assert.deepEqual(result.deferredByUrgent, [1, 2, 3, 4, 5, 6, 7, 8]);
+  const explained = sharedSteps.explain(result, new Set([1, 2, 3, 4, 5, 6, 7, 8, 10]));
+  assert.ok(explained.includes("- #1 waiting for urgent batch"), explained.join("\n"));
+  assert.ok(
+    !explained.some((line) => line.includes("is over the batch cap")),
+    explained.join("\n"),
+  );
 });
 
 void test("backfills slots freed by a base conflict up to the batch cap", (t) => {
