@@ -467,9 +467,10 @@ jobs:
       - name: Check vendored CI recovery
         id: ci-recovery
         run: |
-          cmp node_modules/@swarm-ax/swarmready/dist/ci-recovery/classifier.js ../.github/swarmready/ci-recovery/classifier.js
-          cmp node_modules/@swarm-ax/swarmready/dist/ci-recovery/github.js ../.github/swarmready/ci-recovery/github.js
-          cmp node_modules/@swarm-ax/swarmready/LICENSE ../.github/swarmready/ci-recovery/LICENSE
+          for module in classifier flaky-artifact github-zip github; do
+            cmp "node_modules/@swarm-ax/swarmready-tools/dist/ci-recovery/$module.js" "../.github/swarmready/ci-recovery/$module.js"
+          done
+          cmp node_modules/@swarm-ax/swarmready-tools/LICENSE ../.github/swarmready/ci-recovery/LICENSE
           node ../.github/swarmready/ci-recovery/contract.test.mjs
       - name: Find the diff base
         id: diff-base

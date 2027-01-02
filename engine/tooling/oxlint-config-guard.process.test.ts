@@ -8,7 +8,10 @@ import test from "node:test";
 
 const engine = join(import.meta.dirname, "..");
 const guard = join(engine, "tooling/oxlint-config-guard.ts");
-const ratchet = join(engine, "node_modules/@swarm-ax/swarmready/dist/config-ratchet/cli.js");
+const ratchet = join(
+  engine,
+  "node_modules/@swarm-ax/swarmready-tools/bin/swarmready-config-ratchet",
+);
 const retained = [
   "eslint/eqeqeq",
   "eslint/no-shadow",
@@ -64,6 +67,12 @@ function run(root: string, script: string, ...args: string[]) {
     encoding: "utf8",
   });
 }
+function runBin(root: string, bin: string, ...args: string[]) {
+  return spawnSync(bin, args, {
+    cwd: join(root, "engine"),
+    encoding: "utf8",
+  });
+}
 function fixture(t: import("node:test").TestContext): { root: string; config: Config } {
   const root = mkdtempSync(join(tmpdir(), "ao-oxlint-guard-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -95,10 +104,10 @@ void test("ratchet rejects root and override weakening for every retained rule",
   for (const rule of retained)
     assert.ok(config.rules["swarmready/no-policy-suppression"][1].rules.includes(rule), rule);
   const base = git(root, "rev-parse", "HEAD");
-  for (const rule of retained) delete config.rules[rule];
+  for (const rule of retained) config.rules[rule] = "off";
   writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(config));
   commit(root);
-  let result = run(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
+  let result = runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
   assert.equal(result.status, 1, result.stderr);
   for (const rule of retained) assert.ok(result.stderr.includes(`rules["${rule}"]`), rule);
   git(root, "reset", "--hard", "-q", base);
@@ -109,7 +118,7 @@ void test("ratchet rejects root and override weakening for every retained rule",
   });
   writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(next));
   commit(root);
-  result = run(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
+  result = runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
   assert.equal(result.status, 1, result.stderr);
   for (const rule of retained) assert.ok(result.stderr.includes(`overrides sets "${rule}"`), rule);
 });
