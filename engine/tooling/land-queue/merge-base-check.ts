@@ -62,18 +62,7 @@ function fixGuidance(baseRef: string): string {
   return `git fetch origin ${arg} && git rebase origin/${arg}; inspect git diff origin/${arg} to confirm all PR changes and merge resolutions are preserved before running git push --force-with-lease`;
 }
 
-function noMergeBaseResult(
-  dir: string,
-  pull: MergeBasePull,
-  baseLabel: string,
-  env?: NodeJS.ProcessEnv,
-): MergeBaseCheckResult {
-  if (isShallowRepo(dir, env)) {
-    return {
-      status: "skipped",
-      reason: "shallow clone cannot verify merge base (run: git fetch --unshallow)",
-    };
-  }
+function noMergeBaseResult(pull: MergeBasePull, baseLabel: string): MergeBaseCheckResult {
   return {
     status: "refused",
     lines: [
@@ -97,6 +86,12 @@ export function checkUniqueMergeBase(
   const repoProbe = runGit(dir, ["rev-parse", "--git-dir"], env);
   if (repoProbe.status !== 0 || repoProbe.error !== undefined) {
     return { status: "skipped", reason: "not a git repository" };
+  }
+  if (isShallowRepo(dir, env)) {
+    return {
+      status: "skipped",
+      reason: "shallow clone cannot verify merge base (run: git fetch --unshallow)",
+    };
   }
   if (!isSha(pull.headSha) || !hasLocalCommit(dir, pull.headSha, env)) {
     return {
@@ -134,10 +129,10 @@ export function checkUniqueMergeBase(
         ],
       };
     }
-    return noMergeBaseResult(dir, pull, baseLabel, env);
+    return noMergeBaseResult(pull, baseLabel);
   }
   if (res.status === 1 && res.error === undefined) {
-    return noMergeBaseResult(dir, pull, baseLabel, env);
+    return noMergeBaseResult(pull, baseLabel);
   }
   const raw =
     res.stderr !== "" ? res.stderr : (res.error?.message ?? `git exited ${String(res.status)}`);

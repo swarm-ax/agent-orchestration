@@ -330,6 +330,94 @@ void test("F2: shallow clone skips inconclusive 0-merge-base result instead of r
   assert.ok(f.writes.some((w) => w.startsWith("POST issues/12/labels")));
 });
 
+void test("F4: shallow depth=2 clone with 2 visible bases (1 in full history) skips instead of falsely refusing", async (t) => {
+  const dir = tempDir(t, "ao-mb-f4-");
+  const origin = join(dir, "origin.git");
+  const full = join(dir, "full");
+  const shallow = join(dir, "shallow");
+  mkdirSync(origin);
+  shGit(origin, ["init", "--bare", "-q", "-b", "main"]);
+  shGit(dir, ["clone", "-q", origin, full]);
+  shGit(full, ["checkout", "-qb", "main"]);
+  const root = commitFile(full, "r.txt", "r\n", "root");
+  const u = commitFile(full, "u.txt", "u\n", "U");
+  shGit(full, ["checkout", "-qb", "vb", root]);
+  const v = commitFile(full, "v.txt", "v\n", "V");
+  shGit(full, ["checkout", "-qb", "wb", u]);
+  shGit(full, ["merge", "--no-ff", "--no-edit", v, "-m", "W"]);
+  const w = shGit(full, ["rev-parse", "HEAD"]);
+  shGit(full, ["checkout", "-qb", "h1", u]);
+  shGit(full, ["merge", "--no-ff", "--no-edit", v, "-m", "P2_base"]);
+  const p2Base = shGit(full, ["rev-parse", "HEAD"]);
+  shGit(full, ["checkout", "-qb", "h2", u]);
+  shGit(full, ["merge", "--no-ff", "--no-edit", v, "-m", "P2_head"]);
+  const p2Head = shGit(full, ["rev-parse", "HEAD"]);
+  shGit(full, ["checkout", "-q", "main"]);
+  shGit(full, ["reset", "--hard", "-q", w]);
+  commitFile(full, "q.txt", "q\n", "Q");
+  shGit(full, ["merge", "--no-ff", "--no-edit", p2Base, "-m", "base"]);
+  const baseSha = shGit(full, ["rev-parse", "HEAD"]);
+  shGit(full, ["checkout", "-qb", "pr", w]);
+  commitFile(full, "pr.txt", "pr\n", "R");
+  shGit(full, ["merge", "--no-ff", "--no-edit", p2Head, "-m", "head"]);
+  const headSha = shGit(full, ["rev-parse", "HEAD"]);
+  shGit(full, ["push", "-q", "origin", "main", "pr", "h1", "h2"]);
+
+  assert.deepEqual(shGit(full, ["merge-base", "--all", baseSha, headSha]).split("\n"), [w]);
+  shGit(dir, ["clone", "-q", "--depth=2", "--no-single-branch", `file://${origin}`, shallow]);
+  assert.equal(shGit(shallow, ["rev-parse", "--is-shallow-repository"]), "true");
+  assert.equal(shGit(shallow, ["merge-base", "--all", baseSha, headSha]).split("\n").length, 2);
+
+  const res = checkUniqueMergeBase(
+    shallow,
+    { number: 44, baseRef: "main", baseSha, headSha },
+    hermeticEnv(),
+  );
+  assert.equal(res.status, "skipped");
+  assert.match(res.reason, /--unshallow/u);
+
+  const f = forge(t, { prNumber: 44, baseRef: "main", baseSha, headSha });
+  assert.equal(await f.run("--repo-dir", shallow), 0);
+  assert.ok(f.writes.some((entry) => entry.startsWith("POST issues/44/labels")));
+});
+
+void test("F5: shallow depth=2 clone of criss-cross with 1 visible base skips with --unshallow warning instead of silent ok", (t) => {
+  const dir = tempDir(t, "ao-mb-f5-");
+  const origin = join(dir, "origin.git");
+  const full = join(dir, "full");
+  const shallow = join(dir, "shallow");
+  mkdirSync(origin);
+  shGit(origin, ["init", "--bare", "-q", "-b", "main"]);
+  shGit(dir, ["clone", "-q", origin, full]);
+  shGit(full, ["checkout", "-qb", "main"]);
+  const root = commitFile(full, "r.txt", "r\n", "root");
+  const a = commitFile(full, "a.txt", "a\n", "A");
+  commitFile(full, "a1.txt", "a1\n", "A1");
+  shGit(full, ["checkout", "-qb", "feat", root]);
+  commitFile(full, "b.txt", "b\n", "B");
+  const b1 = commitFile(full, "b1.txt", "b1\n", "B1");
+  shGit(full, ["checkout", "-q", "main"]);
+  shGit(full, ["merge", "--no-ff", "--no-edit", b1, "-m", "M_main"]);
+  const baseSha = shGit(full, ["rev-parse", "HEAD"]);
+  shGit(full, ["checkout", "-qb", "pr", b1]);
+  shGit(full, ["merge", "--no-ff", "--no-edit", a, "-m", "M_pr"]);
+  const headSha = shGit(full, ["rev-parse", "HEAD"]);
+  shGit(full, ["push", "-q", "origin", "main", "pr"]);
+
+  assert.equal(shGit(full, ["merge-base", "--all", baseSha, headSha]).split("\n").length, 2);
+  shGit(dir, ["clone", "-q", "--depth=2", "--no-single-branch", `file://${origin}`, shallow]);
+  assert.equal(shGit(shallow, ["rev-parse", "--is-shallow-repository"]), "true");
+  assert.deepEqual(shGit(shallow, ["merge-base", "--all", baseSha, headSha]).split("\n"), [b1]);
+
+  const res = checkUniqueMergeBase(
+    shallow,
+    { number: 45, baseRef: "main", baseSha, headSha },
+    hermeticEnv(),
+  );
+  assert.equal(res.status, "skipped");
+  assert.match(res.reason, /--unshallow/u);
+});
+
 void test("normal single merge base passes silently", (t) => {
   const dir = tempDir(t, "ao-mb-ok-");
   const origin = join(dir, "origin.git");
