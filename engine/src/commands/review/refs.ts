@@ -28,7 +28,6 @@ export function isCommitSha(value: string): boolean {
   return COMMIT_SHA.test(value);
 }
 
-/** The ids that git holds as commits. */
 export function presentCommits(git: Git, ids: Iterable<string>): Set<string> {
   const input = Buffer.from([...ids].join("\n") + "\n");
   const out = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);

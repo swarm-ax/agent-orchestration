@@ -269,10 +269,9 @@ export function nodeCompositorPorts(
       const inputs = { a, assets, rawAssets, policy, adapter, readJson, emit, facts };
       const loaded = { invalid: li.loaded.invalid, identity: li.loaded.identity };
       const planned = () => nf.planContext(env, pfO);
-      const context = { ...pfO, owners: pre.owners, planned, load, emit };
-      const history = nf.aliasHistory({ prepared, replay, loaded: li.loaded }, context);
-      const direct = opts.direct === true ? { projectConflict: history.conflict } : {};
-      const res = ld.landingPolicy({ ...li, ...inputs, loaded, ...direct });
+      const context = { ...pfO, direct: opts.direct, owners: pre.owners, planned, load, emit };
+      const history = nf.aliasHistory({ prepared, replay }, context);
+      const res = ld.landingPolicy({ ...li, ...inputs, loaded, projectConflict: history.conflict });
       if ("rc" in res) {
         if (history.report(res, o.out)) return res.rc;
         if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))

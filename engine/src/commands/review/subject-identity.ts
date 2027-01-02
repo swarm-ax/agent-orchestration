@@ -18,7 +18,6 @@ export type SubjectSnapshot = {
   fetched: ReadonlySet<string>;
   present: ReadonlySet<string>;
   history: readonly string[];
-  /** The adapter's live read names this PR. */
   live?: boolean;
   linked?: ReadonlyMap<number, "same" | "unresolved">;
 };
@@ -255,7 +254,6 @@ const unresolved = (component: string, reason = "missing_proof"): Decision => ({
   reason,
 });
 const same: Decision = { relation: "same", reason: "verified" };
-const livePr: Decision = { relation: "same", reason: "live_pr" };
 function decide(q: SubjectSnapshot, req: SourceRow, r: Observation, parent: boolean): Decision {
   if (r.linkedOnly)
     return r.linked === "same"
@@ -293,11 +291,10 @@ function compareProof(q: SubjectSnapshot, req: SourceRow, r: Observation) {
   if (r.denyOnly) return unresolved("project");
   const sameForge = shorthand(req) && shorthand(r.source);
   if (answer === "same" || sameForge || scope.epOf(req)[0] === "github.com") return same;
-  // The adapter verified this PR. Outside GitHub a PR row names it even in a mixed cohort.
   const { kind } = r.source.derivation;
-  return q.live === true && kind.ok && kind.value === "pr" ? livePr : unresolved("kind");
+  const livePr = q.live === true && kind.ok && kind.value === "pr";
+  return livePr ? { ...same, reason: "live_pr" } : unresolved("kind");
 }
-
 function comparePaths(q: SubjectSnapshot, req: SourceRow, r: Observation) {
   const [a, b] = [endpoint(req), endpoint(r.source)];
   const [left, right] = [itemOf(req), itemOf(r.source)];
@@ -397,8 +394,7 @@ export function classifySubject(
     const comparable =
       decision.reason === "verified" ||
       (decision.component === "kind" && failure(r.source) === undefined);
-    const conflict = cohort && comparable;
-    return { ...r, ...(conflict ? unresolved("cohort", "contradictory") : decision) };
+    return { ...r, ...(cohort && comparable ? unresolved("cohort", "contradictory") : decision) };
   });
   return { raw: q.raw, aliases: q.aliases, request, project, verified, base: q.base, rows };
 }

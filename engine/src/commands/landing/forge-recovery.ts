@@ -1,113 +1,18 @@
-import { shellQuote } from "../../commands-dispatch/pycompat.ts";
-import { presentCommits, reviewOptions } from "../review/entry.ts";
-import { committedRepoHistory, recordedCommits } from "../review/foreign-rows.ts";
-import { cleanRef } from "../review/node-round-adapters.ts";
+import { reviewOptions } from "../review/entry.ts";
+import { cleanRef, shellQuote } from "../review/node-round-adapters.ts";
 import { isEligibleReview, possibleReviewSpend } from "../review/possible-spend.ts";
-import { aliasRepo, fetchRepositories, forgeIdentity, pyTruthy } from "../review/round-adapters.ts";
-import { asPyRow } from "../review/round-scope.ts";
-import { classifySubject } from "../review/subject-identity.ts";
+import { pyTruthy } from "../review/round-adapters.ts";
 import { scopedEdges } from "./alias-edges.ts";
 import { planEdge, uncertainExternal } from "./alias-plans.ts";
 import type { AliasRequest, Subject } from "./alias-request.ts";
-import { correctionEdge } from "./command.ts";
-import {
-  forgeRef,
-  landCheckCommand,
-  named,
-  optStr,
-  stop,
-  type JsonObject,
-  type LandArgs,
-  type LandingInputs,
-  type LandingStop,
-} from "./entry.ts";
-import { pull } from "./plan-identity.ts";
-import type { PlanContext } from "./plan-overlap.ts";
+import { acquireSubject, aliasRequest, type Context, type Inputs } from "./alias-subject.ts";
+import { correctionEdge, landCheckCommand, optStr, stop, type LandingStop } from "./entry.ts";
 
-type Inputs = Pick<LandingInputs, "prepared" | "replay" | "loaded">;
-type Context = Pick<AliasRequest, "a" | "assets" | "owners"> & {
-  readonly targetPolicy: JsonObject;
-  readonly planned: () => PlanContext;
-  readonly load: () => AliasRequest["entries"];
-  readonly emit: (line: string) => void;
-};
 type View = ReturnType<typeof possibleReviewSpend>;
-
-function sourceOf(a: LandArgs): AliasRequest["source"] {
-  if (named(a, "forge_state")) return "saved";
-  return named(a, "adapter") ? "live" : "absent";
-}
-
-/** The request of a direct land-check, or `undefined` when it names no forge item. */
-function aliasRequest(project: string, pre: Inputs, ctx: Context): AliasRequest | undefined {
-  const { a, assets, owners } = ctx;
-  const { replay, prepared } = pre;
-  const raw = optStr(replay, "target") ?? optStr(replay, "ref") ?? "";
-  if (prepared && raw !== forgeRef(prepared.item)) return undefined;
-  const [, repo = "", itemId] = pull.exec(raw) ?? [];
-  const item = prepared?.item ?? (itemId === undefined ? undefined : { repo, itemId });
-  if (item === undefined) return undefined;
-  const { git, aliases, repoDir, ledger, catalog } = ctx.planned();
-  const [base, head] = [optStr(a, "base") ?? "", optStr(a, "head") ?? ""];
-  return {
-    a,
-    given: a["plan"] === true ? replay : a,
-    assets,
-    source: sourceOf(a),
-    raw,
-    item,
-    project,
-    base,
-    head,
-    tip: prepared && { branch: prepared.state.base_ref, sha: prepared.state.base },
-    links: prepared?.state.linked_issues ?? [],
-    owners,
-    aliases,
-    git,
-    repoDir,
-    ledger,
-    catalog,
-    entries: ctx.load(),
-  };
-}
-
-function acquireSubject(
-  request: AliasRequest,
-  name: string | null,
-  linked: ReadonlyMap<number, "same" | "unresolved">,
-): Subject {
-  const { git, aliases, raw, item, project, tip, entries } = request;
-  const remotes = git(["remote"]).text.trim().split("\n");
-  const fetched = new Set(fetchRepositories(git, remotes).map(([, path]) => path));
-  const read = request.source === "live";
-  const proof = forgeIdentity({ name: item.repo, item: item.itemId, ref: raw }, fetched, read);
-  const ids = new Set(entries.flatMap(([, row]) => recordedCommits(row)));
-  const foreign = entries.some(([, row]) => {
-    const own = aliasRepo(row.get("repo"), aliases);
-    return own !== null && own !== project;
-  });
-  const committed = () =>
-    committedRepoHistory(request.repoDir, git, tip?.sha ?? null, aliases).committed;
-  return classifySubject(
-    {
-      raw,
-      requested: project,
-      identity: asPyRow(proof),
-      base: { branch: tip?.branch ?? "", sha: tip?.sha ?? request.base, current: true, name },
-      aliases,
-      fetched,
-      present: ids.size > 0 ? presentCommits(git, ids) : new Set<string>(),
-      history: foreign ? committed() : [],
-      linked,
-      live: read && fetched.has(item.repo),
-    },
-    entries,
-  );
-}
 
 function conflictAction(
   request: AliasRequest,
-  replay: LandArgs,
+  { replay }: Inputs,
   subject: Subject,
   spent: boolean,
   emit: Context["emit"],
@@ -166,9 +71,7 @@ function needsCorrection(view: View, { raw, rows }: Subject): boolean | undefine
 
 function admission(request: AliasRequest, pre: Inputs, ctx: Context): LandingStop | undefined {
   const linked = scopedEdges(request);
-  if (linked === undefined) return undefined;
-  const name = optStr(pre.loaded.identity, "Repo-name") ?? null;
-  const plan = planEdge(request, acquireSubject(request, name, linked));
+  const plan = linked && planEdge(request, acquireSubject(request, linked));
   if (plan === undefined) return undefined;
   const { subject } = plan;
   const { a, given, raw } = request;
@@ -178,7 +81,6 @@ function admission(request: AliasRequest, pre: Inputs, ctx: Context): LandingSto
     roundCounting: options.round_counting === "review" ? "review" : "patch",
   });
   const reasons = view.controllingReasons;
-  // A hold of a plan alone is not a label conflict for `--plan`.
   const tag = subject.rows.some((r) => r.reason === "label_conflict" && r.component === "project");
   const end = (action: string): LandingStop => stop(action, a["plan"] !== true ? 3 : tag ? 0 : 1);
   if (reasons.includes("move_hold"))
@@ -186,27 +88,20 @@ function admission(request: AliasRequest, pre: Inputs, ctx: Context): LandingSto
       "hold landing; ask the owner to confirm the repository move before retrying on the canonical ref",
     );
   const proven = raw.startsWith("github.com/") || subject.rows.some((r) => r.relation === "same");
-  const target = optStr(a, "target") ?? "";
-  if (
-    request.source === "saved" &&
-    target !== "" &&
-    !tag &&
-    !proven &&
-    view.unresolved.length > 0
-  ) {
+  const target = request.source === "saved" ? (optStr(a, "target") ?? "") : "";
+  if (target !== "" && !tag && !proven && view.unresolved.length > 0) {
     const retry = landCheckCommand(given, ["--target", target], ["target", "ref"]);
     return end(`hold landing; retry: ${retry} --ref "$CHANGE_REQUEST_URL"`);
   }
   if (plan.action !== null) return end(plan.action);
   const spent = view.possibleSpend >= view.spendLimit || reasons.includes("cap_decision");
   if (reasons.includes("label_conflict"))
-    return end(conflictAction(request, pre.replay, subject, spent, ctx.emit));
+    return end(conflictAction(request, pre, subject, spent, ctx.emit));
   const correction = needsCorrection(view, subject);
   return correction === true ? end("hold landing; " + correctionEdge(pre.replay)) : undefined;
 }
 
 type History = {
-  /** Prints a hold of `conflict`, which writes no gate. */
   report: (result: LandingStop, out: Context["emit"]) => boolean;
   conflict: (requested: string) => LandingStop | undefined;
 };
@@ -221,7 +116,7 @@ export function aliasHistory(pre: Inputs, ctx: Context): History {
       return true;
     },
     conflict: (requested) => {
-      const request = aliasRequest(requested, pre, ctx);
+      const request = ctx.direct === true ? aliasRequest(requested, pre, ctx) : undefined;
       held = request && admission(request, pre, ctx);
       return held;
     },

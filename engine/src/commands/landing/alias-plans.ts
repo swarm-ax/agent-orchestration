@@ -3,9 +3,7 @@ import type { AliasRequest, Subject } from "./alias-request.ts";
 import { claim } from "./plan-identity.ts";
 
 type PlanEdge = {
-  /** The subject, with the rows of each tied plan unresolved. */
   readonly subject: Subject;
-  /** The hold of the plan that overlaps the request. */
   readonly action: string | null;
 };
 

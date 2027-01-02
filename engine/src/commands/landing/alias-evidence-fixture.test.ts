@@ -27,9 +27,11 @@ export type Call = {
   ref?: (kit: Kit) => string;
   more?: string[];
   renamed?: string[];
+  /** The policy of the head: `example`, unless this names another or deletes it. */
+  last?: string | Uint8Array | null;
   shallow?: boolean;
   sibling?: boolean;
-  assets?: string;
+  assets?: (kit: Kit) => string;
 };
 
 export const work = { event: "implementation", role: "implementer", model: "m", result: undefined };
@@ -38,8 +40,9 @@ export const three = (row: (run_id: string) => Row): Row[] => ["a", "b", "c"].ma
 const policy = (...names: string[]) =>
   `## Orchestration\n${names.map((name) => `- Repo-name: ${name}\n`).join("")}- Land: squash merge\n`;
 
-function commit(repo: string, file: string, text: string) {
-  writeFileSync(join(repo, file), text);
+function commit(repo: string, file: string, text: string | Uint8Array | null) {
+  if (text === null) rmSync(join(repo, file));
+  else writeFileSync(join(repo, file), text);
   git(repo, ["add", "."]);
   git(repo, ["commit", "-qm", file]);
   return git(repo, ["rev-parse", "HEAD"]);
@@ -49,7 +52,8 @@ function history(call: Call, fx: ReturnType<typeof makeRepoFixture>) {
   const { repo, base } = fx;
   let { head } = fx;
   for (const text of call.renamed ?? []) commit(repo, "AGENTS.md", text);
-  if (call.renamed) head = commit(repo, "AGENTS.md", policy("example"));
+  const last = call.last === undefined && call.renamed ? policy("example") : call.last;
+  if (last !== undefined) head = commit(repo, "AGENTS.md", last);
   if (call.shallow === true) {
     writeFileSync(join(repo, ".git/shallow"), base + "\n");
     assert.equal(git(repo, ["rev-parse", "--is-shallow-repository"]), "true");
@@ -136,7 +140,7 @@ export function answers(
   }
   if (call.source !== "absent") args.push("--target", target, "--write-receipt", files.receipt);
   args.push(...(call.more ?? []));
-  const settings = readFileSync(assets, "utf8") + (call.assets ?? "");
+  const settings = readFileSync(assets, "utf8") + (call.assets?.(kit) ?? "");
   const data = call
     .rows(kit)
     .map((row) => JSON.stringify(row) + "\n")
@@ -162,4 +166,8 @@ export function answers(
   };
 }
 
-export const policies = { duplicate: policy("a", "b"), old: policy("oldname") };
+export const policies = {
+  duplicate: policy("a", "b"),
+  old: policy("oldname"),
+  invalid: policy("oldname").replace("squash merge", "bogus"),
+};

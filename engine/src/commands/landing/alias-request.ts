@@ -1,37 +1,31 @@
 import type { YamlMap } from "../../core/yaml.ts";
-import type { Entry, Git } from "../review/entry.ts";
+import type { Entry } from "../review/entry.ts";
 import type { classifySubject } from "../review/subject-identity.ts";
 import type { LandArgs } from "./command.ts";
 import type { ForgeItem } from "./forge-item.ts";
-import type { Aliases } from "./identity.ts";
+import type { PlanContext } from "./plan-overlap.ts";
 import type { LegacyOwner } from "./ports.ts";
 
 export type Subject = ReturnType<typeof classifySubject>;
 
-/** A direct land-check whose `--repo-name` is not the checkout's name. */
-export type AliasRequest = {
-  /** The arguments of the decision, with the range that preflight inferred. */
-  readonly a: LandArgs;
-  /** The arguments to repeat in an action. */
-  readonly given: LandArgs;
-  readonly assets: YamlMap;
-  /** Only `live` proves `links`: Python ignores the ones that a `--forge-state` file carries. */
-  readonly source: "live" | "saved" | "absent";
-  readonly raw: string;
-  readonly item: ForgeItem;
-  /** The canonical name of `--repo-name`. */
-  readonly project: string;
-  /** The review range: `base` is the merge base, which can be older than the tip of the base branch. */
-  readonly base: string;
-  readonly head: string;
-  /** The base branch that the forge names. */
-  readonly tip: { readonly branch: string; readonly sha: string } | null;
-  readonly links: readonly string[];
-  readonly owners: readonly LegacyOwner[];
-  readonly aliases: Aliases;
-  readonly git: Git;
-  readonly repoDir: string;
-  readonly ledger: string;
-  readonly catalog: string;
-  readonly entries: readonly Entry[];
-};
+/** A direct land-check whose `--repo-name` (`project`) is not the checkout's name. */
+export type AliasRequest = Readonly<
+  Omit<PlanContext, "links" | "fresh"> & {
+    a: LandArgs;
+    /** The arguments to repeat in an action. */
+    given: LandArgs;
+    assets: YamlMap;
+    /** Only `live` proves `links`: Python ignores the ones that a `--forge-state` file carries. */
+    source: "live" | "saved" | "absent";
+    raw: string;
+    item: ForgeItem;
+    project: string;
+    /** The merge base of the review range, which can be older than the forge's `tip`. */
+    base: string;
+    head: string;
+    tip: { branch: string; sha: string } | null;
+    links: readonly string[];
+    owners: readonly LegacyOwner[];
+    entries: readonly Entry[];
+  }
+>;
