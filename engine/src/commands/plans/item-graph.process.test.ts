@@ -333,7 +333,6 @@ const cases: Case[] = [
     ["a", "--state", "running", ...NOW],
     {
       link: ["p", "gone.md"],
-      defers: true,
     },
   ),
   after("control character", ["a", "--after", "d\u0001", ...NOW]),
