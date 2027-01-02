@@ -154,14 +154,14 @@ function collectEvidence(
     return req;
   };
   return {
-    add(row: RowFields, digest: string, tied = true) {
+    add(row: RowFields, digest: string, tied = true, decoded?: readonly [string, string, string]) {
       if (forge && q.noLand !== true) {
         if (tied || hasForeignVeto(row)) return d.defer(REASON);
         return;
       }
       const event = row.get("event");
       const found = forge
-        ? disjointCrossProject(row, q, d, loadReq(), tied)
+        ? disjointCrossProject(row, q, d, loadReq(), tied, decoded)
         : q.raw === q.label && (event === "review-round" || event === "self-review")
           ? (() => {
               const project = isolated(row, q.raw, REVIEW_KEYS);

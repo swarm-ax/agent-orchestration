@@ -10,7 +10,7 @@ import {
   type CrossProjectDeps,
 } from "./foreign-pr-rows.ts";
 import { recordedCommits, sharedCommit } from "./foreign-rows.ts";
-import { asPyRow } from "./round-scope.ts";
+import { asPyRow, decodeRow } from "./round-scope.ts";
 
 type PlainRow = Readonly<Record<string, unknown>>;
 type Case = readonly [name: string, row: PlainRow, expect: "A" | "D", tied?: boolean];
@@ -93,7 +93,8 @@ const deps = (aliases = new Map<string, string>()): CrossProjectDeps => ({
 const evalRow = (row: PlainRow, tied: boolean, aliases = new Map<string, string>()) => {
   const d = deps(aliases);
   const req = crossProjectRequest({ raw: `${A_EP}#1403`, repo: "app-one" }, d);
-  return disjointCrossProject(asPyRow(row), { repo: "app-one" }, d, req, tied);
+  const py = asPyRow(row);
+  return disjointCrossProject(py, { repo: "app-one" }, d, req, tied, decodeRow(py));
 };
 
 // Family 1: All 6 ref_identity shapes (valid + invalid branches, 63/64 length, escapes, routes).
@@ -279,10 +280,69 @@ const SHAPE_CASES = [
   ["absent !tied 63 chars", absentRow("k".repeat(63)), "A", false],
   ["absent !tied 64 chars", absentRow("k".repeat(64)), "D", false],
   ["absent !tied URL", absentRow(`https://${B_EP}/pull/1403`), "D", false],
-  ["absent !tied host/path#N", absentRow(`${B_EP}#1403`), "D", false],
-  ["absent !tied clean-host#N", absentRow("github.com-org-b-app-two#1403"), "D", false],
+  ["absent G2 host/path#N", absentRow(`${B_EP}#1403`, { base: OTHER_SHA }), "A"],
+  ["absent G2 host/path#N of A", absentRow(`${A_EP}#1403`, { base: OTHER_SHA }), "D"],
+  [
+    "absent G2 len 64 rejects",
+    absentRow(`github.com/${"a".repeat(48)}#1403`, { base: OTHER_SHA }),
+    "D",
+  ],
+  [
+    "absent G1/G3 clean-host#N",
+    absentRow("github.com-org-b-app-two#1403", { base: OTHER_SHA }),
+    "A",
+  ],
+  ["absent G1/G3 len 64 rejects", absentRow("a".repeat(59) + "#1403", { base: OTHER_SHA }), "D"],
+  [
+    "absent G5 clean-url",
+    absentRow("https:-github.com-org-b-app-two-pull-1403", { base: OTHER_SHA }),
+    "A",
+  ],
+  [
+    "absent G5 len 64 rejects",
+    absentRow("https:-" + "a".repeat(47) + "-pull-1403", { base: OTHER_SHA }),
+    "D",
+  ],
+  ["absent G5 uppercase clean-url", absentRow("HTTPS:-github.com-org-b-app-two-pull-1403"), "A"],
+  ["absent !tied owner/repo#N", absentRow("acme/other#1403"), "A", false],
+  ["absent tied owner/repo#N", absentRow("acme/other#1403", { base: OTHER_SHA }), "D", true],
   ["absent !tied PR 001", absentRow("PR 001"), "D", false],
   ["absent tied SHA #N", absentRow("#1403", { base: OTHER_SHA }), "D", true],
+  ["absent tied SHA PR-#N", absentRow("PR-#1403", { base: OTHER_SHA }), "D", true],
+  [
+    "G4a unverified claim==repo",
+    baseRow({ ref: "github.com-org-b-app-two#1403", ref_identity: unvId({ claim: "app-two" }) }),
+    "A",
+  ],
+  [
+    "G4a unverified claim==A",
+    baseRow({ ref: "github.com-org-b-app-two#1403", ref_identity: unvId({ claim: "app-one" }) }),
+    "D",
+  ],
+  [
+    "G4b unverified qualified claim",
+    baseRow({
+      ref: "https:-github.com-org-b-app-two-pull-1403-files",
+      ref_identity: unvId({ claim: B_EP }),
+    }),
+    "A",
+  ],
+  [
+    "G4b unverified claim==A upper",
+    baseRow({
+      ref: "https:-github.com-org-b-app-two-pull-1403",
+      ref_identity: unvId({ claim: "GitHub.com/Org-A/App-One" }),
+    }),
+    "D",
+  ],
+  [
+    "G4c unverified non-clean 3ch",
+    baseRow({ ref: "#1403", ref_identity: unvId({ claim: "a/b" }) }),
+    "D",
+  ],
+  ["G6 pr repo_path shorthand", baseRow({ ref: "org-b-app-two#1403" }), "A"],
+  ["G6 pr repo_path literal", baseRow({ ref: "org-b/app-two#1403" }), "A"],
+  ["G6 pr repo_path mixed case", baseRow({ ref: "Org-B-App-Two#1403" }), "A"],
   ["null ref_identity", absentRow("#1403", { ref_identity: null }), "D", false],
   ["unknown RI kind", baseRow({ ref_identity: { version: 1, kind: "custom", id: "1" } }), "D"],
   ["opaque nested RI", absentRow("#1403", { opaque: prId() }), "D", true],

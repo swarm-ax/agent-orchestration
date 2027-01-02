@@ -316,7 +316,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     const [cEp, same] = [epKey(cAuth, cPath), cc === q.repo];
     if (cc !== undefined && !same) {
       const tied = isTied(e, cEp, cc);
-      if (tied || claim !== undefined) foreign.add(e.row, e.digest, tied);
+      if (tied || claim !== undefined) foreign.add(e.row, e.digest, tied, e.decoded);
       return "distinct" as const;
     }
     // The pre-check passed over this entry, so nothing short of the proof may answer for it.
