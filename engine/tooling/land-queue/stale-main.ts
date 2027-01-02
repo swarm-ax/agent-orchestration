@@ -1,13 +1,21 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 
-import { deadlines, git, redact } from "./git-ops.ts";
+import { deadlines } from "./git-ops.ts";
+import {
+  existingBlobs,
+  noFetchGit,
+  oneLine,
+  parseNameStatus,
+  readBlobs,
+  runMergeTree,
+  type DiffSummary,
+} from "./stale-main-git.ts";
 
 const MAIN_REF = "refs/remotes/origin/main";
 const MAX_LISTED_TESTS = 5;
-const MAX_BLOB_BYTES = 256 * 1024;
 const OXLINT_BIN = join(import.meta.dirname, "../../node_modules/oxlint/bin/oxlint");
 const FUNCTION_LIMITS_CFG = join(import.meta.dirname, "../function-limits.json");
 const CATALOG_PATH = "engine/src/slice-router/record-reason-catalog.ts";
@@ -29,34 +37,7 @@ type OxlintDiag = {
   labels?: { span?: { line?: number } }[];
 };
 type LintInput = { file: string; content: string; prefix: string };
-
-function readBlobs(cwd: string, specs: readonly string[]): Map<string, string> {
-  const result = new Map<string, string>();
-  if (specs.length === 0) return result;
-  const output = execFileSync("git", ["--no-replace-objects", "cat-file", "--batch"], {
-    cwd,
-    input: `${specs.join("\n")}\n`,
-    stdio: ["pipe", "pipe", "pipe"],
-    timeout: deadlines.fetchMs,
-    maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-  });
-  let offset = 0;
-  for (const spec of specs) {
-    const newline = output.indexOf(10, offset);
-    if (newline < 0) break;
-    const header = output.subarray(offset, newline).toString("utf8");
-    offset = newline + 1;
-    if (header.endsWith(" missing")) continue;
-    const [, kind, sizeText] = header.split(" ");
-    const size = Number(sizeText);
-    if (!Number.isSafeInteger(size) || size < 0 || offset + size > output.length) break;
-    if (kind === "blob" && size <= MAX_BLOB_BYTES)
-      result.set(spec, output.subarray(offset, offset + size).toString("utf8"));
-    offset += size + 1;
-  }
-  return result;
-}
+type Collision = { file: string; mainPath: string; prPath: string; conflictPaths: string[] };
 
 function relativeImports(source: string, filePath: string): string[] {
   const dir = dirname(filePath);
@@ -71,29 +52,28 @@ function relativeImports(source: string, filePath: string): string[] {
 function findRelevantTests(
   cwd: string,
   mainSha: string,
-  prPaths: ReadonlySet<string>,
-  mainPaths: ReadonlySet<string>,
-  mainAddedTests: readonly string[],
+  prDiff: DiffSummary,
+  mainDiff: DiffSummary,
 ): string[] {
-  const prImpl = new Set([...prPaths].filter((path) => !isTest(path) && isCode(path)));
+  const prImpl = new Set(
+    [...prDiff.paths, ...prDiff.renames.keys()].filter((p) => !isTest(p) && isCode(p)),
+  );
   if (prImpl.size === 0) return [];
-  const prStems = new Set([...prImpl].map((path) => path.replace(/\.(?:[cm]?[jt]s|tsx|py)$/u, "")));
+  const prStems = new Set([...prImpl].map((p) => p.replace(/\.(?:[cm]?[jt]s|tsx|py)$/u, "")));
+  const isDeleted = (p: string) => mainDiff.deleted.has(p) || prDiff.deleted.has(p);
   const matched = new Set(
-    [...mainPaths].filter((path) => {
-      const stem = isTest(path)
-        ? /^(.*?)(?:\.[^./]+)?\.test\.[cm]?[jt]s$/u.exec(path)?.[1]
-        : undefined;
+    [...mainDiff.paths].filter((path) => {
+      if (isDeleted(path) || !isTest(path)) return false;
+      const stem = /^(.*?)(?:\.[^./]+)?\.test\.[cm]?[jt]s$/u.exec(path)?.[1];
       return stem !== undefined && prStems.has(stem);
     }),
   );
   const prJs = new Set([...prImpl].filter(isJsTs));
-  const prJsStems = new Set([...prJs].map((path) => path.replace(/\.(?:[cm]?[jt]s|tsx)$/u, "")));
-  const candidates = mainAddedTests.filter((path) => !matched.has(path));
+  const prJsStems = new Set([...prJs].map((p) => p.replace(/\.(?:[cm]?[jt]s|tsx)$/u, "")));
+  const candidates = mainDiff.addedTests.filter((p) => !isDeleted(p) && !matched.has(p));
   if (prJs.size > 0 && candidates.length > 0) {
-    const blobs = readBlobs(
-      cwd,
-      candidates.map((path) => `${mainSha}:${path}`),
-    );
+    const specs = candidates.map((p) => `${mainSha}:${p}`);
+    const blobs = readBlobs(cwd, specs, new Set(specs));
     for (const path of candidates) {
       const content = blobs.get(`${mainSha}:${path}`) ?? "";
       if (relativeImports(content, path).some((ref) => prJs.has(ref) || prJsStems.has(ref)))
@@ -103,22 +83,21 @@ function findRelevantTests(
   return [...matched].sort();
 }
 
-function runMergeTree(cwd: string, mainSha: string, headSha: string, overlap: readonly string[]) {
-  const result = spawnSync(
-    "git",
-    ["--no-replace-objects", "merge-tree", "--write-tree", "--name-only", mainSha, headSha],
-    { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: deadlines.fetchMs },
-  );
-  if (result.error) throw result.error;
-  const lines = result.stdout.split("\n");
-  const tree = /^[0-9a-f]{40}$/u.test(lines[0] ?? "") ? lines[0] : undefined;
-  const conflicted = new Set<string>();
-  const wanted = result.status === 0 ? new Set<string>() : new Set(overlap);
-  for (let i = 1; wanted.size > 0 && i < lines.length && lines[i] !== ""; i++) {
-    const entry = lines[i] ?? "";
-    if (wanted.has(entry)) conflicted.add(entry);
+function findCollisions(mainDiff: DiffSummary, prDiff: DiffSummary): Collision[] {
+  const cols: Collision[] = [];
+  for (const [basePath, mainPath] of mainDiff.byBase) {
+    const prPath = prDiff.byBase.get(basePath);
+    if (prPath === undefined) continue;
+    const file = mainDiff.renames.get(basePath) ?? prDiff.renames.get(basePath) ?? basePath;
+    if (!isLimitFile(file) && !isLimitFile(mainPath) && !isLimitFile(prPath)) continue;
+    cols.push({
+      file,
+      mainPath,
+      prPath,
+      conflictPaths: [...new Set([basePath, mainPath, prPath])],
+    });
   }
-  return { tree, conflicted };
+  return cols.sort((a, b) => a.file.localeCompare(b.file));
 }
 
 function diagLabel(diag: OxlintDiag): string {
@@ -152,8 +131,7 @@ function lintBlobs(files: readonly LintInput[]): Map<string, OxlintDiag[]> {
     const parsed = JSON.parse(res.stdout) as { diagnostics?: OxlintDiag[] };
     for (const diag of parsed.diagnostics ?? []) {
       const orig = targetToFile.get(diag.filename);
-      if (orig === undefined) continue;
-      byFile.set(orig, [...(byFile.get(orig) ?? []), diag]);
+      if (orig !== undefined) byFile.set(orig, [...(byFile.get(orig) ?? []), diag]);
     }
     return byFile;
   } finally {
@@ -164,14 +142,13 @@ function lintBlobs(files: readonly LintInput[]): Map<string, OxlintDiag[]> {
 function appendComplexityRisks(
   byFile: Map<string, string[]>,
   lintInputs: readonly LintInput[],
-  mainSha: string,
-  blobs: ReadonlyMap<string, string>,
+  mainByFile: ReadonlyMap<string, string>,
 ): void {
   const mergedDiags = lintBlobs(lintInputs);
   const flagged = [...mergedDiags.keys()];
   if (flagged.length === 0) return;
   const mainDiags = lintBlobs(
-    flagged.map((file) => ({ file, content: blobs.get(`${mainSha}:${file}`) ?? "", prefix: "b" })),
+    flagged.map((file) => ({ file, content: mainByFile.get(file) ?? "", prefix: "b" })),
   );
   for (const file of flagged) {
     const existing = new Set((mainDiags.get(file) ?? []).map(diagLabel));
@@ -196,40 +173,53 @@ function findSameFileRisks(
   cwd: string,
   mainSha: string,
   headSha: string,
-  overlap: readonly string[],
-) {
-  if (overlap.length === 0) return [];
-  const { tree, conflicted } = runMergeTree(cwd, mainSha, headSha, overlap);
-  const risks: RiskEntry[] = overlap
-    .filter((file) => conflicted.has(file))
-    .map((file) => ({ file, reasons: ["conflict"], conflict: true }));
-  const mergeable = overlap.filter((file) => !conflicted.has(file));
-  if (tree === undefined || mergeable.length === 0) return risks;
-  const baseSpec = (file: string) =>
-    `${mainSha}:engine/tooling/max-lines-baseline/${file.slice("engine/".length)}.max-lines`;
-  const blobs = readBlobs(
-    cwd,
-    mergeable.flatMap((f) => [`${tree}:${f}`, `${mainSha}:${f}`, `${headSha}:${f}`, baseSpec(f)]),
-  );
-  const byFile = new Map<string, string[]>();
-  const lintInputs: LintInput[] = [];
-  for (const file of mergeable) {
-    const merged = blobs.get(`${tree}:${file}`);
-    if (merged === undefined) continue;
-    const reasons = lineRisk(
-      file,
-      merged,
-      blobs.get(`${mainSha}:${file}`) ?? "",
-      blobs.get(`${headSha}:${file}`) ?? "",
-      blobs.get(baseSpec(file)),
-    );
-    byFile.set(file, reasons);
-    lintInputs.push({ file, content: merged, prefix: "m" });
+  cols: readonly Collision[],
+): { risks: RiskEntry[]; tree: string | undefined } {
+  if (cols.length === 0) return { risks: [], tree: undefined };
+  const wanted = new Set(cols.flatMap((c) => c.conflictPaths));
+  const { tree, conflicted } = runMergeTree(cwd, mainSha, headSha, wanted);
+  const risks: RiskEntry[] = [];
+  const mergeable: Collision[] = [];
+  for (const col of cols) {
+    if (col.conflictPaths.some((p) => conflicted.has(p)))
+      risks.push({ file: col.file, reasons: ["conflict"], conflict: true });
+    else mergeable.push(col);
   }
-  appendComplexityRisks(byFile, lintInputs, mainSha, blobs);
+  if (tree === undefined || mergeable.length === 0) return { risks, tree };
+  const baseSpec = (f: string) =>
+    `${mainSha}:engine/tooling/max-lines-baseline/${f.slice("engine/".length)}.max-lines`;
+  const required = new Set(mergeable.map((c) => `${tree}:${c.file}`));
+  const specs = mergeable.flatMap((c) => [
+    `${tree}:${c.file}`,
+    `${mainSha}:${c.mainPath}`,
+    `${headSha}:${c.prPath}`,
+    baseSpec(c.file),
+  ]);
+  const blobs = readBlobs(cwd, specs, required);
+  const byFile = new Map<string, string[]>();
+  const mainByFile = new Map<string, string>();
+  const lintInputs: LintInput[] = [];
+  for (const c of mergeable) {
+    const merged = blobs.get(`${tree}:${c.file}`);
+    if (merged === undefined) continue;
+    const main = blobs.get(`${mainSha}:${c.mainPath}`) ?? "";
+    mainByFile.set(c.file, main);
+    byFile.set(
+      c.file,
+      lineRisk(
+        c.file,
+        merged,
+        main,
+        blobs.get(`${headSha}:${c.prPath}`) ?? "",
+        blobs.get(baseSpec(c.file)),
+      ),
+    );
+    lintInputs.push({ file: c.file, content: merged, prefix: "m" });
+  }
+  appendComplexityRisks(byFile, lintInputs, mainByFile);
   for (const [file, reasons] of byFile)
     if (reasons.length > 0) risks.push({ file, reasons, conflict: false });
-  return risks.sort((a, b) => a.file.localeCompare(b.file));
+  return { risks: risks.sort((a, b) => a.file.localeCompare(b.file)), tree };
 }
 
 function buildWorktreeCommand(
@@ -240,21 +230,18 @@ function buildWorktreeCommand(
 ): string {
   if (risks.some((entry) => entry.conflict))
     return `git merge-tree --write-tree ${mainShort} ${headShort}`;
-  const lintFiles = risks.map((entry) => shellQuote(entry.file.slice("engine/".length)));
-  const allEngineTests =
-    listedTests.length > 0 && listedTests.every((path) => path.startsWith("engine/"));
+  const lintFiles = risks.map((e) => shellQuote(e.file.slice("engine/".length)));
+  const allEngine = listedTests.length > 0 && listedTests.every((p) => p.startsWith("engine/"));
   const inner: string[] = [];
-  let inEngine = false;
   if (lintFiles.length > 0) {
     const files = lintFiles.join(" ");
     inner.push(
       `cd "$wt/engine" && node node_modules/oxlint/bin/oxlint -c tooling/function-limits.json ${files} && wc -l ${files}`,
     );
-    inEngine = true;
   }
   if (listedTests.length > 0) {
-    const rel = listedTests.map((p) => shellQuote(allEngineTests ? p.slice("engine/".length) : p));
-    const prefix = allEngineTests ? (inEngine ? "" : 'cd "$wt/engine" && ') : 'cd "$wt" && ';
+    const rel = listedTests.map((p) => shellQuote(allEngine ? p.slice("engine/".length) : p));
+    const prefix = allEngine ? (lintFiles.length > 0 ? "" : 'cd "$wt/engine" && ') : 'cd "$wt" && ';
     inner.push(`${prefix}node --test ${rel.join(" ")}`);
   }
   const setup = [
@@ -279,19 +266,22 @@ function formatAdvisory(
     parts.push(`risk=${risks.map((e) => `${e.file} (${e.reasons.join(", ")})`).join(", ")}`);
   const listedTests = tests.slice(0, MAX_LISTED_TESTS);
   if (tests.length > 0) {
-    const names = listedTests.map((path) => path.split("/").at(-1) ?? path).join(", ");
+    const names = listedTests.map((p) => p.split("/").at(-1) ?? p).join(", ");
     const more =
       tests.length > listedTests.length ? `, +${tests.length - listedTests.length} more` : "";
     parts.push(`tests=${tests.length} (${names}${more})`);
   }
-  return `stale-main: ${parts.join(" ")}; action: ${buildWorktreeCommand(mainShort, headShort, risks, listedTests)}`;
+  return oneLine(
+    `stale-main: ${parts.join(" ")}; action: ${buildWorktreeCommand(mainShort, headShort, risks, listedTests)}`,
+    4096,
+  );
 }
 
 /** Single-line advisory comparing `head` against the local `origin/main` ref (never fetches). */
 export function staleMainAdvice(head: string, cwd: string): string | undefined {
   let mainSha: string;
   try {
-    mainSha = git(cwd, ["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`]);
+    mainSha = noFetchGit(cwd, ["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`]);
   } catch {
     return "stale-main: unavailable (local origin/main missing); action: git fetch origin main";
   }
@@ -300,38 +290,26 @@ export function staleMainAdvice(head: string, cwd: string): string | undefined {
   const [mainShort, headShort] = [mainSha.slice(0, 10), head.slice(0, 10)];
   let baseSha: string;
   try {
-    baseSha = git(cwd, ["merge-base", mainSha, head]);
+    baseSha = noFetchGit(cwd, ["merge-base", mainSha, head]);
   } catch {
     return `stale-main: unavailable (no local merge-base for ${headShort} and origin/main@${mainShort}); action: git fetch origin main`;
   }
   if (baseSha === mainSha) return undefined;
   try {
-    const rawMain = git(cwd, [
-      "diff",
-      "--name-status",
-      "--no-renames",
-      "-z",
-      `${baseSha}..${mainSha}`,
-    ]);
-    const rawPr = git(cwd, ["diff", "--name-only", "--no-renames", "-z", `${baseSha}..${head}`]);
-    const tokens = rawMain.split("\0");
-    const mainPaths = new Set<string>();
-    const mainAddedTests: string[] = [];
-    for (let i = 0; i + 1 < tokens.length; i += 2) {
-      const [status, path] = [tokens[i] ?? "", tokens[i + 1] ?? ""];
-      if (path === "") continue;
-      mainPaths.add(path);
-      if (status === "A" && isTest(path)) mainAddedTests.push(path);
-    }
-    const prPaths = new Set(rawPr.split("\0").filter(Boolean));
-    if (mainPaths.size === 0 || prPaths.size === 0) return undefined;
-    const overlap = [...prPaths.intersection(mainPaths)].filter(isLimitFile).sort();
-    const risks = findSameFileRisks(cwd, mainSha, head, overlap);
-    const tests = findRelevantTests(cwd, mainSha, prPaths, mainPaths, mainAddedTests);
+    const mainDiff = parseNameStatus(
+      noFetchGit(cwd, ["diff", "--name-status", "-M", "-z", `${baseSha}..${mainSha}`]),
+    );
+    const prDiff = parseNameStatus(
+      noFetchGit(cwd, ["diff", "--name-status", "-M", "-z", `${baseSha}..${head}`]),
+    );
+    if (mainDiff.paths.size === 0 || prDiff.paths.size === 0) return undefined;
+    const { risks, tree } = findSameFileRisks(cwd, mainSha, head, findCollisions(mainDiff, prDiff));
+    const candidates = findRelevantTests(cwd, mainSha, prDiff, mainDiff);
+    const tests = existingBlobs(cwd, tree ?? mainSha, candidates);
     return risks.length === 0 && tests.length === 0
       ? undefined
       : formatAdvisory(mainShort, headShort, risks, tests);
   } catch (error) {
-    return `stale-main: unavailable (${redact(String(error))}); action: git fetch origin main`;
+    return `stale-main: unavailable (${oneLine(String(error))}); action: git fetch origin main`;
   }
 }

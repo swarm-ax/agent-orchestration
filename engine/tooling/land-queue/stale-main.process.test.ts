@@ -17,6 +17,10 @@ const COMMIT_ENV = {
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
 };
+
+function cleanTestEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(base).filter(([key]) => !key.startsWith("NODE_TEST_")));
+}
 const OLD = "b".repeat(40);
 const pageInfo = { hasNextPage: false, endCursor: null };
 
@@ -169,6 +173,7 @@ function branchLines(count: number, tag: string): string {
 
 void test("stale-main advises when origin/main added a test importing a PR impl file (#3782 shape)", async (t) => {
   const r = makeRepo(t);
+  r.write("engine/package.json", '{"type":"module"}\n');
   r.write("engine/src/commands/review/review-round-cli.ts", "export const run = () => 1;\n");
   r.commit("base");
   r.git("checkout", "-qb", "feature");
@@ -198,7 +203,11 @@ void test("stale-main advises when origin/main added a test importing a PR impl 
   assert.ok(command.length > 0, line);
   const statusBefore = r.git("status", "--short");
   const headBefore = r.git("rev-parse", "HEAD");
-  execFileSync("bash", ["-c", command], { cwd: r.cwd, env: COMMIT_ENV, encoding: "utf8" });
+  execFileSync("bash", ["-c", command], {
+    cwd: r.cwd,
+    env: cleanTestEnv(COMMIT_ENV),
+    encoding: "utf8",
+  });
   assert.equal(r.git("status", "--short"), statusBefore);
   assert.equal(r.git("rev-parse", "HEAD"), headBefore);
   assert.equal(r.git("worktree", "list", "--porcelain").split("\n\n").length, 1);
