@@ -142,6 +142,7 @@ export function makeDirectFixture(
       cwd: repo,
       env: { ...env, ...more.env },
       ...(more.exec ? { exec: more.exec } : {}),
+      ...(more.private ? { private: more.private } : {}),
     });
   const python: DirectFx["python"] = (more = {}) => runPy(args, repo, { ...env, ...more });
   const receiptText = () => readFileSync(receipt, "utf8");
