@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { landCheckCmd } from "./entry-p9b.ts";
+import { sortedCompactDigest } from "./forge/markers.ts";
+import { pyJsonLoads } from "./forge/py-json.ts";
 import {
   cleanRow,
   git,
@@ -16,6 +18,10 @@ import {
 export type Host = "github" | "forge";
 type Row = Record<string, unknown>;
 export type Kit = Record<"target" | "issue" | "path" | "base" | "head", string> & {
+  /** The identity that a fetch of this project proves for an item. */
+  fact: (kind: string, item: string, route?: string) => Row;
+  /** The row that corrects the identity of `row`. */
+  correct: (row: Row, identity: Row, fields?: Row) => Row;
   row: (fields?: Row) => Row;
   plan: (label?: string, fields?: Row) => Row[];
 };
@@ -31,6 +37,8 @@ export type Call = {
   last?: string | Uint8Array | null;
   shallow?: boolean;
   sibling?: boolean;
+  /** The policy of a remote tip that the head does not descend from. */
+  upstream?: string;
   assets?: string | ((kit: Kit) => string);
 };
 
@@ -61,8 +69,10 @@ function history(call: Call, fx: ReturnType<typeof makeRepoFixture>) {
   git(repo, ["checkout", "-qb", "sibling", base]);
   const sibling = commit(repo, "sibling.txt", "other work\n");
   const onSibling = call.sibling === true;
+  const tip = call.upstream === undefined ? base : commit(repo, "AGENTS.md", call.upstream);
+  git(repo, ["update-ref", "refs/remotes/origin/main", tip]);
   git(repo, ["checkout", "-q", onSibling && call.source === "absent" ? "sibling" : "feat"]);
-  return { head, pull: onSibling ? sibling : head };
+  return { head, tip, pull: onSibling ? sibling : head };
 }
 
 function kitOf(host: Host, base: string, head: string): Kit {
@@ -71,13 +81,25 @@ function kitOf(host: Host, base: string, head: string): Kit {
   const project = `${authority}/${path}`;
   const [target, issue] = [`${project}#7`, `${project}#42`];
   const id = { version: 1, authority, repo_path: path };
+  const fact = (kind: string, item_id: string, route?: string): Row => ({
+    ...id,
+    kind,
+    item_id,
+    proof: { fetch: project, ...(route === undefined ? {} : { route }) },
+  });
+  const correct = (row: Row, identity: Row, fields: Row = {}): Row => ({
+    event: "identity-correction",
+    repo: row["repo"],
+    row_digest: sortedCompactDigest(pyJsonLoads(JSON.stringify(row))),
+    identity,
+    ts: "2026-12-26T10:00:00Z",
+    ...fields,
+  });
   const row = (fields: Row = {}): Row => {
     const ref = typeof fields["ref"] === "string" ? fields["ref"] : target;
-    const own = { ...id, kind: host === "github" ? "pr" : "unknown", item_id: "7" };
-    const linked = { ...id, kind: "issue", item_id: "42" };
     const identities: Row = {
-      [target]: { ...own, proof: { fetch: project } },
-      [issue]: { ...linked, proof: { fetch: project, route: "issues" } },
+      [target]: fact(host === "github" ? "pr" : "unknown", "7"),
+      [issue]: fact("issue", "42", "issues"),
     };
     const review = { ...cleanRow(target, base, head, "r"), repo: "candidate", result: "findings" };
     return { ...review, ref_identity: identities[ref], ...fields };
@@ -88,7 +110,7 @@ function kitOf(host: Host, base: string, head: string): Kit {
     const local = { ref: label, run_id: label, ref_identity, ...fields };
     return [row({ ...local, ...work }), row({ ...local, result: "clean" })];
   };
-  return { target, issue, path, base, head, row, plan };
+  return { target, issue, path, base, head, fact, correct, row, plan };
 }
 
 type Ran<Reply> = { reply: Reply; wrote: boolean; calls: string };
@@ -100,7 +122,7 @@ export function answers(
   const fx = makeRepoFixture(policy("example"));
   const { dir, repo, base, assets } = fx;
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const { head, pull } = history(call, fx);
+  const { head, tip, pull } = history(call, fx);
   const kit = kitOf(call.host, base, head);
   const { target } = kit;
   const project = target.slice(0, -2);
@@ -117,7 +139,7 @@ export function answers(
   const state = JSON.stringify({
     repo: project,
     target,
-    base,
+    base: tip,
     head: pull,
     base_ref: "main",
     ...linked,
@@ -128,7 +150,11 @@ export function answers(
   if (call.source === "live" && call.host === "github") {
     const bin = join(dir, "bin");
     mkdirSync(bin);
-    env = github({ ...fx, head: pull, calls: files.calls, bin }, false, call.linked !== true);
+    env = github(
+      { ...fx, base: tip, head: pull, calls: files.calls, bin },
+      false,
+      call.linked !== true,
+    );
     args.push("--adapter", "github");
   } else if (call.source === "live") {
     const log = `open(${JSON.stringify(files.calls)}, "a").write("read\\n")`;
