@@ -454,3 +454,50 @@ void test("real-repo sanity: select-process-graph.ts is global input and pure ty
   assert.equal(daemonClient.full, false);
   assert.equal(daemonClient.files.includes("tooling/daemon-client-native.process.test.ts"), true);
 });
+
+void test("PR #3841 shape: daemon-client-native is selected from HEAD graph for new and deep transitive imports", () => {
+  const baseSources = {
+    "src/daemon-client.ts":
+      'import { call } from "./rpc-backend.ts";\nexport const client = () => call();\n',
+    "src/rpc-backend.ts": "export const call = () => 1;\n",
+    "src/commands-routing/usage-order.ts": "export const order = () => 1;\n",
+    "src/daemon-frames.ts": "export async function* frames() {}\n",
+    "tooling/daemon-fixture.ts":
+      'export const direct = (x: string) => x;\nexport const query = () => "q";\n',
+    "tooling/socket-temp.ts": 'export const socketTempPrefix = (p: string) => "/tmp/" + p;\n',
+    "tooling/daemon-client-native.process.test.ts": [
+      'import { spawnSync } from "node:child_process";',
+      'const scriptc = "node_modules/.bin/scriptc";',
+      'spawnSync(scriptc, ["coverage", "src/daemon-client.ts", "--node-islands", "off", "--fail-on", "divergences"]);',
+    ].join("\n"),
+    "src/other/unrelated.process.test.ts": "export const ok = 1;\n",
+  };
+  const headSources = {
+    ...baseSources,
+    "src/rpc-backend.ts":
+      'import { order } from "./commands-routing/usage-order.ts";\nexport const call = () => order();\n',
+  };
+
+  // BASE graph does not link usage-order.ts from daemon-client.ts, so editing only usage-order.ts skips the test.
+  const baseDeepOnly = runSynthetic(baseSources, ["src/commands-routing/usage-order.ts"]);
+  assert.equal(baseDeepOnly.full, false);
+  assert.equal(baseDeepOnly.files.includes("tooling/daemon-client-native.process.test.ts"), false);
+
+  // HEAD graph adds rpc-backend.ts -> usage-order.ts, so editing only usage-order.ts selects the test.
+  const headDeepOnly = runSynthetic(headSources, ["src/commands-routing/usage-order.ts"]);
+  assert.equal(headDeepOnly.full, false);
+  assert.equal(headDeepOnly.files.includes("tooling/daemon-client-native.process.test.ts"), true);
+  assert.equal(headDeepOnly.files.includes("src/other/unrelated.process.test.ts"), false);
+
+  // Same when PR edits rpc-backend.ts + usage-order.ts without touching daemon-client.ts.
+  const headChainWithoutClient = runSynthetic(headSources, [
+    "src/rpc-backend.ts",
+    "src/commands-routing/usage-order.ts",
+  ]);
+  assert.equal(headChainWithoutClient.full, false);
+  assert.equal(
+    headChainWithoutClient.files.includes("tooling/daemon-client-native.process.test.ts"),
+    true,
+  );
+  assert.equal(headChainWithoutClient.files.includes("src/other/unrelated.process.test.ts"), false);
+});
