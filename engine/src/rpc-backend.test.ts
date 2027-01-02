@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { assets, readDurability } from "./assets-path.ts";
 import { keyed, settings } from "./daemon-rpc.ts";
-import { assets, planLine, readDurability } from "./rpc-backend.ts";
+import { planLine } from "./rpc-backend.ts";
 
 const preference = (value: string) => `preferences:\n  daemon:\n    durability: ${value}\n`;
 
