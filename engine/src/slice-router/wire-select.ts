@@ -12,8 +12,11 @@ export const prefixedSelect: PrefixedSelect = async ({
   allowPython,
 }) => {
   const { holdPrefixedSelect } = await import("./slice-a.ts");
-  const discovery = allowPython
-    ? () => selectDiscoveryOutcome(original, { env, cwd: ctx.cwd, read })
-    : undefined;
+  const discovery =
+    ctx.route.selectCapture?.bridged === true
+      ? () => "supply" as const
+      : allowPython
+        ? () => selectDiscoveryOutcome(original, { env, cwd: ctx.cwd, read })
+        : undefined;
   return holdPrefixedSelect(prefix, argv, ctx, discovery);
 };

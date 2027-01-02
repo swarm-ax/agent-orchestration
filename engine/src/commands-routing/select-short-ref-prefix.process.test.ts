@@ -261,13 +261,18 @@ type WriteCase = {
 };
 
 function writePathCases(): readonly WriteCase[] {
-  const exhausted =
+  const bothExhausted =
+    "version: 1\nproviders:\n  - id: claude\n    status: exhausted\n    exhausted_until: 2099-01-01T00:00:00Z\n" +
+    "  - id: codex\n    status: exhausted\n    exhausted_until: 2099-01-01T00:00:00Z\n";
+  const codexExhausted =
     "version: 1\nproviders:\n  - id: claude\n    status: ok\n" +
     "  - id: codex\n    status: exhausted\n    exhausted_until: 2099-01-01T00:00:00Z\n";
   const capped =
     "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n    max_concurrent: 1\n";
-  const lowTierOnly =
-    "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n";
+  const planDoc =
+    "# Open plan\n\n## Current state\n\n### Items\n\n" +
+    "| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n" +
+    "| PR-7 | Review item | pending | #7 | no |\n";
   return [
     {
       name: "W1: reviewer select-receipt (--run-id auto)",
@@ -282,10 +287,23 @@ function writePathCases(): readonly WriteCase[] {
       setup: () => ({ argv: ["select", ...PICK, "--ref", "#7"] }),
     },
     {
-      name: "W3: reviewer --final-review --base --head (receipt + review-cap reservation)",
-      setup: (at) => ({
-        argv: [...REVIEW, "--ref", "#7", "--final-review", "--base", at.base, "--head", at.head],
-      }),
+      name: "W3: reviewer --final-review --base --head (final-review slot receipt)",
+      setup: (at) => {
+        writeFileSync(
+          at.ledger,
+          JSON.stringify({
+            event: "review-cap",
+            ts: new Date().toISOString(),
+            repo: "orchard",
+            ref: FULL,
+            ref_identity: { kind: "pr", repository: "github.com/acme/orchard", item: "7" },
+            decision: "final-review",
+          }) + "\n",
+        );
+        return {
+          argv: [...REVIEW, "--ref", "#7", "--final-review", "--base", at.base, "--head", at.head],
+        };
+      },
     },
     {
       name: "W4: reviewer --catalog --run-id auto (locked catalog receipt + passGate)",
@@ -317,36 +335,20 @@ function writePathCases(): readonly WriteCase[] {
       }),
     },
     {
-      name: "W6: reviewer --override P:M@E --reason without --available (implicit override path)",
-      setup: () => ({
-        argv: [
-          "select",
-          "--role",
-          "reviewer",
-          ...PICK.slice(0, -2),
-          "--override",
-          "codex:gpt-6-2-sol@high",
-          "--reason",
-          "x",
-          "--ref",
-          "#7",
-        ],
-      }),
+      name: "W6: reviewer --base --head (non-final review range receipt)",
+      setup: (at) => ({ argv: [...REVIEW, "--ref", "#7", "--base", at.base, "--head", at.head] }),
     },
     {
-      name: "W7: reviewer --plan (plan-tracked receipt + planGate)",
+      name: "W7: reviewer --plan with short-ref item ID PR-7 (plan-tracked receipt + planGate)",
       setup: (at) => {
         const plan = join(at.home, "plan.md");
-        writeFileSync(
-          plan,
-          "# Plan\n\n| ID | Item | State | Ref |\n| --- | --- | --- | --- |\n| 1 | x | ready | #7 |\n",
-        );
-        return { argv: [...REVIEW, "--plan", plan, "--ref", "#7"] };
+        writeFileSync(plan, planDoc);
+        return { argv: [...REVIEW, "--plan", plan, "--ref", "PR-7"] };
       },
     },
     {
       name: "W8: reviewer quota hold (resume follow-up in assets.yaml + gate hold)",
-      assetsText: exhausted,
+      assetsText: bothExhausted,
       setup: () => ({ argv: [...REVIEW, "--ref", "#7"] }),
     },
     {
@@ -373,8 +375,8 @@ function writePathCases(): readonly WriteCase[] {
       },
     },
     {
-      name: "W10: reviewer high-risk below-tier degraded fallback (preferred-review followup)",
-      assetsText: lowTierOnly,
+      name: "W10: reviewer high-risk below-tier degraded fallback (preferred-review followup + receipt)",
+      assetsText: codexExhausted,
       setup: () => ({
         argv: [
           "select",
@@ -389,7 +391,7 @@ function writePathCases(): readonly WriteCase[] {
           "--below-tier",
           "proceed",
           "--available",
-          "codex:gpt-5-mini",
+          "claude:claude-haiku-5-5,codex:gpt-6-2-sol",
           "--run-id",
           "auto",
           "--ref",
@@ -527,12 +529,14 @@ void test("non-reviewer write paths (implementer plan/override, orchestrator) ke
   const plain = (text: string) => text.replaceAll(IDS, "ID");
   const cases: readonly { name: string; build: (at: Fixture) => readonly string[] }[] = [
     {
-      name: "W16a: implementer --plan --run-id auto --ref #7",
+      name: "W16a: implementer --plan --run-id auto --ref item-7",
       build: (at) => {
         const plan = join(at.home, "plan.md");
         writeFileSync(
           plan,
-          "# Plan\n\n| ID | Item | State | Ref |\n| --- | --- | --- | --- |\n| 1 | x | ready | #7 |\n",
+          "# Open plan\n\n## Current state\n\n### Items\n\n" +
+            "| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n" +
+            "| item-7 | Work item | pending | #7 | no |\n",
         );
         return [
           "select",
@@ -544,7 +548,7 @@ void test("non-reviewer write paths (implementer plan/override, orchestrator) ke
           "--run-id",
           "auto",
           "--ref",
-          "#7",
+          "item-7",
         ];
       },
     },

@@ -140,6 +140,11 @@ async function runCommand(
   if (selectCapture?.argvRejected === true) return dispatch(argv, undefined, native);
   const prepared = prepareBridgeArgv(argv, { selectCapture });
   if (prepared.status === "exit") return prepared.code;
+  if (selectCapture !== undefined && prepared.argv.length > argv.length && ported !== undefined) {
+    selectCapture.bridged = true;
+    const held = await ported(argv, selectCapture);
+    if (held !== undefined) return held;
+  }
   if (prepared.afterSuccess !== undefined) {
     const code = await dispatchAndWait(prepared.argv, native);
     if (code === 0) {

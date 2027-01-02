@@ -162,8 +162,13 @@ export async function prefixedSelectHold(
   | undefined
 > {
   if (options.prefixedSelect === undefined) return undefined;
+  const bridged = options.selectCapture?.bridged === true;
   const split = splitSelectPrefix(original);
-  if (split === undefined || split.prefix.length === 0 || !mayHoldShortRef(split.subArgv))
+  if (
+    split === undefined ||
+    (!bridged && split.prefix.length === 0) ||
+    !mayHoldShortRef(split.subArgv)
+  )
     return undefined;
   const cwd = options.cwd ?? process.cwd();
   const read = options.read ?? readFile;
@@ -175,12 +180,19 @@ export async function prefixedSelectHold(
     if ("error" in loaded) return { status: "error", message: loaded.error };
     assets = loaded.assets;
     fallbackAssets = path === undefined ? `${process.execPath}/assets.yaml` : undefined;
+  } else if (bridged) {
+    const loaded = wireAssets(knownAssetsPath(env), read);
+    assets = "error" in loaded ? {} : loaded.assets;
   } else {
     const loaded = optedIn(original, base, read, options);
     if (loaded === undefined) return undefined;
     assets = loaded.assets;
   }
-  const route = routeContext(assets, env, options);
+  const route = routeContext(
+    assets,
+    env,
+    bridged ? { ...options, defaultEngine: options.defaultEngine ?? "ts" } : options,
+  );
   const result = await options.prefixedSelect({
     original,
     prefix: split.prefix,
