@@ -216,6 +216,7 @@ const parentCases: Array<{
   seed?: boolean;
   expectCoordinator?: string | null;
   expectAntibodies?: boolean;
+  expectDefer?: boolean;
   noRepo?: boolean;
 }> = [
   {
@@ -320,8 +321,42 @@ const parentCases: Array<{
     args: ["--parent", "   "],
   },
   {
-    name: "invalid --parent with --print-brief prints action to stdout",
-    args: ["--print-brief", "--parent", "bad,id"],
+    name: "invalid --parent with --print-brief prints action to stderr",
+    args: ["--print-brief", "--harness", "t3", "--parent", "bad,id"],
+  },
+  {
+    name: "NBSP-padded T3CODE_THREAD_ID is trimmed like Python",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "\u00A0t3-valid\u00A0" },
+    expectCoordinator: "t3-valid",
+  },
+  {
+    name: "NEL-padded T3CODE_THREAD_ID is trimmed like Python",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "\u0085t3-nel\u0085" },
+    expectCoordinator: "t3-nel",
+  },
+  {
+    name: "ideographic-space-padded T3CODE_THREAD_ID is trimmed like Python",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "\u3000t3-full\u3000" },
+    expectCoordinator: "t3-full",
+  },
+  {
+    name: "NBSP-padded explicit --parent defers to Python for exact rejection",
+    args: ["--parent", "\u00A0t3-valid\u00A0"],
+    expectDefer: true,
+  },
+  {
+    name: "non-ASCII U+1FAEA explicit --parent defers to Python",
+    args: ["--parent", "t3-\u{1FAEA}"],
+    expectDefer: true,
+  },
+  {
+    name: "non-ASCII U+1FAEA T3CODE_THREAD_ID defers to Python",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "t3-\u{1FAEA}" },
+    expectDefer: true,
   },
 ];
 
@@ -352,6 +387,14 @@ for (const tc of parentCases) {
     if (seed) writeFileSync(file, seed);
     else rmSync(file, { force: true });
     const result = runLaunch(args, { ...ctx, env });
+    if (tc.expectDefer === true) {
+      assert.equal(result.status, "defer", JSON.stringify(result));
+      assert.equal(existsSync(payload), false);
+      assert.equal(existsSync(file), Boolean(seed));
+      if (tc.name.includes("explicit --parent")) assert.equal(py.status, 1);
+      else assert.equal(py.status, 0);
+      return;
+    }
     assert.equal(result.status, "handled", JSON.stringify(result));
     assert.equal(result.exitCode, py.status, py.stdout + py.stderr);
     assert.equal(result.stderr, py.stderr);

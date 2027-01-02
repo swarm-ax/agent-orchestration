@@ -77,7 +77,7 @@ export function prepareLaunch(
     const resolved = resolveLaunchParent(options.parent, env);
     if ("error" in resolved)
       return options.printBrief === true
-        ? handled(1, [action(resolved.error)])
+        ? handled(1, [], [action(resolved.error)])
         : refuseExecution(target, resolved.error);
     return { spec, specAbs, target, parent: resolved.parent };
   }
