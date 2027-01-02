@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -30,7 +30,17 @@ const rows = (path: string) =>
       return row;
     });
 
-for (const [ref, first, start, tip, readable, charge, seedReadable = readable] of [
+for (const [
+  ref,
+  first,
+  start,
+  tip,
+  readable,
+  charge,
+  seedReadable = readable,
+  second = "clean",
+  links = "none",
+] of [
   ["PR-1", "findings", base, head, true, 1],
   ["PR-1", "clean", base, head, false, 1],
   ["PR-1", "findings", base, head, false, 1, true],
@@ -39,12 +49,23 @@ for (const [ref, first, start, tip, readable, charge, seedReadable = readable] o
   ["feature", "findings", moved, rebased, true, 0],
   ["feature", "clean", base, head, false, 0],
   ["PR-1", "self", base, head, true, 1],
+  ["PR-1", "clean", base, head, true, 1, true, "findings"],
+  ["PR-1", "findings", base, head, true, 1, true, "findings"],
+  ["PR-1", "findings", base, head, true, 1, true, "clean", "resolves"],
+  ["PR-1", "clean", base, changed, true, 1, true, "findings", "delta"],
+  ["PR-1", "findings", base, changed, true, 1, true, "clean", "both"],
+  ["PR-1", "findings", base, changed, true, 1, true, "findings", "both"],
+  ["github.com/acme/widget#1", "findings", moved, rebased, true, 0],
 ] as const) {
-  void test(`round charge for ${ref}, ${first}, ${tip === head ? "same" : tip === changed ? "changed" : "rebased"}, readable=${readable}`, () => {
-    git("remote", "set-url", "origin", seedReadable ? remote : remote + ".missing");
+  void test(`round charge for ${ref}, ${first}, ${tip === head ? "same" : tip === changed ? "changed" : "rebased"}, readable=${readable}, ${second}, ${links}`, () => {
+    const verified = ref === "github.com/acme/widget#1";
+    const origin = verified ? "https://github.com/acme/widget.git" : remote;
+    if (verified) git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git("remote", "set-url", "origin", seedReadable ? origin : remote + ".missing");
     const { env, assets, pyLedger } = makeBox(
       "version: 1\nproviders:\n  - id: codex\n    status: ok\n  - id: claude\n    status: ok\n",
     );
+    env.GIT_ALLOW_PROTOCOL = "file";
     const common = [
       "--repo-dir",
       cwd,
@@ -89,10 +110,11 @@ for (const [ref, first, start, tip, readable, charge, seedReadable = readable] o
       env,
     );
     assert.equal(seed.rc, 0, seed.stdout);
-    git("remote", "set-url", "origin", readable ? remote : remote + ".missing");
+    git("remote", "set-url", "origin", readable ? origin : remote + ".missing");
     const before = readFileSync(pyLedger);
     if (first !== "self")
       assert.equal(rows(pyLedger)[0]?.version_target !== undefined, seedReadable);
+    if (verified) assert.equal((rows(pyLedger)[0]?.ref_identity as { kind: string }).kind, "pr");
     const index = pyLedger + ".gates.json";
     const gates = existsSync(index) ? readFileSync(index) : undefined;
     const args = [
@@ -105,7 +127,10 @@ for (const [ref, first, start, tip, readable, charge, seedReadable = readable] o
       "--head",
       tip,
       "--result",
-      "clean",
+      second,
+      ...(second === "findings" ? ["--finding-class", "other=1"] : []),
+      ...(links === "delta" || links === "both" ? ["--delta-from", head] : []),
+      ...(links === "resolves" || links === "both" ? ["--resolves", "r1"] : []),
       "--evidence",
       "ev2",
     ];
@@ -121,6 +146,7 @@ for (const [ref, first, start, tip, readable, charge, seedReadable = readable] o
     for (const exe of native !== undefined ? [process.execPath, native] : [process.execPath]) {
       writeFileSync(pyLedger, before);
       if (gates) writeFileSync(index, gates);
+      else rmSync(index, { force: true });
       const result = spawnSync(
         exe,
         [
