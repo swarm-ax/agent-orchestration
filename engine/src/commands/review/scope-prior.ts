@@ -63,6 +63,9 @@ const PLAIN_WORK = new Set<unknown>(["select", "select-receipt", "dispatch-check
 const isUnproven = (raw: string, ref: string): boolean => UNPROVEN.test(ref) || UNPROVEN.test(raw);
 const addPr = (s: Scan, pos: number, e: PyObject, r: sr.ResolvedScopeRef): void => {
   // Both callers require identical forge identities. Only GitHub shares issue and PR numbers.
+  // Python's `_plan_proven_forge_coords` requires a `fetch` or `live` (adapter) proof source;
+  // legacy rows without `ref_identity` never establish an independent PR boundary.
+  if (!hasProvenForgeSource(e.get("ref_identity"))) return;
   if (r.identity.kind === "issue" && r.identity.authority !== "github.com") return;
   const [b, hd] = [planSha(e.get("base")), planSha(e.get("head"))];
   if (e.get("event") === "implementation" && b !== undefined && hd !== undefined)
@@ -83,6 +86,11 @@ const isVerifiedForge = (id: unknown): id is PyObject =>
   id.get("version") === 1 &&
   id.get("proof") instanceof Map &&
   ["authority", "repo_path", "item_id"].every((k) => h.isStr(id.get(k)));
+const hasProvenForgeSource = (id: unknown): boolean => {
+  if (!isVerifiedForge(id)) return false;
+  const proof = id.get("proof");
+  return proof instanceof Map && (h.isStr(proof.get("fetch")) || h.isStr(proof.get("adapter")));
+};
 const sameImplRange = (e: PyObject, r: Receipt): boolean =>
   e.get("event") === "implementation" && e.get("base") === r.base && e.get("head") === r.head;
 const isLocalPlan = (entry: PyObject, id: unknown, r: sr.ResolvedScopeRef): id is PyObject =>

@@ -431,12 +431,11 @@ void test("own-verified review-cap, github issue, aliased repo, path#N, uppercas
 });
 
 void test("negative controls defer without writes and locked mode performs zero git calls", () => {
+  const def = { deferred: true } as const;
+  const sr = (o: Row) => work("select-receipt", o);
+  const cap = (o: Row) => work("review-cap", { decision: "close-and-redesign", ...o });
   const shadow = [{ reader: "scope", current: "distinct", shadow: "same" }];
-  const shadowRow = work("select-receipt", {
-    ref: "acme/widget#12",
-    ref_identity: prFetch(),
-    ref_shadow: shadow,
-  });
+  const shadowRow = sr({ ref: "acme/widget#12", ref_identity: prFetch(), ref_shadow: shadow });
   const corr = {
     event: "identity-correction",
     repo: "widget",
@@ -445,8 +444,8 @@ void test("negative controls defer without writes and locked mode performs zero 
     ref_identity: prFetch(),
   };
 
-  runParity("identity-correction after ref_shadow row", [shadowRow, corr], { deferred: true });
-  runParity("identity-correction before ref_shadow row", [corr, shadowRow], { deferred: true });
+  runParity("identity-correction after ref_shadow row", [shadowRow, corr], def);
+  runParity("identity-correction before ref_shadow row", [corr, shadowRow], def);
 
   for (const [name, patch] of [
     ["pin", { pin: true }],
@@ -466,88 +465,79 @@ void test("negative controls defer without writes and locked mode performs zero 
     ["result error", { result: "error" }],
     ["result findings", { event: "review-round", result: "findings" }],
   ] as const) {
-    runParity(
-      `control (${name}) on alt receipt`,
-      [work("select-receipt", { ref: "acme/widget#12", ref_identity: prFetch(), ...patch })],
-      { deferred: true },
-    );
-    runParity(
-      `control (${name}) on alt cap`,
-      [
-        work("review-cap", {
-          ref: "acme/widget#12",
-          decision: "close-and-redesign",
-          ref_identity: prFetch(),
-          ...patch,
-        }),
-      ],
-      { deferred: true },
-    );
+    const base = { ref: "acme/widget#12", ref_identity: prFetch(), ...patch };
+    runParity(`control (${name}) on alt receipt`, [sr(base)], def);
+    runParity(`control (${name}) on alt cap`, [cap(base)], def);
   }
 
-  runParity(
-    "legacy review-cap without ref_identity",
-    [work("review-cap", { decision: "close-and-redesign" })],
-    { deferred: true },
-  );
+  runParity("legacy review-cap without ref_identity", [cap({})], def);
   runParity(
     "contradictory label repo path",
-    [work("select-receipt", { ref: "github.com/acme/other#12", ref_identity: prFetch() })],
-    { deferred: true },
+    [sr({ ref: "github.com/acme/other#12", ref_identity: prFetch() })],
+    def,
   );
   runParity(
     "issues flat ref with pr adapter",
-    [work("select-receipt", { ref: FLAT_ISSUE, ref_identity: prAdapter() })],
-    { deferred: true },
+    [sr({ ref: FLAT_ISSUE, ref_identity: prAdapter() })],
+    def,
   );
 
-  const forgePullUrl = "https://forge.example/team/example/pull/7";
-  const forgeIssueId = mkForge("forge.example", "team/example", "7", "issue", {
+  const [fUrl, fFlat] = [
+    "https://forge.example/team/example/pull/7",
+    "https:-forge.example-team-example-issues-7",
+  ];
+  const fIssue = mkForge("forge.example", "team/example", "7", "issue", {
     fetch: "forge.example/team/example",
     route: "issues",
   });
   runParity(
     "non-GitHub same-repo pull vs issue",
-    [
-      impl({
-        repo: "example",
-        ref: "https:-forge.example-team-example-issues-7",
-        ref_identity: forgeIssueId,
-      }),
-    ],
-    {
-      repo: forge,
-      ref: forgePullUrl,
-      deferred: true,
-    },
+    [impl({ repo: "example", ref: fFlat, ref_identity: fIssue })],
+    { repo: forge, ref: fUrl, ...def },
   );
   runParity(
     "non-GitHub foreign-repo pull vs issue",
-    [
-      work("select-receipt", {
-        repo: "other",
-        ref: "https:-forge.example-team-example-issues-7",
-        ref_identity: forgeIssueId,
-      }),
-    ],
-    {
-      repo: forge,
-      ref: forgePullUrl,
-      deferred: true,
-    },
+    [sr({ repo: "other", ref: fFlat, ref_identity: fIssue })],
+    { repo: forge, ref: fUrl, ...def },
   );
 
   const badFetch = { ...prFetch(), proof: { fetch: "github.com/ acme/widget" } };
   runParity(
     "same-repo whitespace proof.fetch",
-    [work("select-receipt", { ref: "acme/widget#12", ref_identity: badFetch })],
-    { deferred: true },
+    [sr({ ref: "acme/widget#12", ref_identity: badFetch })],
+    def,
   );
   runParity(
     "foreign-repo whitespace proof.fetch",
-    [work("select-receipt", { repo: "other", ref: "acme/widget#12", ref_identity: badFetch })],
-    { deferred: true },
+    [sr({ repo: "other", ref: "acme/widget#12", ref_identity: badFetch })],
+    def,
   );
+
+  // F1 regression: legacy receipts (no ref_identity) must NOT suppress plan-overlap holds.
+  const localPlan = { version: 1, kind: "local", namespace: "widget", local_id: "topic" };
+  const planWork = impl({ ref: "topic", base: gh.start, head: gh.middle, ref_identity: localPlan });
+  const planRev = { ...planWork, event: "review-round", result: "clean" };
+  for (const [name, targetRef, legacyRef] of [
+    ["canonical ref + same-ref legacy impl", ITEM, ITEM],
+    ["canonical ref + URL legacy impl", ITEM, PULL_URL],
+    ["URL ref + canonical legacy impl", PULL_URL, ITEM],
+    ["URL ref + URL legacy impl", PULL_URL, PULL_URL],
+  ] as const) {
+    const written = runParity(
+      `F1 plan-overlap (${name})`,
+      [impl({ ref: legacyRef }), planWork, planRev],
+      {
+        ref: targetRef,
+      },
+    );
+    assert.deepEqual(written, [], `${name}: zero writes on plan-overlap hold`);
+  }
+  const verifiedBoundary = runParity(
+    "F1 positive control: verified fetch impl establishes independent boundary",
+    [impl({ ref: ITEM, ref_identity: prFetch() }), planWork, planRev],
+    { ref: PULL_URL },
+  );
+  assert.equal(verifiedBoundary.length, 1);
 
   const resolved = resolveScopeInput("widget", ITEM, { cwd: gh.dir, env });
   const parsedAssets = parseYaml(ALIAS_ASSETS);
