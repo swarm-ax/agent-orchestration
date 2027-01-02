@@ -23,7 +23,7 @@ import {
   typed,
   unresolved,
   type Fields,
-} from "./escalate-advisories-helpers.ts";
+} from "./escalate-advisories.fixture.ts";
 import { runCases, type Case, type Edit } from "./escalate-harness.process.test.ts";
 
 const spent = (role: string): Edit => {

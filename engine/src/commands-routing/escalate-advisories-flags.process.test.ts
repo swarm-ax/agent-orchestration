@@ -10,7 +10,7 @@ import {
   repeated,
   reviewer,
   spare,
-} from "./escalate-advisories-helpers.ts";
+} from "./escalate-advisories.fixture.ts";
 import { runCases, type Case } from "./escalate-harness.process.test.ts";
 
 const continued = (

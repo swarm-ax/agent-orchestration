@@ -22,7 +22,7 @@ import {
   round,
   spare,
   url,
-} from "./escalate-advisories-helpers.ts";
+} from "./escalate-advisories.fixture.ts";
 import { runCases, type Case } from "./escalate-harness.process.test.ts";
 
 /** The refs Python must judge keep going to it, with no lock and no row, when an advisory is due. */
