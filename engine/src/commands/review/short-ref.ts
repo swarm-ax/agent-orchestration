@@ -92,7 +92,7 @@ export function startedShort(
   })) {
     const [label, name, id] = [row.get("ref"), row.get("repo"), row.get("ref_identity")];
     if (started || typeof label !== "string") continue;
-    if (typeof name === "string" && canonical(name, aliases) !== project) continue;
+    if (typeof name !== "string" || canonical(name, aliases) !== project) continue;
     if (id instanceof Map && !unverified({ kind: id.get("kind"), external: id.get("external") }))
       continue;
     started =
