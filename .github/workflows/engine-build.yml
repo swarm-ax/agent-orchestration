@@ -46,7 +46,7 @@ jobs:
       - name: Restore Zig global cache
         id: zig-cache
         if: inputs.restore_cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/zig-global
           key: engine-build-zig-ubuntu-22.04-${{ runner.arch }}-${{ matrix.build }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', 'engine/tooling/native-build-exchange.ts', 'engine/tooling/cross/exchange.zig', '.nvmrc') }}-${{ inputs.source_hash }}
