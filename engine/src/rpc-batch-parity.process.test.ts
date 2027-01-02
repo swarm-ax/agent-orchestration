@@ -421,6 +421,7 @@ void test("withCheckout and GIT_FIXTURE_ENV disable git auto maintenance and gc 
     ["gc.auto", "0"],
   ] as const) {
     const local = spawnSync("git", ["-C", box.cwd, "config", "--local", "--get", key], {
+      env: box.env,
       encoding: "utf8",
     });
     assert.equal(local.status, 0, local.stderr);
