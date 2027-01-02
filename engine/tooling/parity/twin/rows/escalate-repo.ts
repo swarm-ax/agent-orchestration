@@ -1,11 +1,16 @@
 // `escalate --repo`: argparse reads it as `--repo-name`, but a value that names a directory is the
 // checkout (#3623). Every form answers like Python; the one that reads another user's home defers.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import {
+  ASSETS,
   build,
   local,
   PULL,
   pull,
   rounds,
+  row,
   spent,
   type Fields,
   type Spec,
@@ -31,6 +36,9 @@ const OTHER_ROWS = {
 } satisfies Partial<Spec>;
 const UNPROVEN = {
   expected: { exit: 1, reason: "no remote proves the ref" },
+} satisfies Partial<Spec>;
+const THEIRS = {
+  expected: { exit: 1, reason: "--repo in another user's home" },
 } satisfies Partial<Spec>;
 const URL_PULL = "https://github.com/example/fixture/pull/41";
 
@@ -238,9 +246,214 @@ const names = Object.entries(NAMES).flatMap(([name, repo]): Spec[] => [
 const deferred = (["--repo ~root", "--repo=~root", "--repo ~root/"] as const).map((form): Spec => ({
   name: `${form}: the home of another user`,
   repo: form.includes("=") ? [form] : form.split(" "),
-  expected: { exit: 1, reason: "--repo in another user's home" },
+  ...THEIRS,
 }));
 
-export const cases = [...own, ...ownRefs, ...elsewhere, ...names, ...deferred].map((spec) =>
-  build({ ...spec, files: { ...FOLDERS, ...spec.files } }),
+/** The checkouts and links the remaining forms name, beside the working directory's own. */
+const PLACES: Readonly<Record<string, string>> = {
+  ...checkout("home/other", "meadow"),
+  ...checkout("home/my repo", "fixture"),
+  "home/my repo/docs/guide.md": "x\n",
+  "home/bare/HEAD": "ref: refs/heads/main\n",
+  "home/bare/config": `[core]\n\trepositoryformatversion = 0\n\tbare = true\n[remote "origin"]\n\turl = https://github.com/example/fixture.git\n`,
+  "home/bare/objects/info/packs": "",
+  "home/bare/refs/heads/topic": "",
+  "home/linked/.git": "gitdir: {work}/.git/worktrees/linked\n",
+  "work/.git/worktrees/linked/HEAD": "ref: refs/heads/main\n",
+  "work/.git/worktrees/linked/commondir": "../..\n",
+  "work/.git/worktrees/linked/gitdir": "{home}/linked/.git\n",
+};
+const LINKS: Readonly<Record<string, string>> = {
+  "home/to-work": "{work}",
+  "home/to-copy": "my repo",
+  "home/to-folder": "my repo/docs",
+  "home/to-loose": "loose",
+  "home/to-bare": "bare",
+  "home/to-file": "loose/note.txt",
+  "home/to-nothing": "gone",
+};
+type Pin = Partial<Spec>;
+/** A form, with the defer it gets at the cap of the label and of the pull request, or always. */
+type Form = Pick<Spec, "repo" | "cwd" | "home"> & { label?: Pin; pulls?: Pin; always?: Pin };
+/** The fixture's rows are another repository's here, and no remote proves its pull request. */
+const LOOSE = { label: OTHER_ROWS, pulls: UNPROVEN };
+/** The value is the repository's name, in the working directory's own checkout. */
+const NAMED = { label: OTHER_ROWS, pulls: OTHER_ROWS };
+const FORMS: Readonly<Record<string, Form>> = {
+  "the home": { repo: ["--repo", "~"], ...LOOSE },
+  "the home, trailing slash": { repo: ["--repo", "~/"], ...LOOSE },
+  "the home, attached": { repo: ["--repo=~"], ...LOOSE },
+  "the home, HOME unset": { repo: ["--repo", "~"], home: null, ...LOOSE },
+  "the home, trailing slash, HOME unset": { repo: ["--repo", "~/"], home: null, ...LOOSE },
+  "the home, HOME empty": { repo: ["--repo", "~"], home: "", ...LOOSE },
+  "the home, trailing slash, HOME empty": { repo: ["--repo", "~/"], home: "", ...LOOSE },
+  "own folder, HOME unset": { repo: ["--repo", "."], home: null },
+  "own folder, HOME empty": { repo: ["--repo", "."], home: "" },
+  "a user without a home": { repo: ["--repo", "~nobody"], ...NAMED },
+  "below a user without a home": { repo: ["--repo", "~nobody/fixture"] },
+  "a link to the own checkout": { repo: ["--repo", "~/to-work"] },
+  "a link to a checkout": { repo: ["--repo", "~/to-copy"] },
+  "a link to a checkout, trailing slash": { repo: ["--repo", "~/to-copy/"] },
+  "a link to a folder of a checkout": { repo: ["--repo", "~/to-folder"] },
+  "a link to a loose folder": { repo: ["--repo", "~/to-loose"], ...LOOSE },
+  "a link to a bare repository": { repo: ["--repo", "~/to-bare"] },
+  "a link to a file": { repo: ["--repo", "~/to-file"], ...NAMED },
+  "a broken link": { repo: ["--repo", "~/to-nothing"], ...NAMED },
+  "a bare repository": { repo: ["--repo", "~/bare"] },
+  "a bare repository and a name": { repo: ["--repo", "~/bare", "--repo-name", "fixture"] },
+  "a linked worktree": { repo: ["--repo", "~/linked"] },
+  "a subfolder, trailing slash": { repo: ["--repo", "docs/"] },
+  "another checkout, trailing slash": { repo: ["--repo", "../home/other/"], ...LOOSE },
+  "absolute, trailing slash": { repo: ["--repo", "{work}/"] },
+  "a name with spaces": { repo: ["--repo", "../home/my repo"] },
+  "a folder below a name with spaces": { repo: ["--repo", "~/my repo/docs"] },
+  "the parent, from a subfolder": { repo: ["--repo", ".."], cwd: "docs" },
+  "itself, from a subfolder": { repo: ["--repo", "."], cwd: "docs" },
+  "no option, from a subfolder": { repo: [], cwd: "docs" },
+  "two checkouts": { repo: ["--repo", ".", "--repo", "~/other"], ...LOOSE },
+  "two checkouts, own last": { repo: ["--repo", "~/other", "--repo", "."] },
+  "a name, then a directory": { repo: ["--repo", "meadow", "--repo", "."], ...NAMED },
+  "another user's home, then a directory": { repo: ["--repo", "~root", "--repo", "."] },
+  "a directory, then another user's home": {
+    repo: ["--repo", ".", "--repo", "~root"],
+    always: THEIRS,
+  },
+  "empty, attached": { repo: ["--repo="] },
+  "a directory, then empty": { repo: ["--repo", "~/other", "--repo", ""], ...LOOSE },
+};
+const forms = Object.entries(FORMS).flatMap(([name, { label, pulls, always, ...form }]): Spec[] => {
+  // Without the fixture's HOME, the default assets file would be the one of the user's own home.
+  const extra = form.home === undefined ? [] : ["--assets", "{config}/assets.yaml"];
+  const call = { ...form, extra, ...always };
+  return [
+    { ...call, name: `${name}: no history` },
+    { ...call, name: `${name}: label at its cap`, ledger: rounds(local("item-70")), ...label },
+    { ...call, name: `${name}: number`, ref: "#41" },
+    {
+      ...call,
+      name: `${name}: pull request at its cap`,
+      ref: PULL,
+      ledger: rounds(pull),
+      ...pulls,
+    },
+  ];
+});
+
+/** The places every item and option form below is asked about. */
+const ASKED: Readonly<Record<string, readonly string[]>> = {
+  "no option": [],
+  "own folder": ["--repo", "."],
+  "a name with spaces": ["--repo", "~/my repo"],
+  "another checkout": ["--repo", "~/other"],
+};
+const ISSUE = "https://github.com/example/fixture/issues/41";
+/** The engine reads no catalog but the skill's own, and main's copy of the skill is elsewhere. */
+const CATALOG = resolve(
+  import.meta.dirname,
+  "../../../../../skills/agent-orchestration/catalog.yaml",
+);
+const OWN_FILES = {
+  "work/own/assets.yaml": ASSETS,
+  "work/own/catalog.yaml": readFileSync(CATALOG, "utf8"),
+};
+const decided = rounds(local("item-70")).concat(
+  row({
+    event: "review-cap",
+    decision: "close-and-redesign",
+    run_id: "review-3",
+    reason: "the same class came back",
+    ...local("item-70"),
+  }),
+);
+const items = Object.entries(ASKED).flatMap(([name, repo]): Spec[] => {
+  // The rows at the cap are the fixture's, so another repository's checkout leaves them to Python.
+  const other = name === "another checkout";
+  const pinned = other ? OTHER_ROWS : {};
+  const capped = { ...pinned, repo, ledger: rounds(local("item-70")), files: OWN_FILES };
+  const beside = {
+    ...pinned,
+    repo,
+    noLedger: true as const,
+    files: { ...OWN_FILES, "work/own/ledger.jsonl": rounds(local("item-70")) },
+  };
+  return [
+    { name: `${name}: pr-41 without rounds`, repo, ref: "pr-41" },
+    { name: `${name}: bare number`, repo, ref: "41" },
+    {
+      name: `${name}: bare number at its cap`,
+      repo,
+      ref: "41",
+      ledger: rounds(pull),
+      ...(other ? { expected: { exit: 1, reason: "escalation review hold" } } : {}),
+    },
+    { name: `${name}: issue URL`, repo, ref: ISSUE },
+    {
+      name: `${name}: issue URL, rounds of the pull request`,
+      repo,
+      ref: ISSUE,
+      ledger: rounds(pull),
+      ...(other ? UNPROVEN : OTHER_ROWS),
+    },
+    { ...capped, name: `${name}: assets at the cap`, extra: ["--assets", "own/assets.yaml"] },
+    {
+      ...capped,
+      name: `${name}: absolute assets at the cap`,
+      extra: ["--assets", "{work}/own/assets.yaml"],
+    },
+    { ...capped, name: `${name}: catalog at the cap`, extra: ["--catalog", CATALOG] },
+    {
+      ...capped,
+      name: `${name}: another catalog at the cap`,
+      extra: ["--catalog", "own/catalog.yaml"],
+      expected: { exit: 1, reason: "escalation catalog override" },
+    },
+    {
+      ...capped,
+      name: `${name}: assets and catalog at the cap`,
+      extra: ["--catalog", CATALOG, "--assets", "own/assets.yaml"],
+    },
+    {
+      ...capped,
+      name: `${name}: assets at the cap, orchestrator`,
+      extra: ["--assets", "own/assets.yaml"],
+      orchestrator: true,
+    },
+    {
+      ...beside,
+      name: `${name}: the ledger beside the assets at the cap`,
+      extra: ["--assets", "own/assets.yaml"],
+    },
+    {
+      ...capped,
+      name: `${name}: assets with a saved decision`,
+      ledger: decided,
+      extra: ["--assets", "own/assets.yaml"],
+    },
+    {
+      ...capped,
+      name: `${name}: assets with the escalations spent`,
+      ledger: spent(local("item-70")),
+      extra: ["--assets", "own/assets.yaml"],
+    },
+    ...["findings", "status"].flatMap((cause): Spec[] => [
+      { name: `${name}: cause ${cause}`, repo, cause },
+      { name: `${name}: cause ${cause} at the cap`, ...capped, cause },
+      { name: `${name}: cause ${cause}, reviewer`, repo, cause, reviewer: true },
+    ]),
+    { name: `${name}: reviewer`, repo, reviewer: true },
+    {
+      name: `${name}: reviewer at the cap`,
+      ...capped,
+      reviewer: true,
+    },
+  ];
+});
+const placed = [...forms, ...items].map((spec): Spec => ({
+  links: LINKS,
+  ...spec,
+  files: { ...PLACES, ...spec.files },
+}));
+
+export const cases = [...own, ...ownRefs, ...elsewhere, ...names, ...deferred, ...placed].map(
+  (spec) => build({ ...spec, files: { ...FOLDERS, ...spec.files } }),
 );

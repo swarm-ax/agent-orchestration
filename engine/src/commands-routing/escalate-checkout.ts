@@ -67,7 +67,13 @@ export function escalationPlace(
     }
   }
   const unchanged = () => checks.every((check) => check());
-  const given = { ledger: caller.ledgerPath };
+  const typed = (flag: string) => (flags.has(flag) ? text(flags, flag) : undefined);
+  const given = {
+    checkout: found?.path,
+    assets: typed("--assets"),
+    catalog: typed("--catalog"),
+    ledger: typed("--ledger"),
+  };
   if (found === undefined) return { env: caller, repo, unchanged, given };
   if (found.theirs) return { env: caller, repo, unchanged, given, foreign: true };
   const cwd = checkoutDirectory(found.path, caller);
@@ -88,7 +94,7 @@ export function escalationPlace(
     },
     repo,
     unchanged,
-    given: { ...given, checkout: found.path },
+    given,
   };
 }
 

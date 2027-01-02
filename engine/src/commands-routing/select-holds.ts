@@ -21,6 +21,7 @@ import {
 import * as subject from "./select-subject.ts";
 import {
   deferNow,
+  capFlags,
   type GivenPlace,
   repeatedFlags,
   type RoutingEnv,
@@ -379,8 +380,7 @@ function held(
     repo,
     own,
     range: hasRange ? { final: call.rangeFinal === true, head: call.rangeHead } : undefined,
-    ...repeatedFlags(call.context),
-    ledger: call.given === undefined ? env.ledgerPath : call.given.ledger,
+    ...capFlags(call, env.ledgerPath),
     checkout: inCheckout(call) ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,

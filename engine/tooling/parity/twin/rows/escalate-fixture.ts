@@ -65,21 +65,33 @@ export type Spec = {
   ref?: string;
   ledger?: string;
   orchestrator?: true;
+  /** A reviewer call, with the model of the work it reviews. */
+  reviewer?: true;
+  cause?: string;
+  links?: TwinCase["links"];
+  cwd?: string;
+  home?: string | null;
+  /** The call names no ledger, so it reads the one beside its assets. */
+  noLedger?: true;
   /** A file given as `undefined` is left out. */
   files?: Readonly<Record<string, string | undefined>>;
   git?: false;
   expected?: TwinCase["expected"];
   extra?: readonly string[];
 };
+const SIZE = ["--complexity", "standard", "--risk", "low"];
 export function build(spec: Spec): TwinCase {
   const role =
     spec.orchestrator === true
       ? ["--role", "orchestrator", "--coordination", "1"]
-      : ["--role", "implementer", "--complexity", "standard", "--risk", "low"];
+      : spec.reviewer === true
+        ? ["--role", "reviewer", "--implementer", "claude:claude-opus-5-5", ...SIZE]
+        : ["--role", "implementer", ...SIZE];
   const call = ["--ref", spec.ref ?? "item-70", "--current", "codex:gpt-6-2-sol@medium"];
-  const offers = ["--cause", "rework", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"];
+  const offers = ["--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"];
+  const cause = ["--cause", spec.cause ?? "rework"];
   const run = ["--run-id", "escalation-case", "--now", "2026-12-10T12:00:00+00:00", "--dry-run"];
-  const ledger = ["--ledger", "{config}/ledger.jsonl"];
+  const ledger = spec.noLedger === true ? [] : ["--ledger", "{config}/ledger.jsonl"];
   const extra = [...(spec.extra ?? []), ...(spec.repo ?? [])];
   const files: Record<string, string | undefined> = {
     [`${CONFIG}/assets.yaml`]: ASSETS,
@@ -88,9 +100,12 @@ export function build(spec: Spec): TwinCase {
   };
   return {
     name: spec.name,
-    argv: ["escalate", ...role, ...call, ...offers, ...run, ...ledger, ...extra],
+    argv: ["escalate", ...role, ...call, ...cause, ...offers, ...run, ...ledger, ...extra],
     expected: spec.expected ?? "answer",
     git: spec.git !== false,
+    ...(spec.links === undefined ? {} : { links: spec.links }),
+    ...(spec.cwd === undefined ? {} : { cwd: spec.cwd }),
+    ...(spec.home === undefined ? {} : { home: spec.home }),
     ledgerLocks: true,
     // Python also refreshes its selection cache here (#618).
     ledgerCache: false,

@@ -20,6 +20,7 @@ import {
   argsOf,
   ledgerName,
   ledgerRow,
+  root,
   runCases,
   sandbox,
   type Case,
@@ -148,6 +149,12 @@ const checkouts: Case[] = [
     }),
     says: wrote("meadow"),
   }),
+  logged("a link to a folder of another checkout", ["--repo", "../link"], {
+    edit: all(meadow("meadow"), folder("meadow/docs"), (config) => {
+      symlinkSync("meadow/docs", at(config, "link"));
+    }),
+    says: wrote("meadow"),
+  }),
   logged("a loose folder", ["--repo", "../loose"], {
     edit: folder("loose"),
     says: wrote("loose"),
@@ -212,7 +219,7 @@ const checkouts: Case[] = [
   }),
 ];
 
-const NUMBERED = capped({
+const numbered = {
   ref: "github.com-maintainers-orchard#41",
   ref_identity: {
     version: 1,
@@ -222,8 +229,97 @@ const NUMBERED = capped({
     item_id: "41",
     proof: { fetch: "github.com/maintainers/orchard" },
   },
+};
+const NUMBERED = capped(numbered);
+/** The pull request of the `meadow` checkout, which its own remote proves. */
+const meadowPull = {
+  repo: "meadow",
+  ref: "github.com-acme-meadow#41",
+  ref_identity: {
+    version: 1,
+    authority: "github.com",
+    repo_path: "acme/meadow",
+    kind: "pr",
+    item_id: "41",
+    proof: { fetch: "github.com/acme/meadow" },
+  },
+};
+/** Moves the assets and the ledger to a folder of the checkout, where only the flags find them. */
+const movedHost: Edit = (config) => {
+  mkdirSync(at(config, "orchard/own"));
+  for (const name of ["assets.yaml", "ledger.jsonl"])
+    renameSync(join(config, name), at(config, "orchard/own", name));
+};
+const CATALOG = join(root, "skills/agent-orchestration/catalog.yaml");
+const decided: Edit = ledgerRow({
+  event: "review-cap",
+  ref: "item-70",
+  decision: "close-and-redesign",
+  ref_identity: { version: 1, kind: "local", namespace: "orchard", local_id: "item-70" },
 });
+/** The review cap command repeats the paths the call was given, as typed, and no other. */
+const repeated = (
+  [
+    ["relative assets", ["--assets", "own/assets.yaml"], movedHost],
+    ["absolute assets", ["--assets", "{box}/orchard/own/assets.yaml"], movedHost],
+    [
+      "assets and a ledger",
+      ["--assets", "own/assets.yaml", "--ledger", "own/ledger.jsonl"],
+      movedHost,
+    ],
+    ["a catalog", ["--catalog", CATALOG], () => undefined],
+    [
+      "a catalog, a ledger and assets",
+      ["--catalog", CATALOG, "--ledger", "own/ledger.jsonl", "--assets", "own/assets.yaml"],
+      movedHost,
+    ],
+    ["no path", [], () => undefined],
+  ] as [string, string[], Edit][]
+).flatMap(([name, flags, move]): Case[] =>
+  (
+    [
+      ["three rounds", capped({ ref: "item-70" })],
+      ["a saved decision", decided],
+    ] as [string, Edit][]
+  ).flatMap(([rows, edit]): Case[] =>
+    [["--repo", "."], ["--repo", "../orchard"], []].map((repo): Case => ({
+      name: `the cap command after ${rows}, with ${name} and ${repo.join(" ") || "no --repo"}`,
+      flags: fresh,
+      edit: all(edit, move),
+      append: [...repo, ...flags],
+      code: 3,
+      quiet: true,
+      says: "action: run orch.py review-round --cap --ref item-70 --repo-name orchard",
+    })),
+  ),
+);
+
 const caps: Case[] = [
+  ...repeated,
+  {
+    name: "an empty --repo at a review cap names no checkout",
+    flags: fresh,
+    edit: capped({ ref: "item-70" }),
+    append: ["--repo", ""],
+    code: 3,
+    quiet: true,
+    says: "action: run orch.py review-round --cap --ref item-70 --repo-name orchard\n",
+  },
+  {
+    name: "a pull request the checkout proves counts its rounds",
+    flags: { "--ref": "github.com/acme/meadow#41" },
+    edit: all(meadow("meadow"), capped(meadowPull)),
+    append: ["--repo", "../meadow"],
+    code: 3,
+    quiet: true,
+    says: "review-round --cap --ref 'github.com-acme-meadow#41' --repo-name meadow --repo-dir ",
+  },
+  {
+    name: "a pr-41 label without rounds escalates in a checkout",
+    flags: { "--ref": "pr-41" },
+    append: ["--repo", "."],
+    says: next,
+  },
   {
     name: "a label at its review cap repeats the checkout's root",
     flags: fresh,
@@ -359,6 +455,13 @@ runCases([
     reason: "no remote proves the ref",
   },
   {
+    name: "a pull request only an identity names, and no remote proves, needs Python",
+    flags: { "--ref": "github.com/maintainers/orchard#41" },
+    edit: all(folder("loose"), capped({ ...numbered, ref: "harvest" })),
+    append: ["--repo", "../loose"],
+    reason: "no remote proves the ref",
+  },
+  {
     name: "a pr-41 label at its review cap needs Python, which prints an advisory first",
     flags: { "--ref": "pr-41" },
     edit: capped({ ref: "pr-41" }),
@@ -389,6 +492,26 @@ void test("without HOME, ~ is the home the system keeps for the user", () => {
 void test("a Git that cannot say whether a user exists needs Python", () => {
   assert.throws(() => place("~nobody-here", { PATH: "/nonexistent" }), {
     message: "the home of a user needs Python",
+  });
+});
+
+void test("a broken Git configuration does not say that a user is missing", (t) => {
+  const { box } = sandbox(t);
+  writeFileSync(join(box, "home/.gitconfig"), "[broken\n");
+  assert.throws(() => place("~nobody-here", { HOME: join(box, "home") }), {
+    message: "the home of a user needs Python",
+  });
+});
+
+// Python prints an advisory first (#618). Only a given checkout sends the call to Python.
+void test("a pr-41 label at its review cap without --repo keeps its answer", (t) => {
+  const { engine } = sandbox(t, capped({ ref: "pr-41" }));
+  const result = engine(argsOf({ name: "label", flags: { "--ref": "pr-41" } }));
+  assert.deepEqual(result, {
+    status: "handled",
+    exitCode: 3,
+    stdout: "action: run orch.py review-round --cap --ref pr-41 --repo-name orchard\n",
+    stderr: "",
   });
 });
 
