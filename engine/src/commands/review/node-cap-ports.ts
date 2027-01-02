@@ -317,9 +317,9 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
         });
         return lk.checkLinkedRound(inp, eff, ex, issues, ctx.retry, ev, names);
       };
-      const cap: rev.CapHooks = {
+      const cap = {
         ...capFlow(hc, inp, ctx.retry, names, ctx.assets, o.cwd, br.shadowMatch),
-        unresolvedSlot: (_active: boolean) => o.admission?.identity?.kind === "unverified",
+        unresolvedSlot: br.cap.unresolvedSlot,
       };
       return runNodeRecord(inp, {
         ...br,
