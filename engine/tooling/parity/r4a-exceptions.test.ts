@@ -482,6 +482,10 @@ void test("D-617-lineage-stderr binds exact conditions, rejects duplicates, spur
     v1("derived state store directory is not private"),
     rc("the state store read failed", A.locked),
     rc("the clock failed", A.unreadable),
+    // R4: empty action "" must not alias undefined, nor can NUL in cause spoof a paired action.
+    v1("the round has no range", ""),
+    rc("the clock failed", ""),
+    v1(`the state store is locked\0${A.locked}`),
     // F3: extra write (ledger.jsonl.gates.json), mutated file, or forge call.
     { ...base, engine: { ...base.engine, writes: ["ledger.jsonl", "ledger.jsonl.gates.json"] } },
     { ...base, engine: { ...base.engine, files: { "ledger.jsonl.gates.json": "{}" } } },

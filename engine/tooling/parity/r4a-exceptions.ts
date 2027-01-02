@@ -55,7 +55,7 @@ const SHADOW_READERS = setOf(
 const SHADOW_ADV_RE =
   /^advisory: [^\n]+ \(([a-z-]+)\) current=(same|distinct) shadow=(same|distinct|unresolved)$/u;
 const A = LINEAGE_ACTIONS;
-const pair = (cause: string, action?: string) => `${cause}\0${action ?? ""}`;
+const pair = (cause: string, action?: string) => JSON.stringify([cause, action ?? null]);
 const V1_DISABLED = setOf(
   "AO_NO_DAEMON=1 turns lineage off|AO_ENGINE=python turns lineage off|no state store is configured|lineage is off",
 );
@@ -252,6 +252,7 @@ function lineageLineFor(c: LineageCond): readonly [slot: string, line: string] |
   if (c.kind === "ignored-host-store") return ["host", LINEAGE_IGNORED_HOST];
   if (c.kind === "redesign-close-skipped") return ["redesign", LINEAGE_CLOSED];
   if (c.kind === "v1-disabled") return V1_DISABLED.has(c.cause) ? v1Line(c.cause) : null;
+  if (c.action === "") return null;
   const act = c.action === undefined ? "" : `; action: ${c.action}`;
   if (c.kind === "v1-failure")
     return V1_FAIL.has(pair(c.cause, c.action)) ? v1Line(c.cause, act) : null;
