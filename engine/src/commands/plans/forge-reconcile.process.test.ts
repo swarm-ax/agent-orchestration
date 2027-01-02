@@ -5,6 +5,7 @@ import test from "node:test";
 
 import {
   LATER,
+  none,
   NOW,
   OLD,
   OPTIONS,
@@ -12,6 +13,7 @@ import {
   sandbox,
 } from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 import type { Exec } from "../../core/git-exec.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { readIssueSignatures, writeIssueSignatures } from "./forge-reconcile.ts";
 
 /** `reconcile_issue_signatures` in the two halves `board --reconcile` runs. */
@@ -90,25 +92,24 @@ void test("reconcile reports an unreadable forge and an unavailable search", (t)
   assert.equal(existsSync(path), false);
 });
 
-void test("reconcile replaces an unreadable cache and reports a directory it cannot replace", (t) => {
-  const open = { number: 1, issueState: "OPEN", createdAt: OLD, body: marker };
-  const exec: Exec = () => reply({ data: { repository: { issues: page([open]) } } });
-  const { ctx, path, read } = sandbox(t, exec, '{"old": {}}');
+void test("reconcile defers cleanly on an unreadable cache or directory before the forge and lock", (t) => {
+  const { ctx, path } = sandbox(t, none, '{"old": {}}');
   if (process.getuid?.() !== 0) {
     chmodSync(path, 0);
-    assert.deepEqual([...reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"])], []);
-    assert.equal(
-      read(),
-      `{"o/r": {"1": {"state": "open", "created_at": "${OLD}", "signatures": ["${SIG}"], "priority_fields": {}, "ts": "${NOW.iso}"}}}\n`,
-    );
+    try {
+      assert.throws(
+        () => reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]),
+        pythonRegex("unreadable"),
+      );
+      assert.equal(existsSync(path + ".lock.sqlite"), false);
+    } finally {
+      chmodSync(path, 0o600);
+    }
   }
   rmSync(path);
   mkdirSync(path);
-  assert.deepEqual(
-    [...reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"])],
-    ["forge reconciliation incomplete for o/r"],
-  );
-  assert.equal(existsSync(path + ".lock.sqlite"), true);
+  assert.throws(() => reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]), pythonRegex("regular"));
+  assert.equal(existsSync(path + ".lock.sqlite"), false);
 });
 
 void test("reconcile rewrites a known repo under the cache lock", (t) => {

@@ -133,16 +133,34 @@ void test("a cache broken by the time the lock is held reads as empty", (t) => {
   }
 });
 
-void test("under the lock, big ints survive and an unreadably deep cache is left alone", (t) => {
+void test("under the lock, big ints survive and uncertain depth or digit limits are left alone", (t) => {
   const { path, read } = sandbox(t, none);
   updateCache(path, raced(path, '{"a": 9007199254740993}'), (cache) => cache);
   assert.equal(read(), '{"a": 9007199254740993}\n');
-  const deep = "[".repeat(50_300) + "]".repeat(50_300);
-  assert.equal(
-    updateCache(path, raced(path, deep), () => assert.fail("no change")),
-    false,
-  );
-  assert.equal(read(), deep);
+  for (const uncertain of [
+    "[".repeat(50_300) + "]".repeat(50_300),
+    "[".repeat(60_000) + "]".repeat(60_000),
+    `{"x":${"9".repeat(4301)}}`,
+  ]) {
+    assert.equal(
+      updateCache(path, raced(path, uncertain), () => assert.fail("no change")),
+      false,
+    );
+    assert.equal(read(), uncertain);
+  }
+});
+
+void test("uncertain JSON limits defer cleanly before the forge, lock and write", (t) => {
+  for (const [label, cache, pattern] of [
+    ["4301-digit int", `{"x":${"9".repeat(4301)}}`, "digit limit"],
+    ["depth 50,300", "[".repeat(50_300) + "]".repeat(50_300), "nests past Python's limit"],
+    ["depth 60,000", "[".repeat(60_000) + "]".repeat(60_000), "nests past Python's limit"],
+  ] as const) {
+    const { ctx, path, read } = sandbox(t, none, cache);
+    assert.throws(() => forgeStates(ctx, one, OPTIONS, NOW), pythonRegex(pattern), label);
+    assert.equal(read(), cache, label);
+    assert.equal(existsSync(path + ".lock.sqlite"), false, label);
+  }
 });
 
 void test("a cache broken during the fetch reads as empty under the lock", (t) => {
@@ -156,11 +174,12 @@ void test("a cache broken during the fetch reads as empty under the lock", (t) =
   assert.equal(box.read(), `{"o/r": {"1": {"state": "open", "ts": "${NOW.iso}"}}}\n`);
 });
 
-void test("a dangling cache link reads as empty, matching Python's OSError fallback", (t) => {
-  const { ctx, path } = sandbox(t, open);
+void test("a dangling cache link is unreadable, not absent", (t) => {
+  const { ctx, path } = sandbox(t, none);
   symlinkSync(path + ".gone", path);
-  assert.deepEqual([...forgeStates(ctx, one, OPTIONS, NOW)], [["o/r#1", "open"]]);
-  assert.equal(lstatSync(path).isSymbolicLink(), false);
+  assert.throws(() => forgeStates(ctx, one, OPTIONS, NOW), pythonRegex("unreadable"));
+  assert.equal(lstatSync(path).isSymbolicLink(), true);
+  assert.equal(existsSync(path + ".lock.sqlite"), false);
 });
 
 void test("a failed replacement is reported, not deferred", (t) => {

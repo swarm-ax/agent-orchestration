@@ -1,3 +1,4 @@
+import { JsonDecodeError } from "../commands/landing/forge/errors.ts";
 import {
   isDict,
   isList,
@@ -8,7 +9,6 @@ import {
   type PyObject,
 } from "../commands/landing/forge/py-json.ts";
 import { isoMicros } from "../commands/prod-check/time.ts";
-import { Defer } from "../commands/review/report-text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { issueFields } from "./config.ts";
 import { validSignature } from "./distinct.ts";
@@ -76,7 +76,7 @@ function parseCacheDict(text: string): PyObject | null {
     const parsed = pyJsonLoadsLenient(text);
     return isDict(parsed) ? parsed : null;
   } catch (error) {
-    if (error instanceof Defer || error instanceof Error) return null;
+    if (error instanceof JsonDecodeError) return null;
     throw error;
   }
 }

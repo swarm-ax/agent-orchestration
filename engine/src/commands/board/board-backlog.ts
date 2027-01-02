@@ -1,7 +1,7 @@
 // `board_ranking` for `board_cmd`: recurring and quiet lines and the filing proposal.
 import { dirname, join, resolve } from "node:path";
 
-import { assetsText, optional, type Saves } from "../../backlog/host-files.ts";
+import { assetsText, forgeCacheBytes, type Saves } from "../../backlog/host-files.ts";
 import { openPlans } from "../../host/plans.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow, type SelectionResult } from "../selection/types.ts";
@@ -81,7 +81,7 @@ export function boardBacklog(
           .map((plan) => [plan.slug, [plan, {}] as const]),
       ),
       assetsText: assetsText(assetsPath),
-      forgeCache: preview ?? optional(cachePath) ?? new Uint8Array(),
+      forgeCache: preview ?? forgeCacheBytes(cachePath) ?? new Uint8Array(),
       now: at,
       options: { reconcile: false },
       flags: {
