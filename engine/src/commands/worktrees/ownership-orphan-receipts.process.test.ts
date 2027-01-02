@@ -460,12 +460,53 @@ process.stdout.write(JSON.stringify({
     assert.ok(block.includes(`receipt ${key1} in ${plan}.dispatch.json`), block);
     assert.ok(block.includes("missing item i-inc"), block);
     assert.ok(block.includes("thread t-inc"), block);
-    assert.ok(
-      block.includes("could not be verified because the sessions export is incomplete"),
-      block,
-    );
+    assert.ok(block.includes("could not be verified because the sessions lookup failed"), block);
     assert.ok(!block.includes("is not in the sessions export"), block);
     assert.ok(block.includes(`action: restore item i-inc to ${plan}`), block);
+  }
+  assert.ok(!sessionLines.includes("ownership: plans:"), sessionLines);
+});
+
+void test("orphan receipt guard (f) does not claim incomplete when expanded export has wrong repo", (t) => {
+  const fx = remoteFixture(t);
+  const plan = join(fx.plans, "p.md");
+  writeFileSync(plan, table("| live | pending | |\n"));
+  writeReceipts(plan, {
+    [key1]: { item: "i-repo", step: "impl", state: "running", thread: "t-repo" },
+  });
+  const exporter = join(fx.root, "export-wrong-repo.mjs");
+  writeFileSync(
+    exporter,
+    `
+const args = process.argv.slice(2);
+const expanded = args.includes("--thread-id");
+const repo = expanded ? "example.test/other/repo" : "example.test/owner/repo";
+const sessions = expanded ? [{ id: "t-repo", state: "completed", settled: true }] : [];
+process.stdout.write(JSON.stringify({
+  repo,
+  complete: true,
+  observed_at: new Date().toISOString(),
+  sessions,
+}));
+`,
+  );
+  const bad = run(fx, [], JSON.stringify([process.execPath, exporter]));
+  assert.equal(bad.output.complete, false, bad.stderr);
+  assert.deepEqual(bad.output.sources[0], { id: "plans", status: "failed" });
+  assert.deepEqual(bad.output.sources.at(-1), { id: "sessions", status: "failed" });
+  const errorLines = bad.stderr.split("\n").filter((line) => !line.includes("note: plans:"));
+  const planLines = errorLines.filter((line) => line.startsWith("ownership: plans:")).join("\n");
+  const sessionLines = errorLines
+    .filter((line) => line.startsWith("ownership: sessions:"))
+    .join("\n");
+  for (const block of [planLines, sessionLines]) {
+    assert.ok(block.includes("invalid sessions observation"), block);
+    assert.ok(!block.includes("incomplete"), block);
+    assert.ok(block.includes(`receipt ${key1} in ${plan}.dispatch.json`), block);
+    assert.ok(block.includes("missing item i-repo"), block);
+    assert.ok(block.includes("thread t-repo"), block);
+    assert.ok(block.includes("could not be verified because the sessions lookup failed"), block);
+    assert.ok(block.includes(`action: restore item i-repo to ${plan}`), block);
   }
   assert.ok(!sessionLines.includes("ownership: plans:"), sessionLines);
 });

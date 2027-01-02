@@ -351,7 +351,7 @@ function checkOrphanReceipt(
   const missingMsg = fail(`thread ${thread} is not in the sessions export`).message;
   const changedMsg = fail(`thread ${thread} changed between sessions observations`).message;
   const unverifiedMsg = fail(
-    `thread ${thread} could not be verified because the sessions export is incomplete`,
+    `thread ${thread} could not be verified because the sessions lookup failed`,
   ).message;
   const prior = context.orphanThreads?.get(thread);
   if (prior !== undefined)
