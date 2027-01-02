@@ -62,15 +62,13 @@ export function boardBacklog(
       rows.map(({ row }) => row),
       at / 1e6,
     );
-    const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: vars };
-    const wanted = new Set(plans.map((plan) => plan.slug));
-    const records =
-      plans.length === 0
-        ? []
-        : (openPlans(input, assets, ask.pdir, "backlog").plans ?? []).filter((plan) =>
-            wanted.has(plan.slug),
-          );
-    applyReconciledGroups(records, lagIdsByPlan);
+    const records = loadBacklogRecords(
+      { cwd: env.cwd, assetsPath: env.assetsPath, env: vars },
+      assets,
+      ask.pdir,
+      plans,
+      lagIdsByPlan,
+    );
     const { lines, proposal } = boardRanking({
       entries: rows.map(({ line, row }) => [line - 1, row] as const),
       ledgerSources: new Map(rows.map(({ line, source }) => [line - 1, source])),
@@ -99,6 +97,24 @@ export function boardBacklog(
     checkPriorityPolicy(env);
     return { lines, proposal };
   };
+}
+
+function loadBacklogRecords(
+  input: { cwd: string; assetsPath: string; env: NodeJS.ProcessEnv },
+  assets: Parameters<typeof openPlans>[1],
+  pdir: string,
+  plans: Parameters<Rank>[0],
+  lagIdsByPlan: Parameters<Rank>[3],
+) {
+  const wanted = new Set(plans.map((plan) => plan.slug));
+  const records =
+    plans.length === 0
+      ? []
+      : (openPlans(input, assets, pdir, "backlog").plans ?? []).filter((plan) =>
+          wanted.has(plan.slug),
+        );
+  applyReconciledGroups(records, lagIdsByPlan);
+  return records;
 }
 
 function applyReconciledGroups(

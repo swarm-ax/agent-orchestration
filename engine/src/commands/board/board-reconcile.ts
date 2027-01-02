@@ -87,6 +87,53 @@ function boardRefs(
   return { wanted, byPlan };
 }
 
+function explicitRepo(raw: string | true | undefined): {
+  raw: string | undefined;
+  forge: string | undefined;
+} {
+  const explicitRaw = typeof raw === "string" && raw !== "" ? raw : undefined;
+  const explicitForge = explicitRaw === undefined ? undefined : forgeRepo(explicitRaw);
+  if (explicitRaw !== undefined && explicitForge === undefined)
+    rf.deferNow("board forge repository needs Python");
+  return { raw: explicitRaw, forge: explicitForge };
+}
+
+function admitRun(
+  env: Parameters<typeof readBoardLedger>[0],
+  vars: NodeJS.ProcessEnv,
+  views: readonly BoardStatus[],
+  assetsRaw: Parameters<typeof rf.forgeOpts>[0] | undefined,
+  path: string,
+  wanted: ReadonlyMap<string, ReadonlySet<number>>,
+  explicitForge: string | undefined,
+  instant: ReturnType<typeof instantOf>,
+  opts: ReturnType<typeof rf.forgeOpts>,
+  preference: boolean,
+  statesOnly: boolean,
+  rank: Rank,
+) {
+  if (vars["AO_NO_DAEMON"] !== "1" && (vars["AO_FORGE_OBSERVER_CACHE"] ?? "") !== "")
+    rf.deferNow("the forge observer cache needs Python");
+  if (preference && views.some((v) => v.rows.some((row) => row.needs === null && row.ref !== "")))
+    rf.deferNow("board reconciliation of an invalid item row needs Python");
+  const planRepos = views.map((v) => v.plan.repo).filter((r): r is string => r !== null);
+  const plans = views.map((v) => v.plan);
+  admitCache(path, new Set([...wanted.keys(), ...planRepos]));
+  const rows = statesOnly ? [] : readBoardLedger(env, vars);
+  const ledgerPlan = statesOnly
+    ? { wanted: new Map<string, Set<number>>(), signatures: [], oldest: undefined }
+    : ledgerReconcile(rows, assetsRaw, planRepos, explicitForge, instant);
+  const needsLock =
+    wanted.size > 0 ||
+    explicitForge !== undefined ||
+    ledgerPlan.wanted.size > 0 ||
+    ledgerPlan.signatures.length > 0;
+  if (opts.ttlSeconds > 0 && needsLock) rf.admitForgeLock(path + ".lock.sqlite");
+  if (!statesOnly)
+    rank(plans, instant.iso, forgeCacheBytes(path) ?? new Uint8Array(), undefined, rows);
+  return { plans, rows, ledgerPlan };
+}
+
 export const makeBoardReconcile = (
   env: Parameters<typeof readBoardLedger>[0] & { env?: NodeJS.ProcessEnv },
   flags: Flags,
@@ -105,35 +152,26 @@ export const makeBoardReconcile = (
   return (views, nowIso, _all, statesOnly = false) => {
     const vars = env.env ?? process.env,
       full = flags.has("--full"),
-      raw = flags.get("--forge-repo");
-    const explicitRaw = typeof raw === "string" && raw !== "" ? raw : undefined;
-    const explicitForge = explicitRaw === undefined ? undefined : forgeRepo(explicitRaw);
-    if (explicitRaw !== undefined && explicitForge === undefined)
-      rf.deferNow("board forge repository needs Python");
-    if (vars["AO_NO_DAEMON"] !== "1" && (vars["AO_FORGE_OBSERVER_CACHE"] ?? "") !== "")
-      rf.deferNow("the forge observer cache needs Python");
-    if (preference && views.some((v) => v.rows.some((row) => row.needs === null && row.ref !== "")))
-      rf.deferNow("board reconciliation of an invalid item row needs Python");
+      explicit = explicitRepo(flags.get("--forge-repo"));
     const fctx = { cwd: env.cwd, env: vars, assetsPath: env.assetsPath, exec: spawnUtf8Exec };
     const path = cachePath(fctx),
       instant = instantOf(nowIso, nowIso);
     const { wanted, byPlan } = boardRefs(views, folded, opts.batchSize);
-    const planRepos = views.map((v) => v.plan.repo).filter((r): r is string => r !== null);
-    const plans = views.map((v) => v.plan);
     // Phase 0: effect-free admission before Phase 1 touches the cache or lock.
-    admitCache(path, new Set([...wanted.keys(), ...planRepos]));
-    const rows = statesOnly ? [] : readBoardLedger(env, vars);
-    const ledgerPlan = statesOnly
-      ? { wanted: new Map<string, Set<number>>(), signatures: [], oldest: undefined }
-      : ledgerReconcile(rows, assetsRaw, planRepos, explicitForge, instant);
-    const needsLock =
-      wanted.size > 0 ||
-      explicitForge !== undefined ||
-      ledgerPlan.wanted.size > 0 ||
-      ledgerPlan.signatures.length > 0;
-    if (opts.ttlSeconds > 0 && needsLock) rf.admitForgeLock(path + ".lock.sqlite");
-    if (!statesOnly)
-      rank(plans, instant.iso, forgeCacheBytes(path) ?? new Uint8Array(), undefined, rows);
+    const { plans, rows, ledgerPlan } = admitRun(
+      env,
+      vars,
+      views,
+      assetsRaw,
+      path,
+      wanted,
+      explicit.forge,
+      instant,
+      opts,
+      preference,
+      statesOnly,
+      rank,
+    );
     // Phase 1 (`orch_board.py:463`): plan `_forge_states`.
     if (opts.ttlSeconds > 0 && wanted.size > 0) rf.saveCacheBestEffort(path, () => undefined);
     const out = summarizeViews(
@@ -176,7 +214,7 @@ export const makeBoardReconcile = (
       plain: v.plan.head ?? [],
       span: [0, (v.plan.head ?? []).length] as readonly [number, number],
     }));
-    const flow = rf.reconcileFlow(fctx, path, flowRecs, explicitRaw, instant.micros, opts);
+    const flow = rf.reconcileFlow(fctx, path, flowRecs, explicit.raw, instant.micros, opts);
     const claim = cmd(
       flags,
       ["board", "--nudge", "--reconcile", ...(full ? ["--full"] : [])],

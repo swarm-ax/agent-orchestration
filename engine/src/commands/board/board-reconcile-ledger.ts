@@ -10,6 +10,42 @@ import { deferNow } from "../shared/result.ts";
 import type { rankingRows } from "./extras-ledger.ts";
 
 type Rows = ReturnType<typeof rankingRows>;
+type Row = Rows[number]["row"];
+
+function addWantedIssue(
+  row: Row,
+  id: idMod.BacklogIdentity,
+  byName: ReadonlyMap<string, string | null>,
+  nowMicros: number,
+  wanted: Map<string, Set<number>>,
+): void {
+  const parsed = idMod.issueRef(idMod.storedIssue(row.issue), true);
+  const stamp = parsed === null ? null : backlogMicros(row.ts);
+  if (parsed === null || stamp === null || stamp > nowMicros) return;
+  const k = id.repository(row.repo === "" ? "." : row.repo);
+  const repo = idMod.forgeRepo(parsed[0]) ?? (k === null ? null : (byName.get(k) ?? null));
+  if (repo === null || (id.forgeTarget !== null && repo !== id.forgeTarget)) return;
+  (wanted.get(repo) ?? wanted.set(repo, new Set()).get(repo))?.add(parsed[1]);
+}
+
+function signalTime(row: Row, nowMicros: number, limit: number): number | undefined {
+  if (
+    row.event !== "friction" ||
+    !validSignature(row.signature) ||
+    rowTruthy(row.unlinked) ||
+    rowTruthy(row.issue)
+  )
+    return undefined;
+  const ts = backlogMicros(row.ts);
+  return ts !== null && ageMicros(nowMicros, ts) >= 0 && ageMicros(nowMicros, ts) <= limit
+    ? ts
+    : undefined;
+}
+
+function windowLimitMicros(assets: YamlMap | undefined): number {
+  const win = assets ? preference(assets, "backlog.blocking_window_days") : undefined;
+  return (typeof win === "number" && Number.isFinite(win) && win > 0 ? win : 7) * 86_400e6;
+}
 
 export function ledgerReconcile(
   rows: Rows,
@@ -31,30 +67,14 @@ export function ledgerReconcile(
       const k = id.repository(r);
       if (k !== null) byName.set(k, byName.has(k) ? null : r);
     }
-    const win = assets ? preference(assets, "backlog.blocking_window_days") : undefined;
-    const limit = (typeof win === "number" && Number.isFinite(win) && win > 0 ? win : 7) * 86_400e6;
+    const limit = windowLimitMicros(assets);
     let oldest = Infinity,
       signals = false;
     for (const { row } of rows) {
       if (rowTruthy(row.signature)) signals = true;
-      const parsed = idMod.issueRef(idMod.storedIssue(row.issue), true);
-      const stamp = parsed === null ? null : backlogMicros(row.ts);
-      if (parsed !== null && stamp !== null && stamp <= at.micros) {
-        const k = id.repository(row.repo === "" ? "." : row.repo);
-        const repo = idMod.forgeRepo(parsed[0]) ?? (k === null ? null : (byName.get(k) ?? null));
-        if (repo !== null && (id.forgeTarget === null || repo === id.forgeTarget))
-          (wanted.get(repo) ?? wanted.set(repo, new Set()).get(repo))?.add(parsed[1]);
-      }
-      if (
-        row.event === "friction" &&
-        validSignature(row.signature) &&
-        !rowTruthy(row.unlinked) &&
-        !rowTruthy(row.issue)
-      ) {
-        const ts = backlogMicros(row.ts);
-        if (ts !== null && ageMicros(at.micros, ts) >= 0 && ageMicros(at.micros, ts) <= limit)
-          oldest = Math.min(oldest, ts);
-      }
+      addWantedIssue(row, id, byName, at.micros, wanted);
+      const ts = signalTime(row, at.micros, limit);
+      if (ts !== undefined) oldest = Math.min(oldest, ts);
     }
     const signatures =
       explicit === undefined && !signals ? [] : [...new Set([...repos, ...wanted.keys()])];
