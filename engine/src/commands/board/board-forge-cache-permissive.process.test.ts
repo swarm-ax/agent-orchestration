@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  ALPHA,
+  assertParity,
+  flowReply,
+  forge,
+  ghStub,
+  NOW,
+  openStates,
+  plan,
+  PREFERENCE,
+  row,
+  runPair,
+} from "../../../tooling/parity/board-reconcile-fixture.ts";
+import { decodeForgeCache } from "../../backlog/forge-cache.ts";
+
+const PLAIN = "version: 1\n";
+const MODES = [
+  ["PLAIN", ["--reconcile", "--now", NOW], PLAIN],
+  ["PREFERENCE", ["--now", NOW], PREFERENCE],
+] as const;
+
+void test("corrupt JSON forge cache reads as empty in PLAIN and PREFERENCE", () => {
+  const gh = forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-01T00:00:00Z"));
+  for (const [mode, args, assets] of MODES) {
+    assertParity([...args], { assets, cache: "{not json", plans: ALPHA, gh }, `${mode} corrupt`);
+  }
+});
+
+void test("non-object JSON roots read as empty in PLAIN and PREFERENCE", () => {
+  const gh = forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-01T00:00:00Z"));
+  for (const raw of ["[]", '"str"', "123", "null"]) {
+    for (const [mode, args, assets] of MODES) {
+      assertParity([...args], { assets, cache: raw, plans: ALPHA, gh }, `${mode} root=${raw}`);
+    }
+  }
+});
+
+void test("signature_unverified uses Python truthiness in PLAIN and PREFERENCE", () => {
+  const gh = forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-01T00:00:00Z"));
+  const nowMicros = Date.parse(NOW) * 1000;
+  for (const [flag, expectedIndexed] of [
+    [1, false],
+    [0, true],
+    ["", true],
+    ["yes", false],
+    [null, true],
+  ] as const) {
+    const cache = JSON.stringify({
+      "acme/widgets": {
+        "1": {
+          state: "open",
+          ts: "2026-03-20T11:55:00+00:00",
+          created_at: "2026-03-01T00:00:00Z",
+          signatures: [],
+          signature_unverified: flag,
+        },
+        "42": {
+          state: "closed",
+          ts: "2026-03-20T11:55:00+00:00",
+          closed_at: "2026-03-18T12:00:00+00:00",
+          signatures: ["tool:fail:sig-unverified"],
+          signature_unverified: flag,
+        },
+      },
+    });
+    const decoded = decodeForgeCache(new TextEncoder().encode(cache), nowMicros, 1800);
+    assert.equal(
+      decoded.closedSignatures.has("tool:fail:sig-unverified"),
+      expectedIndexed,
+      `decodeForgeCache signature_unverified=${JSON.stringify(flag)}`,
+    );
+    for (const [mode, args, assets] of MODES) {
+      assertParity(
+        [...args],
+        { assets, cache, plans: ALPHA, gh },
+        `${mode} signature_unverified=${JSON.stringify(flag)}`,
+      );
+    }
+  }
+});
+
+void test("Control #162 case 9: stale cache with signature_unverified: 1 matches Python", () => {
+  const cache = JSON.stringify({
+    "acme/widgets": {
+      "1": {
+        state: "open",
+        ts: "2026-03-19T00:00:00+00:00",
+        created_at: "2026-03-01T00:00:00Z",
+        signatures: [],
+        signature_unverified: 1,
+      },
+    },
+    "acme/other": {
+      "99": {
+        state: "closed",
+        ts: "2026-03-20T12:00:00+00:00",
+        signatures: [],
+        signature_unverified: 1,
+      },
+    },
+  });
+  const gh = ghStub(`
+    if (q.includes("issueOrPullRequest")) {
+      console.log(JSON.stringify({ data: { repository: {
+        r1: { issueState: "CLOSED", createdAt: "2026-03-01T00:00:00Z", body: "" },
+      }}}));
+    } else if (q.includes("states:OPEN")) {
+      console.log(JSON.stringify({ data: { repository: { issues: {
+        nodes: [{ number: 1, issueState: "OPEN", createdAt: "2026-03-01T00:00:00Z", body: "" }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      }}}}));
+    } else if (q.includes("ISSUE_ADVANCED")) {
+      ${flowReply("2026-03-01T00:00:00Z")}
+    } else process.exit(1);
+  `);
+  const plans = { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) };
+  for (const [mode, args, assets] of MODES) {
+    assertParity(
+      [...args, "--forge-repo", "acme/widgets"],
+      { assets, cache, plans, gh },
+      `${mode} case 9`,
+    );
+  }
+});
+
+void test("Control #162 case 10: concurrent writer inserts signature_unverified: 1 before lock #1", () => {
+  const inserted =
+    '{"acme/other":{"99":{"state":"closed","ts":"2026-03-20T12:00:00+00:00","signatures":[],"signature_unverified":1}}}';
+  const gh = ghStub(`
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const cachePath = path.join(process.env.HOME, ".forge-states.json");
+    if (q.includes("issueOrPullRequest")) {
+      fs.writeFileSync(cachePath, ${JSON.stringify(inserted)});
+      console.log(JSON.stringify({ data: { repository: {
+        r1: { issueState: "OPEN", createdAt: "2026-03-01T00:00:00Z", body: "" },
+      }}}));
+    } else if (q.includes("ISSUE_ADVANCED")) {
+      ${flowReply("2026-03-01T00:00:00Z")}
+    } else process.exit(1);
+  `);
+  const res = runPair(["--now", NOW], { assets: PREFERENCE, plans: ALPHA, gh });
+  assert.equal(res.tsRes.status, "handled");
+  assert.equal(res.tsRes.exitCode, 0);
+  assert.equal(res.pyRes.status, 0);
+  assert.equal(res.tsRes.stdout, res.pyRes.stdout);
+  assert.equal(res.tsRes.stderr, res.pyRes.stderr);
+  assert.ok(res.tsRes.stdout.includes("quiet: acme/widgets#1"));
+  assert.equal(res.tsCache, res.pyCache);
+  assert.equal(
+    Buffer.byteLength(res.tsCache ?? "", "utf8"),
+    Buffer.byteLength(res.pyCache ?? "", "utf8"),
+  );
+  // Confirm PLAIN mode also matches Python cleanly with 0 defer.
+  const plain = runPair(["--reconcile", "--now", NOW], { assets: PLAIN, plans: ALPHA, gh });
+  assert.equal(plain.tsRes.status, "handled");
+  assert.equal(plain.tsRes.exitCode, 0);
+  assert.equal(plain.pyRes.status, 0);
+  assert.equal(plain.tsRes.stdout, plain.pyRes.stdout);
+  assert.equal(plain.tsCache, plain.pyCache);
+});
+
+void test("non-ISO timestamps in forge cache are treated as expired in PLAIN and PREFERENCE", () => {
+  const gh = forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-01T00:00:00Z"));
+  for (const ts of ["not-a-date", 123, "2026-not-a-date"]) {
+    const cache = JSON.stringify({
+      "acme/widgets": {
+        "1": {
+          state: "open",
+          ts,
+          created_at: ts,
+        },
+      },
+    });
+    for (const [mode, args, assets] of MODES) {
+      assertParity(
+        [...args],
+        { assets, cache, plans: ALPHA, gh },
+        `${mode} non-ISO ts=${JSON.stringify(ts)}`,
+      );
+    }
+  }
+});
+
+void test("duplicate normalized forge cache keys match Python resolution and order", () => {
+  const gh = forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-01T00:00:00Z"));
+  const cache = JSON.stringify({
+    "Acme/Widgets": {
+      "1": {
+        state: "open",
+        ts: "2026-03-20T11:55:00+00:00",
+        created_at: "2026-03-01T00:00:00Z",
+        signatures: [],
+      },
+    },
+    "acme/widgets": {
+      "1": {
+        state: "closed",
+        ts: "2026-03-20T11:58:00+00:00",
+        closed_at: "2026-03-18T12:00:00+00:00",
+        signatures: [],
+      },
+    },
+  });
+  for (const [mode, args, assets] of MODES) {
+    assertParity([...args], { assets, cache, plans: ALPHA, gh }, `${mode} duplicate normalized`);
+  }
+});

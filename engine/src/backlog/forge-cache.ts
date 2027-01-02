@@ -65,6 +65,36 @@ function newer(past: [number, Key], at: number, [repo, n]: Key): boolean {
   );
 }
 
+function isPyTruthy(value: unknown): boolean {
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object" && value !== null) return Object.keys(value).length > 0;
+  return value !== undefined && value !== null && value !== false && value !== 0 && value !== "";
+}
+
+const BASIC_ISO = pythonRegex(
+  String.raw`^([0-9]{4})([0-9]{2})([0-9]{2})([T ])([0-9]{2})([0-9]{2})([0-9]{2})(.*)\Z`,
+);
+const HOUR_OFFSET = pythonRegex(String.raw`^([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2})([Z+-].*)\Z`);
+const COMPACT_OFFSET = pythonRegex(String.raw`(T.*[+-][0-9]{2})([0-9]{2})?\Z`);
+
+export function normalizeForgeIso(value: string): string {
+  const extended = value.replace(BASIC_ISO, "$1-$2-$3$4$5:$6:$7$8");
+  const expanded = extended.replace(HOUR_OFFSET, "$1:00:00$2");
+  return expanded.replace(
+    COMPACT_OFFSET,
+    (_, head: string, minutes) => `${head}:${minutes ?? "00"}`,
+  );
+}
+
+function cacheMicros(raw: unknown): number | null {
+  try {
+    return backlogMicros(typeof raw === "string" ? normalizeForgeIso(raw) : raw, true);
+  } catch (error) {
+    if (error instanceof UnsupportedBacklog) return null;
+    throw error;
+  }
+}
+
 function indexSignatures(
   cache: ForgeCache,
   entry: Row,
@@ -73,12 +103,7 @@ function indexSignatures(
 ): void {
   const signatures: unknown = entry.signatures;
   if (!Array.isArray(signatures)) return;
-  if (state === "closed") {
-    const unverified = entry.signature_unverified;
-    if (unverified === true) return;
-    if (unverified !== undefined && unverified !== null && unverified !== false)
-      throw new UnsupportedBacklog("nonboolean forge signature verification flag");
-  }
+  if (state === "closed" && isPyTruthy(entry.signature_unverified)) return;
   const key: Key = [repo, n];
   const candidates: readonly unknown[] = signatures;
   for (const signature of candidates) {
@@ -87,7 +112,7 @@ function indexSignatures(
       if (!cache.activeSignatures.has(signature)) cache.activeSignatures.set(signature, key);
       continue;
     }
-    const at = backlogMicros(entry.closed_at, true);
+    const at = cacheMicros(entry.closed_at);
     if (at === null || ageMicros(now, at) < 0) continue;
     const previous = cache.closedSignatures.get(signature);
     if (previous === undefined || newer(previous, at, key))
@@ -105,10 +130,10 @@ function observe(
   const state = entry.state;
   if ((state !== "open" && state !== "closed" && state !== "merged") || !number.test(rawNumber))
     return null;
-  const stamp = backlogMicros(entry.ts, true);
+  const stamp = cacheMicros(entry.ts);
   const age = stamp === null ? null : ageMicros(now, stamp);
   if (state === "open" && (age === null || age < 0)) return null;
-  const created = state === "open" ? backlogMicros(entry.created_at, true) : null;
+  const created = state === "open" ? cacheMicros(entry.created_at) : null;
   return {
     repo,
     number: Number(rawNumber),
@@ -133,7 +158,7 @@ export function decodeForgeCache(
     raw = sourceJson(text);
   if (raw === null) return cache;
   const order = issueOrder(text);
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   for (const name of Object.keys(raw).sort()) {
     const repo = forgeRepo(name),
       entries = mapping(raw[name]);
@@ -144,9 +169,17 @@ export function decodeForgeCache(
       const observation = observe(repo, rawNumber, entry, now, ttl);
       if (observation === null) continue;
       const key = repo + "#" + rawNumber;
-      if (seen.has(key)) throw new UnsupportedBacklog("repeated normalized forge observation");
-      seen.add(key);
-      cache.states.push(observation);
+      const prior = seen.get(key);
+      if (prior !== undefined) {
+        const previous = cache.states[prior];
+        cache.states[prior] =
+          observation.state === "open" || previous === undefined
+            ? observation
+            : { ...observation, opened: previous.opened };
+      } else {
+        seen.set(key, cache.states.length);
+        cache.states.push(observation);
+      }
       indexSignatures(cache, entry, observation, now);
     }
   }

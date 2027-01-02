@@ -6,11 +6,11 @@ import { readRegularFile, statSync } from "../../regular-file.ts";
 import { writeAtomic } from "../board/snapshot.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { pyDumps } from "../landing/forge/executable.ts";
-import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
-import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import { isDict, pyJsonLoads, pyJsonLoadsLenient } from "../landing/forge/py-json.ts";
+import type { PyObject } from "../landing/forge/py-json.ts";
 import { holdingLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
-import { forgeCachePath, isAbsent } from "../shared/sandbox.ts";
+import { forgeCachePath } from "../shared/sandbox.ts";
 import { EMPTY, type ForgeContext } from "./forge-gh.ts";
 
 export function cachePath(ctx: ForgeContext): string {
@@ -19,26 +19,23 @@ export function cachePath(ctx: ForgeContext): string {
   return forgeCachePath(ctx.cwd, ctx.assetsPath);
 }
 
-/** An absent file is an empty cache; one Python would discard or block on defers. */
+/** `_read_forge_cache`: absent, unreadable, corrupt JSON or non-object roots read as `{}`. */
 export function readCache(path: string): PyObject {
-  let text: string;
   try {
-    if (!statSync(path).isFile()) return deferNow("forge cache is not a regular file");
-    text = strictUtf8(readRegularFile(path));
+    if (!statSync(path).isFile()) return EMPTY;
+    const cache = pyJsonLoadsLenient(strictUtf8(readRegularFile(path)));
+    return isDict(cache) ? cache : EMPTY;
   } catch (error) {
-    // ENOENT with something at the path is a dangling link, which is not an empty cache.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" && isAbsent(path)) return EMPTY;
-    if (error instanceof Error && "code" in error) return deferNow("forge cache is unreadable");
+    // Python catches `OSError` and `ValueError` (bad UTF-8 or JSON).
+    if (
+      error instanceof JsonDecodeError ||
+      error instanceof TypeError ||
+      error instanceof Deferral ||
+      (error instanceof Error && "code" in error)
+    )
+      return EMPTY;
     throw error;
   }
-  let cache: PyJson;
-  try {
-    cache = pyJsonLoads(text);
-  } catch (error) {
-    if (error instanceof JsonDecodeError) return deferNow("forge cache is not JSON");
-    throw error;
-  }
-  return isDict(cache) ? cache : deferNow("forge cache is not a JSON object");
 }
 
 /** `_read_forge_cache` under the lock, which never defers: what Python reads as `{}` is empty.

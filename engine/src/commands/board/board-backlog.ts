@@ -49,7 +49,8 @@ export function boardBacklog(
   const cacheSeen = stampOf(cachePath);
   const seen = reconciling || ask.evidence || mine || cacheSeen !== "" ? planStamps(ask.pdir) : "";
   return (plans, now, preview, lagIdsByPlan) => {
-    if (stampOf(cachePath) !== cacheSeen) deferNow("forge cache changed while the board was read");
+    if (preview === undefined && stampOf(cachePath) !== cacheSeen)
+      deferNow("forge cache changed while the board was read");
     if (!reconciling && cacheSeen === "" && !ask.evidence && !(mine && plans.length > 0))
       return { lines: [], proposal: null };
     const assetsPath = resolve(env.cwd, env.assetsPath);
@@ -94,7 +95,8 @@ export function boardBacklog(
     // What the answer depends on, as it is after the reads above.
     if (planStamps(ask.pdir) !== seen) deferNow("a plan changed while the board was read");
     if (stampOf(assetsPath) !== ask.assetsSeen) deferNow("assets changed while the board was read");
-    if (stampOf(cachePath) !== cacheSeen) deferNow("forge cache changed while the board was read");
+    if (preview === undefined && stampOf(cachePath) !== cacheSeen)
+      deferNow("forge cache changed while the board was read");
     checkPriorityPolicy(env);
     return { lines, proposal };
   };

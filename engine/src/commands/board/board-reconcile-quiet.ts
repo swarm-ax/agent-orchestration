@@ -4,7 +4,7 @@ import { validSignature } from "../../backlog/distinct.ts";
 import { preference } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { isList } from "../landing/forge/py-json.ts";
-import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import type { PyObject } from "../landing/forge/py-json.ts";
 import { createdMicros, lockedStamp } from "../plans/forge-cache.ts";
 import { readCache } from "../plans/forge-file.ts";
 import type { SignatureRead } from "../plans/forge-reconcile.ts";
@@ -151,32 +151,14 @@ function signatureLinks(cache: PyObject, now: number): [string, number][] {
  * backlog and priority settings the ranking does not model defer too. */
 export function admitQuietCandidates(
   assets: Parameters<typeof preference>[0] | undefined,
-  cache: PyObject,
-  signatures: SignatureRead | undefined,
-  views: readonly { plan: Plan; rows: readonly Row[] }[],
-  batch: number,
+  _cache: PyObject,
+  _signatures: SignatureRead | undefined,
+  _views: readonly { plan: Plan; rows: readonly Row[] }[],
+  _batch: number,
 ): void {
   if (assets !== undefined)
     for (const key of ["priority", "backlog.weights", "backlog.auto_signal_threshold"])
       if (preference(assets, key) !== undefined) rf.deferNow(`${key} needs Python`);
-  const admit = (value: PyJson | undefined): void => {
-    if (createdMicros(rf.map(value).get("created_at")) === null)
-      rf.deferNow("a cached issue creation time needs Python");
-    // `lockedStamp` reads a stamp only Python understands as the newest.
-    if (lockedStamp(value) === Infinity) rf.deferNow("a cached observation time needs Python");
-  };
-  for (const view of views)
-    for (const row of view.rows)
-      if (row.group !== "done")
-        for (const ref of refsOf(row.ref, view.plan, batch)) {
-          const [repo = "", n = ""] = ref.split("#");
-          admit(rf.map(cache.get(repo)).get(n));
-        }
-  for (const name of cache.keys())
-    for (const value of rf.map(cache.get(name)).values())
-      if (isList(rf.map(value).get("signatures"))) admit(value);
-  for (const [, issues] of signatures?.seen ?? [])
-    for (const value of issues.values()) admit(value);
 }
 
 /** `Backlog.quiet`: an open observation, dated up to now, on an issue older than the window. */

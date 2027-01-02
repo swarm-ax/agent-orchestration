@@ -13,7 +13,6 @@ import { dirname } from "node:path";
 import test from "node:test";
 
 import {
-  Deferral,
   FRESH,
   LATER,
   none,
@@ -66,16 +65,18 @@ void test("a newer entry written during the fetch wins", (t) => {
   assert.match(box.read(), pythonRegex('"merged"'));
 });
 
-void test("an ambiguous cache defers before the forge, the lock and any write", (t) => {
+void test("a corrupt, non-object, or non-ISO cache is read permissively like Python", (t) => {
+  const exec: Exec = () => reply({ data: { repository: { r1: { issueState: "OPEN" } } } });
   for (const cache of [
     "{",
     "[]",
     '{"o/r": {"1": {"state": "open", "ts": "2026-12-28T13+00:00"}}}',
   ]) {
-    const { ctx, path, read } = sandbox(t, none, cache);
-    assert.throws(() => forgeStates(ctx, new Map([["o/r", new Set([1])]]), OPTIONS, NOW), Deferral);
-    assert.equal(read(), cache);
-    assert.equal(existsSync(path + ".lock.sqlite"), false);
+    const { ctx } = sandbox(t, exec, cache);
+    assert.deepEqual(
+      [...forgeStates(ctx, new Map([["o/r", new Set([1])]]), OPTIONS, NOW)],
+      [["o/r#1", "open"]],
+    );
   }
 });
 
@@ -103,12 +104,12 @@ void test("an entry with no offset is overwritten, as Python does", (t) => {
     }
 });
 
-void test("a stamp with an offset only Python reads defers before the lock", (t) => {
+void test("a stamp with an hour-only offset is read as Python does", (t) => {
   const cache = '{"o/r": {"1": {"state": "gone", "ts": "2026-12-28T13+00:00"}}}';
-  const { ctx, path, read } = sandbox(t, none, cache);
-  assert.throws(() => forgeStates(ctx, one, OPTIONS, NOW), pythonRegex("timestamp"));
+  const { ctx, read } = sandbox(t, open, cache);
+  assert.deepEqual([...forgeStates(ctx, one, OPTIONS, NOW)], [["o/r#1", "open"]]);
+  // The existing stamp (13:00Z) is newer than NOW (12:00Z), so Python keeps it.
   assert.equal(read(), cache);
-  assert.equal(existsSync(path + ".lock.sqlite"), false);
 });
 
 // `check` runs just before the lock, so what it writes is what a concurrent writer left.
@@ -144,24 +145,22 @@ void test("under the lock, big ints survive and an unreadably deep cache is left
   assert.equal(read(), deep);
 });
 
-void test("a cache broken during the fetch defers before the lock", (t) => {
+void test("a cache broken during the fetch reads as empty under the lock", (t) => {
   let path = "";
   const box = sandbox(t, (request) => {
     writeFileSync(path, "[]");
     return open(request);
   });
   path = box.path;
-  assert.throws(() => forgeStates(box.ctx, one, OPTIONS, NOW), pythonRegex("JSON object"));
-  assert.equal(box.read(), "[]");
-  assert.equal(existsSync(path + ".lock.sqlite"), false);
+  assert.deepEqual([...forgeStates(box.ctx, one, OPTIONS, NOW)], [["o/r#1", "open"]]);
+  assert.equal(box.read(), `{"o/r": {"1": {"state": "open", "ts": "${NOW.iso}"}}}\n`);
 });
 
-void test("a dangling cache link is unreadable, not absent", (t) => {
-  const { ctx, path } = sandbox(t, none);
+void test("a dangling cache link reads as empty, matching Python's OSError fallback", (t) => {
+  const { ctx, path } = sandbox(t, open);
   symlinkSync(path + ".gone", path);
-  assert.throws(() => forgeStates(ctx, one, OPTIONS, NOW), pythonRegex("unreadable"));
-  assert.equal(lstatSync(path).isSymbolicLink(), true);
-  assert.equal(existsSync(path + ".lock.sqlite"), false);
+  assert.deepEqual([...forgeStates(ctx, one, OPTIONS, NOW)], [["o/r#1", "open"]]);
+  assert.equal(lstatSync(path).isSymbolicLink(), false);
 });
 
 void test("a failed replacement is reported, not deferred", (t) => {
