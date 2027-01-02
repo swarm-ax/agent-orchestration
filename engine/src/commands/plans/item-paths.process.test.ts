@@ -48,6 +48,7 @@ await runCases(cases);
 // in the same isolated HOME under AO_ALLOW_PYTHON=0 and compares against Python.
 const repoRoot = new URL("../../../../", import.meta.url).pathname;
 const orchPy = join(repoRoot, "skills/agent-orchestration/scripts/orch.py");
+const cliTs = join(repoRoot, "engine/src/cli.ts");
 const pythonDir = dirname(execFileSync("which", ["python3"], { encoding: "utf8" }).trim());
 const childPath = `${pythonDir}:/bin`;
 
@@ -115,29 +116,54 @@ function runTs(box: FollowUpBox, args: string[]) {
   return runPlansItem(args, env);
 }
 
-function parseFollowUpTarget(stdout: string): string {
+function runTsCli(
+  box: FollowUpBox,
+  args: string[],
+  nodeFlags: string[] = [],
+): { rc: number; stdout: string; stderr: string } {
+  const res = spawnSync(
+    process.execPath,
+    [...nodeFlags, "--experimental-strip-types", cliTs, "item", ...args],
+    {
+      cwd: box.work,
+      env: childEnv(box, { AO_ENGINE: "ts", AO_NO_DAEMON: "1" }),
+      encoding: "utf8",
+    },
+  );
+  return { rc: res.status ?? -1, stdout: res.stdout, stderr: res.stderr };
+}
+
+function parseFollowUpArgs(stdout: string): string[] {
   const marker = "run orch.py item ";
   const start = stdout.indexOf(marker);
   assert.ok(start >= 0, `expected printed follow-up command in stdout:\n${stdout}`);
-  const rest = stdout.slice(start + marker.length);
-  if (rest.startsWith("'")) {
-    let out = "";
-    for (let i = 1; i < rest.length; i++) {
-      if (rest.startsWith("'\\''", i)) {
-        out += "'";
+  const line = stdout.slice(start + marker.length).split("\n", 1)[0] ?? "";
+  const tokens: string[] = [];
+  for (let i = 0; i < line.length; ) {
+    while (i < line.length && line[i] === " ") i++;
+    if (i >= line.length) break;
+    let tok = "";
+    if (line[i] === "'") {
+      i++;
+      while (i < line.length && line[i] !== "'") tok += line[i++];
+      assert.equal(line[i], "'", `unterminated quote in:\n${stdout}`);
+      i++;
+      while (line.startsWith("\\''", i)) {
+        tok += "'";
         i += 3;
-      } else if (rest[i] === "'") {
-        return out;
-      } else {
-        out += rest[i];
+        while (i < line.length && line[i] !== "'") tok += line[i++];
+        if (line[i] === "'") i++;
       }
+    } else {
+      while (i < line.length && line[i] !== " ") tok += line[i++];
     }
-    assert.fail(`unterminated single-quoted target in stdout:\n${stdout}`);
+    tokens.push(tok.replaceAll("<id>", "t-9").replaceAll("<harness>", "claude"));
   }
-  const space = rest.indexOf(" ");
-  assert.ok(space > 0, `expected target token in stdout:\n${stdout}`);
-  return rest.slice(0, space);
+  assert.ok(tokens.length > 0, `empty follow-up command in stdout:\n${stdout}`);
+  return tokens;
 }
+
+const parseFollowUpTarget = (stdout: string): string => parseFollowUpArgs(stdout)[0] ?? "";
 
 function assertMatchesAndFollowUp(
   name: string,
@@ -156,43 +182,29 @@ function assertMatchesAndFollowUp(
       const py1 = runPy(pyBox, initialArgs(pyArg));
       const ts1 = runTs(tsBox, initialArgs(tsArg));
       assert.equal(ts1.status, "handled", `TS deferred unexpectedly: ${JSON.stringify(ts1)}`);
-      assert.equal(
-        ts1.exitCode,
-        py1.rc,
-        `initial exit code mismatch\nPY: ${py1.stdout}\nTS: ${ts1.stdout}`,
-      );
+      assert.equal(ts1.exitCode, py1.rc, `initial exit mismatch\nPY: ${py1.stdout}\nTS: ${ts1.stdout}`);
       assert.equal(py1.rc, 0, `Python initial call failed: ${py1.stdout}\n${py1.stderr}`);
       assert.equal(ts1.stdout, py1.stdout, "initial stdout mismatch");
       assert.equal(ts1.stderr, py1.stderr, "initial stderr mismatch");
 
-      const pyTarget = parseFollowUpTarget(py1.stdout);
-      const tsTarget = parseFollowUpTarget(ts1.stdout);
-      assert.equal(tsTarget, pyTarget, "follow-up target mismatch");
-      if (typeof expectedTarget === "string") {
-        assert.equal(tsTarget, expectedTarget);
-      } else if (expectedTarget instanceof RegExp) {
-        assert.match(tsTarget, expectedTarget);
-      }
+      const pyFollow = parseFollowUpArgs(py1.stdout);
+      const tsFollow = parseFollowUpArgs(ts1.stdout);
+      assert.deepEqual(tsFollow, pyFollow, "follow-up args mismatch");
+      const tsTarget = tsFollow[0] ?? "";
+      if (typeof expectedTarget === "string") assert.equal(tsTarget, expectedTarget);
+      else if (expectedTarget instanceof RegExp) assert.match(tsTarget, expectedTarget);
 
-      // Execute the printed follow-up command in the SAME isolated HOME under AO_ALLOW_PYTHON=0.
-      const followUpArgs = (target: string) => [
-        target,
-        "a",
-        "--thread=t-9",
-        "--thread-harness=claude",
-        ...NOW,
-      ];
-      const py2 = runPy(pyBox, followUpArgs(pyTarget));
-      const ts2 = runTs(tsBox, followUpArgs(tsTarget));
-      assert.equal(ts2.status, "handled", `TS deferred on follow-up: ${JSON.stringify(ts2)}`);
-      assert.equal(
-        ts2.exitCode,
-        py2.rc,
-        `follow-up exit code mismatch\nPY: ${py2.stdout}\nTS: ${ts2.stdout}`,
-      );
+      // Execute the EXACT printed CLI command in the SAME isolated HOME under AO_ALLOW_PYTHON=0.
+      const py2 = runPy(pyBox, [...pyFollow, ...NOW]);
+      const ts2 = runTsCli(tsBox, [...tsFollow, ...NOW]);
+      assert.equal(ts2.rc, py2.rc, `follow-up exit mismatch\nPY: ${py2.stdout}${py2.stderr}\nTS: ${ts2.stdout}${ts2.stderr}`);
       assert.equal(py2.rc, 0, `Python follow-up failed: ${py2.stdout}\n${py2.stderr}`);
       assert.equal(ts2.stdout, py2.stdout, "follow-up stdout mismatch");
       assert.equal(ts2.stderr, py2.stderr, "follow-up stderr mismatch");
+      const pyPlan = realpathSync(join(pyBox.work, pyArg));
+      const tsPlan = realpathSync(join(tsBox.work, tsArg));
+      assert.ok(readFileSync(pyPlan, "utf8").includes("t-9"), "Python thread missing in original plan");
+      assert.ok(readFileSync(tsPlan, "utf8").includes("t-9"), "TS thread missing in original plan");
     } finally {
       beforeCleanup?.(pyBox);
       beforeCleanup?.(tsBox);
@@ -499,3 +511,44 @@ for (const withDangling of [false, true]) {
     }
   });
 }
+
+for (const dir of ["~", "~root"]) {
+  void test(`F1: literal ./${dir}/garden.md defers before writing instead of emitting ~ target`, () => {
+    const tsBox = makeBox();
+    try {
+      mkdirSync(join(tsBox.work, dir), { recursive: true });
+      const orig = join(tsBox.work, dir, "garden.md");
+      const decoy = join(tsBox.home, "garden.md");
+      writeFileSync(orig, PLAN);
+      writeFileSync(decoy, PLAN);
+      symlinkSync("missing", join(tsBox.work, "garden"));
+      const ts = runTs(tsBox, [`./${dir}/garden.md`, "a", "--state", "in progress", ...NOW]);
+      assert.equal(ts.status, "defer");
+      assert.equal(readFileSync(orig, "utf8"), PLAN);
+      assert.equal(readFileSync(decoy, "utf8"), PLAN);
+    } finally {
+      tsBox.cleanup();
+    }
+  });
+}
+
+void test("F3: realpathLoose ignores EIO on fault segment in ./fault/../p.md", () => {
+  const tsBox = makeBox();
+  try {
+    writeFileSync(join(tsBox.work, "p.md"), PLAN);
+    const fault = join(tsBox.work, "fault");
+    const hook = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+const orig = fs.lstatSync;
+fs.lstatSync = (p, ...r) => {
+  if (String(p) === ${JSON.stringify(fault)}) throw Object.assign(new Error("EIO"), { code: "EIO" });
+  return orig(p, ...r);
+};
+syncBuiltinESMExports();`;
+    const flag = `--import=data:text/javascript,${encodeURIComponent(hook)}`;
+    const res = runTsCli(tsBox, ["./fault/../p.md", "a", "--state", "done", ...NOW], [flag]);
+    assert.equal(res.rc, 0, `${res.stdout}${res.stderr}`);
+    assert.ok(readFileSync(join(tsBox.work, "p.md"), "utf8").includes("done"));
+  } finally {
+    tsBox.cleanup();
+  }
+});

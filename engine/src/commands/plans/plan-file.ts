@@ -132,6 +132,18 @@ function pathExists(path: string): boolean {
   }
 }
 
+const isOsError = (error: unknown): boolean =>
+  typeof (error as NodeJS.ErrnoException | undefined)?.code === "string";
+
+function readSymlinkTarget(path: string): string {
+  const raw = readlinkSync(path, { encoding: "buffer" });
+  try {
+    return utf8.decode(raw);
+  } catch {
+    return deferNow("plan path needs Python");
+  }
+}
+
 /** Matches Python `os.path.realpath(..., strict=False)` without the kernel symlink limit. */
 function realpathLoose(filename: string, cwd: string): string {
   const rest: (string | undefined)[] = filename.split("/").reverse();
@@ -154,7 +166,6 @@ function realpathLoose(filename: string, cwd: string): string {
     }
     const newpath = path === "/" ? `/${name}` : `${path}/${name}`;
     let target: string | undefined;
-    let resolved = false;
     try {
       const info = lstatSync(newpath);
       if (!info.isSymbolicLink()) {
@@ -162,21 +173,14 @@ function realpathLoose(filename: string, cwd: string): string {
         continue;
       }
       if (seen.has(newpath)) {
-        const cached = seen.get(newpath);
-        path = cached ?? newpath;
+        path = seen.get(newpath) ?? newpath;
         continue;
       }
-      const raw = readlinkSync(newpath, { encoding: "buffer" });
-      try {
-        target = utf8.decode(raw);
-      } catch {
-        return deferNow("plan path needs Python");
-      }
-      resolved = true;
+      target = readSymlinkTarget(newpath);
     } catch (error) {
-      if (!isAbsentCode(error)) throw error;
+      if (!isOsError(error)) throw error;
     }
-    if (resolved && target !== undefined) {
+    if (target !== undefined) {
       if (target.startsWith("/")) path = "/";
       seen.set(newpath, undefined);
       rest.push(newpath, undefined);
