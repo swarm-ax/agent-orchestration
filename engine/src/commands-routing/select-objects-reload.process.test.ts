@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout } from "node:timers/promises";
+
+import { resetWrite } from "../slice-router/wrote.ts";
+import { runSelect } from "./entry.ts";
+
+const CATALOG = join(import.meta.dirname, "../../../skills/agent-orchestration/catalog.yaml");
+const ASSETS =
+  "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n";
+const ARGS = [
+  "--role",
+  "reviewer",
+  "--ref",
+  "github.com/acme/orchard#7",
+  "--available",
+  "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+  "--implementer",
+  "claude-opus-5-5",
+  "--complexity",
+  "standard",
+  "--risk",
+  "low",
+  "--run-id",
+  "auto",
+  "--rubric",
+  "size=1,uncertainty=1,deps=0,consequences=1,verification=1,coordination=0",
+];
+const FOREIGN = { event: "review-round", repo: "grove", ref: "#7", round: 1, result: "clean" };
+const HANDBACK = { event: "handback-receipt", repo: "grove", ref: "#7", result: "ok" };
+const RELOAD_ACTION =
+  "action: select inputs changed while waiting for the reviews lock; rerun select\n";
+
+// The object journal excludes pack directories in the filesystem timestamp race window.
+async function stablePack(path: string): Promise<void> {
+  const ready = lstatSync(path).ctimeMs + 2001;
+  for (let i = 0; i < 25 && Date.now() < ready; i++) await setTimeout(100);
+}
+
+function gitWrapper(
+  root: string,
+  logPath: string,
+  onBatch?: { call: number; cmd: string },
+): string {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  const countFile = join(root, "batch-count");
+  const hook = onBatch ? `if [ "$n" = "${onBatch.call}" ]; then ${onBatch.cmd}; fi` : "";
+  writeFileSync(
+    join(bin, "git"),
+    `#!/usr/bin/env bash
+for arg in "$@"; do
+  if [ "$arg" = "cat-file" ]; then
+    case "$*" in
+      *--batch-check*)
+        tmp=$(mktemp)
+        cat > "$tmp"
+        lines=$(wc -l < "$tmp" | tr -d ' ')
+        n=$(( $(cat ${JSON.stringify(countFile)} 2>/dev/null || echo 0) + 1 ))
+        echo "$n" > ${JSON.stringify(countFile)}
+        echo "batch:$lines" >> ${JSON.stringify(logPath)}
+        ${JSON.stringify(realGit)} "$@" < "$tmp"
+        rc=$?
+        rm -f "$tmp"
+        ${hook}
+        exit $rc
+        ;;
+      *" -e "*) echo "exists:1" >> ${JSON.stringify(logPath)} ;;
+    esac
+    break
+  fi
+done
+exec ${JSON.stringify(realGit)} "$@"
+`,
+  );
+  chmodSync(join(bin, "git"), 0o755);
+  return `${bin}:${process.env.PATH}`;
+}
+
+function initRepo(dir: string, env: NodeJS.ProcessEnv, label = "orchard"): string {
+  const g = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Tester",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
+        ...args,
+      ],
+      { cwd: dir, env, encoding: "utf8" },
+    ).trim();
+  mkdirSync(dir, { recursive: true });
+  g("init", "-q", "-b", "main");
+  writeFileSync(join(dir, "AGENTS.md"), `## Orchestration\n\n- Repo-name: ${label}\n`);
+  g("add", ".");
+  g("commit", "-qm", "init");
+  g("remote", "add", "origin", "https://github.com/acme/orchard.git");
+  return g("rev-parse", "HEAD");
+}
+
+function baseFixture(root: string) {
+  const home = join(root, "home");
+  const work = join(root, "work");
+  mkdirSync(home, { recursive: true });
+  const assetsPath = join(home, "assets.yaml");
+  const catalog = join(home, "catalog.yaml");
+  const ledger = join(home, "ledger.jsonl");
+  writeFileSync(assetsPath, ASSETS);
+  writeFileSync(catalog, readFileSync(CATALOG, "utf8"));
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    XDG_STATE_HOME: join(home, "state"),
+    TZ: process.env.TZ,
+    LANG: "C.UTF-8",
+    GIT_CONFIG_NOSYSTEM: "1",
+    AO_HOST_ID: "test",
+    AGENT_ORCHESTRATION_ASSETS: assetsPath,
+  };
+  initRepo(work, env);
+  return { work, objects: join(work, ".git/objects"), assetsPath, catalog, ledger, env };
+}
+
+await test("F5: 1024 missing handback OIDs reload uses one batch-check per pass", async () => {
+  const root = mkdtempSync(join(tmpdir(), "select-f5-"));
+  try {
+    const f = baseFixture(root);
+    const rows = Array.from({ length: 1024 }, (_, i) => ({
+      ...HANDBACK,
+      head: String(i + 1).padStart(40, "0"),
+    }));
+    writeFileSync(f.ledger, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    await stablePack(join(f.objects, "pack"));
+    const log = join(root, "cat-file.log");
+    resetWrite();
+    const res = runSelect([...ARGS, "--catalog", f.catalog], {
+      cwd: f.work,
+      repoRoot: f.work,
+      assetsPath: f.assetsPath,
+      env: { ...f.env, PATH: gitWrapper(root, log) },
+      selectHooks: {
+        beforeLock: (attempt) => {
+          if (attempt === 0) writeFileSync(f.catalog, readFileSync(f.catalog, "utf8") + "\n");
+        },
+      },
+    });
+    assert.equal(res.kind, "handled");
+    assert.equal(res.exitCode, 0);
+    const lines = readFileSync(log, "utf8").trim().split("\n");
+    const batches = lines.filter((l) => l.startsWith("batch:")).map((l) => Number(l.slice(6)));
+    assert.equal(lines.filter((l) => l.startsWith("exists:")).length, 0);
+    assert.equal(batches.length, 2);
+    assert.ok(
+      batches.every((size) => size >= 1024),
+      JSON.stringify(batches),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const kind of ["pack", "alternates"] as const) {
+  await test(`F3: ${kind} created between batch and second query during --catalog reload asks to retry`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "select-f3-"));
+    try {
+      const f = baseFixture(root);
+      // Create an arriving commit in an unrelated repository so `work` does not have it yet.
+      const other = join(root, "other");
+      const arriving = initRepo(other, f.env, "arriving-other");
+      const rows = [
+        { ...FOREIGN, head: "1".padStart(40, "0") },
+        { ...FOREIGN, head: arriving },
+      ];
+      const initial = rows.map((r) => JSON.stringify(r) + "\n").join("");
+      writeFileSync(f.ledger, initial);
+      await stablePack(join(f.objects, "pack"));
+      const packCmd = `echo ${arriving} | git -C ${JSON.stringify(other)} pack-objects -q ${JSON.stringify(join(f.objects, "pack/arrived"))} >/dev/null`;
+      const altCmd = `mkdir -p ${JSON.stringify(join(f.objects, "info"))} && echo ${JSON.stringify(join(other, ".git/objects"))} > ${JSON.stringify(join(f.objects, "info/alternates"))}`;
+      const log = join(root, "cat-file.log");
+      resetWrite();
+      const res = runSelect([...ARGS, "--catalog", f.catalog], {
+        cwd: f.work,
+        repoRoot: f.work,
+        assetsPath: f.assetsPath,
+        env: {
+          ...f.env,
+          PATH: gitWrapper(root, log, { call: 2, cmd: kind === "pack" ? packCmd : altCmd }),
+        },
+        selectHooks: {
+          beforeLock: (attempt) => {
+            if (attempt === 0) writeFileSync(f.catalog, readFileSync(f.catalog, "utf8") + "\n");
+          },
+        },
+      });
+      assert.deepEqual(res, { kind: "handled", exitCode: 1, stdout: RELOAD_ACTION, stderr: "" });
+      assert.equal(readFileSync(f.ledger, "utf8"), initial);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
