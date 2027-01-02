@@ -454,3 +454,39 @@ void test("real-repo sanity: select-process-graph.ts is global input and pure ty
   assert.equal(daemonClient.full, false);
   assert.equal(daemonClient.files.includes("tooling/daemon-client-native.process.test.ts"), true);
 });
+
+void test("PR #3841 shape: daemon-client-native is selected from HEAD graph for new and deep transitive imports", () => {
+  const sources = {
+    "src/daemon-client.ts":
+      'import { call } from "./rpc-backend.ts";\nexport const client = () => call();\n',
+    "src/rpc-backend.ts":
+      'import { order } from "./commands-routing/usage-order.ts";\nexport const call = () => order();\n',
+    "src/commands-routing/usage-order.ts": "export const order = () => 1;\n",
+    "src/daemon-frames.ts": "export async function* frames() {}\n",
+    "tooling/daemon-fixture.ts":
+      'export const direct = (x: string) => x;\nexport const query = () => "q";\n',
+    "tooling/socket-temp.ts": 'export const socketTempPrefix = (p: string) => "/tmp/" + p;\n',
+    "tooling/daemon-client-native.process.test.ts": [
+      'import { spawnSync } from "node:child_process";',
+      'const scriptc = "node_modules/.bin/scriptc";',
+      'spawnSync(scriptc, ["coverage", "src/daemon-client.ts", "--node-islands", "off", "--fail-on", "divergences"]);',
+    ].join("\n"),
+    "src/other/unrelated.process.test.ts": "export const ok = 1;\n",
+  };
+
+  // Case 1: PR introduces a new transitive import chain (daemon-client -> rpc-backend -> usage-order).
+  const addedChain = runSynthetic(sources, [
+    "src/daemon-client.ts",
+    "src/rpc-backend.ts",
+    "src/commands-routing/usage-order.ts",
+  ]);
+  assert.equal(addedChain.full, false);
+  assert.equal(addedChain.files.includes("tooling/daemon-client-native.process.test.ts"), true);
+  assert.equal(addedChain.files.includes("src/other/unrelated.process.test.ts"), false);
+
+  // Case 2: PR edits only a deep transitive dependency of daemon-client.
+  const deepOnly = runSynthetic(sources, ["src/commands-routing/usage-order.ts"]);
+  assert.equal(deepOnly.full, false);
+  assert.equal(deepOnly.files.includes("tooling/daemon-client-native.process.test.ts"), true);
+  assert.equal(deepOnly.files.includes("src/other/unrelated.process.test.ts"), false);
+});

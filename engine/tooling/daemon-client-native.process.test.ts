@@ -25,7 +25,13 @@ const engine = process.cwd();
 const install = dir + "/install";
 const binary = install + "/client";
 const built = process.argv[2];
-const env = { ...process.env, HOME: dir, XDG_RUNTIME_DIR: dir };
+const env = {
+  ...process.env,
+  HOME: dir,
+  XDG_RUNTIME_DIR: dir,
+  SCRIPTC_STATE_DIR: dir + "/scriptc-state",
+  SCRIPTC_CACHE_DIR: dir + "/scriptc-cache",
+};
 const scriptc = "node_modules/.bin/scriptc";
 const flags = ["--node-islands", "off"];
 const identity = (path: string): string => {
@@ -48,15 +54,22 @@ before(() => {
   copyFileSync(built, binary);
 });
 
-void test("scriptc covers the daemon client with Node islands off", (t) => {
-  // capability: run pnpm test:daemon-native with scriptc installed
-  if (built === undefined) return t.skip("run pnpm test:daemon-native with scriptc installed");
+void test("scriptc covers the daemon client with Node islands off", () => {
   const result = spawnSync(
     scriptc,
     ["coverage", "src/daemon-client.ts", ...flags, "--fail-on", "divergences"],
     { env, encoding: "utf8" },
   );
-  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(
+    result.error,
+    undefined,
+    `failed to run ${scriptc}: ${result.error?.message ?? "unknown error"} (install it with pnpm -C engine install --frozen-lockfile)`,
+  );
+  assert.equal(
+    result.status,
+    0,
+    `scriptc coverage failed (status=${String(result.status)}, signal=${String(result.signal)})\n${result.stdout}${result.stderr}`,
+  );
 });
 
 if (built !== undefined) {

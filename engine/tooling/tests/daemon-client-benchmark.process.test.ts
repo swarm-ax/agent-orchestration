@@ -433,3 +433,44 @@ exec sleep 60
     assert.equal(existsSync(usedDir), false);
   },
 );
+
+await test(
+  "daemon-client-native fails closed instead of skipping when scriptc is missing",
+  limit,
+  (t) => {
+    const outer = mkdtempSync(join(tmpdir(), "ao-daemon-native-missing-"));
+    t.after(() => rmSync(outer, { recursive: true, force: true }));
+    const engine = join(outer, "engine");
+    const skill = join(outer, "skills", "agent-orchestration");
+    mkdirSync(join(engine, "src"), { recursive: true });
+    mkdirSync(join(engine, "tooling"), { recursive: true });
+    mkdirSync(join(skill, "scripts"), { recursive: true });
+    writeFileSync(join(engine, "package.json"), '{"type":"module"}');
+    writeFileSync(join(skill, "SKILL.md"), 'version: "1.0.0"\n');
+    copyFileSync(
+      join(engineRoot, "tooling", "daemon-client-native.process.test.ts"),
+      join(engine, "tooling", "daemon-client-native.process.test.ts"),
+    );
+    copyFileSync(
+      join(engineRoot, "tooling", "socket-temp.ts"),
+      join(engine, "tooling", "socket-temp.ts"),
+    );
+    writeFileSync(
+      join(engine, "tooling", "daemon-fixture.ts"),
+      'export const direct = (x: string) => x;\nexport const query = () => "q";\n',
+    );
+    writeFileSync(join(engine, "src", "daemon-frames.ts"), "export async function* frames() {}\n");
+
+    const res = spawnSync(process.execPath, ["tooling/daemon-client-native.process.test.ts"], {
+      cwd: engine,
+      env: { PATH: process.env.PATH ?? "", HOME: outer, TMPDIR: outer },
+      encoding: "utf8",
+    });
+    const combined = `${res.stdout}${res.stderr}`;
+    assert.notEqual(res.status, 0, `expected non-zero exit when scriptc is missing:\n${combined}`);
+    assert.doesNotMatch(combined, /\bSKIP\b|# skip\b/u);
+    assert.match(combined, /failed to run node_modules\/\.bin\/scriptc/u);
+    assert.match(combined, /ENOENT/u);
+    assert.match(combined, /pnpm -C engine install --frozen-lockfile/u);
+  },
+);
