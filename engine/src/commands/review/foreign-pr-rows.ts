@@ -1,10 +1,12 @@
-// Cross-project PR & unverified foreign-row predicate for review-round admission.
-// Admits only provably disjoint rows whose commits can be ruled out locally; identity-bearing
-// fields, same/aliased/renamed/shallow repos, and unknown keys remain deferred to Python.
+// Cross-project foreign-row predicate for review-round admission without --land (Adenda 6).
+// Projects only identity/relation fields on candidate rows, enforces structural/relational vetoes,
+// and admits only provably disjoint closed ref_identity shapes whose commits are absent locally.
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { validRepoName, type Aliases } from "../landing/identity.ts";
+import { isPrintableText } from "../landing/forge/forge-text.ts";
+import { aliasRepo, validRepoName, type Aliases } from "../landing/identity.ts";
 import { repository } from "../ledger/forge-ref.ts";
+import { namesRoute } from "../shared/identity-spelling.ts";
 
 export interface RowFields {
   get(key: string): unknown;
@@ -20,41 +22,28 @@ export interface CrossProjectDeps {
 
 const isFields = (value: unknown): value is RowFields => value instanceof Map;
 
-const CROSS_EVENTS = new Set(
+// Conservative presence vetoes on foreign candidate rows (Adenda 6 Section 2).
+const VETO_KEYS = new Set(
   (
-    "review-round self-review select select-receipt select-floor complete dispatch-check " +
-    "review-cap implementation merge-review-chain"
-  ).split(" "),
-);
-// Keys provably irrelevant to cross-project locality/identity, plus the 6 commit witness fields
-// checked by sharedCommit. Identity-bearing keys (shadow, link, linked_issues, obligation,
-// repo_transfers, parent_*, amendment_*, amends, correction, row_digest, pin, disputed_authorship,
-// author_conflict) and any unknown key remain excluded and defer.
-const CROSS_KEYS = new Set(
-  (
-    "event repo ref ref_identity run_id role provider model effort result complexity risk ts " +
-    "skill_version host_id idempotency_key base head old_base old_head delta_from " +
-    "candidate_parent worker_run worker provider_instance harness exact_run exact_shorthand " +
-    "ref_shadow _ledger_order checkout_head candidate_sha256 candidate_manifest_sha256 " +
-    "version_target scope dirty full_rebase patch_id budget_key preserved_from charge_v1 " +
-    "is_foreign_clean foreign_clean evidence report report_id report_sha256 finding_classes " +
-    "finding_class findings blocking paths items unexecuted resolves implementer family " +
-    "author_family relation reviewer selection selection_id selection_run_id cycle cap_cycle " +
-    "attempt attempt_key decision cap_decision carb_decision carb_state hygiene_delta " +
-    "adjudication_ids adjudications brief_sha surface_rule task_shape quota_reason_mask note " +
-    "reason rung candidates score_breakdown rubric pacing provisional emergency service_tier " +
-    "hard tail verified requested effective outcome ui mismatch mismatches executed " +
-    "executed_model expected observed_run reported metered_approved surface status " +
-    "failure_class unflagged review_families usable_review_families"
+    "shadow link linked_issues repo_transfers amends correction row_digest " +
+    "rehome_from rehomed_from pin pinned disputed_authorship author_conflict " +
+    "obligation obligations disappearing_obligation approval authorized_exception " +
+    "invalidates moved_from supersedes waiver"
   ).split(" "),
 );
 const ITEM_TOKEN = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const ITEM_NUM = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const SHORT_NUM = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([1-9][0-9]*)\Z`, "i");
+const SHORT_LIKE = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
+const SHORT_ISSUE = pythonRegex(String.raw`^#?([1-9][0-9]*)\Z`);
 const LOCAL_PR = pythonRegex(String.raw`^pr-[1-9][0-9]{0,31}\Z`, "i");
 const PR_ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
 const URL_PR = pythonRegex(
   String.raw`^https?://([^/?#@]+)/([^?#]+?)(?:/-)?/(?:pulls?|pull-requests|merge_requests)/([1-9][0-9]*)(?:/[^?#]*)?(?:[?#].*)?\Z`,
+  "i",
+);
+const URL_ISSUE = pythonRegex(
+  String.raw`^https?://([^/?#@]+)/([^?#]+?)(?:/-)?/issues/([1-9][0-9]*)/?\Z`,
   "i",
 );
 
@@ -62,6 +51,24 @@ const nonEmpty = (fields: RowFields, key: string): string | undefined => {
   const value = fields.get(key);
   return typeof value === "string" && value !== "" ? value : undefined;
 };
+const isVetoedKey = (key: unknown): boolean => {
+  if (typeof key !== "string") return true;
+  if (VETO_KEYS.has(key) || key.startsWith("parent_") || key.startsWith("amendment_")) return true;
+  if (key.startsWith("_") && key !== "_ledger_order" && key !== "_source_digest") return true;
+  return key !== "ref_identity" && key.split("_").includes("identity");
+};
+const validEvent = (event: unknown): event is string =>
+  typeof event === "string" &&
+  event.trim() !== "" &&
+  isPrintableText(event) &&
+  event !== "identity-correction";
+
+export function hasForeignVeto(row: RowFields): boolean {
+  if (!validEvent(row.get("event"))) return true;
+  for (const key of row.keys()) if (isVetoedKey(key)) return true;
+  return false;
+}
+
 const normEndpoint = (authority?: string, path?: string): string | undefined =>
   authority === undefined || path === undefined || authority.includes("/")
     ? undefined
@@ -72,6 +79,19 @@ const normEndpointText = (raw?: string): string | undefined => {
     ? normEndpoint(raw.slice(0, slash), raw.slice(slash + 1))
     : undefined;
 };
+const cleanLocalLabel = (value: string): boolean =>
+  value !== "item" &&
+  cleanRef(value) === value &&
+  !value.includes("#") &&
+  !value.includes(":") &&
+  !value.startsWith(".") &&
+  !namesRoute(value);
+const cleanAbsentRef = (ref: unknown): boolean =>
+  typeof ref === "string" &&
+  ref !== "" &&
+  Array.from(ref).length < 64 &&
+  cleanRef(ref) === ref &&
+  (SHORT_NUM.test(ref) || (cleanLocalLabel(ref) && !SHORT_LIKE.test(ref)));
 
 function validPrProof(proof: RowFields, repo: string, itemId: string): boolean {
   const size = [...proof.keys()].length;
@@ -148,6 +168,70 @@ function validDisjointPr(
   return prRefMatches(ref, auth, path, cEp, item, nonEmpty(proof, "route"));
 }
 
+function issueRefMatches(
+  ref: unknown,
+  auth: string,
+  path: string,
+  cEp: string,
+  item: string,
+): boolean {
+  if (typeof ref !== "string" || ref === "" || Array.from(ref).length >= 64 || ref.includes("%"))
+    return false;
+  if (SHORT_ISSUE.exec(ref)?.[1] === item) return true;
+  const gh = cEp.startsWith("github.com/");
+  const same = (raw: string, low: string) =>
+    ref === cleanRef(raw) || (gh && ref.toLowerCase() === cleanRef(low));
+  if (
+    same(`${auth}/${path}#${item}`, `${cEp}#${item}`) ||
+    same(`https://${auth}/${path}/issues/${item}`, `https://${cEp}/issues/${item}`) ||
+    same(`http://${auth}/${path}/issues/${item}`, `http://${cEp}/issues/${item}`)
+  )
+    return true;
+  if (ref.includes("://")) {
+    const [, host, rawPath, num] = URL_ISSUE.exec(ref) ?? [];
+    if (host === undefined || rawPath === undefined || num !== item) return false;
+    const stripped = rawPath.endsWith(".git") ? rawPath.slice(0, -4) : rawPath;
+    return normEndpoint(host, stripped) === cEp;
+  }
+  const hash = ref.lastIndexOf("#");
+  if (hash <= 0 || ref.slice(hash + 1) !== item) return false;
+  const repoPart = ref.slice(0, hash);
+  return normEndpointText(repoPart.endsWith(".git") ? repoPart.slice(0, -4) : repoPart) === cEp;
+}
+
+function validDisjointIssue(
+  id: RowFields,
+  ref: unknown,
+  reqEp: string | undefined,
+  fetched: ReadonlySet<string>,
+): boolean {
+  if ([...id.keys()].length !== 6) return false;
+  const [auth, path, item, proof] = [
+    nonEmpty(id, "authority"),
+    nonEmpty(id, "repo_path"),
+    nonEmpty(id, "item_id"),
+    id.get("proof"),
+  ];
+  if (
+    auth === undefined ||
+    path === undefined ||
+    item === undefined ||
+    !ITEM_NUM.test(item) ||
+    !isFields(proof)
+  )
+    return false;
+  const cEp = `${auth}/${path}`;
+  if (auth.includes("/") || path.endsWith(".git") || repository(cEp) !== cEp) return false;
+  if (
+    [...proof.keys()].length !== 2 ||
+    proof.get("fetch") !== cEp ||
+    proof.get("route") !== "issues"
+  )
+    return false;
+  if (fetched.has(cEp) || reqEp === cEp) return false;
+  return issueRefMatches(ref, auth, path, cEp, item);
+}
+
 function validUnverified(id: RowFields, ref: unknown): boolean {
   if ([...id.keys()].length !== 5 || id.get("claim") !== "") return false;
   const [kind, item] = [nonEmpty(id, "item_kind"), nonEmpty(id, "item_id")];
@@ -161,6 +245,23 @@ function validUnverified(id: RowFields, ref: unknown): boolean {
   return (
     typeof ref === "string" && Array.from(ref).length < 64 && SHORT_NUM.exec(ref)?.[1] === item
   );
+}
+
+function plainLocalNamespace(
+  id: RowFields,
+  ref: unknown,
+  repo: string,
+  qRepo: string,
+  d: CrossProjectDeps,
+): string | undefined {
+  if ([...id.keys()].length !== 4) return undefined;
+  const [ns, localId] = [nonEmpty(id, "namespace"), nonEmpty(id, "local_id")];
+  if (ns === undefined || !validRepoName(ns) || localId === undefined) return undefined;
+  if (ref !== localId || Array.from(localId).length >= 64) return undefined;
+  if (!cleanLocalLabel(localId) || (!LOCAL_PR.test(localId) && SHORT_LIKE.test(localId)))
+    return undefined;
+  if (aliasRepo(ns, d.aliases) !== aliasRepo(repo, d.aliases)) return undefined;
+  return d.isDisjoint(ns, qRepo) ? ns : undefined;
 }
 
 function externalLocalNamespace(id: RowFields, ref: unknown, qRepo: string, d: CrossProjectDeps) {
@@ -189,26 +290,44 @@ export function crossProjectRequest(
   return kind === "unverified" && bare ? { ep: undefined } : undefined;
 }
 
+function disjointIdentity(
+  id: unknown,
+  ref: unknown,
+  repo: string,
+  qRepo: string,
+  d: CrossProjectDeps,
+  req: CrossProjectRequest,
+): readonly string[] | undefined {
+  if (!isFields(id) || id.get("version") !== 1) return undefined;
+  const kind = nonEmpty(id, "kind");
+  if (kind === "pr") return validDisjointPr(id, ref, req.ep, d.fetched()) ? [repo] : undefined;
+  if (kind === "issue")
+    return validDisjointIssue(id, ref, req.ep, d.fetched()) ? [repo] : undefined;
+  if (kind === "unverified") return validUnverified(id, ref) ? [repo] : undefined;
+  if (kind !== "local") return undefined;
+  const ns = [...id.keys()].includes("external")
+    ? externalLocalNamespace(id, ref, qRepo, d)
+    : plainLocalNamespace(id, ref, repo, qRepo, d);
+  return ns === undefined ? undefined : [repo, ns];
+}
+
 export function disjointCrossProject(
   row: RowFields,
   q: { repo: string },
   d: CrossProjectDeps,
   req: CrossProjectRequest | undefined,
+  tied: boolean,
 ): readonly string[] | undefined {
   if (req === undefined) return undefined;
-  const [repo, event] = [row.get("repo"), row.get("event")];
-  if (typeof repo !== "string" || !validRepoName(repo)) return undefined;
-  if (typeof event !== "string" || !CROSS_EVENTS.has(event)) return undefined;
-  for (const key of row.keys())
-    if (typeof key !== "string" || !CROSS_KEYS.has(key)) return undefined;
+  const repo = row.get("repo");
+  if (typeof repo !== "string" || !validRepoName(repo) || !validEvent(row.get("event")))
+    return undefined;
+  let hasIdentity = false;
+  for (const key of row.keys()) {
+    if (isVetoedKey(key)) return undefined;
+    if (key === "ref_identity") hasIdentity = true;
+  }
   if (!d.isDisjoint(repo, q.repo)) return undefined;
-  const id = row.get("ref_identity");
-  if (!isFields(id) || id.get("version") !== 1) return undefined;
-  const kind = nonEmpty(id, "kind");
-  if (kind === "pr")
-    return validDisjointPr(id, row.get("ref"), req.ep, d.fetched()) ? [repo] : undefined;
-  if (kind === "unverified") return validUnverified(id, row.get("ref")) ? [repo] : undefined;
-  if (kind !== "local") return undefined;
-  const ns = externalLocalNamespace(id, row.get("ref"), q.repo, d);
-  return ns === undefined ? undefined : [repo, ns];
+  if (!hasIdentity) return !tied && cleanAbsentRef(row.get("ref")) ? [repo] : undefined;
+  return disjointIdentity(row.get("ref_identity"), row.get("ref"), repo, q.repo, d, req);
 }

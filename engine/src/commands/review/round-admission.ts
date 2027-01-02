@@ -172,8 +172,8 @@ function declaredProjects(
   return { checkout, verified: given === root ? checkout : declaredIn(given) };
 }
 
-const ordinaryRound = (a: h.Row) =>
-  a.cmd === "review-round" && a.brief !== true && a.land !== true && !h.isSet(a.selection);
+const noLandRound = (a: h.Row) => a.cmd === "review-round" && a.land !== true;
+const ordinaryRound = (a: h.Row) => noLandRound(a) && a.brief !== true && !h.isSet(a.selection);
 
 function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.repo_dir) {
   const ref = classify(a);
@@ -242,6 +242,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     cap: a.cap === true,
     self: a.self_review === true,
     round: ordinaryRound(a),
+    noLand: noLandRound(a),
   };
   const depsFor = (pastNames: () => readonly string[] | undefined) => ({
     aliases,
@@ -253,7 +254,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     isDisjoint: (other: string | undefined, repo: string) =>
       io.disjointFrom(other, repo, aliases, pastNames),
     shared: (ids: ReadonlySet<string>, projects: ReadonlySet<string>, repo: string) => {
-      if (a.cmd !== "review-round") return undefined;
+      if (!noLandRound(a)) return undefined;
       const past = pastNames();
       if (past === undefined) return undefined;
       const declared = new Set(past.map((name) => ad.aliasRepo(name, aliases)));
