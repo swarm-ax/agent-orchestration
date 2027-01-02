@@ -45,6 +45,7 @@ jobs:
     outputs:
       run_suite: ${{ steps.source-hash.outputs.run_suite || steps.changes.outputs.run_suite }}
       run_host: ${{ steps.source-hash.outputs.run_host || steps.changes.outputs.run_host }}
+      diff_base: ${{ github.event_name == 'pull_request' && inputs.base_sha == '' && steps.diff-base.outputs.sha || '' }}
     steps:
       # A stalled HTTP transfer (under 1000 B/s for 30 s) fails the git command, so actions/checkout retries it
       # (3 attempts, 10-20 s apart) instead of hanging until the job timeout.
@@ -422,6 +423,7 @@ jobs:
                 engine/tooling/run-tests.ts \
                 engine/tooling/run-test-files.ts \
                 engine/tooling/test-timing/cpu-hook.ts \
+                engine/tooling/test-timing/cpu-advisory.ts \
                 engine/src/commands/board/tick-runs-native.process.test.ts \
                 engine/src/commands/review/git-watch-native.process.test.ts \
                 engine/src/commands/review/manifest-native.process.test.ts \
@@ -646,6 +648,8 @@ jobs:
         shell: bash
         env:
           AO_REQUIRE_ENGINE_SANDBOX: "1"
+          AO_PROCESS_EVENT: ${{ github.event_name }}
+          AO_PROCESS_BASE: ${{ needs.native-selection.outputs.diff_base }}
         run: |
           export PATH="$PWD/engine/node_modules/.bin:$PATH"
           scratch=$(mktemp -d)

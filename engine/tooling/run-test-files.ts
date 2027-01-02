@@ -1,51 +1,23 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { signalGroup } from "../src/lifecycle-supervisor.ts";
 import { readFailures, readSummary, type FileResult } from "./test-recovery.ts";
 import {
-  CPU_HOOK_FLAG,
-  formatTestFileTiming,
-  readCpuOutputMs,
-  resolveClkTck,
-  stripCpuHook,
-  withCpuHookEnv,
-} from "./test-timing/cpu-hook.ts";
+  createTestTimingSession,
+  type CpuAdvisoryReporter,
+  type TestTimingSession,
+} from "./test-timing/cpu-advisory.ts";
+import { CPU_HOOK_FLAG, stripCpuHook } from "./test-timing/cpu-hook.ts";
+
+export { normalizeEnginePath } from "./test-timing/cpu-advisory.ts";
 
 const useProcessGroups = process.platform !== "win32";
 const terminationGraceMs = 2_000;
-const engineRoot = resolve(import.meta.dirname, "..");
-const realEngineRoot = tryRealpath(engineRoot);
 const reporter = fileURLToPath(new URL("./test-failure-reporter.ts", import.meta.url));
-
-function tryRealpath(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
-}
-
-function toPosixRelative(base: string, target: string): string | null {
-  const rel = relative(base, target).replaceAll("\\", "/");
-  if (rel === "" || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) return null;
-  return rel;
-}
-
-export function normalizeEnginePath(path: string, cwd = process.cwd()): string {
-  const target = resolve(cwd, path);
-  const realTarget = tryRealpath(target);
-  return (
-    toPosixRelative(realEngineRoot, realTarget) ??
-    toPosixRelative(tryRealpath(cwd), realTarget) ??
-    toPosixRelative(engineRoot, target) ??
-    toPosixRelative(cwd, target) ??
-    path.replaceAll("\\", "/").replace(/^\.\//u, "")
-  );
-}
 
 export type FocusedOptionValues = {
   group?: string;
@@ -210,24 +182,26 @@ async function terminateTests(children: ChildProcess[]): Promise<void> {
 }
 
 export class TestFiles {
-  readonly #env: NodeJS.ProcessEnv;
   readonly #active = new Map<string, ChildProcess>();
   readonly #stopped = Promise.withResolvers<void>();
   readonly #scratch: string;
   readonly #fileTimeoutMs: (file: string) => number;
-  readonly #clkTck: number | undefined;
+  readonly #timing: TestTimingSession;
   #reports = 0;
-  #cpuFiles = 0;
-  #scratchReady = false;
   #stopping = false;
 
-  constructor(env: NodeJS.ProcessEnv, scratch: string, fileTimeoutMs: (file: string) => number) {
-    this.#env = Object.hasOwn(env, "NODE_COMPILE_CACHE")
+  constructor(
+    env: NodeJS.ProcessEnv,
+    scratch: string,
+    fileTimeoutMs: (file: string) => number,
+    cpuAdvisory?: CpuAdvisoryReporter,
+  ) {
+    const childEnv = Object.hasOwn(env, "NODE_COMPILE_CACHE")
       ? env
       : { ...env, NODE_COMPILE_CACHE: join(scratch, "node-compile-cache") };
     this.#scratch = scratch;
     this.#fileTimeoutMs = fileTimeoutMs;
-    this.#clkTck = process.platform === "linux" ? resolveClkTck() : undefined;
+    this.#timing = createTestTimingSession(childEnv, scratch, cpuAdvisory);
   }
 
   stop(code: number, reason: string): void {
@@ -288,32 +262,6 @@ export class TestFiles {
     return results;
   }
 
-  #prepareCpuProbe(): { cpuFile: string | null; env: NodeJS.ProcessEnv } {
-    if (this.#clkTck === undefined) return { cpuFile: null, env: this.#env };
-    const cpuFile = join(this.#scratch, `test-cpu-${this.#cpuFiles++}.txt`);
-    if (!this.#scratchReady) {
-      mkdirSync(this.#scratch, { recursive: true });
-      this.#scratchReady = true;
-    }
-    return { cpuFile, env: withCpuHookEnv(this.#env, cpuFile, this.#clkTck) };
-  }
-
-  #recordTiming(
-    file: string,
-    duration: number,
-    cpuFile: string | null,
-    timedOut: boolean,
-    logDuration: boolean,
-    timingGroup: string | null,
-  ): number | null {
-    const rawCpuMs = cpuFile !== null ? readCpuOutputMs(cpuFile) : null;
-    const cpuMs = timedOut ? null : rawCpuMs;
-    if (this.#stopping && !timedOut) return cpuMs;
-    if (logDuration && !this.#stopping) console.log(`process-file-duration ${file} ${duration}ms`);
-    if (timingGroup !== null) console.log(formatTestFileTiming(timingGroup, file, duration, cpuMs));
-    return cpuMs;
-  }
-
   async #runFile(
     file: string,
     logDuration: boolean,
@@ -328,7 +276,7 @@ export class TestFiles {
       capture || collectSummary
         ? join(this.#scratch, `test-failures-${this.#reports++}.jsonl`)
         : null;
-    const { cpuFile, env } = this.#prepareCpuProbe();
+    const { cpuFile, env } = this.#timing.prepareProbe();
     const args = buildFileArgs(file, report, collectSummary, isolate, cpuFile !== null);
     const child = spawn(process.execPath, args, {
       detached: useProcessGroups,
@@ -355,7 +303,16 @@ export class TestFiles {
       : undefined;
     this.#active.delete(file);
     const duration = Math.round(performance.now() - started);
-    const cpuMs = this.#recordTiming(file, duration, cpuFile, timedOut, logDuration, timingGroup);
+    const cpuMs = this.#timing.record({
+      file,
+      duration,
+      cpuFile,
+      timedOut,
+      stopping: this.#stopping,
+      logDuration,
+      timingGroup,
+      collectSummary,
+    });
     const failed = raced === "deadline" || raced[0] !== 0;
     const controlled = timedOutAt !== undefined || (raced !== "deadline" && raced[0] === 1);
     if (failed && !this.#stopping)

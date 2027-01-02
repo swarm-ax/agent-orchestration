@@ -533,6 +533,9 @@ jobs:
       - name: Smoke the installed Node bundle
         run: pnpm exec node tooling/run-tests.ts tooling/installed-bundle.process.test.ts
       - name: Run unit tests
+        env:
+          AO_PROCESS_EVENT: ${{ github.event_name }}
+          AO_PROCESS_BASE: ${{ steps.diff-base.outputs.sha }}
         run: pnpm exec node tooling/run-tests.ts --group unit
       - name: Upload isolated recovery evidence
         if: &recovery-exists success() && hashFiles('engine/swarmready-flaky-recovery.json') != ''
@@ -563,13 +566,6 @@ jobs:
       - *pnpm-paths
       - *pnpm-restore
       - *install
-      - name: Run exclusive process tests
-        run: pnpm exec node tooling/run-tests.ts --group exclusive
-      - name: Run Python bridge tests
-        run: |
-          cd ..
-          python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured
-      # The merge queue builds the native engine; engine pull requests check its compiler coverage first.
       - name: Find the diff base
         id: diff-base
         if: github.event_name == 'pull_request'
@@ -577,6 +573,16 @@ jobs:
         env:
           EVENT_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 -I tools/ci_diff_base.py
+      - name: Run exclusive process tests
+        env:
+          AO_PROCESS_EVENT: ${{ github.event_name }}
+          AO_PROCESS_BASE: ${{ steps.diff-base.outputs.sha }}
+        run: pnpm exec node tooling/run-tests.ts --group exclusive
+      - name: Run Python bridge tests
+        run: |
+          cd ..
+          python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured
+      # The merge queue builds the native engine; engine pull requests check its compiler coverage first.
       - name: Check native compiler coverage
         if: github.event_name == 'pull_request'
         env:
