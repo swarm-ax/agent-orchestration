@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { type BoardCommandResult, runBoard } from "../../src/commands/board/entry.ts";
 import { tree } from "../../src/slice-router/host-shape/tree.ts";
+import { type Fault, PYTHON, withFault } from "./fixtures/board-reconcile-faults.ts";
 import { guardDefer } from "./write-guard.ts";
 
 const orch = fileURLToPath(
@@ -59,6 +60,8 @@ export type Fixture = {
   gh?: string;
   mtime?: Date;
   env?: Record<string, string>;
+  prepare?: (home: string) => void;
+  fault?: Fault;
 };
 
 type Pair = {
@@ -112,6 +115,7 @@ export function runPair(args: string[], fixture: Fixture): Pair {
       const m = fixture.mtime ?? MTIME;
       utimesSync(p, m, m);
     }
+    fixture.prepare?.(home);
     const env = {
       PATH: `${bin}:${process.env.PATH ?? ""}`,
       HOME: home,
@@ -124,16 +128,18 @@ export function runPair(args: string[], fixture: Fixture): Pair {
   const pyBox = mk("py");
   try {
     const before = tree(tsBox.box);
-    const tsRes = guardDefer(["board", ...args], () =>
+    const run = () =>
       runBoard(args, {
         cwd: tsBox.work,
         assetsPath: tsBox.assetsPath,
         home: tsBox.home,
         env: { ...tsBox.env, AO_ALLOW_PYTHON: "0" },
-      }),
-    );
-    if (tsRes.status === "defer") assert.deepEqual(tree(tsBox.box), before);
-    const pyRes = spawnSync("python3", ["-I", orch, "board", ...args], {
+      });
+    const fault = fixture.fault;
+    const tsRes = guardDefer(["board", ...args], () => withFault(tsBox.home, fault, run));
+    if (tsRes.status === "defer" && fault === undefined) assert.deepEqual(tree(tsBox.box), before);
+    const pyArgs = fault === undefined ? [orch] : ["-c", PYTHON, fault, orch];
+    const pyRes = spawnSync("python3", ["-I", ...pyArgs, "board", ...args], {
       cwd: pyBox.work,
       encoding: "utf8",
       env: {
@@ -166,6 +172,7 @@ export function runPair(args: string[], fixture: Fixture): Pair {
       pyHome: pyBox.home,
     };
   } finally {
+    for (const { home } of [tsBox, pyBox]) chmodSync(home, 0o700);
     rmSync(tsBox.box, { recursive: true, force: true });
     rmSync(pyBox.box, { recursive: true, force: true });
   }

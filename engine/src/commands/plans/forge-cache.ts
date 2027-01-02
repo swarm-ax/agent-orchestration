@@ -35,23 +35,6 @@ const cacheState = (value: PyJson | undefined): ForgeState | undefined =>
 
 const OFFSET = pythonRegex("[Z+-]");
 
-const COMPACT_OFFSET = pythonRegex(String.raw`(T.*[+-][0-9]{2})([0-9]{2})?\Z`);
-
-/** `created_at` as `_ts` reads it, `+0000` and `+00` included; `null` for a form only Python reads. */
-export function createdMicros(value: unknown): number | null | undefined {
-  if (typeof value !== "string") return undefined;
-  try {
-    const full = value.replace(
-      COMPACT_OFFSET,
-      (_, head: string, minutes) => `${head}:${minutes ?? "00"}`,
-    );
-    return backlogMicros(full, true) ?? undefined;
-  } catch (error) {
-    if (error instanceof UnsupportedBacklog) return null;
-    throw error;
-  }
-}
-
 /** `_ts(entry, require_offset=True)` in microseconds; `undefined` for a stamp only Python reads. */
 function readStamp(entry: PyJson | undefined): number | null | undefined {
   const value = map(entry).get("ts");
@@ -89,9 +72,10 @@ function lookup(
   wanted: ReadonlyMap<string, ReadonlySet<number>>,
   cache: PyObject,
   now: Instant,
-): { states: Map<string, ForgeState>; updated: Map<string, PyJson> } {
+): { states: Map<string, ForgeState>; updated: Map<string, PyJson>; reused: boolean } {
   const states = new Map<string, ForgeState>();
   const updated = merged(cache);
+  let reused = false;
   for (const repo of [...wanted.keys()].sort()) {
     const stored = new Map(
       [...map(cache.get(repo))].filter(([, entry]) => cacheState(map(entry).get("state"))),
@@ -103,8 +87,10 @@ function lookup(
       const entry = map(stored.get(String(n)));
       const stamp = cacheState(entry.get("state")) === undefined ? null : stampOf(entry);
       const age = stamp === null ? -1 : now.micros - stamp;
-      if (age >= 0 && age < options.ttlSeconds * 1e6) next.set(String(n), entry);
-      else missing.push(n);
+      if (age >= 0 && age < options.ttlSeconds * 1e6) {
+        next.set(String(n), entry);
+        reused = true;
+      } else missing.push(n);
     }
     for (let at = 0; at < missing.length; at += options.batchSize) {
       const batch = missing.slice(at, at + options.batchSize);
@@ -123,7 +109,7 @@ function lookup(
       if (state !== undefined) states.set(`${repo}#${Number(n)}`, state);
     });
   }
-  return { states, updated };
+  return { states, updated, reused };
 }
 
 /** `_merge_forge_cache`: this run's changes over `latest`, keeping what a concurrent run saw later. */
@@ -169,14 +155,18 @@ export function prepareForgeStates(
   states: Map<string, ForgeState>;
   merge: (latest: PyObject) => PyObject;
   lock: boolean;
+  /** The forge told something the cache does not hold. */
+  changed: boolean;
+  /** A fresh cached entry answered for the forge. */
+  reused: boolean;
 } {
   const cached = options.ttlSeconds > 0;
   const before = cached ? cache : EMPTY;
-  const { states, updated } = lookup(ctx, options, wanted, before, now);
+  const { states, updated, reused } = lookup(ctx, options, wanted, before, now);
   const changed = cached && !sameItem(updated, before);
   const merge = (latest: PyObject): PyObject =>
     changed ? mergeCache(latest, before, updated, wanted.keys()) : latest;
-  return { states, merge, lock: cached && wanted.size > 0 };
+  return { states, merge, lock: cached && wanted.size > 0, changed, reused };
 }
 
 /** `_forge_states`: the state of each wanted `repo#n` the cache or the forge knows. */

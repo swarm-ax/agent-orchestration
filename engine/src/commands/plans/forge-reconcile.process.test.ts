@@ -14,16 +14,31 @@ import {
 } from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 import type { Exec } from "../../core/git-exec.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { readIssueSignatures, writeIssueSignatures } from "./forge-reconcile.ts";
+import { admitBoardCache, saveBoardCache } from "../board/board-reconcile-lock.ts";
+import { cachePath, type Instant } from "./forge-cache.ts";
+import { applyIssueSignatures, readIssueSignatures } from "./forge-reconcile.ts";
 
 /** `reconcile_issue_signatures` in the two halves `board --reconcile` runs. */
 const reconcileIssueSignatures = (
   ctx: Parameters<typeof readIssueSignatures>[0],
   options: Parameters<typeof readIssueSignatures>[1],
-  now: Parameters<typeof writeIssueSignatures>[2],
+  now: Instant,
   repos: Iterable<string>,
   oldest?: string,
-) => writeIssueSignatures(ctx, readIssueSignatures(ctx, options, repos, oldest), now, oldest);
+) => {
+  const { incomplete, seen } = readIssueSignatures(ctx, options, repos, oldest);
+  if (seen.length === 0) return incomplete;
+  admitBoardCache(cachePath(ctx), { reports: true, confirmed: () => true, staged: true });
+  let unwritten = seen.map(([repo]) => repo);
+  const { stored } = saveBoardCache(cachePath(ctx), (latest) => {
+    const { cache, changed } = applyIssueSignatures(latest, seen, now, oldest);
+    unwritten = changed;
+    return changed.length > 0 ? cache : undefined;
+  });
+  if (!stored)
+    for (const repo of unwritten) incomplete.add(`forge reconciliation incomplete for ${repo}`);
+  return incomplete;
+};
 
 const SIG = "hold:land-check:ci";
 const marker = `<!-- orch:friction-signature ${SIG} -->`;
@@ -122,6 +137,23 @@ void test("reconcile rejects an entry date before the forge and the lock", (t) =
   );
   assert.equal(read(), cache);
   assert.equal(existsSync(path + ".lock.sqlite"), false);
+});
+
+void test("reconcile defers when the forge cache directory cannot be written", (t) => {
+  const exec: Exec = () => reply({ data: { repository: { issues: page([]) } } });
+  const { ctx, path, read } = sandbox(t, exec, '{"o/r": {}}');
+  if (process.getuid?.() === 0) return;
+  chmodSync(dirname(path), 0o500);
+  try {
+    assert.throws(
+      () => reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r", "o/other"]),
+      pythonRegex("forge cache lock needs Python"),
+    );
+    assert.equal(read(), '{"o/r": {}}');
+    assert.equal(existsSync(path + ".lock.sqlite"), false);
+  } finally {
+    chmodSync(dirname(path), 0o700);
+  }
 });
 
 void test("reconcile reports each repository it could not write", (t) => {

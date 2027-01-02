@@ -6,6 +6,7 @@ import { mapping, sourceJson, strictUtf8 } from "./source-json.ts";
 import { ageMicros, backlogMicros } from "./timestamp.ts";
 
 const number = pythonRegex(String.raw`^[1-9][0-9]{0,9}\Z`);
+const compactOffset = pythonRegex(String.raw`(T.*[+-][0-9]{2})([0-9]{2})?\Z`);
 const tokenPattern = String.raw`"(?:[^"\\]|\\.)*"|[{}\[\]:,]`;
 type Key = [repo: string, number: number];
 type ForgeState = {
@@ -108,7 +109,11 @@ function observe(
   const stamp = backlogMicros(entry.ts, true);
   const age = stamp === null ? null : ageMicros(now, stamp);
   if (state === "open" && (age === null || age < 0)) return null;
-  const created = state === "open" ? backlogMicros(entry.created_at, true) : null;
+  const rawCreated =
+    typeof entry.created_at === "string"
+      ? entry.created_at.replace(compactOffset, (_, h: string, m?: string) => `${h}:${m ?? "00"}`)
+      : entry.created_at;
+  const created = state === "open" ? backlogMicros(rawCreated, true) : null;
   return {
     repo,
     number: Number(rawNumber),

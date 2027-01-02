@@ -4,13 +4,12 @@ import { probeGh } from "../landing/forge/gh-node.ts";
 import { launchOf } from "../landing/forge/gh.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { lockedStamp } from "../plans/forge-cache.ts";
-import { updateCache } from "../plans/forge-file.ts";
 import { map, merged, type ForgeContext } from "../plans/forge-gh.ts";
 import { Deferral } from "../shared/result.ts";
 import * as flow from "./issue-flow.ts";
 
-export { map, type ForgeContext };
-export { DAY_MICROS, deferNow } from "./issue-flow.ts";
+export { type ForgeContext };
+export { deferNow } from "./issue-flow.ts";
 
 const KEY = "_board_issue_flow";
 type Rec = { plain: readonly string[]; span: readonly [number, number] };
@@ -62,7 +61,7 @@ function fetchFlow(ctx: ForgeContext, ms: number, repo: string, since: string, n
 }
 
 /** The flow section over the admitted snapshot `pre`, live fetches included. It writes nothing, so
- * every defer it can raise comes before the first write; `writeFlow` stores what it fetched. */
+ * every defer it can raise comes before the first write; staged reconciliation stores what it fetched. */
 export function planFlow(
   ctx: ForgeContext,
   pre: PyObject,
@@ -110,21 +109,4 @@ export function mergeFlow(
     changed.push(repo);
   });
   return changed.length > 0 ? merged(latest, new Map<string, PyJson>([[KEY, flows]])) : latest;
-}
-
-export function writeFlow(
-  cachePath: string,
-  entries: ReadonlyMap<string, PyObject>,
-  now: number,
-): void {
-  entries.forEach((entry, repo) => {
-    updateCache(
-      cachePath,
-      () => undefined,
-      (latest) => {
-        const next = mergeFlow(latest, new Map([[repo, entry]]), now);
-        return next === latest ? undefined : next;
-      },
-    );
-  });
 }
