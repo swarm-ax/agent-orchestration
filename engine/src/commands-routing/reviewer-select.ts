@@ -30,6 +30,7 @@ import {
   gateDigest,
   prepareQueue,
   requireAnswerableHold,
+  surfaceLines,
   trackedQuotaHold,
 } from "./select-quota-hold.ts";
 import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
@@ -297,10 +298,4 @@ export function selectReviewer(
       current = next.call;
     }
   });
-}
-
-function surfaceLines(rule?: string): string[] {
-  if (rule === undefined || rule === "") return [];
-  const surface = ["bounded-work", "harness"].includes(rule) ? "subagent" : "conversation";
-  return [`surface: ${surface} (${rule})`];
 }

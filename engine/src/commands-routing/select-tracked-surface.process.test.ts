@@ -21,7 +21,7 @@
 // - Taking the reviews lock on any implementerForm defer.
 // - Dropping `surface_rule`, `rubric`, `run_id`, `ref`, or 32-hex `idempotency_key` from the receipt.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -362,3 +362,113 @@ await test("negative control: missing --ref still defers unchanged with 0 writes
     assert.deepEqual(result, { kind: "defer", reason: "tracked or phased selection" });
     assert.equal(readFileSync(box.ledger, "utf8"), before);
   }));
+
+const EXHAUSTED_ASSETS = [
+  "version: 1",
+  "providers:",
+  "  - id: claude",
+  "    status: exhausted",
+  "    resets_at: 2099-01-01T00:00:00Z",
+  "  - id: codex",
+  "    status: exhausted",
+  "    resets_at: 2099-01-01T00:00:00Z",
+  "",
+].join("\n");
+
+function assertQuotaHoldParity(
+  args: readonly string[],
+  expectedSurfaceLine: string | undefined,
+): void {
+  fixture((rawBox) => {
+    const box = isolate(rawBox);
+    writeFileSync(box.env.assetsPath, EXHAUSTED_ASSETS);
+    const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+    assert.equal(result.kind, "handled", result.kind === "defer" ? result.reason : "");
+    assert.equal(result.exitCode, 4, result.stdout + result.stderr);
+    const tsRows = normalizeRows(readFileSync(box.ledger, "utf8"));
+    fixture((rawOther) => {
+      const other = isolate(rawOther);
+      writeFileSync(other.env.assetsPath, EXHAUSTED_ASSETS);
+      const oracle = pythonSelect(other, [...args]);
+      assert.equal(result.exitCode, oracle.status, oracle.stdout + oracle.stderr);
+      assert.equal(result.stdout, oracle.stdout);
+      assert.equal(result.stderr, oracle.stderr);
+      const pyRows = normalizeRows(readFileSync(other.ledger, "utf8"));
+      assert.deepEqual(tsRows, pyRows);
+      if (expectedSurfaceLine !== undefined) {
+        assert.ok(result.stdout.includes(expectedSurfaceLine), result.stdout);
+      } else {
+        assert.equal(result.stdout.includes("surface:"), false, result.stdout);
+      }
+    });
+  });
+}
+
+await test("quota hold: implementer with --surface-rule bounded-work prints surface line", () =>
+  assertQuotaHoldParity(
+    [
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--rubric",
+      RUBRIC,
+      "--surface-rule",
+      "bounded-work",
+      "--run-id",
+      "impl-quota-hold-1",
+      "--ref",
+      "item-7",
+      "--available",
+      OFFERS,
+    ],
+    "surface: subagent (bounded-work)",
+  ));
+
+await test("quota hold: reviewer with --surface-rule bounded-work prints surface line", () =>
+  assertQuotaHoldParity(
+    [
+      "--role",
+      "reviewer",
+      "--implementer",
+      "claude-opus-5-5",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--rubric",
+      RUBRIC,
+      "--surface-rule",
+      "bounded-work",
+      "--run-id",
+      "rev-quota-hold-1",
+      "--ref",
+      "item-7",
+      "--available",
+      OFFERS,
+    ],
+    "surface: subagent (bounded-work)",
+  ));
+
+await test("quota hold: without --surface-rule omits surface line", () =>
+  assertQuotaHoldParity(
+    [
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--rubric",
+      RUBRIC,
+      "--run-id",
+      "impl-quota-hold-no-surface",
+      "--ref",
+      "item-7",
+      "--available",
+      OFFERS,
+    ],
+    undefined,
+  ));
