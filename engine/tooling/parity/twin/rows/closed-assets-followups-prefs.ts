@@ -139,6 +139,17 @@ export const cases = [
     { exit: 1, reason: "an undated follow-up would be written" },
     ["--exclude-provider", "never-offered"],
   ),
+  {
+    ...select(
+      "root.followups undated tracked reviewer defers before observation write",
+      `${providers}\nfollowups: [{kind: resume, ref: sample-item, needs: T2}]`,
+      { exit: 1, reason: "an undated follow-up would be written" },
+      ["--implementer", claude, "--ref", "sample-item"],
+    ),
+    files: {
+      [assetsPath]: `version: 1\n${providers}\nfollowups: [{kind: resume, ref: sample-item, needs: T2}]\n`,
+    },
+  },
   select(
     "root.followups mixed dated and undated defers before observation writes",
     `${providers}\nfollowups: [{kind: resume, ref: a, needs: T2, after: "${future}"}, {kind: resume, ref: b, needs: T2}]`,
@@ -149,6 +160,93 @@ export const cases = [
     `${providers}\nfollowups: [{kind: resume, ref: sample-item, needs: T2}]`,
     "answer",
     ["--exclude-provider", "codex", "--exclude-provider", "claude"],
+  ),
+  ...["restricted", "full"].flatMap((route) =>
+    [false, true].map((local) => {
+      const assets = `${providers}\nfollowups: [{kind: resume, ref: old, needs: T2, recorded_at: "2025-12-01T00:00:00Z"}]`;
+      return {
+        ...select(
+          `root.followups stale entry (${route}, ${local ? "with" : "without"} local catalog)`,
+          assets,
+          "answer",
+        ),
+        files: {
+          [assetsPath]: `${route === "restricted" ? "#\tExercise the closed reader.\n" : ""}version: 1\n${assets}\n`,
+          ...(local ? { [localPath]: localCatalog } : {}),
+        },
+      };
+    }),
+  ),
+  ...[false, true].map((local) => ({
+    ...select(
+      `root.followups stale entry (direct, ${local ? "with" : "without"} local catalog)`,
+      `${providers}\nfollowups: [{kind: resume, ref: old, needs: T2, recorded_at: "2025-12-01T00:00:00Z"}]`,
+      "answer",
+      ["--exclude-provider", "codex", "--exclude-provider", "claude"],
+    ),
+    files: {
+      [assetsPath]: `version: 1\n${providers}\nfollowups: [{kind: resume, ref: old, needs: T2, recorded_at: "2025-12-01T00:00:00Z"}]\n`,
+      ...(local ? { [localPath]: localCatalog } : {}),
+    },
+  })),
+  select(
+    "root.followups stale + undated entry (direct)",
+    `${providers}\nfollowups: [{kind: resume, ref: a, needs: T2, recorded_at: "2025-12-01T00:00:00Z"}, {kind: resume, ref: b, needs: T2}]`,
+    "answer",
+    ["--exclude-provider", "codex", "--exclude-provider", "claude"],
+  ),
+  select(
+    "root.followups two stale entries (direct)",
+    `${providers}\nfollowups: [{kind: resume, ref: a, needs: T2, recorded_at: "2025-12-01T00:00:00Z"}, {kind: resume, ref: b, needs: T2, recorded_at: "2025-12-02T00:00:00Z"}]`,
+    "answer",
+    ["--exclude-provider", "codex", "--exclude-provider", "claude"],
+  ),
+  ...["{bad: true}", "[bad]"].flatMap((badKind) =>
+    ["restricted", "full"].flatMap((route) =>
+      [false, true].map((local) => {
+        const assets = `${providers}\nfollowups: [{kind: ${badKind}, ref: sample-item, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`;
+        return {
+          ...select(
+            `root.followups unhashable kind ${badKind} (${route}, ${local ? "with" : "without"} local catalog)`,
+            assets,
+            { exit: 1, reason: "follow-ups: unhashable follow-up kind" },
+          ),
+          files: {
+            [assetsPath]: `${route === "restricted" ? "#\tExercise the closed reader.\n" : ""}version: 1\n${assets}\n`,
+            ...(local ? { [localPath]: localCatalog } : {}),
+          },
+        };
+      }),
+    ),
+  ),
+  select(
+    "root.followups unhashable map kind with future after",
+    `${providers}\nfollowups: [{kind: {bad: true}, ref: sample-item, needs: T2, after: "2026-01-01T05:00:00Z"}]`,
+    { exit: 1, reason: "follow-ups: unhashable follow-up kind" },
+  ),
+  select(
+    "root.followups unhashable map kind (direct)",
+    `${providers}\nfollowups: [{kind: {bad: true}, ref: sample-item, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`,
+    "answer",
+    ["--exclude-provider", "codex", "--exclude-provider", "claude"],
+  ),
+  select(
+    "root.followups stale entry with unhashable map kind (direct)",
+    `${providers}\nfollowups: [{kind: {bad: true}, ref: old, needs: T2, recorded_at: "2025-12-01T00:00:00Z"}]`,
+    "answer",
+    ["--exclude-provider", "codex", "--exclude-provider", "claude"],
+  ),
+  select(
+    "root.followups scalar integer kind",
+    `${providers}\nfollowups: [{kind: 7, ref: sample-item, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`,
+  ),
+  select(
+    "root.followups scalar boolean kind",
+    `${providers}\nfollowups: [{kind: true, ref: sample-item, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`,
+  ),
+  select(
+    "root.followups null kind",
+    `${providers}\nfollowups: [{kind: null, ref: sample-item, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`,
   ),
 
   ...fields(
