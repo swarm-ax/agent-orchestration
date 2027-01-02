@@ -14,26 +14,64 @@ function isObject(value: unknown): value is Record {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function validRecord(key: string, record: unknown): record is Record {
-  if (!receiptKey.test(key) || !isObject(record)) return false;
+function recordIssue(key: string, record: unknown): string | undefined {
+  if (!receiptKey.test(key)) return `invalid receipt key ${key}`;
+  if (!isObject(record)) return `receipt ${key} must be an object`;
   const text = (field: string) => typeof record[field] === "string";
-  const milestone = key.startsWith("milestone-");
-  return (
-    ["item", "step", "state"].every(text) &&
-    ["thread", "harness", "run", "repo"].every(
-      (field) => !Object.hasOwn(record, field) || text(field),
-    ) &&
-    (!milestone ||
-      (typeof record.report === "boolean" &&
-        isObject(record.event) &&
-        isObject(record.before) &&
-        isObject(record.changes))) &&
-    (!Object.hasOwn(record, "applied") || typeof record.applied === "boolean") &&
-    (!Object.hasOwn(record, "retired") ||
-      record.retired === "item closed" ||
-      record.retired === "no child found") &&
-    (!key.startsWith("complete-") || (text("target") && text("thread")))
-  );
+  const item = typeof record.item === "string" && record.item !== "" ? record.item : "<empty>";
+  const label = `receipt ${key} for item ${item}`;
+  for (const field of ["item", "step", "state"]) {
+    if (!text(field)) return `${label}: field ${field} must be a string`;
+  }
+  for (const field of ["thread", "harness", "run", "repo"]) {
+    if (Object.hasOwn(record, field) && !text(field))
+      return `${label}: field ${field} must be a string`;
+  }
+  if (key.startsWith("milestone-")) {
+    if (typeof record.report !== "boolean") return `${label}: field report must be a boolean`;
+    for (const field of ["event", "before", "changes"]) {
+      if (!isObject(record[field])) return `${label}: field ${field} must be an object`;
+    }
+  }
+  if (Object.hasOwn(record, "applied") && typeof record.applied !== "boolean")
+    return `${label}: field applied must be a boolean`;
+  if (
+    Object.hasOwn(record, "retired") &&
+    record.retired !== "item closed" &&
+    record.retired !== "no child found"
+  )
+    return `${label}: invalid retired value`;
+  if (key.startsWith("complete-")) {
+    for (const field of ["target", "thread"]) {
+      if (!text(field)) return `${label}: field ${field} must be a string`;
+    }
+  }
+  return undefined;
+}
+
+/** Validate decoded dispatch receipts JSON; throws on malformed input. */
+export function parseReceipts(text: string): Map<string, Record> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  const entries = isObject(parsed) ? Object.entries(parsed) : undefined;
+  if (entries === undefined) {
+    throw new Error(
+      "Invalid dispatch receipts: restore the plan's dispatch receipts before retrying",
+    );
+  }
+  for (const [key, record] of entries) {
+    const issue = recordIssue(key, record);
+    if (issue !== undefined) {
+      throw new Error(
+        `Invalid dispatch receipts (${issue}); action: fix or retire the invalid receipt and restore the plan's dispatch receipts before retrying`,
+      );
+    }
+  }
+  return new Map(entries as [string, Record][]);
 }
 
 /** Python `_dispatch_receipts`: no file means no receipts; anything unreadable or malformed fails closed. */
@@ -49,19 +87,7 @@ export function readReceipts(planPath: string): Map<string, Record> {
       "Invalid dispatch receipts: restore the plan's dispatch receipts before retrying",
     );
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = undefined;
-  }
-  const entries = isObject(parsed) ? Object.entries(parsed) : undefined;
-  if (entries === undefined || !entries.every(([key, record]) => validRecord(key, record))) {
-    throw new Error(
-      "Invalid dispatch receipts: restore the plan's dispatch receipts before retrying",
-    );
-  }
-  return new Map(entries as [string, Record][]);
+  return parseReceipts(text);
 }
 
 /** Python `_pending_dispatch`: unsettled receipts whose item is neither finished nor held. */
