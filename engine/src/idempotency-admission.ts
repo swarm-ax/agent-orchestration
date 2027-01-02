@@ -17,6 +17,7 @@ import {
   type Standing,
 } from "./idempotency-receipt.ts";
 import { pythonRegex } from "./parity/regex.ts";
+import { judging } from "./slice-router/wrote.ts";
 
 /**
  * `run` may use the store, `python` is Python's call. `refuse` is its refusal before its first write
@@ -152,7 +153,8 @@ function swept(root: string, name: string, expiry: number): Admission {
     isFinished(path);
     return "run";
   } catch (error) {
-    if (held(lock)) return "run";
+    // Ahead of a batch Python gets what only the lock could tell.
+    if (!judging() && held(lock)) return "run";
     return error instanceof PythonReceipt || error instanceof Defer ? "python" : "stop";
   }
 }

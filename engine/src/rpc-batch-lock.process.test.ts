@@ -9,10 +9,10 @@ import { test } from "node:test";
 import { LEDGER_LOCK } from "./commands/ledger/store.ts";
 import { holdLockDb } from "./commands/shared/lock-db.ts";
 import {
+  assertAllBlocked,
   assertBlocked,
   assertRefused,
   DEFER,
-  files,
   log,
   makeBox,
   nodeHook,
@@ -105,35 +105,14 @@ void test("a batch with a row never opens a ledger lock that is not as both engi
   const boxes = Object.entries(closed).map(([name, prepare]) => {
     const box = makeBox(t);
     reset(box, prepare);
-    return { name, box, before: files(box.root, true) };
+    return { name, box };
   });
   const batches = [
     [severity, log(2)],
     [query(1, "history", "--last", "1"), log(2)],
     [log(1), log(2)],
   ];
-  const cases = boxes.flatMap(({ name, box }) => batches.map((batch) => ({ name, box, batch })));
-  const vetoed = ({ box, batch }: (typeof cases)[number]) =>
-    [{ ...box, env: { ...box.env, AO_ALLOW_PYTHON: "0" } }, batch] as const;
-  const open = runAll(
-    cases.map(({ box, batch }) => [box, batch]),
-    { node: showIds },
-  );
-  for (const [at, { name }] of cases.entries()) assert.equal(open.replies[at] + "\n", DEFER, name);
-  const refused = [
-    runAll(cases.map(vetoed), { node: showIds }),
-    runAll(
-      cases.map(({ box, batch }) => [box, batch]),
-      { node: showIds, veto: "process" },
-    ),
-  ];
-  for (const { replies } of refused)
-    for (const [at, { name }] of cases.entries()) assertRefused(replies[at] ?? "", [1, 2], name);
-  assert.deepEqual(
-    [open, ...refused].map(({ stderr }) => stderr),
-    ["", "", ""],
-  );
-  for (const { name, box, before } of boxes) assert.deepEqual(files(box.root, true), before, name);
+  assertAllBlocked(boxes.flatMap((made) => batches.map((batch) => ({ ...made, batch }))));
   // Python answers each of them: the query, and the row or that its lock cannot be used.
   const python = runAll(
     boxes.map(({ box }) => [box, batches[0]]),

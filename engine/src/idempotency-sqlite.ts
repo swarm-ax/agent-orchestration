@@ -15,6 +15,7 @@ import {
   type IdempotencyBackend,
 } from "./idempotency-receipt.ts";
 import { busy, deadline, locked, type Deadline } from "./index-store/locks.ts";
+import { markLock } from "./slice-router/wrote.ts";
 
 export const BACKEND_ENV = "AO_IDEMPOTENCY_BACKEND";
 // As long as file-flock waits. One lock serves every key, held until the mutation ends.
@@ -88,6 +89,8 @@ function sweep(db: DatabaseSync, expiry: number): void {
 export const sqliteReceipts: IdempotencyBackend = sqliteWithin();
 export function sqliteWithin(shared?: Deadline): IdempotencyBackend {
   return (root, key, days, reservation, invoke, options = {}) => {
+    // No call is Python's here, so the check ahead of a batch needs nothing from the store.
+    markLock();
     if (statSync(root, { throwIfNoEntry: false })?.isDirectory() === true)
       return refused(`unset ${BACKEND_ENV} and retry: ${root} holds receipts Python shares`);
     const name = createHash("sha256").update(key).digest("hex");

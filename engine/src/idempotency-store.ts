@@ -26,6 +26,7 @@ import {
   type Stopped,
 } from "./idempotency-receipt.ts";
 import { BACKEND_ENV, sqliteReceipts } from "./idempotency-sqlite.ts";
+import { countEffect, markLock } from "./slice-router/wrote.ts";
 
 /** Another process held the lock for the whole wait. */
 class Busy extends Error {}
@@ -128,6 +129,8 @@ export const fileFlock: IdempotencyBackend = (
     write: (text: string) => {
       try {
         publish(path, text);
+        // Also where the handler writes nothing: Python may not get the batch after that.
+        countEffect();
       } catch (error) {
         turn.fault = error;
         throw error;
@@ -172,6 +175,8 @@ export const fileFlock: IdempotencyBackend = (
       turn.sweeps = true;
       return undefined;
     }
+    // The check of a gate locks, may sync and then cleans. No gate is judged ahead of a batch.
+    markLock();
     const again = { needed: false };
     const rerun = () => {
       again.needed = true;
@@ -186,6 +191,8 @@ export const fileFlock: IdempotencyBackend = (
     return answer && clean(answer);
   });
   if (!turn.sweeps) return stored;
+  // The store only changes from here. The check ahead of a batch ends: this call is not Python's.
+  markLock();
   try {
     fs.mkdirSync(root, { mode: 0o700, recursive: true });
     sweep(root, expiry);

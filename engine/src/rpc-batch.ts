@@ -23,6 +23,8 @@ export type BatchStep = {
   mutation: boolean;
   command?: string | undefined;
   argv?: readonly string[] | undefined;
+  /** A keyed call of a durable daemon. Python syncs a batch of them once, at its end. */
+  advise?: boolean | undefined;
 };
 
 type BasicCaller = { cwd: string; env: NodeJS.ProcessEnv; pipe?: boolean; mask?: number };
@@ -195,14 +197,15 @@ function answersAhead({ action }: BatchStep, deferToken: symbol): boolean {
   }
 }
 
-/** The flags of a friction row whose answer no other row can change. */
+/** The flags of a friction row whose answer no other row can change. A row with the same key can: it
+ * leaves a receipt that either engine reads. */
 const rowFlags = new Set(
-  "event ref note repo now surface category severity issue unlinked run-id component"
+  "event ref note repo now surface category severity issue unlinked run-id component idempotency-key"
     .split(" ")
     .map((name) => "--" + name),
 );
 
-/** A friction row for a named repository, in the default ledger and without a key. */
+/** A friction row for a named repository, in the default ledger. */
 function plainRow({ command, argv = [] }: BatchStep): boolean {
   const names = argv.map((arg) => arg.split("=")[0] ?? "");
   const at = names.lastIndexOf("--event");
@@ -224,9 +227,10 @@ function findUnsteadyStep(steps: readonly BatchStep[]): BatchStep | undefined {
   let wrote = false;
   return steps.find((item) => {
     const { command = "", mutation, argv = [] } = item;
-    if (argv.some((arg) => arg.split("=")[0] === "--idempotency-key")) return true;
-    if (typeof item.action !== "function") return false;
     const row = plainRow(item);
+    const keyed = argv.some((arg) => arg.split("=")[0] === "--idempotency-key");
+    if (keyed && (!row || item.advise === true)) return true;
+    if (typeof item.action !== "function") return false;
     const reads = wrote ? command === "severity" : !mutation || readOnly.has(command);
     wrote ||= row;
     return !row && !reads;

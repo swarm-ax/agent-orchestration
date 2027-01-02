@@ -7,8 +7,10 @@ import { test } from "node:test";
 import { LEDGER_LOCK } from "./commands/ledger/store.ts";
 import {
   assertBlocked,
+  assertLikePython,
   atSecondRow,
   clock,
+  codes,
   DEFER,
   files,
   log,
@@ -24,26 +26,11 @@ import {
   type Box,
   type Mode,
   type Prepare,
-  type Reply,
-  type Run,
 } from "./rpc-parity.fixture.ts";
 
 const REFUSED = -32000;
 const nothing: Prepare = () => {};
-const codes = (run: Run): unknown[] =>
-  (JSON.parse(run.stdout) as Reply[]).map(({ id, error }) => [id, error?.code]);
 const answered = (...ids: unknown[]) => ids.map((id) => [id, undefined]);
-
-function assertLikePython(box: Box, prepare: Prepare, batch: unknown, label: string) {
-  reset(box, prepare);
-  const python = runPython(box, batch);
-  for (const veto of [undefined, "context", "process"] as const) {
-    reset(box, prepare);
-    const run = runTs(box, batch, veto === undefined ? {} : { veto });
-    assert.deepEqual(run, python, `${label} ${veto ?? "open"}`);
-  }
-  return python;
-}
 
 const PLAN = `# Plan - p
 
@@ -143,9 +130,7 @@ void test("a batch whose later step could defer after a write is handed on whole
     "a row of another event": [nothing, [mutate(1, "log", selected), severity(2)]],
     "a row whose event is given twice": [nothing, [log(1, "--event", "select"), severity(2)]],
     "a row for the repository of the checkout": [withCheckout, [log(1, "--repo", ""), log(2)]],
-    "a key after a row": [nothing, [log(1), keyed(2)]],
-    "a key before a row": [nothing, [keyed(1), log(2)]],
-    "a key beside a query": [nothing, [severity(1), keyed(2)]],
+    "a query after a row with a key": [nothing, [keyed(1), query(2, "history", "--last", "1")]],
   };
   for (const [name, [prepare, batch]] of Object.entries(cases)) {
     t.diagnostic(name);
@@ -155,35 +140,9 @@ void test("a batch whose later step could defer after a write is handed on whole
     assert.deepEqual(codes(runPython(box, batch)), answered(1, 2), name);
   }
   // A null id asks for a reply. A missing id does not.
-  assertBlocked(box, nothing, [log(null), log(undefined), keyed(3)], [null, 3]);
-  assertBlocked(box, nothing, [log(undefined), keyed(undefined), log(3)], [3]);
-});
-
-void test("a key beside other steps leaves a receipt store that is due for cleaning", (t) => {
-  const box = makeBox(t);
-  const store = join(box.config, ".idempotency");
-  const receipts = () => fs.readdirSync(store).filter((name) => name.endsWith(".json"));
-  // One receipt past its retention, in a store that no call has swept since.
-  const due: Prepare = () => {
-    const old = mutate(1, "log", [...row, "--idempotency-key", "old"]);
-    assert.ok(runTs(box, old).stdout.includes('"status":0'));
-    fs.rmSync(join(store, ".sweep"), { force: true });
-    for (const name of receipts()) fs.utimesSync(join(store, name), 1e9, 1e9);
-  };
-  for (const batch of [
-    [keyed(1), log(2)],
-    [log(1), keyed(2)],
-    [severity(1), keyed(2)],
-  ]) {
-    assertBlocked(box, due, batch, [1, 2]);
-    assertBlocked(box, due, batch, [1, 2], { veto: "process" });
-  }
-  // The same call alone is not handed on: it cleans the store and writes its own receipt.
-  const [old] = receipts();
-  const run = runTs(box, keyed(1), { veto: "context" });
-  assert.ok(run.stdout.includes('"status":0'), run.stdout);
-  assert.ok(old !== undefined && !receipts().includes(old));
-  assert.equal(receipts().length, 1);
+  const read = query(3, "history", "--last", "1");
+  assertBlocked(box, nothing, [log(null), log(undefined), read], [null, 3]);
+  assertBlocked(box, nothing, [log(undefined), keyed(undefined), read], [3]);
 });
 
 void test("queries and then plain rows match Python in replies and written files", (t) => {

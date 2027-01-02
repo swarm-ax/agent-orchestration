@@ -57,11 +57,26 @@ void test("queries come before the first row, and no other writer joins a batch"
   assert.equal(stopped(step(ROW), { ...step("item"), action: {} }, severity), -1);
 });
 
-void test("a step with a key stops the batch, also when its reply is already decided", () => {
+void test("a key joins a batch on a plain friction row only", () => {
   for (const key of ["--idempotency-key k", "--idempotency-key=k", "--idempotency-key"]) {
-    assert.equal(stopped(step(`${ROW} ${key}`), severity), 0, key);
-    assert.equal(stopped(severity, { ...step(`${ROW} ${key}`), action: {} }), 1, key);
+    const row = step(`${ROW} ${key}`);
+    assert.equal(stopped(severity, row, step(ROW), row, severity), -1, key);
+    assert.equal(stopped(row, step("history", false)), 1, key);
+    for (const line of [
+      ROW.replace("friction", "select"),
+      ROW + " --ledger x",
+      "item p a",
+      "log",
+    ]) {
+      assert.equal(stopped(severity, step(`${line} ${key}`)), 1, line);
+      // Also when its reply is already decided.
+      assert.equal(stopped(severity, { ...step(`${line} ${key}`), action: {} }), 1, line);
+    }
+    // A durable daemon leaves a batch with a key to Python, which syncs it once.
+    assert.equal(stopped(severity, { ...row, advise: true }), 1, key);
   }
+  // The same daemon's row without a key has no receipt to sync.
+  assert.equal(stopped(severity, { ...step(ROW), advise: true }), -1);
 });
 
 void test("a step that defers stops the batch before a later one is judged", () => {

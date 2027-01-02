@@ -251,12 +251,11 @@ void test("explicit assets symlink scopes receipts to its resolved parent", () =
 });
 void test("supported notifications suppress replies but still share receipts", () => {
   const mixed = frame([notice(log()), log()]);
-  untouched(mixed);
   const input = frame(notice(log())) + frame([log()]);
   const actual = run(false, input);
   assert.equal(effects(), 1);
   assert.equal(actual, run(true, input));
-  assert.equal(actual, "\n" + run(true, mixed));
+  for (const python of [true, false]) assert.equal(actual, "\n" + run(python, mixed));
   assert.equal(actual, "\n[" + run(true, frame(log())).trimEnd() + "]\n");
   assert.equal(effects(), 1);
 });
@@ -447,13 +446,12 @@ for (const pythonFirst of [true, false]) {
     assert.equal(effects(), 0);
   });
 }
-void test("mixed batches defer even for valid peers and malformed mutations", () => {
+void test("a batch defers for a key on anything but a friction row, also beside valid peers", () => {
   const query = request("severity", [], key, "query");
   const invalid = { ...log(), params: false };
   untouched(
     frame([query, notice(log())]) +
       frame([log(), query]) +
-      frame([log(), log("other")]) +
       frame([notice(item), log()]) +
       frame([log(), item]) +
       frame([query, invalid]),

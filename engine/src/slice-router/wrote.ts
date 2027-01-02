@@ -80,8 +80,9 @@ export const effectCount = (): number => effects;
 export function countEffect(): void {
   effects++;
 }
-/** The id of a row. Taking one is an effect, since it cannot be given back. */
+/** The id of a row. Taking one is an effect, since it cannot be given back. A rehearsed row takes none. */
 export function newRowId(): string {
+  if (rehearsed) return "0".repeat(32);
   countEffect();
   return randomUUID().replaceAll("-", "");
 }
@@ -138,6 +139,8 @@ export function markLock(): void {
   if (barred) trip();
 }
 
+/** Whether a step is only judged, ahead of its batch: then it may not even try a lock. */
+export const judging = (): boolean => barred && !rehearsed;
 /** Inside `rehearse` a lock is only assumed and no cache is written, so nothing is created. */
 export const rehearsing = (): boolean => rehearsed;
 
@@ -185,7 +188,7 @@ export function markForge(): void {
  * What `work` answers before its first write or lock, or `undefined` when it gets that far.
  * @public Tests call it to prove that a defer comes before any lock. */
 export function beforeEffects<T>(work: () => T): T | undefined {
-  const seen = trips;
+  const [seen, prior] = [trips, barred];
   barred = !rehearsed;
   try {
     const answer = withBeforeWrite(trip, work);
@@ -194,7 +197,9 @@ export function beforeEffects<T>(work: () => T): T | undefined {
     if (trips === seen) throw error;
     return undefined;
   } finally {
-    barred = false;
+    // The check of a keyed call rehearses its handler inside another one.
+    barred = prior;
+    trips = seen;
     resetWrite();
   }
 }

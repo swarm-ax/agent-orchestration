@@ -282,7 +282,7 @@ function commandAction(
   return () => invoke(command, argv, id, caller, method === "query");
 }
 
-type Step = BatchStep & { action: Action; advise?: boolean };
+type Step = BatchStep & { action: Action };
 function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const bad = { action: invalid(), notify: false, id: null, mutation: false };
   if (!record(item) || item.jsonrpc !== "2.0" || typeof item.method !== "string") return bad;

@@ -8,10 +8,13 @@ import { nodeStateFiles } from "../commands/landing/forge/state-files.ts";
 import {
   aheadOfBatch,
   beforeBatch,
+  beforeEffects,
   checkStored,
   effectCount,
   foreseeing,
+  judging,
   markAtomicWrite,
+  markLock,
   markWrite,
   newRowId,
   recordedOutputs,
@@ -142,4 +145,26 @@ void test("a receipt names a state file once it is in place, and not one that fa
   ]);
   resetWrite();
   assert.deepEqual(recordedOutputs(), []);
+});
+
+void test("a judged step that rehearses its handler is still judged after that", () => {
+  const inner = () => rehearse(() => markWrite("row"));
+  assert.equal(
+    beforeEffects(() => [inner(), judging(), markLock()]),
+    undefined,
+  );
+  assert.deepEqual(
+    beforeEffects(() => [judging(), rehearse(judging)]),
+    [true, false],
+  );
+  assert.equal(judging(), false);
+  // What the rehearsal met is not taken for the end of the step, which fails by itself.
+  assert.throws(
+    () =>
+      beforeEffects(() => {
+        inner();
+        throw new Error("handler");
+      }),
+    { message: "handler" },
+  );
 });

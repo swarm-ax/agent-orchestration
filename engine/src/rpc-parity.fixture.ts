@@ -44,8 +44,8 @@ export function makeBox(t: TestContext): Box {
 
 /** A read-only folder must be opened again before it can be removed. */
 function clear(root: string, config: string) {
-  for (const path of [config, join(config, "plans")])
-    if (fs.existsSync(path)) fs.chmodSync(path, 0o700);
+  for (const path of [config, join(config, "plans"), join(config, ".idempotency")])
+    if (fs.existsSync(path) && fs.statSync(path).isDirectory()) fs.chmodSync(path, 0o700);
   fs.rmSync(root, { recursive: true, force: true });
 }
 
@@ -208,6 +208,47 @@ export function assertBlocked(
   assert.deepEqual(files(box.root, true), before[1]);
 }
 
+/** The same for many batches, each in a box of its own: one worker for each way to run them. No call
+ * that could write is made and no lock is tried, not even for a moment. */
+export function assertAllBlocked(
+  cases: readonly { name: string; box: Box; batch: readonly unknown[] }[],
+): void {
+  const before = cases.map(({ box }) => files(box.root, true));
+  const frames = cases.map(({ box, batch }) => [box, batch] as const);
+  const vetoed = ({ box, batch }: (typeof cases)[number]) =>
+    [{ ...box, env: { ...box.env, AO_ALLOW_PYTHON: "0" } }, batch] as const;
+  const node = [...showIds, ...showWrites];
+  const open = runAll(frames, { node });
+  for (const [at, { name }] of cases.entries()) assert.equal(open.replies[at] + "\n", DEFER, name);
+  const refused = [runAll(cases.map(vetoed), { node }), runAll(frames, { node, veto: "process" })];
+  for (const { replies } of refused)
+    for (const [at, { name, batch }] of cases.entries()) {
+      const ids = (batch as Request[]).flatMap(({ id }) => (id === undefined ? [] : [id]));
+      assertRefused(replies[at] ?? "", ids, name);
+    }
+  assert.deepEqual(
+    [open, ...refused].map(({ stderr }) => stderr),
+    ["", "", ""],
+  );
+  for (const [at, { name, box }] of cases.entries())
+    assert.deepEqual(files(box.root, true), before[at], name);
+}
+
+export const codes = ({ stdout }: Pick<Run, "stdout">): unknown[] =>
+  (JSON.parse(stdout) as Reply[]).map(({ id, error }) => [id, error?.code]);
+
+/** The same answer and files as Python, with Python allowed and with either variable against it. */
+export function assertLikePython(box: Box, prepare: Prepare, batch: unknown, label: string): Run {
+  reset(box, prepare);
+  const python = runPython(box, batch);
+  for (const veto of [undefined, "context", "process"] as const) {
+    reset(box, prepare);
+    const run = runTs(box, batch, veto === undefined ? {} : { veto });
+    assert.deepEqual(run, python, `${label} ${veto ?? "open"}`);
+  }
+  return python;
+}
+
 export const nodeHook = (code: string): string[] => [
   "--import",
   "data:text/javascript," + encodeURIComponent(code),
@@ -220,6 +261,25 @@ const take = crypto.randomUUID;
 const shown = () => (writeSync(2, "id\\n"), take());
 crypto.randomUUID = shown;
 globalThis.crypto.randomUUID = shown;
+syncBuiltinESMExports();`);
+/** Writes a line to stderr for each call that can make, change or remove a file, and each flock(1). */
+const showWrites = nodeHook(`import child from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const { O_CREAT, O_TRUNC } = fs.constants, { writeSync } = fs;
+const spy = (on, name, seen = () => true) => {
+  const real = on[name];
+  on[name] = (...args) => {
+    if (seen(...args)) writeSync(2, name + " " + args[0] + "\\n");
+    return real(...args);
+  };
+};
+// A judged row opens its ledger for appending, to see that it can, and writes nothing.
+spy(fs, "openSync", (path, flags = "r") =>
+  typeof flags === "string" ? flags !== "r" : (flags & (O_CREAT | O_TRUNC)) !== 0);
+for (const name of ["mkdirSync", "writeFileSync", "renameSync", "rmSync", "unlinkSync"]) spy(fs, name);
+// With -h it only says that it is there.
+spy(child, "spawnSync", (file, args) => file.endsWith("flock") && args[0] !== "-h");
 syncBuiltinESMExports();`);
 export const pythonHook = (code: string): string => `import runpy, subprocess, sys, uuid
 ${code}

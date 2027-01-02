@@ -53,6 +53,8 @@ type Options = {
   /** What also writes in the directory that holds the store, if anything does. */
   beside?: Beside | undefined;
 };
+/** Inside `beforeEffects`, as ahead of a batch, a backend only reads: it gives `undefined` for a call
+ * that is Python's, and calls `markLock` before the first change that any other call makes. */
 export type IdempotencyBackend = (
   root: string,
   key: string,
