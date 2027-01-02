@@ -16,7 +16,6 @@ const says = {
   move: "if the owner confirms this repository move, add",
   retry: '"$REVIEW_BASE"',
   cap: "review-round --cap",
-  url: '--ref "$CHANGE_REQUEST_URL"',
   correction: "correct-identity",
 };
 type Answer = keyof typeof says;
@@ -33,7 +32,6 @@ const [live, saved, absent] = [
 ] as const;
 const plan = { more: ["--plan"] };
 const old = { ref: "PR-7", ref_identity: undefined };
-const short = { ref: "PR-7" };
 const reviews = (k: Kit, fields: Row) =>
   three((run_id) => k.row({ result: "clean", ...fields, run_id }));
 const cleaned = (k: Kit) => k.target.replaceAll("/", "-");
@@ -114,33 +112,77 @@ const stored: Cell[] = [
   ],
 ];
 
-// An `identity-correction` row changes what an earlier row proves.
-const unknown = (k: Kit, fields: Row = {}) =>
-  k.row({ ref_identity: k.fact("unknown", "7"), ...fields });
-const fixedTo =
-  (kind: string, route: string, fields: Row = {}, more: Row = {}) =>
-  (k: Kit) => {
-    const row = unknown(k, fields);
-    return [row, k.correct(row, k.fact(kind, "7", route), more)];
-  };
-const clean = { result: "clean" };
-const pull = (fields?: Row, more?: Row) => fixedTo("pr", "pull", fields, more);
-const issue = (fields?: Row) => fixedTo("issue", "issues", fields);
-const early = (k: Kit) => pull(clean)(k).toReversed();
-const twice = (k: Kit) =>
-  ["a", "b", "c"].flatMap((run_id) => [
-    ...pull({ ...clean, run_id })(k),
-    ...issue({ ...clean, run_id })(k).slice(1),
-  ]);
-const corrected: Cell[] = [
-  ["a finding made a pull request", "alias", gh, { ...live, rows: pull() }],
-  ["a finding on a short ref made a pull request", "alias", gh, { ...live, rows: pull(short) }],
-  ["clean reviews made two things", "correction", gh, { ...live, rows: twice }],
-  ["a clean review made a pull request", "url", forge, { ...saved, rows: pull(clean) }],
-  ["a clean review made an issue", "url", forge, { ...saved, rows: issue(clean) }],
-  ["a clean review, corrected before it", "url", forge, { ...saved, rows: early }],
-  ["a correction of another project", "url", forge, { ...saved, rows: pull(clean, own) }],
+// A ledger with an `identity-correction` row keeps main's answer, whatever that row corrects.
+const clean = { ...old, result: "clean" };
+const claimed = (namespace: string) => ({
+  ...clean,
+  repo: namespace,
+  ref_identity: { version: 1, kind: "local", namespace, local_id: "PR-7", external: "unverified" },
+});
+const pull = (k: Kit) => k.fact("pr", "7", "pull");
+const at = (k: Kit, kind: string, authority: string, repo_path: string) => {
+  const route = kind === "pr" ? { route: "pull" } : {};
+  const proof = { fetch: `${authority}/${repo_path}`, ...route };
+  return { ...k.fact(kind, "7"), authority, repo_path, proof };
+};
+const fixed = (k: Kit, fields: Row, identity = pull(k), more: Row = {}) => {
+  const row = k.row(fields);
+  return [row, k.correct(row, identity, more)];
+};
+const rehome = { ...own, rehome_from: "candidate" };
+const rehomed = (k: Kit) => fixed(k, claimed("candidate"), pull(k), rehome);
+const third = { ...claimed("third"), base: past.base, head: past.head };
+const other = (k: Kit, kind: string) => at(k, kind, "other.example", "team/app");
+const flat = { ...clean, ref: "https:-other.example-team-app-pull-7" };
+const labelled = (ref: (k: Kit) => string) => (k: Kit) =>
+  fixed(k, { ...clean, ref: ref(k), ref_identity: k.fact("unknown", "7") });
+const edits: [cell: string, rows: (k: Kit) => Row[], hosts?: readonly Host[]][] = [
+  // Rows of neither project.
+  [
+    "a third project's moved row",
+    (k) =>
+      fixed(k, third, at(k, "pr", "github.com", "fourth/repo"), {
+        repo: "fourth",
+        rehome_from: "third",
+      }),
+  ],
+  [
+    "another host's row",
+    (k) => fixed(k, { ...flat, ref_identity: other(k, "unknown") }, other(k, "pr")),
+  ],
+  // A `rehome_from` that moves nothing.
+  [
+    "a move to the same project",
+    (k) => fixed(k, claimed("candidate"), pull(k), { ...rehome, repo: "candidate" }),
+  ],
+  [
+    "a move from no project",
+    (k) => fixed(k, claimed("candidate"), pull(k), { ...rehome, rehome_from: "" }),
+  ],
+  [
+    "a move as an issue",
+    (k) => fixed(k, claimed("candidate"), k.fact("issue", "7", "issues"), rehome),
+  ],
+  // Spellings of a stored ref.
+  ["an empty ref", labelled(() => "")],
+  [
+    "an upper-case host",
+    labelled((k) => k.target.replace("forge.example", "FORGE.EXAMPLE")),
+    forge,
+  ],
+  ["a flat URL", labelled((k) => `https:-${k.target.replaceAll("/", "-").replace("#", "-pull-")}`)],
+  ["a route without a scheme", labelled((k) => k.target.replace("#", "/pull/"))],
+  ["a padded ref", labelled(() => " PR-7 ")],
+  ["a plain label", labelled(() => "my-pr")],
 ];
+const corrected = edits.flatMap(([cell, rows, hosts = gh]) =>
+  [live, ...(hosts === gh ? [saved] : [])].map((source): Cell => [
+    cell,
+    "alias",
+    hosts,
+    { ...source, rows },
+  ]),
+);
 
 // The advisory above an `alias` is not ported for every spelling.
 const plain = (text: string) =>
@@ -166,29 +208,33 @@ for (const [group, cells] of Object.entries({ labels, spellings, tips, stored, c
         assert.equal(native.calls, python.calls);
       });
 
-// A correction that moves a row to another project is not ported.
-const rehomed = (k: Kit) => {
-  const local = { version: 1, kind: "local", namespace: "candidate", local_id: "PR-7" };
-  const row = k.row({ ...short, ref_identity: { ...local, external: "unverified" } });
-  return [row, k.correct(row, k.fact("pr", "7", "pull"), { ...own, rehome_from: "candidate" })];
-};
-for (const host of both) {
-  void test(`alias axes an unported correction holds after a forge read: ${host}`, (t) => {
-    const { native } = answers(t, { ...live, host, rows: rehomed });
-    assert.ok(native.reply.status === "handled");
-    assert.equal(native.reply.exitCode, 3);
-    assert.ok(native.reply.stdout.includes("cannot prove which project owns this ref"));
-    assert.equal(native.wrote, false);
-  });
-  void test(`alias axes an unported correction is left to Python: ${host}`, (t) => {
-    const { native } = answers(t, { ...saved, host, rows: rehomed });
-    assert.deepEqual(native.reply, { status: "defer", reason: "landing identity correction" });
-    assert.equal(native.wrote, false);
-  });
-}
+// Python does not answer these two with an alias. Main does, and this port does not read them yet.
+const kept: [cell: string, rows: Given["rows"]][] = [
+  ["a review moved to the checkout's project", (k) => rehomed(k)],
+  ["a moved repository and a moved review", (k) => [moved(k), ...rehomed(k)]],
+];
+for (const [cell, rows] of kept)
+  for (const source of [live, saved])
+    void test(`alias axes corrected ${cell} keeps main's alias: ${source.source}`, (t) => {
+      const { native } = answers(t, { ...source, host: "github", rows });
+      assert.ok(native.reply.status === "handled");
+      assert.ok(native.reply.stdout.includes(says.alias), native.reply.stdout);
+      assert.equal(native.reply.exitCode, 3);
+      assert.equal(native.wrote, true);
+    });
 
-void test("alias axes two stored names of a short ref keep main's defer", (t) => {
-  const { native } = answers(t, { ...absent, host: "github", assets, ref: path, rows: two });
-  assert.deepEqual(native.reply, { status: "defer", reason: "store-or-ref" });
-  assert.equal(native.wrote, false);
-});
+const defers: [cell: string, reason: string, call: Call][] = [
+  ["a corrected row", "plan transfer ledger identity", { ...named, host: "github", rows: rehomed }],
+  ["a corrected row", "store-or-ref", { ...absent, host: "forge", rows: rehomed }],
+  [
+    "two stored names of a short ref",
+    "store-or-ref",
+    { ...absent, host: "github", assets, ref: path, rows: two },
+  ],
+];
+for (const [cell, reason, call] of defers)
+  void test(`alias axes ${cell} keeps main's defer: ${call.source} ${call.host}`, (t) => {
+    const { native } = answers(t, call);
+    assert.deepEqual(native.reply, { status: "defer", reason });
+    assert.equal(native.wrote, false);
+  });
