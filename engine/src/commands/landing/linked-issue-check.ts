@@ -9,6 +9,10 @@ import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 
 type Ns = Record<string, unknown>;
+type LinkedRecoveryDecision =
+  | { readonly kind: "none" }
+  | { readonly kind: "stop"; readonly result: readonly [number, null, null] }
+  | { readonly kind: "issue"; readonly target: string };
 type PreparedLike = ld.Prepared & { saved?: ld.JsonObject | null };
 type EvalRes = lie.EvaluateLinkedIssueEdgeResult;
 type RecheckRes = lie.RecheckLinkedIssueEdgeResult;
@@ -251,6 +255,12 @@ export function recheckLandingLinkedIssues(
   return { result, granted: false, edge: null, ...tail };
 }
 
+function blockerHold(a: Ns, ev: LandingLinkedIssueEvaluation, hold: HoldFn): number {
+  if (!ld.withoutPython()) throw new Defer("linked-issue blocker");
+  const msg = `${ld.HOLD}resolve blocking linked-issue findings (${ev.possibleBlockers.join(", ")}) and rerun ${ld.landCheckCommand(a)}`;
+  return hold("review-identity", msg);
+}
+
 /** `nodeReviewEvidence` hook: evaluate live linked-issue edge and hold closed on blockers (zero writes). */
 export function evidenceLinkedIssueGuard(
   inp: GuardInput,
@@ -268,9 +278,7 @@ export function evidenceLinkedIssueGuard(
   const ev = evaluateLandingLinkedIssues({ a, prepared, policy: { repo, aliases }, entries });
   if (a["_revalidate_only"] !== true || !INITIAL.has(a)) INITIAL.set(a, ev);
   if (ev.hasPossibleBlockers) {
-    if (!ld.withoutPython()) throw new Defer("linked-issue blocker");
-    const msg = `${ld.HOLD}resolve blocking linked-issue findings (${ev.possibleBlockers.join(", ")}) and rerun ${ld.landCheckCommand(a)}`;
-    return { hold: hold("review-identity", msg), isVerified: NO_VERIFY };
+    return { hold: blockerHold(a, ev, hold), isVerified: NO_VERIFY };
   }
   if (ev.granted) {
     const digests = new Set([ev.edge.implementationDigest, ev.edge.reviewDigest]);
@@ -303,4 +311,20 @@ export function approvedLinkedIssueRecheck(
     ? `resolve blocking linked-issue findings (${recheck.possibleBlockers.join(", ")})`
     : `linked-issue edge failed recheck (${recheck.reasonCode ?? "drift"})`;
   return hold("review-identity", `${ld.HOLD}${detail}; rerun ${ld.landCheckCommand(a)}`);
+}
+
+/** `orch_landing_once.linked_recovery` decision: none, blocker stop, or verified issue target. */
+export function resolveLinkedIssueRecovery(
+  inp: GuardInput,
+  entries: readonly rev.Entry[],
+  hold: HoldFn,
+): LinkedRecoveryDecision {
+  const { a, prepared, repo, aliases } = inp;
+  const links = linkedIssueList(a, prepared);
+  if (links === undefined || links.length === 0) return { kind: "none" };
+  const ev = evaluateLandingLinkedIssues({ a, prepared, policy: { repo, aliases }, entries });
+  if (ev.hasPossibleBlockers) {
+    return { kind: "stop", result: [blockerHold(a, ev, hold), null, null] };
+  }
+  return ev.granted ? { kind: "issue", target: ev.edge.issueTarget } : { kind: "none" };
 }
