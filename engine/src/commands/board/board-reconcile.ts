@@ -1,21 +1,16 @@
-// `orch.py board --reconcile`: plan-ref states, signature reconciliation and live issue flow
-// over `.forge-states.json`. The preference route stages its cache updates until report admission.
+// `orch.py board --reconcile`: effect-free admission followed by Python's four sequential phases:
+// 1. plan `_forge_states`, 2. ledger `_forge_states`, 3. per-repo `reconcile_issue_signatures`,
+// 4. ranking from final disk cache, 5. best-effort `_board_issue_flow`.
 import { spawnUtf8Exec } from "../../core/git-text.ts";
 import { CAP, more, shellQuote, shown } from "../../supervision/text.ts";
-import {
-  admitCache,
-  cachePath,
-  forgeStates,
-  instantOf,
-  prepareForgeStates,
-} from "../plans/forge-cache.ts";
-import { readIssueSignatures, writeIssueSignatures } from "../plans/forge-reconcile.ts";
+import { admitCache, cachePath, forgeStates, instantOf } from "../plans/forge-cache.ts";
+import { reconcileIssueSignatures } from "../plans/forge-reconcile.ts";
 import { analyze, collectBoardRows } from "../plans/item-sync-refs.ts";
 import { forgeRepo } from "../plans/plan-fields.ts";
 import * as rf from "./board-reconcile-flow.ts";
-import { preparePreference, type ReconcileRead } from "./board-reconcile-preference.ts";
-import { admitQuietCandidates, quietLine } from "./board-reconcile-quiet.ts";
+import { ledgerReconcile, missingLedgerIssues } from "./board-reconcile-ledger.ts";
 import type { BoardStatus, Rank, ReconcileResult } from "./board-view.ts";
+import { forgeCacheBytes, readBoardLedger } from "./extras-ledger.ts";
 
 const NOTE = "forge reconciliation incomplete (unresolved refs or unavailable access)";
 const RES = new Set(["sync", "handoff", "ready", "lifecycle"]);
@@ -93,15 +88,13 @@ function boardRefs(
 }
 
 export const makeBoardReconcile = (
-  env: { cwd: string; assetsPath: string; env?: NodeJS.ProcessEnv },
+  env: Parameters<typeof readBoardLedger>[0] & { env?: NodeJS.ProcessEnv },
   flags: Flags,
-  _nudgeExists: boolean,
   assetsRaw: Parameters<typeof rf.forgeOpts>[0] | undefined,
   folded: Parameters<typeof collectBoardRows>[2],
   pending: string,
-  // The ranked path: the board preference, or a ranking backlog under `--reconcile`.
   preference: boolean,
-  preferenceRank: Rank,
+  rank: Rank,
 ): ((
   views: readonly BoardStatus[],
   nowIso: string,
@@ -109,101 +102,97 @@ export const makeBoardReconcile = (
   statesOnly?: boolean,
 ) => ReconcileResult) => {
   const opts = rf.forgeOpts(assetsRaw);
-  return (views, nowIso, all, statesOnly = false) => {
+  return (views, nowIso, _all, statesOnly = false) => {
     const vars = env.env ?? process.env,
       full = flags.has("--full"),
       raw = flags.get("--forge-repo");
     const explicitRaw = typeof raw === "string" && raw !== "" ? raw : undefined;
     const explicitForge = explicitRaw === undefined ? undefined : forgeRepo(explicitRaw);
+    if (explicitRaw !== undefined && explicitForge === undefined)
+      rf.deferNow("board forge repository needs Python");
     if (vars["AO_NO_DAEMON"] !== "1" && (vars["AO_FORGE_OBSERVER_CACHE"] ?? "") !== "")
       rf.deferNow("the forge observer cache needs Python");
+    if (preference && views.some((v) => v.rows.some((row) => row.needs === null && row.ref !== "")))
+      rf.deferNow("board reconciliation of an invalid item row needs Python");
     const fctx = { cwd: env.cwd, env: vars, assetsPath: env.assetsPath, exec: spawnUtf8Exec };
     const path = cachePath(fctx),
       instant = instantOf(nowIso, nowIso);
     const { wanted, byPlan } = boardRefs(views, folded, opts.batchSize);
-    const sigRepos =
-      explicitForge !== undefined
-        ? [explicitForge]
-        : [...new Set(views.map((v) => v.plan.repo).filter((r): r is string => r !== null))];
+    const planRepos = views.map((v) => v.plan.repo).filter((r): r is string => r !== null);
+    const plans = views.map((v) => v.plan);
+    // Phase 0: effect-free admission before Phase 1 touches the cache or lock.
+    admitCache(path, new Set([...wanted.keys(), ...planRepos]));
+    const rows = statesOnly ? [] : readBoardLedger(env, vars);
+    const ledgerPlan = statesOnly
+      ? { wanted: new Map<string, Set<number>>(), signatures: [], oldest: undefined }
+      : ledgerReconcile(rows, assetsRaw, planRepos, explicitForge, instant);
+    const needsLock =
+      wanted.size > 0 ||
+      explicitForge !== undefined ||
+      ledgerPlan.wanted.size > 0 ||
+      ledgerPlan.signatures.length > 0;
+    if (opts.ttlSeconds > 0 && needsLock) rf.admitForgeLock(path + ".lock.sqlite");
+    if (!statesOnly)
+      rank(plans, instant.iso, forgeCacheBytes(path) ?? new Uint8Array(), undefined, rows);
+    // Phase 1 (`orch_board.py:463`): plan `_forge_states`.
+    if (opts.ttlSeconds > 0 && wanted.size > 0) rf.saveCacheBestEffort(path, () => undefined);
+    const out = summarizeViews(
+      views,
+      byPlan,
+      forgeStates(fctx, wanted, opts, instant, true),
+      flags,
+      pending,
+    );
+    const base = {
+      lagIdsByPlan: out.lagIdsByPlan,
+      openDonePlans: out.openDonePlans,
+      incompletePlans: out.incompletePlans,
+    };
+    if (statesOnly)
+      return { ...base, notes: [], flowLines: [], flowActions: [], nudges: undefined };
+    // Phase 2 (`orch_backlog_board.py:89`): independent ledger `_forge_states` from disk.
+    const ledgerNotes = missingLedgerIssues(
+      ledgerPlan.wanted,
+      forgeStates(fctx, ledgerPlan.wanted, opts, instant, true),
+    );
+    // Phase 3 (`orch_item_refs.py:340`): per-repo `reconcile_issue_signatures`.
+    const sigNotes = reconcileIssueSignatures(
+      fctx,
+      opts,
+      ledgerPlan.signatures,
+      instant,
+      ledgerPlan.oldest,
+    );
+    // Ranking (`orch_backlog_board.py:99`): read final cache from disk.
+    const ranking = rank(
+      plans,
+      instant.iso,
+      forgeCacheBytes(path) ?? new Uint8Array(),
+      out.lagIdsByPlan,
+      rows,
+    );
+    // Phase 4 (`orch_issue_flow.py`): best-effort live issue flow, never emits signature notes.
     const flowRecs = views.map((v) => ({
       plain: v.plan.head ?? [],
       span: [0, (v.plan.head ?? []).length] as readonly [number, number],
     }));
-    if (preference && views.some((v) => v.rows.some((row) => row.needs === null && row.ref !== "")))
-      rf.deferNow("board reconciliation of an invalid item row needs Python");
-    const pre = admitCache(path, new Set([...wanted.keys(), ...sigRepos]));
-    if (preference) {
-      const observation = prepareForgeStates(fctx, wanted, opts, instant, pre);
-      const out = summarizeViews(views, byPlan, observation.states, flags, pending);
-      const read: ReconcileRead = {
-        ctx: fctx,
-        path,
-        opts,
-        at: instant,
-        pre,
-        observation,
-        lagIdsByPlan: out.lagIdsByPlan,
-        explicitRaw,
-        explicitForge,
-        flowRecs,
-      };
-      const prepared = preparePreference(read, views, preferenceRank, statesOnly);
-      const { notes, flowLines, flowActions, proposal, commit, commitStates } = prepared;
-      return {
-        lagIdsByPlan: out.lagIdsByPlan,
-        openDonePlans: out.openDonePlans,
-        incompletePlans: out.incompletePlans,
-        notes: [...(out.anyIncomplete ? [NOTE] : []), ...cap(out.openNotes, full), ...notes],
-        flowLines,
-        flowActions,
-        proposal,
-        commit,
-        commitStates,
-        nudges: undefined,
-      };
-    }
-    const flow = rf.planFlow(fctx, pre, flowRecs, explicitRaw, instant.micros, opts);
-    // Every query and date the report reads is admitted before the first write.
-    const signatures =
-      explicitForge === undefined ? undefined : readIssueSignatures(fctx, opts, sigRepos);
-    admitQuietCandidates(assetsRaw, pre, signatures, views, opts.batchSize);
-    const out = summarizeViews(
-      views,
-      byPlan,
-      forgeStates(fctx, wanted, opts, instant),
-      flags,
-      pending,
-    );
-    const missing =
-      signatures === undefined
-        ? new Set<string>()
-        : writeIssueSignatures(fctx, signatures, instant);
-    rf.writeFlow(path, flow.entries, instant.micros);
-    const quiet = quietLine(
-      path,
-      views,
-      all,
-      opts,
-      instant.micros,
-      explicitForge,
-      out.lagIdsByPlan,
-    );
+    const flow = rf.reconcileFlow(fctx, path, flowRecs, explicitRaw, instant.micros, opts);
     const claim = cmd(
       flags,
       ["board", "--nudge", "--reconcile", ...(full ? ["--full"] : [])],
       ["--plans-dir", "--assets", "--now", "--forge-repo"],
     );
     return {
-      lagIdsByPlan: out.lagIdsByPlan,
-      openDonePlans: out.openDonePlans,
-      incompletePlans: out.incompletePlans,
+      ...base,
       notes: [
         ...(out.anyIncomplete ? [NOTE] : []),
         ...cap(out.openNotes, full),
-        ...[...missing].sort(byCode),
+        ...[...sigNotes].sort(byCode),
+        ...ledgerNotes,
       ],
-      flowLines: quiet === undefined ? flow.rendered.lines : [...flow.rendered.lines, quiet],
-      flowActions: flow.rendered.actions,
+      flowLines: [...flow.lines, ...ranking.lines],
+      flowActions: flow.actions,
+      proposal: ranking.proposal,
       nudges:
         out.nudgeLines.length === 0
           ? undefined

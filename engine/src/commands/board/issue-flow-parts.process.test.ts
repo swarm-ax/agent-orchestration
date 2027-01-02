@@ -244,7 +244,12 @@ void test("summaries match Python", () => {
       micros(value.now),
     ),
   );
-  defers(() => summarizeIssueFlow(py([issue("2026-W10-1T00:00:00Z")]) as PyJson[], micros(NOW)));
+  matches(
+    "summary",
+    [{ issues: [issue("2026-W10-1T00:00:00Z")], now: NOW }],
+    (value: { issues: object[]; now: string }) =>
+      summarizeIssueFlow(py(value.issues) as PyJson[], micros(value.now)),
+  );
   matches(
     "counts",
     [

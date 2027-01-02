@@ -47,8 +47,6 @@ export type ReconcileResult = {
   flowLines: string[];
   flowActions: string[];
   proposal?: Proposal | null | undefined;
-  commit?: () => void;
-  commitStates?: () => void;
   nudges: { lines: string[]; action: string } | undefined;
 };
 type Reconcile = (
@@ -621,18 +619,15 @@ function reportReconciled(
     board;
   const preVer = reconcileVersion(board, preference);
   if (preVer?.kind === "exit") {
-    reconcile(views, ctx.nowIso, all, true).commitStates?.();
+    reconcile(views, ctx.nowIso, all, true);
     preVer.lockRefusal?.();
     return preVer.result;
   }
   if (preference && !ctx.structured && owner !== undefined && ctx.parsed.flags.has("--nudge"))
     preflightClaimDelivery(ctx, pdir, all, views, owner);
   const early = runReconcileSection(ctx, env, pdir, all, views, reconcile, nudgeOpts);
-  if (early !== undefined) {
-    ctx.rec?.commitStates?.();
-    return early;
-  }
-  const result = report(
+  if (early !== undefined) return early;
+  return report(
     ctx,
     pdir,
     vars,
@@ -650,8 +645,6 @@ function reportReconciled(
     alertRead,
     alertHook,
   );
-  if (result.kind !== "defer") ctx.rec?.commit?.();
-  return result;
 }
 
 function preflightReconcile(ctx: Ctx, all: readonly Plan[], views: readonly BoardStatus[]): void {
@@ -688,6 +681,7 @@ export type Rank = (
   now: string,
   preview?: Uint8Array,
   lagIdsByPlan?: ReconcileResult["lagIdsByPlan"],
+  ledger?: ReturnType<typeof import("./extras-ledger.ts").rankingRows>,
 ) => { lines: readonly string[]; proposal: Proposal | null };
 export type Children = (
   plans: readonly Plan[],

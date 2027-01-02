@@ -88,7 +88,7 @@ void test("knownAnswer hashes non-flat decision entries without deferring", () =
   );
 });
 
-void test("stampMicros parses hour 24:00:00 as next day, rejects 24:01:00, and defers odd ISO forms", () => {
+void test("stampMicros parses hour 24:00:00 forms as next day and rejects 24:01:00", () => {
   const midnight = stampMicros("2026-03-05T00:00:00Z");
   const start = stampMicros("2026-03-04T00:00:00+00:00");
   assert.notEqual(start, undefined);
@@ -96,15 +96,9 @@ void test("stampMicros parses hour 24:00:00 as next day, rejects 24:01:00, and d
   assert.equal(stampMicros("2026-03-04T24:00:00.000Z"), midnight);
   assert.equal(stampMicros("2026-03-04T24:00:00+00:00"), (start ?? 0) + DAY_MICROS);
   assert.equal(stampMicros("2026-03-04T24:01:00Z"), undefined);
-  for (const odd of [
-    "2026-03-04T24:00:00+00",
-    "2026-03-04T24:00:00+00:00:00",
-    "2026-03-04T24:00:00.Z",
-  ]) {
-    assert.throws(() => stampMicros(odd), {
-      message: "timestamp outside the supported ISO form",
-    });
-  }
+  assert.equal(stampMicros("2026-03-04T24:00:00+00"), midnight);
+  assert.equal(stampMicros("2026-03-04T24:00:00+00:00:00"), midnight);
+  assert.equal(stampMicros("2026-03-04T24:00:00.Z"), midnight);
 });
 
 void test("publish --mine --ack-version leaves owner state untouched when publishing defers", () => {

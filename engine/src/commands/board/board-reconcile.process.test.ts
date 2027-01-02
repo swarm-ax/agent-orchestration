@@ -3,7 +3,6 @@ import test from "node:test";
 
 import {
   ALPHA,
-  assertCleanDefer,
   assertParity,
   type Fixture,
   flowReply,
@@ -128,11 +127,11 @@ void test("board --reconcile defers cleanly before any write or lock on unsuppor
       },
     },
     {
-      name: "attributable friction ledger row",
+      name: "ledger timestamp that needs Python",
       args: ["--reconcile", "--now", NOW],
       fixture: {
         assets: "version: 1\n",
-        ledger: '{"ts":"2026-03-19T00:00:00+00:00","event":"friction","signature":"sig-1"}\n',
+        ledger: '{"ts":"20260319T000000Z","event":"friction","signature":"board:review:sample"}\n',
         plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
       },
     },
@@ -145,33 +144,24 @@ void test("board --reconcile defers cleanly before any write or lock on unsuppor
   }
 });
 
-void test("reconciliation defers on forge evidence in a ledger archive without assets", () => {
+void test("reconciliation handles forge evidence in a ledger archive without assets", () => {
   const repos = ["example/alpha", "example/beta", "example/gamma", "example/delta"];
-  const res = runPair(["--reconcile", "--now", NOW], {
-    plans: Object.fromEntries(
-      repos.map((repo, i) => [`plan-${i}.md`, plan(repo, [row("a1", "pending", "")])]),
-    ),
-    archivedLedger:
-      JSON.stringify({
-        ts: "2026-03-19T00:00:00+00:00",
-        event: "friction",
-        signature: "synthetic-signal",
-        issue: "example/alpha#42",
-      }) + "\n",
-  });
-  assert.equal(res.pyRes.status, 0, res.pyRes.stderr);
-  assert.deepEqual(
-    res.pyRes.stdout
-      .split("\n")
-      .filter((line) => line.startsWith("note: forge reconciliation incomplete for ")),
-    [...repos.sort(), "example/alpha#42"].map(
-      (ref) => `note: forge reconciliation incomplete for ${ref}`,
-    ),
+  assertParity(
+    ["--reconcile", "--now", NOW],
+    {
+      plans: Object.fromEntries(
+        repos.map((repo, i) => [`plan-${i}.md`, plan(repo, [row("a1", "pending", "")])]),
+      ),
+      archivedLedger:
+        JSON.stringify({
+          ts: "2026-03-19T00:00:00+00:00",
+          event: "friction",
+          signature: "synthetic-signal",
+          issue: "example/alpha#42",
+        }) + "\n",
+    },
+    "archived ledger without assets",
   );
-  assert.deepEqual(res.tsRes, {
-    status: "defer",
-    reason: "board reconciliation of ledger segments without assets needs Python",
-  });
 });
 
 void test("reconciliation renders old plan ages after writing the cache", () => {
@@ -227,13 +217,13 @@ void test("board --reconcile --nudge matches Python without assets", () => {
   );
 });
 
-void test("ledger rows the reconciliation reads defer", () => {
+void test("ledger rows the reconciliation reads match Python natively", () => {
   for (const [name, extra] of [
     ["gate issue", '"event":"gate","issue":"acme/widgets#3"'],
     ["dispatch issue", '"event":"dispatch","issue":"acme/widgets#3"'],
     ["select signature", '"event":"select","signature":"sig-1"'],
   ] as const)
-    assertCleanDefer(
+    assertParity(
       ["--reconcile", "--now", NOW],
       {
         assets: "version: 1\n",
@@ -244,8 +234,8 @@ void test("ledger rows the reconciliation reads defer", () => {
     );
 });
 
-void test("a flow reply only Python reads defers instead of caching a failure", () => {
-  assertCleanDefer(
+void test("a +0000 offset in the flow reply matches Python natively", () => {
+  assertParity(
     ["--reconcile", "--now", NOW],
     {
       assets: "version: 1\n",
@@ -268,15 +258,15 @@ else if (q.includes("states:OPEN")) {
 
 const FORGE_ARGS = ["--reconcile", "--forge-repo", "acme/widgets", "--now", NOW];
 
-void test("a signature body only Python reads defers before any write", () => {
-  assertCleanDefer(
+void test("repeated Unicode issue field labels in a signature body match Python", () => {
+  assertParity(
     FORGE_ARGS,
     {
       assets: "version: 1\n",
       plans: ALPHA,
       gh: signatureIssue("Pr\u0131ority: P1\nPr\u0131ority: P2"),
     },
-    "Unicode issue field label",
+    "repeated Unicode issue field label",
   );
 });
 
@@ -383,7 +373,7 @@ void test("a citation in a blocked row weighs an existing candidate and adds non
   assert.ok(weighed.includes("quiet: acme/widgets#2, acme/widgets#1\n"), weighed);
 });
 
-void test("a dated ledger row that names an issue by ref defers", () => {
+void test("dated ledger refs contribute to reconciliation ranking", () => {
   const cache = JSON.stringify({
     "acme/widgets": { "1": seen("2026-03-01T00:00:00Z"), "2": seen("2026-03-01T00:00:00Z") },
   });
@@ -397,7 +387,7 @@ void test("a dated ledger row that names an issue by ref defers", () => {
     ],
     ["escalation", '"event":"escalate","ref":"acme/widgets#2","repo":"acme/widgets"'],
   ] as const)
-    assertCleanDefer(
+    assertParity(
       ["--reconcile", "--now", NOW],
       {
         assets: "version: 1\n",

@@ -18,6 +18,10 @@ import type { Plan, Row, Use } from "./board-plans.ts";
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const MARKER = "<!-- orch:paused ";
 const PLAN_LAYOUT = pythonRegex(String.raw`[\t\r\n]`, "g");
+const REPO_PADDING = pythonRegex(
+  String.raw`^( *(?:[-*] +)?(?:repo|forge repo|repository): +[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)[ \u00a0]+(?=\r?$)`,
+  "gim",
+);
 const SPACES = pythonRegex(String.raw`\s+\Z`, "u");
 const REF_PARTS = pythonRegex(String.raw`[,\s]+`, "u");
 const AUTHORITY = pythonRegex(String.raw`^[a-z][a-z0-9+.-]*://([^/?#]*)`, "i");
@@ -34,7 +38,8 @@ export function boardPauseView(
   locale: Readonly<Record<string, string | undefined>>,
 ): PauseView {
   if (use === "backlog") {
-    if (!pyPlanPrintable(text.replace(PLAN_LAYOUT, ""))) deferNow("plan text needs Python");
+    if (!pyPlanPrintable(text.replace(REPO_PADDING, "$1").replace(PLAN_LAYOUT, "")))
+      deferNow("plan text needs Python");
     printable(text, locale);
   }
   let view: PauseView;

@@ -1,7 +1,9 @@
 // The ledger rows behind `board_cmd`: whether one adds backlog evidence, which the ranking reads,
 // and whether one adds a model event, which is not ported and defers.
-import { rowTruthy } from "../../backlog/distinct.ts";
-import { backlogRows, type Saves } from "../../backlog/host-files.ts";
+import { dirname, join, resolve } from "node:path";
+
+import { backlogRows, forgeCacheBytes, type Saves } from "../../backlog/host-files.ts";
+export { forgeCacheBytes };
 import { UnsupportedBacklog } from "../../backlog/identity.ts";
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
@@ -22,36 +24,15 @@ const MODEL_EVENTS = [
   "effort-promotion",
 ];
 const EVENTS = ["friction", "failure", "complete", "select", ...MODEL_EVENTS];
-/** `BACKLOG_EVENTS` (orch_selection_history.py): every row the reconciliation reads. */
-const RECONCILE_EVENTS = [
-  ...EVENTS,
-  "filing",
-  "retro-upstream",
-  "review-round",
-  "review-cap",
-  "escalate",
-  "gate",
-  "dispatch",
-  "dispatch-exempt",
-  "dispatch-hold",
-];
 const FAILED = new Set<unknown>(["failed", "quota", "stall", "rework"]);
 /** A line that holds none of these cannot add a line to the report. */
 const MAYBE = pythonRegex(
   String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|filing|retro-upstream|\\`,
 );
-const RECONCILE_MAYBE = pythonRegex(
-  String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|filing|retro-upstream|issue|signature|#|\\`,
-);
 /** What `json.loads` may read and `JSON.parse` rejects. */
 const UNLIKE = pythonRegex(String.raw`NaN|Infinity|\x00|^\ufeff`);
 const FUTURE_FORM = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
-);
-/** The `ref` forms `issue_ref(legacy=True)` reads. */
-const ISSUE_REF = pythonRegex(
-  String.raw`^\s*(?:(?:(?:[\w.-]+/)?[\w.-]+)?#|https://(?:redirect\.)?github\.com/[^/]+/[^/]+/issues/|https:-github\.com-[\w.-]+-issues-)[1-9][0-9]{0,9}/?\s*\Z`,
-  "i",
 );
 const DAY = 86_400;
 
@@ -101,31 +82,11 @@ const futureBacklog = (row: Row, now: number): boolean =>
   (row.event === "friction" || row.event === "failure" || row.event === "complete") &&
   future(row, now);
 
-const attributable = (row: Row): boolean =>
-  ["signature", "issue", "group", "cause"].some((k) => rowTruthy(row[k])) ||
-  (typeof row.ref === "string" && (row.ref.includes("#") || row.ref.includes("/issues/")));
-
-/** A dated row whose `ref` names an issue adds reach or cost to it in the ranking. */
-const refersToIssue = (row: Row): boolean =>
-  row.unlinked !== true &&
-  row.ts !== undefined &&
-  row.ts !== null &&
-  typeof row.ref === "string" &&
-  ISSUE_REF.test(row.ref);
-
 /** A completion that did not succeed. */
 function unsuccessful({ event, outcome, failure_class: failure }: Row): boolean {
   if (event !== "complete") return false;
   return FAILED.has(outcome) || (failure !== undefined && failure !== null && failure !== "");
 }
-
-/** A row the ranking that follows a reconciliation would read. */
-const rankedByReconcile = (row: Row): boolean =>
-  row.event === "failure" ||
-  unsuccessful(row) ||
-  (row.event === "friction" && attributable(row)) ||
-  row.event === "filing" ||
-  row.event === "retro-upstream";
 
 /** Whether the row is backlog evidence, and whether it can add an unported model event. */
 function inspect(row: Row, sightings: Map<string, Sighting>, now: number): boolean {
@@ -140,51 +101,34 @@ function inspect(row: Row, sightings: Map<string, Sighting>, now: number): boole
   return false;
 }
 
-function inspectReconcile(row: Row, now: number, futureEvent: boolean): boolean {
-  const ranks = !futureEvent && rankedByReconcile(row);
-  if (rowTruthy(row.signature)) deferNow("backlog reconciliation needs Python");
-  // Python's live ledger reconciliation reads `issue`. The quiet-only route still cannot
-  // account for effects on its ordering from a dated `ref` without the shared ranker.
-  if ((rowTruthy(row.issue) || (!ranks && refersToIssue(row))) && !future(row, now))
-    deferNow("backlog reconciliation needs Python");
-  return ranks;
-}
-
-type LedgerEvidence = { evidence: boolean; ranking: boolean };
-
 /** Admit the ledger before staging any reconcile or report writes. */
-export function quietRows(rows: Iterable<Row>, now: number, reconcile = false): LedgerEvidence {
+export function quietRows(rows: Iterable<Row>, now: number): boolean {
   const sightings = new Map<string, Sighting>();
   let evidence = false;
-  let ranking = false;
   for (const row of rows) {
-    const futureEvent = futureBacklog(row, now);
-    if (reconcile) ranking = inspectReconcile(row, now, futureEvent) || ranking;
-    if (!futureEvent && inspect(row, sightings, now)) evidence = true;
+    if (!futureBacklog(row, now) && inspect(row, sightings, now)) evidence = true;
   }
   if ([...sightings.values()].some((seen) => seen.changed && seen.recent))
     deferNow("model events need Python");
-  return { evidence, ranking };
+  return evidence;
 }
 
-function* candidates(path: string, reconcile: boolean): Generator<Row> {
-  for (const { text } of ledgerLines(path, { events: reconcile ? RECONCILE_EVENTS : EVENTS })) {
-    if (!(reconcile ? RECONCILE_MAYBE : MAYBE).test(text)) continue;
+function* candidates(path: string): Generator<Row> {
+  for (const { text } of ledgerLines(path, { events: EVENTS })) {
+    if (!MAYBE.test(text)) continue;
     const row = parsed(text);
     if (row !== undefined) yield row;
   }
 }
 
-/** Whether the ledger holds backlog evidence. */
-export function quietLedger(
-  assets: YamlMap,
-  path: string,
-  now: number,
-  reconcile = false,
-): LedgerEvidence {
+export function admitBoardLedger(assets: YamlMap): void {
   checkStorage(assets);
   if (preference(assets, "ledger.layout") === "split") deferNow("split ledger needs Python");
-  return quietRows(candidates(path, reconcile), now, reconcile);
+}
+
+/** Whether the ledger holds backlog evidence. */
+export function quietLedger(path: string, now: number): boolean {
+  return quietRows(candidates(path), now);
 }
 
 // Admission passes no `saves`, so it reads the ledger and writes no cache.
@@ -199,4 +143,15 @@ export function rankingRows(
     if (error instanceof UnsupportedBacklog) deferNow(error.message);
     throw error;
   }
+}
+
+export function readBoardLedger(
+  env: { cwd: string; assetsPath: string; saves: Saves },
+  vars: NodeJS.ProcessEnv,
+): ReturnType<typeof backlogRows> {
+  return rankingRows(
+    join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl"),
+    vars,
+    env.saves,
+  );
 }

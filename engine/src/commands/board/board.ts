@@ -23,7 +23,6 @@ import {
   clock,
   formatNudgeLines,
   makeBoardReconcile,
-  NUDGE_STATE,
   nudgeCandidates,
   nudgeDay,
   nudgeDecisionPart,
@@ -151,7 +150,7 @@ function boardReport(parsed: ReturnType<typeof parseArgs>, env: BoardRun): Selec
   const assetsSeen = stampOf(assetsFile);
   const real = !absent(assetsFile);
   const assets = real ? requireRealHost(env, parsed) : undefined;
-  if (!real) requireQuietHost(env, pdir, parsed.flags.has("--reconcile"));
+  if (!real) requireQuietHost(env, pdir);
   const refused = refusal(parsed, flag, pdir);
   if (refused !== undefined) return refused;
   const extras =
@@ -185,7 +184,7 @@ const rankHook = (
     full: parsed.flags.has("--full"),
     mine: parsed.flags.has("--mine"),
     repo: flagValue(parsed, "--forge-repo"),
-    reconciling: extras?.reconcilePreference === true || extras?.reconcileRanking === true,
+    reconciling: extras?.reconcilePreference === true || parsed.flags.has("--reconcile"),
     retry: {
       assets: flagValue(parsed, "--assets"),
       plansDir: flagValue(parsed, "--plans-dir"),
@@ -334,17 +333,7 @@ function showBoard(
     { read: readAlerts, format: formatAlertLines },
     donePrefix(assets),
     reconciling
-      ? {
-          run: reconcileHook(
-            env,
-            parsed,
-            pdir,
-            assets,
-            preference || extras?.reconcileRanking === true,
-            rank,
-          ),
-          preference,
-        }
+      ? { run: reconcileHook(env, parsed, assets, preference, rank), preference }
       : undefined,
   );
 }
@@ -373,21 +362,19 @@ function boardPlansReader(
 }
 
 const reconcileHook = (
-  env: BoardEnv,
+  env: BoardRun,
   parsed: ReturnType<typeof parseArgs>,
-  pdir: string,
   assets: ReturnType<typeof requireRealHost> | undefined,
-  prepared: boolean,
+  preference: boolean,
   rank: ReturnType<typeof boardBacklog>,
 ) =>
   makeBoardReconcile(
     env,
     parsed.flags,
-    !absent(resolve(pdir, NUDGE_STATE)),
     assets?.raw,
     assets?.board.folded,
     assets?.board.prefixes.pending?.[0] ?? "pending",
-    prepared,
+    preference,
     rank,
   );
 

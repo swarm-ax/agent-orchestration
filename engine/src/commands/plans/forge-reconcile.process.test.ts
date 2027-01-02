@@ -14,16 +14,15 @@ import {
 } from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 import type { Exec } from "../../core/git-exec.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { readIssueSignatures, writeIssueSignatures } from "./forge-reconcile.ts";
+import { reconcileIssueSignatures as runReconcile } from "./forge-reconcile.ts";
 
-/** `reconcile_issue_signatures` in the two halves `board --reconcile` runs. */
 const reconcileIssueSignatures = (
-  ctx: Parameters<typeof readIssueSignatures>[0],
-  options: Parameters<typeof readIssueSignatures>[1],
-  now: Parameters<typeof writeIssueSignatures>[2],
+  ctx: Parameters<typeof runReconcile>[0],
+  options: Parameters<typeof runReconcile>[1],
+  now: Parameters<typeof runReconcile>[3],
   repos: Iterable<string>,
   oldest?: string,
-) => writeIssueSignatures(ctx, readIssueSignatures(ctx, options, repos, oldest), now, oldest);
+) => runReconcile(ctx, options, repos, now, oldest);
 
 const SIG = "hold:land-check:ci";
 const marker = `<!-- orch:friction-signature ${SIG} -->`;
