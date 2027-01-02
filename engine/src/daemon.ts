@@ -34,8 +34,8 @@ import {
   canUsePython,
   confine,
   daemonBackend,
-  planBatch,
   planLine,
+  PYTHON_MISSING,
   withoutSettingsCache,
   workerProcess,
   type CallerDurability,
@@ -50,6 +50,11 @@ type Caller = CallerDurability & {
 };
 type PythonState = { python?: string | undefined; scriptsId?: string };
 type Dispatch = (l: string, b: unknown, sig?: AbortSignal, c?: Caller) => Promise<string>;
+type Dispatcher = {
+  dispatch: Dispatch;
+  /** Why this line may not run, as far as that is known before anything runs. */
+  refusal: (line: string, batch: unknown, caller?: Caller) => string | undefined;
+};
 
 type Respond = (
   line: string,
@@ -60,64 +65,38 @@ type Respond = (
   budget?: number,
   caller?: Caller,
 ) => Promise<string>;
-const isFrame = (v: unknown): v is Frame =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
 
 function callerDurability(request: Frame): CallerDurability {
   const { durable, durable_error } = request as Record<string, unknown>;
   if (durable === undefined) return {};
   if (durable === "on" || durable === "off") return { durable };
-  return {
-    durable: "error",
-    durableError: typeof durable_error === "string" ? durable_error : "invalid hello durability",
-  };
+  const durableError =
+    durable === "error" && typeof durable_error === "string"
+      ? durable_error
+      : "invalid durable field in daemon.hello; action: send durable as on or off, or as error with a durable_error text, and retry";
+  return { durable: "error", durableError };
 }
 
-const skipBatchItem = (item: unknown) =>
-  isServiceRpc(item) ||
-  isLedgerRpc(item) ||
-  !isFrame(item) ||
-  df.isInvalidRequestHeader(item) ||
-  (item.cwd !== undefined && !df.validCwd(item.cwd));
-
+/** Checks every part of a batch before the first one runs. One refusal refuses them all. */
 async function respondBatch(
   line: string,
   request: unknown[],
   context: string,
-  state: Pick<ListenArgs, "events" | "backend" | "pins" | "config"> & {
-    allowPython: () => boolean;
-  },
-  dispatch: Dispatch,
+  { dispatch, refusal }: Dispatcher,
   signal?: AbortSignal,
   caller?: Caller,
 ): Promise<string> {
-  const { backend, pins, config, allowPython, events } = state;
-  const cwdOf = (item: unknown) =>
-    isFrame(item) && df.validCwd(item.cwd) ? item.cwd : caller?.cwd;
-  const pre = planBatch(
-    request,
-    context,
-    cwdOf,
-    skipBatchItem,
-    { backend, pins, durable: config.durable },
-    caller,
-    allowPython,
-  );
-  if (pre.error !== undefined) return rpcErrorReply(request, line, -32000, pre.error);
   const split =
-    ((pre.noPython === undefined || backend !== "ts") && shouldSplitLaneBatch(request)) ||
-    request.some(isServiceRpc) ||
-    request.some(isLedgerRpc);
-  const reply = await df.dispatchBatch(
-    line,
-    request,
-    context,
-    caller?.cwd,
-    (itemLine, item) => dispatch(itemLine, item, signal, caller),
-    split,
-  );
-  events.committed(request, reply);
-  return reply;
+    shouldSplitLaneBatch(request) || request.some(isServiceRpc) || request.some(isLedgerRpc);
+  const each = (run: (itemLine: string, item: unknown) => Promise<string>) =>
+    df.dispatchBatch(line, request, context, caller?.cwd, run, split);
+  let refused: string | undefined;
+  await each((itemLine, item) => {
+    refused ??= refusal(itemLine, item, caller);
+    return Promise.resolve("");
+  });
+  if (refused !== undefined) return rpcErrorReply(request, line, -32000, refused);
+  return each((itemLine, item) => dispatch(itemLine, item, signal, caller));
 }
 
 function responder(
@@ -125,12 +104,9 @@ function responder(
   worker: Awaited<ReturnType<typeof workerProcess>>,
   lanePool: LanePool,
   timer: NodeJS.Timeout,
-  state: Pick<ListenArgs, "events" | "services" | "backend" | "pins" | "config"> & {
-    allowPython: () => boolean;
-  },
-  dispatch: Dispatch,
+  { events, services, backend }: Pick<ListenArgs, "events" | "services" | "backend">,
+  run: Dispatcher,
 ): Respond {
-  const { events, services, backend } = state;
   const tsBackend = backend === "ts" || undefined;
   const workerPid = () => worker.child?.pid ?? process.pid;
   const resolveCwd = (req: Frame, c?: Caller) => (df.validCwd(req.cwd) ? req.cwd : c?.cwd);
@@ -140,7 +116,9 @@ function responder(
       return JSON.stringify({ ...header, error: { code: -32001, message: "VERSION_SKEW" } });
     if (Array.isArray(request) && request.length > 0) {
       timer.refresh();
-      return respondBatch(line, request, context, state, dispatch, signal, caller);
+      const reply = await respondBatch(line, request, context, run, signal, caller);
+      events.committed(request, reply);
+      return reply;
     }
     if (request.cwd !== undefined && !df.validCwd(request.cwd))
       return df.invalidCwdReply(request, line);
@@ -178,7 +156,12 @@ function responder(
       return "id" in request ? JSON.stringify({ ...header, result }) : "";
     }
     const cwd = resolveCwd(request, caller);
-    const reply = await dispatch(df.withCwd(context, cwd) + "\t" + line, request, signal, caller);
+    const reply = await run.dispatch(
+      df.withCwd(context, cwd) + "\t" + line,
+      request,
+      signal,
+      caller,
+    );
     events.committed(request, reply);
     return reply;
   };
@@ -550,12 +533,24 @@ async function runServer(
   signal: AbortSignal,
   args: ListenArgs & { python: () => string | undefined; allowPython: () => boolean },
 ) {
-  const { path, idle, runtime, port, pythonState, python: launch } = args;
+  const { path, idle, runtime, port, pythonState, python: launch, allowPython } = args;
   let pending = 0;
   let accepted = 0;
   const timer = setTimeout(() => {
     if (pending === 0) stop();
   }, idle * 1000);
+  const { backend, pins, config } = args;
+  const planOf = (line: string, batch: unknown, caller?: Caller) =>
+    planLine(line, batch, { backend, pins, durable: config.durable }, caller);
+  function refusal(line: string, batch: unknown, caller?: Caller): string | undefined {
+    if (isServiceRpc(batch) || isLedgerRpc(batch)) return undefined;
+    const { error, python, noPython } = planOf(line, batch, caller);
+    if (error !== undefined) return error;
+    if (python) return noPython ?? (allowPython() ? undefined : PYTHON_MISSING);
+    // The executor admits a batch that stays whole by itself.
+    if (noPython === undefined || Array.isArray(batch)) return undefined;
+    return dispatcher.admits?.(line) === false ? noPython : undefined;
+  }
   async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal, caller?: Caller) {
     // A reconcile stops when its client disconnects or the daemon stops (#1515 review F1).
     const rpcSignal = reqSignal === undefined ? signal : AbortSignal.any([reqSignal, signal]);
@@ -569,9 +564,7 @@ async function runServer(
       const slow = Array.isArray(batch)
         ? shouldSplitLaneBatch(batch)
         : classifyLane(batch) === "slow-io";
-      const { backend, pins, config } = args;
-      const plan = planLine(line, batch, { backend, pins, durable: config.durable }, caller);
-      const { error, python, shared, durable, noPython } = plan;
+      const { error, python, shared, durable, noPython } = planOf(line, batch, caller);
       if (error !== undefined) return rpcErrorReply(batch, line, -32000, error);
       if (!slow && shared) {
         const primary = await dispatcher.dispatch(line, batch, durable);
@@ -615,7 +608,7 @@ async function runServer(
     stop();
     return false;
   }
-  const respond = responder(path, dispatcher, lanePool, timer, args, dispatch);
+  const respond = responder(path, dispatcher, lanePool, timer, args, { dispatch, refusal });
   server.on("connection", (socket) => {
     const id = accepted++;
     clients.set(id, () => {

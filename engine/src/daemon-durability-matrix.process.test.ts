@@ -1,19 +1,18 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 
-import { isolate } from "../tooling/daemon-fixture.ts";
+import { connecting, resolved } from "../tooling/daemon-durable.fixture.ts";
+import { client } from "../tooling/daemon-fixture.ts";
 import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
-import { socketPath } from "./daemon-client.ts";
-import { interpreter, interpreterId } from "./daemon-path.ts";
 
 type State = "on" | "off" | "ilegible";
 type Change = "sin cambio" | "on->off" | "off->on" | "lectura que falla";
 type AssetsRoute = "absoluta" | "relativa+cwd";
 type Shape = "suelta" | "lote" | "notificacion";
+type Send = Awaited<ReturnType<typeof client>>["remote"];
 type Verdict = "BARRIER" | "NO_BARRIER" | "FAIL_CLOSED";
 
 type Reply = {
@@ -68,101 +67,61 @@ function expectedVerdict(clientState: State, daemonState: State, change: Change)
   return "NO_BARRIER";
 }
 
+/** One cell through the real client. The change lands after its read and before its hello arrives. */
 async function sendCell(
   dir: string,
-  sub: string,
-  identity: Record<string, string>,
+  send: Send,
   clientState: State,
   change: Change,
   route: AssetsRoute,
   shape: Shape,
   key: string,
 ): Promise<string> {
-  const baseEnv: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined) baseEnv[k] = v;
-  const env =
-    route === "relativa+cwd"
-      ? { ...baseEnv, AGENT_ORCHESTRATION_ASSETS: "assets.yaml" }
-      : { ...baseEnv, AGENT_ORCHESTRATION_ASSETS: dir + "/assets.yaml" };
-  const hello = {
-    jsonrpc: "2.0",
-    id: 0,
-    method: "daemon.hello",
-    ...identity,
-    cwd: dir,
-    python: interpreterId(interpreter()),
-    context: { env, umask: 0o22 },
-    assets: dir + "/assets.yaml",
-    durable: clientState === "ilegible" ? "error" : clientState,
-    ...(clientState === "ilegible"
-      ? { durable_error: dir + "/assets.yaml: expected mapping" }
-      : {}),
-  };
+  const relative = route === "relativa+cwd";
   const item = {
     jsonrpc: "2.0",
     ...(shape === "notificacion" ? {} : { id: 7 }),
     method: "mutate",
-    params: {
-      command: "log",
-      argv: [...friction, "--idempotency-key=" + key],
-    },
-    ...(route === "relativa+cwd" ? { cwd: sub } : {}),
+    params: { command: "log", argv: [...friction, "--idempotency-key=" + key] },
+    ...(relative ? { cwd: dir + "/sub" } : {}),
   };
-  const payload = shape === "lote" ? [item] : item;
-  const socket = createConnection(socketPath());
+  const previous = process.cwd();
+  const assets = process.env.AGENT_ORCHESTRATION_ASSETS;
+  process.chdir(dir);
+  if (relative) process.env.AGENT_ORCHESTRATION_ASSETS = "assets.yaml";
   try {
-    let buf = "";
-    const lines: string[] = [];
-    const nextLine = async () => {
-      while (lines.length === 0) {
-        const [chunk] = (await once(socket, "data", {
-          signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS),
-        })) as [Buffer];
-        buf += chunk.toString("utf8");
-        const parts = buf.split("\n");
-        buf = parts.pop() ?? "";
-        lines.push(...parts);
+    const flip = () => {
+      if (change === "on->off") writeAssets(dir, "off");
+      else if (change === "off->on") writeAssets(dir, "on");
+      else if (change === "lectura que falla") {
+        writeAssets(dir, clientState === "on" ? "on" : "off");
+        writeFileSync(dir + "/assets-eio", "");
       }
-      return lines.shift() ?? "";
     };
-    socket.write(JSON.stringify(hello) + "\n");
-    const ack = await nextLine();
-    assert.ok(ack.includes('"result"'), `hello failed: ${ack}`);
-
-    if (change === "on->off") writeAssets(dir, "off");
-    else if (change === "off->on") writeAssets(dir, "on");
-    else if (change === "lectura que falla") {
-      writeAssets(dir, clientState === "on" ? "on" : "off");
-      writeFileSync(dir + "/assets-eio", "");
-    }
-
-    socket.write(JSON.stringify(payload) + "\n");
-    return await nextLine();
+    const declared = (hello: Record<string, unknown>) => {
+      assert.equal(hello.durable, clientState === "ilegible" ? "error" : clientState);
+    };
+    const raw = JSON.stringify(shape === "lote" ? [item] : item);
+    const reply = await send(raw, connecting(flip, declared), PROCESS_HANG_TIMEOUT_MS);
+    assert.ok(reply !== undefined, "the daemon answers");
+    return reply.trim();
   } finally {
-    socket.destroy();
+    process.chdir(previous);
+    process.env.AGENT_ORCHESTRATION_ASSETS = assets;
   }
 }
 
 async function runDaemonMatrix(t: TestContext, daemonState: State): Promise<void> {
-  const { dir, start } = isolate(t);
+  const { dir, start } = resolved(t);
   cpSync("contracts", dir + "/engine/contracts", { recursive: true });
-  const sub = dir + "/sub";
-  mkdirSync(sub);
+  mkdirSync(dir + "/sub");
   writeAssets(dir, daemonState);
   process.env.AO_ALLOW_PYTHON = "0";
   process.env.AO_TEST_DIR = dir;
   process.env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent(hook);
   const child = start();
   await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
-  const checkout = (await import(
-    dir + "/engine/src/daemon-checkout.ts"
-  )) as typeof import("./daemon-checkout.ts");
-  const identity = {
-    engine_version: checkout.engineVersion,
-    engine_id: checkout.engineId,
-    scripts_id: checkout.scriptsId,
-    engine_root: checkout.engineRoot,
-  };
+  const { remote } = await client(dir);
   const rowCount = () =>
     existsSync(dir + "/ledger.jsonl")
       ? readFileSync(dir + "/ledger.jsonl", "utf8")
@@ -184,8 +143,7 @@ async function runDaemonMatrix(t: TestContext, daemonState: State): Promise<void
           const beforeRows = rowCount();
           const raw = await sendCell(
             dir,
-            sub,
-            identity,
+            remote,
             clientState,
             change,
             route,
@@ -202,7 +160,15 @@ async function runDaemonMatrix(t: TestContext, daemonState: State): Promise<void
               const parsed = JSON.parse(raw) as Reply | Reply[];
               const reply = Array.isArray(parsed) ? parsed[0] : parsed;
               assert.equal(reply?.error?.code, -32000, `${label}: ${raw}`);
-              assert.ok(reply.error.message.includes("action:"), `${label}: ${raw}`);
+              const cause =
+                clientState === "ilegible"
+                  ? "expected a top-level mapping; action: make its top level a YAML mapping and retry"
+                  : "could not read the file; action: restore read access to it and retry";
+              assert.equal(
+                reply.error.message,
+                `Cannot verify durability: ${dir}/assets.yaml: ${cause}`,
+                label,
+              );
             }
           } else {
             assert.equal(rowCount(), beforeRows + 1, `${label}: expected 1 new row, raw=${raw}`);

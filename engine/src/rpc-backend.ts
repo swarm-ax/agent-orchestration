@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import process from "node:process";
 
 import { record } from "./contracts.ts";
+import { parseAssets, preference } from "./core/assets.ts";
 import { keyed } from "./daemon-rpc.ts";
 import { envBackend, type Backend } from "./env-backend.ts";
 import { routeCommand, runtimeSettings } from "./slice-router/router.ts";
@@ -16,13 +17,56 @@ import {
 type Env = NodeJS.ProcessEnv;
 const options = { defaultEngine: "ts" } as const;
 
+export { assets } from "./assets-path.ts";
+export type DurabilityRead = { state: "on" | "off" } | { state: "error"; reason: string };
+let lastDurability: { key: string; state: "on" | "off" } | undefined;
+
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * Read `preferences.daemon.durability` fail-closed. A missing file is `off`. An error names its
+ * cause and the edit that repairs it, and is never cached.
+ */
+export function readDurability(path: string): DurabilityRead {
+  const broken = (cause: string, edit: string): DurabilityRead => ({
+    state: "error",
+    reason: `${path}: ${cause}; action: ${edit} and retry`,
+  });
+  let fault = broken("could not read the file", "restore read access to it");
+  try {
+    const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
+    if (stat === undefined) return { state: "off" };
+    if (!stat.isFile()) return broken("not a regular file", "replace it with a regular YAML file");
+    if (stat.size > 1_048_576n)
+      return broken(`${stat.size} bytes exceed the 1 MiB limit`, "reduce it to at most 1 MiB");
+    const key = `${path}\0${stat.dev}\0${stat.ino}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}`;
+    if (lastDurability?.key === key) return { state: lastDurability.state };
+    const bytes = readFile(path);
+    if (bytes === undefined) return { state: "off" };
+    fault = broken("not valid UTF-8", "save it as UTF-8");
+    const loaded = parseAssets(utf8.decode(bytes), path);
+    if (!loaded.ok)
+      return broken("expected a top-level mapping", "make its top level a YAML mapping");
+    const value = preference(loaded.assets, "daemon.durability");
+    if (value !== undefined && value !== "off" && value !== "on")
+      return broken(
+        "invalid preferences.daemon.durability",
+        "set preferences.daemon.durability to off or on",
+      );
+    const state = value === "on" ? "on" : "off";
+    lastDurability = { key, state };
+    return { state };
+  } catch {
+    return fault;
+  }
+}
+
 let last: { key: string; loaded: { assets: unknown } } | undefined;
 /** Keep the last valid file until it changes; never cache read or parse errors. */
 function load(path: string): ReturnType<typeof wireAssets> {
   try {
     const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
     if (stat === undefined) return wireAssets(path, readFile);
-    if (!stat.isFile() || stat.size > 1_048_576n) return { error: `${path}: not a regular file` };
     const key = `${path}\0${stat.dev}\0${stat.ino}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}`;
     if (last?.key === key) return last.loaded;
     const loaded = wireAssets(path, readFile);
@@ -117,7 +161,7 @@ export function requestEngineError(request: unknown, env: Env, cwd = "."): strin
 
 const NO_PYTHON =
   "This call requires Python; action: use a TypeScript-supported command, or unset AO_ALLOW_PYTHON for the caller and the daemon";
-const PYTHON_MISSING =
+export const PYTHON_MISSING =
   "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
 
 export type CallerDurability = {
@@ -125,13 +169,6 @@ export type CallerDurability = {
   durableError?: string | undefined;
   assets?: string | undefined;
 };
-
-function durabilityError(reason: string): string {
-  const fix = reason.includes("preferences.daemon.durability")
-    ? "set preferences.daemon.durability to off or on and retry"
-    : "restore read access and valid YAML in assets.yaml and retry";
-  return `Cannot verify durability (${reason}); action: ${fix}`;
-}
 
 export type CallPlan = {
   error: string | undefined;
@@ -141,18 +178,6 @@ export type CallPlan = {
   durable: boolean;
 };
 
-function liveDurability(path: string): "on" | "off" | { error: string } {
-  const loaded = load(path);
-  if ("error" in loaded) return loaded;
-  const prefs = record(loaded.assets) ? loaded.assets.preferences : undefined;
-  const daemon = record(prefs) ? prefs.daemon : undefined;
-  if (!record(daemon) || !("durability" in daemon)) return "off";
-  const value = daemon.durability;
-  return value === "on" || value === "off"
-    ? value
-    : { error: `${path}: invalid preferences.daemon.durability` };
-}
-
 function resolveDurability(
   env: Env,
   cwd: string,
@@ -160,19 +185,17 @@ function resolveDurability(
   daemonDurable: boolean,
   callerDurability?: CallerDurability,
 ): { durable: boolean; error: string | undefined } {
-  const reqDurable = callerDurability?.durable;
-  if (reqDurable === "error")
-    return {
-      durable: daemonDurable,
-      error: durabilityError(callerDurability?.durableError ?? "caller could not read durability"),
-    };
-  const given = callerDurability?.assets;
+  const { durable: asked, durableError, assets: given } = callerDurability ?? {};
   const raw = given !== undefined && given !== "" ? given : knownAssetsPath(env);
-  const live =
-    raw === undefined ? "off" : liveDurability(resolve(hasEnv ? cwd : process.cwd(), raw));
-  if (typeof live === "object")
-    return { durable: daemonDurable, error: durabilityError(live.error) };
-  return { durable: daemonDurable || reqDurable === "on" || live === "on", error: undefined };
+  const live: DurabilityRead =
+    asked === "error"
+      ? { state: "error", reason: durableError ?? "" }
+      : raw === undefined
+        ? { state: "off" }
+        : readDurability(resolve(hasEnv ? cwd : process.cwd(), raw));
+  if (live.state === "error")
+    return { durable: daemonDurable, error: "Cannot verify durability: " + live.reason };
+  return { durable: daemonDurable || asked === "on" || live.state === "on", error: undefined };
 }
 
 /** Plan a daemon line, `<context>\t<request>`, in its caller's environment. */
@@ -209,54 +232,6 @@ export function planLine(
     durable,
     shared: !python && (ts || durable === daemon.durable),
   };
-}
-
-/** Decide a whole batch across all lanes and notifications before running any item. */
-export function planBatch(
-  items: readonly unknown[],
-  context: string,
-  itemCwd: (item: unknown) => string | undefined,
-  skip: (item: unknown) => boolean,
-  daemon: { backend: Backend; pins: boolean; durable: boolean },
-  callerDurability?: CallerDurability,
-  canUsePython?: () => boolean,
-): { error: string | undefined; noPython: string | undefined } {
-  let noPython: string | undefined;
-  let firstCwd: string | undefined;
-  let saw = false;
-  let mixed = false;
-  for (const item of items) {
-    if (skip(item)) {
-      mixed = true;
-      continue;
-    }
-    const cwd = itemCwd(item);
-    if (saw && cwd !== firstCwd) mixed = true;
-    else if (!saw) {
-      firstCwd = cwd;
-      saw = true;
-    }
-    const ctx =
-      cwd === undefined
-        ? context
-        : context === "null"
-          ? JSON.stringify({ cwd })
-          : context.slice(0, -1) + ',"cwd":' + JSON.stringify(cwd) + "}";
-    const plan = planLine(ctx + "\t", item, daemon, callerDurability);
-    noPython ??= plan.noPython;
-    if (plan.error !== undefined) return { error: plan.error, noPython };
-    if (plan.python && plan.noPython !== undefined) return { error: plan.noPython, noPython };
-    if (plan.python && canUsePython?.() === false) return { error: PYTHON_MISSING, noPython };
-  }
-  if (
-    noPython !== undefined &&
-    daemon.backend === "ts" &&
-    mixed &&
-    items.length > 1 &&
-    items.some(keyed)
-  )
-    return { error: noPython, noPython };
-  return { error: undefined, noPython };
 }
 
 /**

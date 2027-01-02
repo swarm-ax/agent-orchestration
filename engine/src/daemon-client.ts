@@ -14,7 +14,7 @@ import { checkoutIdentity, directoryId, runtimePath, type Identity } from "./dae
 import { isSlowIoRaw, resolveSlowIoDeadline } from "./daemon-lane-classify.ts";
 import { creationMode, interpreter, interpreterId, socketPath } from "./daemon-path.ts";
 import { isServiceRpc } from "./daemon-services-rpc.ts";
-import { assets, readDurability } from "./daemon-settings.ts";
+import { assets, readDurability } from "./rpc-backend.ts";
 
 export { checkoutIdentity, directoryId, runtimePath, socketPath };
 

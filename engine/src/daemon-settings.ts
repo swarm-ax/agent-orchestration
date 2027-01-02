@@ -6,35 +6,6 @@ import { record } from "./contracts.ts";
 import { preference } from "./core/assets.ts";
 import { parseYaml, type YamlValue } from "./core/yaml.ts";
 import { socketPath } from "./daemon-path.ts";
-import { readFile, wireAssets } from "./slice-router/wire-assets.ts";
-
-export { assets };
-export type DurabilityRead = { state: "on" | "off" } | { state: "error"; reason: string };
-let lastDurability: { key: string; state: "on" | "off" } | undefined;
-
-/** Read `preferences.daemon.durability` fail-closed. Missing file is `off`; errors are never cached. */
-export function readDurability(path: string): DurabilityRead {
-  try {
-    const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
-    if (stat === undefined) return { state: "off" };
-    if (!stat.isFile() || stat.size > 1_048_576n)
-      return { state: "error", reason: `${path}: not a readable regular file within 1 MiB` };
-    const key = `${path}\0${stat.dev}\0${stat.ino}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}`;
-    if (lastDurability?.key === key) return { state: lastDurability.state };
-    const loaded = wireAssets(path, readFile);
-    if ("error" in loaded) return { state: "error", reason: loaded.error };
-    const prefs = record(loaded.assets) ? loaded.assets.preferences : undefined;
-    const daemon = record(prefs) ? prefs.daemon : undefined;
-    const value = record(daemon) && "durability" in daemon ? daemon.durability : undefined;
-    if (value !== undefined && value !== "off" && value !== "on")
-      return { state: "error", reason: `${path}: invalid preferences.daemon.durability` };
-    const state = value === "on" ? "on" : "off";
-    lastDurability = { key, state };
-    return { state };
-  } catch {
-    return { state: "error", reason: `${path}: could not read or parse assets YAML` };
-  }
-}
 
 export type Settings = {
   enabled: boolean;
