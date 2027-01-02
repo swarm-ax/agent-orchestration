@@ -7,9 +7,10 @@ import {
   type Gate,
 } from "../review/node-round-io.ts";
 import type { CompositorGate } from "./compositor.ts";
-import { gateKey, repoAliases, repoKey, type JsonObject } from "./entry.ts";
-import { logRepo, type p9a } from "./node-facts.ts";
-import type { GateLike } from "./node-review-context.ts";
+import { gateKey, HOLD, repoAliases, repoKey, stop, type JsonObject } from "./entry.ts";
+import { p9a, logRepo } from "./node-facts.ts";
+import { stopHold, type GateLike, type PreSlice } from "./node-review-context.ts";
+import type { RevApp } from "./node-reviews.ts";
 
 type Env = p9a.NodeLandingEnv;
 type Ns = Record<string, unknown>;
@@ -99,4 +100,36 @@ export function makeLandingGate(
     pinPlanRepo,
   };
   return { gate, grants };
+}
+
+export type ObservedPol = {
+  ledgerPath: string;
+  repo: string | null;
+  ref: string;
+  required: boolean;
+};
+
+export function confirmObservedStatus(
+  envO: Env,
+  files: Pick<f.StateFiles, "realpath">,
+  a: Ns,
+  pre: PreSlice & { gate: NodeGate },
+  pol: ObservedPol,
+  app: RevApp,
+  em: Env["out"],
+): number {
+  const pf = pre.landingPreflight;
+  if (!pf) {
+    const missing = stop(HOLD + "rerun land-check");
+    return stopHold<NodeGate>(a, pre.gate, missing, "preflight", em);
+  }
+  const env: Env = Object.assign({}, envO, { out: em, assets: pre.assets });
+  const adm = p9a.nodeAdmissionPorts(env, a, pre.decidedAssets);
+  const ad = { raw: pre.replay, ledgerRealpath: files.realpath(pol.ledgerPath) };
+  const qualifying = app.qualifying ? f.toPy(app.qualifying as unknown as JsonObject) : null;
+  const ready = app.ready.map((r) => f.toPy(r as unknown as JsonObject));
+  const { repo, ref, required } = pol;
+  const r1 = { repoDir: pre.repoDir, repo, ref, current: pf.current, required };
+  const result = f.confirmReviewedStatus(adm, a, ad, { ...r1, qualifying, ready });
+  return stopHold<NodeGate>(a, pre.gate, result, "receipt-or-forge", em);
 }
