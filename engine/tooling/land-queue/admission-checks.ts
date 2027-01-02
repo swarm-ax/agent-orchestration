@@ -1,4 +1,4 @@
-import { GitHubError } from "./github.ts";
+import { GitHubError, isRateLimitDetail } from "./github.ts";
 import {
   DEFAULT_REQUIRED_PR_CHECKS,
   evaluatePrChecks,
@@ -35,7 +35,7 @@ function classifyReadError(error: unknown): "auth" | "client" | "transient" {
   if (!(error instanceof GitHubError)) return "transient";
   const { status, rateLimited, message } = error;
   if (status === 401) return "auth";
-  if (status === 403) return rateLimited || /rate limit/iu.test(message) ? "transient" : "auth";
+  if (status === 403) return rateLimited || isRateLimitDetail(message) ? "transient" : "auth";
   if (status === 408 || status === 429) return "transient";
   if (status >= 400 && status < 500) return "client";
   return "transient";
@@ -85,11 +85,11 @@ export async function checkAdmission(
         ),
       );
     }
-    if (kind === "client") {
+    if (kind === "client" && error instanceof GitHubError) {
       return {
         kind: "eject",
         reason: oneLine(
-          `required PR checks read failed (${detail}); verify commit ${pull.headSha} exists and token can read check runs, then re-enqueue with node engine/tooling/land-queue/cli.ts enqueue ${pull.number} --head ${pull.headSha}`,
+          `required PR checks read failed (HTTP ${error.status}); verify commit ${pull.headSha} exists and token can read check runs, then re-enqueue with node engine/tooling/land-queue/cli.ts enqueue ${pull.number} --head ${pull.headSha}`,
         ),
       };
     }

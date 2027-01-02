@@ -136,9 +136,9 @@ void test("permanent auth errors throw GitHubError with HTTP status and permissi
     );
   }
 });
-void test("permanent 4xx errors eject immediately even with NaN queuedAt and surface HTTP status", async () => {
+void test("permanent 4xx errors eject immediately even with NaN queuedAt and omit raw body", async () => {
   for (const status of [400, 404, 422]) {
-    const detail = `No commit found ${"x".repeat(400)}`;
+    const detail = `No commit found [evil](https://evil.test) <img src=x onerror=alert(1)> ${"x".repeat(400)}`;
     const decision = await checkAdmission(
       { ...pull, queuedAt: NaN },
       () => Promise.reject(new GitHubError(status, detail)),
@@ -146,9 +146,9 @@ void test("permanent 4xx errors eject immediately even with NaN queuedAt and sur
       ["ci"],
     );
     assert.equal(decision.kind, "eject");
-    assert.match(decision.reason, new RegExp(`HTTP ${status}:`, "u"));
+    assert.match(decision.reason, new RegExp(`\\(HTTP ${status}\\)`, "u"));
     assert.match(decision.reason, /enqueue 1 --head/u);
-    assert.ok(decision.reason.includes("..."), decision.reason);
+    assert.doesNotMatch(decision.reason, /evil\.test|<img|No commit found/u);
   }
 });
 void test("transient HTTP and network errors wait even past the deadline and surface cause", async () => {
@@ -179,6 +179,20 @@ void test("transient HTTP and network errors wait even past the deadline and sur
   );
   assert.equal(byMessage.kind, "wait");
   assert.match(byMessage.reason, /HTTP 403:/u);
+  const abuse = await checkAdmission(
+    pull,
+    () =>
+      Promise.reject(
+        new GitHubError(
+          403,
+          "You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.",
+        ),
+      ),
+    now + 9_000_000,
+    ["ci"],
+  );
+  assert.equal(abuse.kind, "wait");
+  assert.match(abuse.reason, /HTTP 403:.*abuse detection/u);
   const network = await checkAdmission(
     pull,
     () => Promise.reject(new GitHubError(0, "socket hang up")),

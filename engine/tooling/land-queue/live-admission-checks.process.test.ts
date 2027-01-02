@@ -40,7 +40,7 @@ void test("live planning ejects permanent 4xx check reads, waits on 503, and fai
   const outage = f.open(4);
   const read = f.deps.github.checkRunsRest;
   f.deps.github.checkRunsRest = async (head) => {
-    if (head === missing.headSha) throw new GitHubError(404, "Not Found");
+    if (head === missing.headSha) throw new GitHubError(404, "Not Found [evil](https://evil.test)");
     if (head === unprocessable.headSha) throw new GitHubError(422, "No commit found for SHA");
     if (head === outage.headSha) throw new GitHubError(503, "Service Unavailable");
     return read(head);
@@ -52,14 +52,12 @@ void test("live planning ejects permanent 4xx check reads, waits on 503, and fai
     [green.number],
   );
   assert.deepEqual(f.labelled(), [green.number, outage.number]);
-  assert.match(
-    f.comments.find(({ pr }) => pr === missing.number)?.body ?? "",
-    /HTTP 404: Not Found/u,
-  );
-  assert.match(
-    f.comments.find(({ pr }) => pr === unprocessable.number)?.body ?? "",
-    /HTTP 422: No commit found for SHA/u,
-  );
+  const missingBody = f.comments.find(({ pr }) => pr === missing.number)?.body ?? "";
+  assert.match(missingBody, /\(HTTP 404\)/u);
+  assert.doesNotMatch(missingBody, /evil\.test|Not Found/u);
+  const unprocessableBody = f.comments.find(({ pr }) => pr === unprocessable.number)?.body ?? "";
+  assert.match(unprocessableBody, /\(HTTP 422\)/u);
+  assert.doesNotMatch(unprocessableBody, /No commit found/u);
   assert.match(plan.lines.join("\n"), /checks unavailable \(HTTP 503: Service Unavailable\)/u);
 
   const g = liveFixture(t);

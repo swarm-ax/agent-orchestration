@@ -9,7 +9,12 @@ const TOKEN = "ghs_secret_token";
 const json = (value: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(value), { status, headers });
 
-function limited(status: number, headers: Record<string, string>, body = {}) {
+function limited(
+  status: number,
+  headers: Record<string, string>,
+  body = {},
+  retryBudgetMs?: number,
+) {
   const slept: number[] = [];
   let clock = 1_000_000;
   let attempts = 0;
@@ -17,6 +22,7 @@ function limited(status: number, headers: Record<string, string>, body = {}) {
     repo: "o/r",
     token: TOKEN,
     now: () => clock,
+    ...(retryBudgetMs === undefined ? {} : { retryBudgetMs }),
     sleep: (ms) => {
       slept.push(ms);
       return Promise.resolve((clock += ms));
@@ -67,6 +73,33 @@ void test("waits as long as the rate limit asks, or fails at once past the budge
       /failed \(403\)/u.test(error.message),
   );
   assert.deepEqual([exhausted.slept, exhausted.attempts()], [[], 1]);
+  const abuseBody = {
+    message:
+      "You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.",
+  };
+  const abuse = limited(403, {}, abuseBody);
+  await abuse.run();
+  assert.deepEqual(abuse.slept, [60_000]);
+  const abuseExhausted = limited(403, {}, abuseBody, 10_000);
+  await assert.rejects(
+    abuseExhausted.run(),
+    (error: unknown) =>
+      error instanceof GitHubError &&
+      error.status === 403 &&
+      error.rateLimited === true &&
+      /abuse detection/u.test(error.message),
+  );
+  assert.deepEqual([abuseExhausted.slept, abuseExhausted.attempts()], [[], 1]);
+  const notAccessible = limited(403, {}, { message: "Resource not accessible by integration" });
+  await assert.rejects(
+    notAccessible.run(),
+    (error: unknown) =>
+      error instanceof GitHubError &&
+      error.status === 403 &&
+      error.rateLimited === false &&
+      /Resource not accessible by integration/u.test(error.message),
+  );
+  assert.deepEqual([notAccessible.slept, notAccessible.attempts()], [[], 1]);
 });
 
 void test("falls back to the gh token only when the environment has none", () => {

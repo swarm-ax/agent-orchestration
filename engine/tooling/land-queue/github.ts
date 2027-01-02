@@ -73,12 +73,14 @@ function snapshot({ labels, reviewThreads, timelineItems, ...pull }: Node): Pull
 const isRateLimit = (errors: unknown) =>
   Array.isArray(errors) &&
   errors.some((e: { type?: unknown } | null) => /^RATE_LIMIT(?:ED)?$/u.test(String(e?.type)));
+export const isRateLimitDetail = (detail: string): boolean =>
+  /rate limit|abuse detection/iu.test(detail);
 const rateLimited = ({ status, headers }: Response, detail: string) =>
   status === 429 ||
   (status === 403 &&
     (headers.has("retry-after") ||
       headers.get("x-ratelimit-remaining") === "0" ||
-      /rate limit/iu.test(detail)));
+      isRateLimitDetail(detail)));
 
 function retryHint(response: Response, detail: string, now: number): number | undefined {
   const { status, headers } = response;
@@ -88,7 +90,7 @@ function retryHint(response: Response, detail: string, now: number): number | un
   if (after !== null)
     return /^\d+$/u.test(after) ? Number(after) * 1000 : Date.parse(after) - now || 0;
   if (spent) return Number(headers.get("x-ratelimit-reset")) * 1000 - now || 0;
-  return /secondary rate/iu.test(detail) ? 60_000 : 0;
+  return /secondary rate|abuse detection/iu.test(detail) ? 60_000 : 0;
 }
 function requestTimeoutMs(timeLeft: number, retryLeft: number): number {
   if (timeLeft <= 0) throw new WaitDeadlineError();
