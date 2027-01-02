@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -136,7 +136,14 @@ for (const [label, size, code] of [
     writeFileSync(
       join(dir, "git"),
       `#!/bin/sh
-case "$2" in
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-replace-objects) shift ;;
+    -c) shift 2 ;;
+    *) break ;;
+  esac
+done
+case "$1" in
   diff) cat diff ;;
   patch-id) : > patch-called; cat >/dev/null; exit ${code} ;;
   *) exit 2 ;;
@@ -244,4 +251,66 @@ void test("comparison requires a successful current version observation", () => 
       !(error instanceof Defer) &&
       error.message === "patch comparison requires a successful observation",
   );
+});
+
+void test("nodePatchId isolates hooks, fsmonitor, and lazy fetch", () => {
+  const dir = mkdtempSync(join(box, "patchid-iso-"));
+  const hooksDir = join(dir, "hooks");
+  const trap = join(dir, "trap.log");
+  mkdirSync(hooksDir, { recursive: true });
+  for (const name of ["pre-commit", "reference-transaction", "post-checkout"])
+    writeFileSync(join(hooksDir, name), `#!/bin/sh\necho ${name} >> '${trap}'\n`, { mode: 0o755 });
+  const fsmon = join(dir, "fsmon.sh");
+  writeFileSync(fsmon, `#!/bin/sh\necho fsmonitor >> '${trap}'\nexit 1\n`, { mode: 0o755 });
+  const g = (...args: string[]) =>
+    execFileSync("git", ["-C", repo.dir, ...args], { env: gitEnv, encoding: "utf8" }).trim();
+  const prevHooks = g("config", "--local", "--default", "", "--get", "core.hooksPath");
+  const prevFsmon = g("config", "--local", "--default", "", "--get", "core.fsmonitor");
+  try {
+    g("config", "core.hooksPath", hooksDir);
+    g("config", "core.fsmonitor", fsmon);
+    const { patch } = makeHooks(repo.dir, repo.base, repo.textHead);
+    const res = patch.patchId(repo.base, repo.textHead);
+    assert.ok(res.patch, `expected patch-id result, got ${JSON.stringify(res)}`);
+    assert.equal(
+      existsSync(trap),
+      false,
+      `trap executed: ${existsSync(trap) ? readFileSync(trap, "utf8") : ""}`,
+    );
+  } finally {
+    if (prevHooks === "") g("config", "--local", "--unset-all", "core.hooksPath");
+    else g("config", "core.hooksPath", prevHooks);
+    if (prevFsmon === "") g("config", "--local", "--unset-all", "core.fsmonitor");
+    else g("config", "core.fsmonitor", prevFsmon);
+  }
+});
+
+void test("nodePatchId defers on missing promisor blob instead of returning empty", () => {
+  const dir = mkdtempSync(join(box, "patchid-promisor-"));
+  const work = join(dir, "repo");
+  const remote = join(dir, "remote.git");
+  execFileSync("git", ["init", "-q", "-b", "main", "--template=", work], { env: gitEnv });
+  const g = (...args: string[]) =>
+    execFileSync("git", args, { cwd: work, env: gitEnv, encoding: "utf8" }).trim();
+  writeFileSync(join(work, "a.txt"), "one\n");
+  g("add", "a.txt");
+  g("commit", "-qm", "base");
+  const base = g("rev-parse", "HEAD");
+  writeFileSync(join(work, "a.txt"), "two\n");
+  g("add", "a.txt");
+  g("commit", "-qm", "head");
+  const head = g("rev-parse", "HEAD");
+  execFileSync("git", ["clone", "-q", "--bare", "--no-hardlinks", work, remote], { env: gitEnv });
+  g("config", "core.repositoryformatversion", "1");
+  g("config", "extensions.partialClone", "lazy");
+  g("config", "remote.lazy.url", "file://" + remote);
+  g("config", "remote.lazy.promisor", "true");
+  g("config", "remote.lazy.partialclonefilter", "blob:none");
+  const blob = g("rev-parse", `${base}:a.txt`);
+  rmSync(join(work, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+  const { patch } = makeHooks(work, base, head);
+  assert.throws(() => patch.patchId(base, head), {
+    name: "Error",
+    message: "patch diff requires lazy fetch",
+  });
 });

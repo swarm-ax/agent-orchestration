@@ -10,10 +10,17 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { test } from "node:test";
 
-const GLOBAL_NO_VALUE = new Set(["--no-replace-objects", "--no-optional-locks", "--no-pager"]);
+const GLOBAL_NO_VALUE = new Set([
+  "--no-replace-objects",
+  "--no-optional-locks",
+  "--no-pager",
+  "--no-lazy-fetch",
+  "--literal-pathspecs",
+]);
 const SAFE_CONFIG_OVERRIDES = new Set(["core.fsmonitor=false", "core.hooksPath=/dev/null"]);
 const READ_ONLY_SUBCOMMANDS = new Set([
   "cat-file",
+  "check-attr",
   "for-each-ref",
   "ls-files",
   "ls-tree",
@@ -149,7 +156,11 @@ export function inspectGitCommand(
   if (subIndex < 0) return { readOnly: false, effectiveCwd, allowInput: false };
   const sub = args[subIndex] ?? "";
   if (READ_ONLY_SUBCOMMANDS.has(sub)) {
-    return { readOnly: true, effectiveCwd, allowInput: sub === "patch-id" || sub === "cat-file" };
+    return {
+      readOnly: true,
+      effectiveCwd,
+      allowInput: sub === "patch-id" || sub === "cat-file" || sub === "check-attr",
+    };
   }
   return {
     readOnly: isReadOnlySubcommand(sub, args.slice(subIndex + 1)),

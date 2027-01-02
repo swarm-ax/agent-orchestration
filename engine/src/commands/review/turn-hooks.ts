@@ -75,11 +75,13 @@ export function reviewAuthorRuns(
     const ok =
       (roles.includes("implementer") && ev === "self-review") ||
       ((ev === "complete" || ev === "select") && roles.includes(String(entryRole({ role }))));
+    const ids = [runKey(r.get("run_id")), runKey(r.get("worker_run"))].filter(
+      (id): id is string => id !== undefined,
+    );
     const name = aliasRepo(repo, aliases);
     const hit = name !== null && names.has(name) && key(rf) === rk;
-    if (!ok || !shadowMatch(r as unknown as Row, hit, "author")) continue;
-    for (const id of [runKey(r.get("run_id")), runKey(r.get("worker_run"))])
-      if (id !== undefined) runs.add(id);
+    if (!ok || ids.length === 0 || !shadowMatch(r as unknown as Row, hit, "author")) continue;
+    for (const id of ids) runs.add(id);
   }
   return runs;
 }

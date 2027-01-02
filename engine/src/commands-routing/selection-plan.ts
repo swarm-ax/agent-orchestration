@@ -3,6 +3,7 @@ import { basename, dirname, resolve } from "node:path";
 import { ITEM_ID } from "../commands/plans/item-meta.ts";
 import { locateNamed, scanPlan, type Plan } from "../commands/plans/plan-file.ts";
 import { itemsLayout, type Layout } from "../commands/plans/table.ts";
+import { rstrip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import type { Early } from "./select-host.ts";
@@ -70,6 +71,21 @@ function supportedCells(layout: Layout): boolean {
   return true;
 }
 
+const UNBLOCKED = pythonRegex(String.raw`^<!-- orch:unblocked (.+) -->\Z`);
+
+// Python's select only reads orch:closed and orch:paused inside Current state.
+// orch:unblocked is ignored by select; closed, paused, unknown, or malformed markers defer.
+function hasUnsupportedMetadata(file: Plan): boolean {
+  if (file.span === undefined) return false;
+  for (let index = file.span[0] + 1; index < file.span[1]; index++) {
+    const raw = file.plain[index] ?? "";
+    if (!raw.includes("<!-- orch:")) continue;
+    const line = rstrip(raw);
+    if (!UNBLOCKED.test(line) || line.includes("<!-- orch:", 1)) return true;
+  }
+  return false;
+}
+
 /** _selection_plan and _selection_owner_answer precede the cap and any receipt lock. */
 export function checkSelectionPlan(
   host: Host,
@@ -96,8 +112,7 @@ export function checkSelectionPlan(
     return deferNow("selection plan path needs Python");
   }
   if (!snapshot.bytes.equals(file.base.bytes)) deferNow("plan changed");
-  if (file.lines.some((line) => line.includes("<!-- orch:")))
-    deferNow("selection plan contains orchestration metadata");
+  if (hasUnsupportedMetadata(file)) deferNow("selection plan contains orchestration metadata");
   const layout = itemsLayout(file);
   if (
     layout?.columns.has("id") !== true ||

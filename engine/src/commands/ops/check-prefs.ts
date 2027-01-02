@@ -77,6 +77,8 @@ const plainEvidence: Rule = (value) =>
   (value instanceof Map &&
     [...value].every(([key, item]) => evidenceFields.get(key)?.(item) === true));
 
+export const approvalList: Rule = Array.isArray;
+
 /**
  * Preferences whose value `check` validates and prints nothing for, but for the warnings
  * `preferenceWarnings` adds. Every other preference still has to equal the shipped example.
@@ -93,7 +95,7 @@ const RULES = new Map<string, Rule>([
   ["runtime.engine_install", oneOf("auto ask off")],
   ["runtime.native", flag],
   // The full check validates each entry against the catalog.
-  ["approved_emergency", Array.isArray],
+  ["approved_emergency", approvalList],
   ["models.avoid", listOf(named)],
   ["catalog.stale_days", (value) => value === null || whole(0, Number.MAX_SAFE_INTEGER)(value)],
   ["retro.upstream_auto", listOf(forgeRepo)],

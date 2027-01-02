@@ -661,7 +661,13 @@ jobs:
     if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
     defaults: *engine-defaults
+    env:
+      AO_REFERENCES_SHARD: ${{ matrix.shard }}
     steps:
       - *checkout
       - *node
@@ -671,7 +677,7 @@ jobs:
       - *install
       - *build-test-cli
       - name: Run tests that read skill files
-        run: pnpm exec node tooling/run-tests.ts --group references
+        run: pnpm exec node tooling/run-tests.ts --group references --shard "$AO_REFERENCES_SHARD"
       - name: Upload isolated recovery evidence
         if: *recovery-exists
         uses: *upload-recovery

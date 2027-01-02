@@ -58,6 +58,41 @@ export const planAnswers: Case[] = [
   },
   { name: "plan item untagged", plan: threads(one, ""), args: review },
   { name: "plan item empty ref", plan: plan.replace("#7", "").replace("#8", "-"), args: review },
+  {
+    name: "plan item unblocked marker",
+    plan: plan + '\n<!-- orch:unblocked {"seed":"2026-01-01T00:00:00Z"} -->\n',
+    args: [...review, ...run],
+  },
+  {
+    name: "plan item unblocked marker before table",
+    plan: plan.replace(
+      "## Current state\n",
+      '## Current state\n<!-- orch:unblocked {"seed":"2026-01-01T00:00:00Z","grow":"2026-01-02T00:00:00Z"} -->\n',
+    ),
+    args: [...review, ...run],
+  },
+  {
+    name: "plan item prose markers outside current state",
+    plan:
+      plan +
+      "\n## Notes\n\nMentions `<!-- orch:paused ... -->`, `<!-- orch:items:start -->`, and `<!-- orch:closed ... -->`.\n",
+    args: [...review, ...run],
+  },
+  {
+    name: "plan item unblocked marker trailing whitespace",
+    plan: plan + '\n<!-- orch:unblocked {"seed":"2026-01-01T00:00:00Z"} -->   \t\n',
+    args: [...review, ...run],
+  },
+  {
+    name: "plan item 32k spaces line",
+    plan: plan + "\n" + " ".repeat(32_000) + "note\n",
+    args: [...review, ...run],
+  },
+  {
+    name: "plan item fenced marker",
+    plan: plan + "\n~~~\n<!-- orch:closed date -->\n~~~\n",
+    args: [...review, ...run],
+  },
 ];
 
 const comment = "selection plan contains orchestration metadata";
@@ -72,11 +107,6 @@ export const planDefers: (Case & { reason: string })[] = [
     name: "dependencies",
     plan: plan.replace("Decisions", "After").replace("#8 | no | |", "#8 | no | seed |"),
     reason: cells,
-  },
-  {
-    name: "fenced marker",
-    plan: plan + "\n~~~\n<!-- orch:closed date -->\n~~~\n",
-    reason: comment,
   },
   { name: "snapshot", plan, home: { "plans/p.threads.json": "{}" }, reason: sidecar },
   { name: "valid receipt", plan, home: { [receipt]: "{}" }, reason: sidecar },
@@ -94,6 +124,41 @@ export const planDefers: (Case & { reason: string })[] = [
   { name: "overlong pause integer", plan: repeated("9".repeat(5000)), reason: comment },
   { name: "nested pause reader stays deferred", plan: repeated(deep), reason: comment },
   { name: "closed", plan: plan + "<!-- orch:closed 2026-01-01 -->\n", reason: comment },
+  {
+    name: "unblocked plus pause",
+    plan:
+      plan +
+      '\n<!-- orch:unblocked {"seed":"2026-01-01T00:00:00Z"} -->\n<!-- orch:paused {"item seed":"wait"} -->\n',
+    reason: comment,
+  },
+  {
+    name: "unblocked plus closed",
+    plan:
+      plan +
+      '\n<!-- orch:unblocked {"seed":"2026-01-01T00:00:00Z"} -->\n<!-- orch:closed 2026-01-01 -->\n',
+    reason: comment,
+  },
+  { name: "malformed unblocked", plan: plan + "\n<!-- orch:unblocked -->\n", reason: comment },
+  {
+    name: "smuggled second marker",
+    plan: plan + '\n<!-- orch:unblocked {} --> <!-- orch:paused {"plan":"wait"} -->\n',
+    reason: comment,
+  },
+  {
+    name: "unknown marker in current state",
+    plan: plan + "\n<!-- orch:unknown foo -->\n",
+    reason: comment,
+  },
+  {
+    name: "unclosed marker in current state",
+    plan: plan + "\n<!-- orch:unblocked {\n",
+    reason: comment,
+  },
+  {
+    name: "items marker in current state",
+    plan: plan + "\n<!-- orch:items:start -->\n",
+    reason: comment,
+  },
   { name: "missing", reason: "selection plan path needs Python" },
   {
     name: "duplicate",

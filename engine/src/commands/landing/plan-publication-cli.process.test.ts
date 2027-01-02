@@ -2,7 +2,7 @@
 // approval and the receipt. Set AO_TEST_LAND_CHECK_BINARY to run the same cases on a native build.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
@@ -193,3 +193,55 @@ for (const [engine, command] of ENGINES)
         assert.deepEqual(landed, fx.python());
       });
   }
+
+for (const [engine, command] of ENGINES)
+  for (const adapter of ADAPTERS)
+    for (const [name, change, code] of [
+      ["assets comment", "echo '# note' >> assets", 0],
+      ["assets followups", "printf 'followups:\\n  - text: later\\n' >> assets", 0],
+      ["updated below policy", "echo updated: 2027-01-02 >> assets", 0],
+      ["integer to float", "sed -i 's/version: 1/version: 1.0/' assets", 3],
+      ["round limit", "sed -i 's/max_rounds: 3/max_rounds: 4/' assets", 3],
+      ["signed zero", "sed -i 's/weight: 0.0/weight: -0.0/' assets", 3],
+      ["AGENTS.md touch", "touch AGENTS.md", 0],
+      ["orchestration touch", "touch .agents/orchestration.md", 0],
+      ["orchestration policy", "echo '- Land: manual' >> .agents/orchestration.md", 3],
+      ["orchestration deletion", "rm .agents/orchestration.md", 3],
+      ["assets policy", "echo 'new_policy: true' >> assets", 3],
+      ["checkout policy", "echo '- Land: manual' >> AGENTS.md", 3],
+    ] as const)
+      void test(`${engine}, ${adapter}: ${name} during the final Git read`, (t) => {
+        const fx = fixture(t, "plan-x", adapter !== "github");
+        fx.reset([]);
+        mkdirSync(join(fx.repo, ".agents"), { recursive: true });
+        writeFileSync(join(fx.repo, ".agents/orchestration.md"), "- Land: squash merge\n");
+        const policy = readFileSync(fx.assets, "utf8").replace(
+          "  review:",
+          "  review:\n    max_rounds: 3",
+        );
+        writeFileSync(fx.assets, "version: 1\nweight: 0.0\n" + policy);
+        writeFileSync(
+          join(fx.bin, "git"),
+          `#!/bin/sh
+case "$*" in
+ *'refs/remotes/origin/main^{commit}')
+    if test -e '${fx.ledger}.write.lock.sqlite'; then
+      ${change.replace(" assets", ` '${fx.assets}'`)} || exit 2
+      echo changed > '${fx.done}'
+    fi;;
+esac
+PATH="\${PATH#*:}" exec git "$@"
+`,
+          { mode: 0o755 },
+        );
+        const result = alone(fx, command);
+        assert.ok(existsSync(fx.done));
+        assert.equal(result.exitCode, code, result.stdout + result.stderr);
+        if (code === 3)
+          assert.ok(
+            result.stdout.includes(
+              "landing inputs changed before writing the landing receipt; retry with",
+            ),
+          );
+        assert.equal(fx.receiptText() === STALE, code === 3);
+      });

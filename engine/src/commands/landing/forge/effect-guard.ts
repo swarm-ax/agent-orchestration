@@ -1,6 +1,7 @@
 // Revalidate the admitted policy and checkout before each landing effect.
 import { parseYaml } from "../../../core/entry.ts";
 import type { YamlMap, YamlValue } from "../../../core/entry.ts";
+import { asciiDigits } from "../../../core/yaml.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
@@ -18,41 +19,58 @@ export interface DecidedAssets {
   readonly read: (a: LandArgs) => string;
 }
 
-/** One text per value, equal only for equal values: mappings by sorted key, as `sort_keys`;
- * `numbers` learns whether one was a number. */
-function canonical(value: YamlValue | undefined, numbers: { seen: boolean }): string {
-  if (value === undefined) return "-";
-  if (typeof value === "number") numbers.seen = true;
-  if (typeof value === "number") return `n${String(value)}`;
-  const inner = (item: YamlValue | undefined) => canonical(item, numbers);
-  if (Array.isArray(value)) return `[${value.map(inner).join(",")}]`;
-  if (!(value instanceof Map)) return JSON.stringify(value);
-  const keys = [...value.keys()].sort();
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${inner(value.get(key))}`).join(",")}}`;
+/** The text of each number, by the mapping or list that holds it and its key or index. */
+type Numbers = WeakMap<object, Map<string, string>>;
+
+/** Python's loader reads `2` as an int and `2.0` as a float, and `policy_revision` hashes them
+ * apart, as it does `0.0` and `-0.0`; an int keeps every digit. */
+function numberText(raw: string): string {
+  const digits = asciiDigits(raw);
+  if (!digits.includes(".")) return `i${BigInt(digits).toString()}`;
+  const value = Number(digits);
+  return Object.is(value, -0) ? "f-0" : `f${String(value)}`;
 }
 
-/** The values of `text`'s assets land-check reads, read as Python's loader reads them, with
- * whether one is a number; undefined when the text is not a mapping. `policy_revision` drops a
- * top-level null. */
-function landingView(text: string): { view: string; numbers: boolean } | undefined {
-  let assets: YamlValue;
+/** One text per value, equal only for equal values: mappings by sorted key, as `sort_keys`. */
+function canonical(value: YamlValue | undefined, numbers: Numbers): string {
+  if (value === undefined) return "-";
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  const slots = numbers.get(value);
+  const inner = (key: string, item: YamlValue | undefined): string => {
+    if (typeof item !== "number") return canonical(item, numbers);
+    const text = slots?.get(key);
+    if (text === undefined) throw new Error("a number without its literal");
+    return text;
+  };
+  if (Array.isArray(value)) return `[${value.map((item, i) => inner(String(i), item)).join(",")}]`;
+  const keys = [...value.keys()].sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${inner(key, value.get(key))}`).join(",")}}`;
+}
+
+/** The values of `text`'s assets land-check reads, read as Python's loader reads them; undefined
+ * when the text is not a mapping. `policy_revision` drops a top-level null. */
+function landingView(text: string): string | undefined {
+  const numbers: Numbers = new WeakMap();
+  const numberSlot = (parent: object, key: string, raw: string) => {
+    const slots = numbers.get(parent) ?? new Map<string, string>();
+    slots.set(key, numberText(raw));
+    numbers.set(parent, slots);
+  };
   try {
-    assets = parseYaml(text, { pythonNumerals: true });
+    const assets = parseYaml(text, { pythonNumerals: true, numberSlot });
+    if (assets !== null && !(assets instanceof Map)) return undefined;
+    const policy: YamlMap = new Map();
+    if (assets !== null) {
+      for (const key of assets.keys()) {
+        const value = assets.get(key) ?? null;
+        if (key !== "updated" && key !== "followups" && value !== null) policy.set(key, value);
+      }
+      numbers.set(policy, numbers.get(assets) ?? new Map<string, string>());
+    }
+    return canonical(policy, numbers);
   } catch {
     return undefined;
   }
-  if (assets !== null && !(assets instanceof Map)) return undefined;
-  let map: YamlMap = new Map();
-  if (assets instanceof Map) map = assets;
-  const numbers = { seen: false };
-  const policy: YamlMap = new Map();
-  for (const key of map.keys()) {
-    const value = map.get(key);
-    if (key !== "updated" && key !== "followups" && value !== null && value !== undefined)
-      policy.set(key, value);
-  }
-  const view = canonical(policy, numbers);
-  return { view, numbers: numbers.seen };
 }
 
 const HEADER = pythonRegex(String.raw`^(?:#[^\r\x85\u2028\u2029]*|version:[ ]*[0-9]+)?\Z`);
@@ -68,6 +86,13 @@ function withoutStamp(source: string): string {
 
 export const sameLandingAssets = (decided: string, now: string): boolean =>
   withoutStamp(decided) === withoutStamp(now);
+
+const matchesView = (view: string | undefined, again: string): boolean =>
+  view !== undefined && landingView(again) === view;
+
+export function sameLandingPolicy(decided: string, again: string): boolean {
+  return sameLandingAssets(decided, again) || matchesView(landingView(decided), again);
+}
 
 const text = (a: LandArgs, name: string): string => optStr(a, name) ?? "";
 
@@ -93,11 +118,6 @@ export function effectGuard(a: LandArgs, assets: DecidedAssets): (live: PyObject
     } catch {
       throw new PyValueError(IDENTITY_CHANGED);
     }
-    if (again === decided) return;
-    const now = landingView(again);
-    if (view === undefined || now?.view !== view.view) throw new PyValueError(IDENTITY_CHANGED);
-    // The engine reads `2` and `2.0`, `0.0` and `-0.0` alike, where Python's loader reads an int
-    // and a float and `policy_revision` hashes them apart: a changed file holds on a number.
-    if (now.numbers) throw new PyValueError(IDENTITY_CHANGED);
+    if (again !== decided && !matchesView(view, again)) throw new PyValueError(IDENTITY_CHANGED);
   };
 }

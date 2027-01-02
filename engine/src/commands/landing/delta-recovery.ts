@@ -8,7 +8,7 @@ import { ancestor, keyOf, within, type Range } from "./delta-ranges-match.ts";
 import * as wk from "./delta-ranges-walk.ts";
 import { PyValueError } from "./forge/errors.ts";
 import { loadCat } from "./node-review-context.ts";
-import { preserves } from "./replay-probe.ts";
+import { gitCmd, preserves } from "./replay-probe.ts";
 import { receiptFor } from "./review-authors.ts";
 const { byAuthor, deltaOf, indexedFinding, rangeOf } = wk;
 type Row = rev.Row;
@@ -328,7 +328,7 @@ function probeOne(git: rev.Git, old: Range, next: Range, reason: string): boolea
     ancestor(git, next.base, next.head);
   if (adj) return tree(old.head) === tree(next.head);
   const read: rev.Git = (args, input) =>
-    args[0] === "merge-tree" || args[0] === "check-attr" ? defer(reason) : git(args, input);
+    ["merge-tree", "check-attr"].includes(gitCmd(args)[0] ?? "") ? defer(reason) : git(args, input);
   return preserves(read, old, next, true, false);
 }
 export function recover(

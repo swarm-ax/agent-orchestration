@@ -4,6 +4,8 @@ import { dirname, resolve } from "node:path";
 
 import {
   isEmptyProviders,
+  selectApprovalPreferenceRules,
+  selectApprovalProviderRules,
   selectPreferencesRule,
   selectProviderRules,
   selectRootRules,
@@ -76,6 +78,7 @@ const provider = shaped(
     ["efforts", effortList],
     ["model_efforts", modelEfforts],
     ...selectProviderRules(),
+    ...selectApprovalProviderRules(),
   ]),
   ["id", "status"],
 );
@@ -88,6 +91,7 @@ const CLOSED_PREFERENCES = new Map<string, Check>([
   ["pay_per_use", oneOf("never", "ask")],
   ["models", shaped(new Map([["avoid", avoidList]]))],
   ["selection", shaped(new Map([["calibration", oneOf("off", "advisory", "auto", "on")]]))],
+  ...selectApprovalPreferenceRules(),
 ]);
 const ASSETS = shaped(
   new Map([

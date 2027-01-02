@@ -1,6 +1,6 @@
 // `VersionObservation` against orch_gate_version_io.py over real repositories and a wrapped git.
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -585,14 +585,68 @@ void test("union conflict opt-in and rejection cases match Python", (t) => {
   for (const { name, base, head, prior, expected, env, at } of unionCases(repo)) {
     const row = { base, head, run_id: "updated" };
     const options = { allowRewrite: true, allowUnionConflict: true };
+    if (name === "non-UTF8 path" || name === "custom merge attribute") {
+      // git-effects.ts fails closed before merge-tree when diff-tree has non-UTF-8 paths
+      // or when effective attributes differ across replay inputs and the index.
+      const reason =
+        name === "non-UTF8 path" ? "non-utf8 git output" : "cap replay attributes differ";
+      assert.equal(
+        deferred(repo, { op: "record", row, prior, at, ...options }, reason, env).kind,
+        expected,
+        name,
+      );
+      continue;
+    }
     assert.equal(
       agree(repo, { op: "record", row, prior, at, ...options }, env).kind,
       expected,
       name,
     );
-    if (expected === "base-update-union-conflict" && name !== "non-UTF8 path") {
+    if (expected === "base-update-union-conflict") {
       assert.equal(agree(repo, { op: "record", row, prior }).kind, "patch-changed", name);
       assert.equal(agree(repo, { op: "preserves", row, prior }), false, name);
     }
   }
+});
+
+void test("ReplayCache invalidates when .git/info/attributes changes (F2)", (t) => {
+  const repo = repository(t);
+  const root = repo.commit({ a: "base\n" });
+  const oldHead = repo.commit({ a: "patch\n" }, root);
+  const newBase = repo.commit({ a: "upstream\n" }, root);
+  const newHead = repo.commit({ a: "upstream\npatch\n" }, newBase);
+  const attrsPath = join(repo.root, ".git", "info", "attributes");
+  const shared = new Map();
+  const make = () => {
+    const git = reviewGit(spawnExec, {
+      cwd: repo.root,
+      env: repo.env,
+      keepEnv: Object.keys(repo.env),
+    });
+    return new VersionObservation(git, repo.root, SUBJECT, null, {
+      env: repo.env,
+      replayCache: shared,
+    });
+  };
+  const prior = { base: root, head: oldHead, run_id: "prior" };
+  // Warm cache with merge=union in .git/info/attributes -> preserved.
+  writeFileSync(attrsPath, "a merge=union\n");
+  const warm = make().transition(prior, newBase, newHead);
+  assert.equal(warm.kind, "base-update-preserving-patch");
+  assert.equal(shared.size, 1);
+  // Clear .git/info/attributes -> must NOT reuse stale preserved entry.
+  writeFileSync(attrsPath, "");
+  const after = make().transition(prior, newBase, newHead);
+  assert.equal(after.kind, "patch-changed");
+  assert.equal(after.replay?.conflict, true);
+  assert.equal(after.replay.tree, null);
+  // Fresh empty cache agrees.
+  const fresh = new VersionObservation(
+    reviewGit(spawnExec, { cwd: repo.root, env: repo.env, keepEnv: Object.keys(repo.env) }),
+    repo.root,
+    SUBJECT,
+    null,
+    { env: repo.env },
+  ).transition(prior, newBase, newHead);
+  assert.deepEqual(after, fresh);
 });

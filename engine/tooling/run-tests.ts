@@ -87,6 +87,7 @@ export const EXCLUSIVE_TESTS = new Set([
 ]);
 
 export const DEFAULT_PROCESS_WEIGHT = 4;
+const DEFAULT_UNIT_WEIGHT = 1;
 // Hosted CI duration estimates in seconds, keyed by engine-relative test path.
 // Durations that round to zero use 0.1 s so these files contribute to shard balance.
 let loadedProcessWeights: Map<string, number> | undefined;
@@ -119,6 +120,11 @@ function processWeight(path: string): number {
   return observedWeight(file) ?? processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT;
 }
 
+function shardWeight(path: string): number {
+  const file = normalizeEnginePath(path);
+  return file.endsWith(".process.test.ts") ? processWeight(path) : DEFAULT_UNIT_WEIGHT;
+}
+
 export function fileTimeoutMs(path: string): number {
   const file = normalizeEnginePath(path);
   const weight = Math.max(observedWeight(file) ?? 0, processWeights.get(file) ?? 0);
@@ -136,17 +142,31 @@ export function warnMissingProcessWeights(paths: readonly string[]): void {
   }
 }
 
-export function processShard(paths: string[], shard: string | undefined): string[] {
+function parseShardSpec(shard: string | undefined): { index: number; count: number } {
   const format = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(shard ?? "");
   const index = Number(format?.[1]);
   const count = Number(format?.[2]);
-  if (!format || index > count || count > paths.length) {
+  if (!format || index > count) {
+    throw new Error("--shard must be a 1-based index/count with at least one file per shard");
+  }
+  return { index, count };
+}
+
+function shardExclusive(paths: readonly string[], shard: string | undefined): string[] {
+  if (shard === undefined) return [...paths];
+  const { index, count } = parseShardSpec(shard);
+  return paths.filter((_, fileIndex) => fileIndex % count === index - 1);
+}
+
+export function processShard(paths: string[], shard: string | undefined): string[] {
+  const { index, count } = parseShardSpec(shard);
+  if (count > paths.length) {
     throw new Error("--shard must be a 1-based index/count with at least one file per shard");
   }
   const buckets = Array.from({ length: count }, () => ({ paths: [] as string[], weight: 0 }));
   const weighted = paths.map((path) => ({
     path,
-    weight: processWeight(path),
+    weight: shardWeight(path),
   }));
   // Workers start the supplied files in order, longest first.
   // The input is sorted by path; stable sorting and first-bucket ties keep the split repeatable.
@@ -179,11 +199,11 @@ function selectedProcessTests(allProcess: string[], filesFile: string | undefine
 }
 
 function validateGroupArgs(values: GroupArgs) {
-  if (
-    values.group !== "process" &&
-    (values.shard !== undefined || values["files-file"] !== undefined)
-  ) {
-    throw new Error("--shard and --files-file require --group process");
+  if (values.shard !== undefined && values.group !== "process" && values.group !== "references") {
+    throw new Error("--shard requires --group process or --group references");
+  }
+  if (values["files-file"] !== undefined && values.group !== "process") {
+    throw new Error("--files-file requires --group process");
   }
 }
 
@@ -220,6 +240,11 @@ export function selectTestGroups(
     override !== "" ? concurrency : undefined,
   );
   const readSource = (file: string) => readText(join(cwd, file));
+  const parallelReferences = referenceReaders(
+    files.filter((file) => !isExclusiveTest(file) && !NATIVE_TESTS.has(file)),
+    readSource,
+  );
+  const exclusiveReferences = referenceReaders(exclusiveTests, readSource);
   const groups: [string, string[], number][] = [
     ["unit", unitTests, concurrency],
     [
@@ -233,13 +258,18 @@ export function selectTestGroups(
     ["native", nativeTests, processConcurrency],
     [
       "references",
-      referenceReaders(
-        files.filter((file) => !isExclusiveTest(file) && !NATIVE_TESTS.has(file)),
-        readSource,
-      ),
+      group === "references" && values.shard !== undefined
+        ? processShard(parallelReferences, values.shard)
+        : parallelReferences,
       processConcurrency,
     ],
-    ["references-exclusive", referenceReaders(exclusiveTests, readSource), 1],
+    [
+      "references-exclusive",
+      group === "references"
+        ? shardExclusive(exclusiveReferences, values.shard)
+        : exclusiveReferences,
+      1,
+    ],
   ];
   const selected =
     group === undefined
@@ -319,6 +349,19 @@ async function runFocusedTests(files: string[]) {
   });
 }
 
+function warnSlowShard(group: string | undefined, label: string, elapsedMs: number): void {
+  if (elapsedMs < 420_000) return;
+  if (label === "process" && group === "process") {
+    console.warn(
+      "warning: process shard exceeded 420s; refresh tooling/test-timing/process-weights.json using: gh run view <run-id> --log | rg process-file-duration",
+    );
+  } else if (label === "references" && group === "references") {
+    console.warn(
+      "warning: references shard exceeded 420s; increase the ts-references shard count in .github/workflows/typescript.yml",
+    );
+  }
+}
+
 async function runTests(values: GroupArgs) {
   const selected = selectTestGroups(values);
   const { group } = values;
@@ -349,11 +392,7 @@ async function runTests(values: GroupArgs) {
           sampler !== null ? stopOnUnrecoverable : undefined,
         );
         failed.push(...results.filter((result) => result.failed));
-        if (logDuration && Date.now() - started >= 420_000) {
-          console.warn(
-            "warning: process shard exceeded 420s; refresh tooling/test-timing/process-weights.json using: gh run view <run-id> --log | rg process-file-duration",
-          );
-        }
+        warnSlowShard(group, label, Date.now() - started);
         if (process.exitCode !== undefined || (!sampler && failed.length > 0)) break;
       }
       if (stopState.unrecoverable !== null && process.exitCode === 1) {

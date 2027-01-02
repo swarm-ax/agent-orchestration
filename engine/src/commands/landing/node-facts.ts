@@ -230,6 +230,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
 }
 
 export { p9a };
+export { receiptProbe, checkReceiptDeadline } from "./node-target.ts";
 export { nodeCheckoutGit, nodeReadJson, nodeTargetReader };
 
 export { admissionReader, replayObjects } from "./admission-io.ts";
