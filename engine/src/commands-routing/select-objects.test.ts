@@ -7,7 +7,9 @@ import test from "node:test";
 
 import { ReadJournal } from "../commands/review/entry-e1.ts";
 import type { Git } from "../commands/review/refs.ts";
-import { MAX_MISSING_OBJECTS, objectProbe } from "./select-objects.ts";
+import { objectProbe } from "./select-objects.ts";
+
+const MAX_MISSING_OBJECTS = 1024;
 
 const oidFor = (i: number): string => i.toString(16).padStart(40, "0");
 

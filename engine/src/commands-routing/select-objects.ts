@@ -8,7 +8,7 @@ import { conflictDefer, deferNow } from "./types.ts";
 
 // Bounded per-path loose-object tracking avoids racy-timestamp false defers from unrelated
 // commits touching objects/<2-hex>, while still capping lstat work at commit time.
-export const MAX_MISSING_OBJECTS = 1024;
+const MAX_MISSING_OBJECTS = 1024;
 const MAX_BATCH_OIDS = 4096;
 const OBJECT_TYPES = new Set(["commit", "tree", "blob", "tag"]);
 
