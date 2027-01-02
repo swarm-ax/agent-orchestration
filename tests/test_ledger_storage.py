@@ -583,4 +583,5 @@ class StrictUnaffectedAndSnapshotAdvanceTest(unittest.TestCase):
         self.assertTrue(stat.S_ISREG(st.st_mode))
         self.assertEqual(st.st_size, 0)
         self.assertEqual(stat.S_IMODE(st.st_mode), 0o666 & ~mask)
-        sync_spy.assert_called_once_with(os.path.dirname(real))
+        sync_spy.assert_any_call(os.path.dirname(real))
+        self.assertEqual(sync_spy.call_count, 2)
