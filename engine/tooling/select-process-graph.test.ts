@@ -3,7 +3,8 @@ import { globSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import test from "node:test";
 
-import { selectProcessTests } from "./select-process-tests.ts";
+import { buildProcessImportGraph, reverseClosure } from "./select-process-graph.ts";
+import { isGlobalInput, selectProcessTests } from "./select-process-tests.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const ENGINE_ROOT = join(REPO_ROOT, "engine");
@@ -57,9 +58,9 @@ void test("A-1: type-only edges do not select ordinary Node tests, but do select
   const sources = {
     "src/types/model.ts": "export type Model = { id: string };\nexport const runtimeVal = 1;\n",
     "src/types/reexport.ts":
-      'export type { Model } from "./model.ts";\nexport { type Model as M2 } from "./model.ts";\nexport type * from "./model.ts";\n',
+      'export type { Model } from "./model.ts";\nexport type { Model as M2 } from "./model.ts";\nexport type * from "./model.ts";\n',
     "src/node-only/consumer.ts":
-      'import type { Model } from "../types/model.ts";\nimport { type M2 } from "../types/reexport.ts";\nexport const ok = (x: Model | M2): string => x.id;\n',
+      'import type { Model } from "../types/model.ts";\nimport type { M2 } from "../types/reexport.ts";\nexport const ok = (x: Model | M2): string => x.id;\n',
     "src/node-only/consumer.process.test.ts": 'import { ok } from "./consumer.ts";\nvoid ok;\n',
     "src/native-probe/probe.ts":
       'import type { Model } from "../types/model.ts";\nexport const probe = (x: Model) => x.id;\n',
@@ -322,11 +323,12 @@ void test("A-3: subtreeTests exemption applies ONLY to the 2 approved helpers an
   const toolingProcessTests = REAL_REPO_FILES.filter(
     (file) => file.startsWith("tooling/") && file.endsWith(".process.test.ts"),
   );
+  const realGraph = buildProcessImportGraph(REAL_REPO_FILES, readRealSource, isGlobalInput);
   for (const helper of exemptHelpers) {
     const stem = posix.basename(helper, ".ts");
-    const selected = new Set(selectReal([`engine/${helper}`]).files);
+    const directClosure = reverseClosure([helper], realGraph.runtimeReverse);
     const leaked = toolingProcessTests.filter(
-      (file) => !selected.has(file) && readRealSource(file).includes(stem),
+      (file) => !directClosure.has(file) && readRealSource(file).includes(stem),
     );
     assert.deepEqual(
       leaked,
@@ -334,6 +336,104 @@ void test("A-3: subtreeTests exemption applies ONLY to the 2 approved helpers an
       `sibling process test(s) mention ${stem} outside reverseClosure for ${helper}: ${leaked.join(", ")}`,
     );
   }
+});
+
+void test("F1: inline import { type A } and export { type A } preserve runtime edges", () => {
+  const sources: Record<string, string> = {
+    "src/a/mod.ts": "export type A = { id: string };\n",
+    "src/b/reexport.ts": 'export { type A } from "../a/mod.ts";\nexport const keep = 1;\n',
+    "src/c/inline-import.process.test.ts":
+      'import { type A } from "../a/mod.ts";\nexport type X = A;\n',
+    "src/d/inline-export-consumer.process.test.ts":
+      'import { keep } from "../b/reexport.ts";\nvoid keep;\n',
+    "src/e/stmt-type-only.process.test.ts":
+      'import type { A } from "../a/mod.ts";\nexport type Z = A;\n',
+    "src/f/reexport-stmt.ts":
+      'export type { A } from "../a/mod.ts";\nexport type * from "../a/mod.ts";\n',
+  };
+  const edited = runSynthetic(sources, ["src/a/mod.ts"]);
+  assert.equal(edited.files.includes("src/c/inline-import.process.test.ts"), true);
+  assert.equal(edited.files.includes("src/d/inline-export-consumer.process.test.ts"), true);
+  assert.equal(edited.files.includes("src/e/stmt-type-only.process.test.ts"), false);
+  const reexportGraph = buildProcessImportGraph(
+    Object.keys(sources).sort(),
+    (f) => sources[f] ?? "",
+    isGlobalInput,
+  );
+  const closure = reverseClosure(["src/a/mod.ts"], reexportGraph.runtimeReverse);
+  assert.equal(closure.has("src/b/reexport.ts"), true);
+  assert.equal(closure.has("src/f/reexport-stmt.ts"), false);
+});
+
+void test("F2: editing an intermediate pure barrel selects consumers of enclosing barrels", () => {
+  const sources = {
+    "src/pkg/sub/leaf.ts": "export const fnLeaf = 1;\n",
+    "src/pkg/sub/entry.ts": 'export * from "./leaf.ts";\n',
+    "src/pkg/other/other.ts": "export const fnOther = 2;\n",
+    "src/pkg/other/entry.ts": 'export * from "./other.ts";\n',
+    "src/pkg/entry.ts": 'export * from "./sub/entry.ts";\nexport * from "./other/entry.ts";\n',
+    "src/c1/uses-leaf.process.test.ts": 'import { fnLeaf } from "../pkg/entry.ts";\nvoid fnLeaf;\n',
+    "src/c2/uses-other.process.test.ts":
+      'import { fnOther } from "../pkg/entry.ts";\nvoid fnOther;\n',
+  };
+  const editMid = runSynthetic(sources, ["src/pkg/sub/entry.ts"]);
+  assert.equal(editMid.files.includes("src/c1/uses-leaf.process.test.ts"), true);
+  assert.equal(editMid.files.includes("src/c2/uses-other.process.test.ts"), true);
+  const editLeaf = runSynthetic(sources, ["src/pkg/sub/leaf.ts"]);
+  assert.equal(editLeaf.files.includes("src/c1/uses-leaf.process.test.ts"), true);
+  assert.equal(editLeaf.files.includes("src/c2/uses-other.process.test.ts"), false);
+
+  for (const midBarrel of [
+    "engine/src/commands/selection/entry.ts",
+    "engine/src/commands/landing/entry.ts",
+  ]) {
+    const res = selectReal([midBarrel]);
+    assert.equal(
+      res.files.includes("src/commands-routing/defer-gate-paths.process.test.ts"),
+      true,
+      `expected ${midBarrel} to select defer-gate-paths.process.test.ts`,
+    );
+  }
+});
+
+void test("F3: scriptc template literal entry paths preserve type-only reachability", () => {
+  const sources = {
+    "src/t/model.ts": "export type M = { v: number };\n",
+    "src/t/re.ts": 'export type * from "./model.ts";\n',
+    "src/p/probe.ts": 'import type { M } from "../t/re.ts";\nexport const p = (m: M) => m.v;\n',
+    "tooling/tpl-scriptc.process.test.ts":
+      'import { spawnSync } from "node:child_process";\nspawnSync("node_modules/.bin/scriptc", ["build", `src/p/probe.ts`]);\n',
+  };
+  assert.equal(
+    runSynthetic(sources, ["src/t/model.ts"]).files.includes("tooling/tpl-scriptc.process.test.ts"),
+    true,
+  );
+});
+
+void test("F4: A-3 guard checks direct reverseClosure even when UNBUNDLED_SMOKE_TEST is selected", () => {
+  const sources: Record<string, string> = {
+    "tooling/runner-pool-budget.ts": "export const MAX_QUEUE_SHARDS = 12;\n",
+    "tooling/test-cli-entry.ts": "export const cli = 1;\n",
+    "tooling/consumer.process.test.ts":
+      'import { MAX_QUEUE_SHARDS } from "./runner-pool-budget.ts";\nimport { cli } from "./test-cli-entry.ts";\nvoid MAX_QUEUE_SHARDS; void cli;\n',
+    "tooling/tests/unbundled-cli-smoke.process.test.ts":
+      'export const note = "runner-pool-budget";\n',
+  };
+  const allFiles = Object.keys(sources).sort();
+  const readSource = (f: string) => sources[f] ?? "";
+  const selected = new Set(runSynthetic(sources, ["tooling/runner-pool-budget.ts"]).files);
+  assert.equal(selected.has("tooling/tests/unbundled-cli-smoke.process.test.ts"), true);
+  const graph = buildProcessImportGraph(allFiles, readSource, isGlobalInput);
+  const direct = reverseClosure(["tooling/runner-pool-budget.ts"], graph.runtimeReverse);
+  assert.equal(direct.has("tooling/tests/unbundled-cli-smoke.process.test.ts"), false);
+  const leaked = allFiles.filter(
+    (f) =>
+      f.startsWith("tooling/") &&
+      f.endsWith(".process.test.ts") &&
+      !direct.has(f) &&
+      readSource(f).includes("runner-pool-budget"),
+  );
+  assert.deepEqual(leaked, ["tooling/tests/unbundled-cli-smoke.process.test.ts"]);
 });
 
 void test("real-repo sanity: select-process-graph.ts is global input and pure types file stays bounded while keeping scriptc coverage", () => {

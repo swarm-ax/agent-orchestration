@@ -90,8 +90,9 @@ function walkDynamicAndStrings(node: unknown, dynamic: string[], entries?: Set<s
   if (node.type === "ImportExpression") {
     const spec = readStaticString(node.source);
     if (isRel(spec)) dynamic.push(spec);
-  } else if (entries !== undefined && node.type === "Literal" && typeof node.value === "string") {
-    if (SCRIPTC_ENTRY_STR_RE.test(node.value)) entries.add(node.value);
+  } else if (entries !== undefined) {
+    const str = readStaticString(node);
+    if (str !== undefined && SCRIPTC_ENTRY_STR_RE.test(str)) entries.add(str);
   }
   for (const child of Object.values(node)) walkDynamicAndStrings(child, dynamic, entries);
 }
@@ -171,11 +172,7 @@ function handleImport(stmt: AstNode, ctx: ParseCtx): void {
   const rel = relSpec(stmt);
   if (rel !== undefined) ctx.allRelSpecs.push(rel);
   const specs = asArray(stmt.specifiers);
-  const typeOnly =
-    stmt.importKind === "type" ||
-    (specs.length > 0 &&
-      specs.every((s) => isNode(s) && s.type === "ImportSpecifier" && s.importKind === "type"));
-  if (typeOnly) return;
+  if (stmt.importKind === "type") return;
   ctx.pure = false;
   if (rel === undefined) return;
   if (specs.length === 0) return void ctx.runtimeImports.push({ kind: "all", spec: rel });
@@ -198,6 +195,9 @@ function handleImport(stmt: AstNode, ctx: ParseCtx): void {
     }
   }
   if (names.length > 0) ctx.runtimeImports.push({ kind: "named", spec: rel, names });
+  else if (!specs.some((s) => isNode(s) && s.type === "ImportNamespaceSpecifier")) {
+    ctx.runtimeImports.push({ kind: "all", spec: rel });
+  }
 }
 
 function handleExportSpecifiers(
@@ -253,7 +253,7 @@ function handleExportNamed(stmt: AstNode, ctx: ParseCtx): void {
   const specs = asArray(stmt.specifiers);
   const valSpecs = specs.filter((s): s is AstNode => isNode(s) && s.exportKind !== "type");
   if (valSpecs.length > 0) return handleExportSpecifiers(stmt, rel, valSpecs, ctx);
-  if (specs.length === 0 && stmt.source !== null) {
+  if (stmt.source !== null) {
     if (rel !== undefined) ctx.runtimeImports.push({ kind: "all", spec: rel });
     ctx.pure = false;
   }

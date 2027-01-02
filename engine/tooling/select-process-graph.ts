@@ -14,6 +14,7 @@ export type ProcessImportGraph = {
   fullReverse: Map<string, Set<string>>;
   scriptcTests: Set<string>;
   crossDirBarrelsByTarget: Map<string, Set<string>>;
+  barrelParents: Map<string, Set<string>>;
 };
 
 const SOURCE_EXT = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u;
@@ -183,15 +184,17 @@ function collectPureBarrels(
   }
   const outgoingMap = new Map<string, Set<string>>();
   const crossDirBarrelsByTarget = new Map<string, Set<string>>();
+  const barrelParents = new Map<string, Set<string>>();
   for (const barrel of pureBarrels) {
     const outgoing = collectBarrelOutgoing(barrel, analyses, pureBarrels, fileSet);
     outgoingMap.set(barrel, outgoing);
     const barrelDir = posix.dirname(barrel);
     for (const target of outgoing) {
       if (posix.dirname(target) !== barrelDir) addEdge(crossDirBarrelsByTarget, target, barrel);
+      if (pureBarrels.has(target)) addEdge(barrelParents, target, barrel);
     }
   }
-  return { pureBarrels, barrelExports, outgoingMap, crossDirBarrelsByTarget };
+  return { pureBarrels, barrelExports, outgoingMap, crossDirBarrelsByTarget, barrelParents };
 }
 
 function wirePathLiterals(
@@ -245,10 +248,8 @@ export function buildProcessImportGraph(
   for (const file of allFiles) {
     if (SOURCE_EXT.test(file)) analyses.set(file, analyzeModule(readSource(file), file));
   }
-  const { pureBarrels, barrelExports, outgoingMap, crossDirBarrelsByTarget } = collectPureBarrels(
-    analyses,
-    fileSet,
-  );
+  const { pureBarrels, barrelExports, outgoingMap, crossDirBarrelsByTarget, barrelParents } =
+    collectPureBarrels(analyses, fileSet);
   const runtimeReverse = new Map<string, Set<string>>();
   const fullReverse = new Map<string, Set<string>>();
   const scriptcTests = new Set<string>();
@@ -288,7 +289,17 @@ export function buildProcessImportGraph(
     );
   }
   markScriptcHelperTests(fileSet, fullReverse, scriptcTests);
-  return { runtimeReverse, fullReverse, scriptcTests, crossDirBarrelsByTarget };
+  return { runtimeReverse, fullReverse, scriptcTests, crossDirBarrelsByTarget, barrelParents };
+}
+
+export function expandBarrelParents(
+  seeds: readonly string[],
+  barrelParents: ReadonlyMap<string, ReadonlySet<string>>,
+): string[] {
+  const expanded = seeds.filter((seed) => barrelParents.has(seed));
+  return expanded.length === 0
+    ? [...seeds]
+    : [...new Set([...seeds, ...reverseClosure(expanded, barrelParents)])];
 }
 
 export function reverseClosure(

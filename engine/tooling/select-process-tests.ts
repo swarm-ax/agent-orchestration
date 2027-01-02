@@ -8,6 +8,7 @@ import { MAX_QUEUE_SHARDS, MIN_QUEUE_SHARDS, readQueueShardBudget } from "./runn
 import {
   addCrossDirBarrelGuards,
   buildProcessImportGraph,
+  expandBarrelParents,
   reverseClosure,
   type ProcessImportGraph,
 } from "./select-process-graph.ts";
@@ -425,7 +426,10 @@ function collectSelectedTests(
 ): string[] | undefined {
   const candidateSet = new Set(candidates);
   const seeds = [...engineChanged, ...loaderInputs];
-  const visited = reverseClosure(seeds, graph.runtimeReverse);
+  const visited = reverseClosure(
+    expandBarrelParents(seeds, graph.barrelParents),
+    graph.runtimeReverse,
+  );
   const fullVisited = reverseClosure(seeds, graph.fullReverse);
   if (fullVisited.has(TEST_RUNNER)) return undefined;
   const selected = new Set<string>();
