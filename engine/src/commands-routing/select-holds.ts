@@ -389,7 +389,11 @@ export function selectHold(
   correction?: SelectCorrection,
 ): SelectHold {
   try {
-    return held(call, host, env, at ?? heldItem(call, host, env), correction);
+    const item = at ?? heldItem(call, host, env);
+    item.ancestors.setObjectCandidates(() =>
+      subject.candidateObjectOids(host.rows, item.item, item.repo),
+    );
+    return held(call, host, env, item, correction);
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "the holds need Python");
   }
