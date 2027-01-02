@@ -98,10 +98,25 @@ function readJson<T>(path: string): T {
 function writeJson(path: string, value: unknown): void {
   writeFileSync(path, JSON.stringify(value));
 }
-function printConfigRules(root: string, file: string): Record<string, unknown> {
+function printConfig(
+  root: string,
+  file: string,
+): {
+  rules: Record<string, unknown>;
+  overrides: { files?: string[]; rules?: Record<string, unknown> }[];
+} {
   const result = runNode(root, oxlintBin, "--print-config", file);
   assert.equal(result.status, 0, result.stderr);
-  return (JSON.parse(result.stdout) as { rules?: Record<string, unknown> }).rules ?? {};
+  const parsed = JSON.parse(result.stdout) as {
+    rules?: Record<string, unknown>;
+    overrides?: { files?: string[]; rules?: Record<string, unknown> }[];
+  };
+  return { rules: parsed.rules ?? {}, overrides: parsed.overrides ?? [] };
+}
+function lintRuleCodes(root: string, file: string): string[] {
+  const result = runNode(root, oxlintBin, "-f", "json", file);
+  const parsed = JSON.parse(result.stdout) as { diagnostics?: { code?: string }[] };
+  return (parsed.diagnostics ?? []).map((entry) => entry.code ?? "");
 }
 function readProtectedRules(config: Config): string[] {
   const entry = config.rules["swarmready/no-policy-suppression"] as [string, { rules: string[] }];
@@ -151,7 +166,7 @@ void test("C1-C2: guard rejects deleting import/no-commonjs or import/no-cycle a
     delete next.rules[rule];
     writeJson(cfgPath, next);
     commit(root);
-    const printed = printConfigRules(root, "src/main.ts");
+    const printed = printConfig(root, "src/main.ts").rules;
     assert.equal(printed[rule], undefined, `oxlint should drop ${rule}`);
     const result = runNode(root, guard);
     assert.equal(result.status, 1, `guard should reject deleting ${rule}`);
@@ -235,7 +250,7 @@ void test("C6-C7: guard rejects narrowing global root rules into local overrides
   });
   writeJson(cfgPath, c6);
   commit(root);
-  const printed = printConfigRules(root, "src/main.ts");
+  const printed = printConfig(root, "src/main.ts").rules;
   for (const rule of presetAssumedRoot)
     assert.equal(printed[rule], undefined, `oxlint should drop ${rule}`);
   let result = runNode(root, guard);
@@ -278,7 +293,7 @@ void test("C8-C9: guard rejects satisfying global root rules from preset overrid
   for (const rule of presetAssumedRoot) delete c8.rules[rule];
   writeJson(cfgPath, c8);
   commit(root);
-  const printed = printConfigRules(root, "src/main.ts");
+  const printed = printConfig(root, "src/main.ts").rules;
   for (const rule of presetAssumedRoot)
     assert.equal(printed[rule], undefined, `oxlint should drop ${rule}`);
   let result = runNode(root, guard);
@@ -424,4 +439,130 @@ void test("guard rejects a TypeScript program file outside what oxlint lints", (
   const result = runNode(root, guard);
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes("not type-check them: shared.d.ts."), result.stderr);
+});
+
+void test("F1a: guard rejects narrowing extended preset test override glob", (t) => {
+  const { root, config } = fixture(t);
+  const preset = readJson<Config>(presetPath);
+  const testOverride = preset.overrides.find((entry) =>
+    entry.files.some((glob) => glob.includes("{test,spec}")),
+  );
+  assert.ok(testOverride, "expected preset test override with {test,spec}");
+  testOverride.files = testOverride.files.map((glob) => glob.replace("{test,spec}", "{spec}"));
+  const next = structuredClone(config);
+  next.extends = [writeTempPreset(root, preset)];
+  writeJson(join(root, "engine/.oxlintrc.json"), next);
+  writeFileSync(
+    join(root, "engine/src/main.test.ts"),
+    'import test from "node:test";\ntest.skip("x", () => {});\n',
+  );
+  commit(root);
+  const printed = printConfig(root, "src/main.test.ts");
+  assert.ok(
+    !printed.overrides.some(
+      (entry) =>
+        entry.rules?.["swarmready/no-skipped-node-tests"] === "deny" &&
+        (entry.files ?? []).some((glob) => glob.includes("{test,spec}")),
+    ),
+    "oxlint --print-config should narrow swarmready/no-skipped-node-tests override",
+  );
+  const codes = lintRuleCodes(root, "src/main.test.ts");
+  assert.ok(
+    !codes.includes("swarmready(no-skipped-node-tests)"),
+    `oxlint should miss skipped test after narrowing: ${codes.join(", ")}`,
+  );
+  const result = runNode(root, guard);
+  assert.equal(result.status, 1, `guard should reject narrowed preset glob: ${result.stderr}`);
+  assert.ok(
+    result.stderr.includes("swarmready/no-skipped-node-tests"),
+    `F1a expected swarmready/no-skipped-node-tests: ${result.stderr}`,
+  );
+});
+
+void test("F1b: guard rejects extended preset override disabling protected root or scoped rules", (t) => {
+  const { root, config } = fixture(t);
+  const cfgPath = join(root, "engine/.oxlintrc.json");
+  const base = git(root, "rev-parse", "HEAD");
+  const basePreset = readJson<Config>(presetPath);
+
+  const presetRootOff = structuredClone(basePreset);
+  presetRootOff.overrides.push({
+    files: ["src/**/*.ts"],
+    rules: { "eslint/require-unicode-regexp": "off" },
+  });
+  const nextRootOff = structuredClone(config);
+  nextRootOff.extends = [writeTempPreset(root, presetRootOff)];
+  writeJson(cfgPath, nextRootOff);
+  writeFileSync(join(root, "engine/src/main.ts"), "export const re = /a/;\n");
+  commit(root);
+  const printedRoot = printConfig(root, "src/main.ts");
+  assert.ok(
+    printedRoot.overrides.some((entry) => entry.rules?.["require-unicode-regexp"] === "allow"),
+    "oxlint --print-config should carry require-unicode-regexp override as allow",
+  );
+  const rootCodes = lintRuleCodes(root, "src/main.ts");
+  assert.ok(
+    !rootCodes.includes("eslint(require-unicode-regexp)"),
+    `oxlint should miss missing /u flag: ${rootCodes.join(", ")}`,
+  );
+  let result = runNode(root, guard);
+  assert.equal(
+    result.status,
+    1,
+    `guard should reject preset root-rule off override: ${result.stderr}`,
+  );
+  assert.ok(
+    result.stderr.includes("eslint/require-unicode-regexp"),
+    `F1b expected eslint/require-unicode-regexp: ${result.stderr}`,
+  );
+
+  git(root, "reset", "--hard", "-q", base);
+  const presetScopedOff = structuredClone(basePreset);
+  presetScopedOff.overrides.push({
+    files: ["src/main.test.ts"],
+    rules: { "swarmready/no-skipped-node-tests": "off" },
+  });
+  const nextScopedOff = structuredClone(config);
+  nextScopedOff.extends = [writeTempPreset(root, presetScopedOff)];
+  writeJson(cfgPath, nextScopedOff);
+  writeFileSync(
+    join(root, "engine/src/main.test.ts"),
+    'import test from "node:test";\ntest.skip("x", () => {});\n',
+  );
+  commit(root);
+  const scopedCodes = lintRuleCodes(root, "src/main.test.ts");
+  assert.ok(
+    !scopedCodes.includes("swarmready(no-skipped-node-tests)"),
+    `oxlint should miss skipped test: ${scopedCodes.join(", ")}`,
+  );
+  result = runNode(root, guard);
+  assert.equal(
+    result.status,
+    1,
+    `guard should reject preset scoped-rule off override: ${result.stderr}`,
+  );
+  assert.ok(
+    result.stderr.includes("swarmready/no-skipped-node-tests"),
+    `F1b scoped expected swarmready/no-skipped-node-tests: ${result.stderr}`,
+  );
+});
+
+void test("F2: guard rejects test-timing override disabling protected test-timing rule", (t) => {
+  const { root } = fixture(t);
+  const timingFile = join(root, "engine/tooling/test-timing/oxlint.json");
+  const timing = readJson<{ rules: Record<string, unknown>; overrides?: Override[] }>(timingFile);
+  timing.overrides = [
+    {
+      files: ["**/src/**/*.test.ts"],
+      rules: { "test-timing/no-real-time-sleeps": "off" },
+    },
+  ];
+  writeJson(timingFile, timing);
+  commit(root);
+  const result = runNode(root, guard);
+  assert.equal(result.status, 1, `guard should reject test-timing off override: ${result.stderr}`);
+  assert.ok(
+    result.stderr.includes("test-timing/no-real-time-sleeps"),
+    `F2 expected test-timing/no-real-time-sleeps: ${result.stderr}`,
+  );
 });
