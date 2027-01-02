@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 // Provisional until swarm-ax/swarmready#304 (nested configs) and swarm-ax/swarmready#305 (type options).
 const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
@@ -30,10 +30,33 @@ function readRegular(file: string): Buffer {
   return readFileSync(path);
 }
 
-const config = JSON.parse(readRegular("engine/.oxlintrc.json").toString()) as {
+type OxlintConfig = {
   options?: { typeAware?: boolean; typeCheck?: boolean };
   ignorePatterns?: unknown;
+  extends?: string[];
+  rules?: Record<string, unknown>;
+  overrides?: { rules?: Record<string, unknown> }[];
 };
+
+function isRuleEnabled(entry: unknown): boolean {
+  const severity: unknown = Array.isArray(entry) ? entry[0] : entry;
+  return severity !== undefined && severity !== "off" && severity !== 0 && severity !== "allow";
+}
+
+function loadConfigLayers(configPath: string, seen = new Set<string>()): OxlintConfig[] {
+  const abs = resolve(configPath);
+  if (seen.has(abs)) return [];
+  seen.add(abs);
+  const layer = JSON.parse(readFileSync(abs, "utf8")) as OxlintConfig;
+  const layers: OxlintConfig[] = [];
+  for (const extended of layer.extends ?? []) {
+    layers.push(...loadConfigLayers(resolve(dirname(abs), extended), seen));
+  }
+  layers.push(layer);
+  return layers;
+}
+
+const config = JSON.parse(readRegular("engine/.oxlintrc.json").toString()) as OxlintConfig;
 for (const option of ["typeAware", "typeCheck"] as const) {
   if (config.options?.[option] !== true)
     throw new Error(`engine/.oxlintrc.json: set options.${option} to true.`);
@@ -44,6 +67,53 @@ if (JSON.stringify(config.ignorePatterns) !== '["**/node_modules/**"]')
   throw new Error('engine/.oxlintrc.json: set ignorePatterns to ["**/node_modules/**"].');
 // Oxlint names the files it will lint; git's reading of ignore rules differs (e.g. braces).
 const engineDir = join(root, "engine");
+
+const rootRules = new Map<string, boolean>();
+const overrideActive = new Set<string>();
+for (const layer of loadConfigLayers(join(engineDir, ".oxlintrc.json"))) {
+  for (const [rule, entry] of Object.entries(layer.rules ?? {})) {
+    rootRules.set(rule, isRuleEnabled(entry));
+  }
+  for (const override of layer.overrides ?? []) {
+    for (const [rule, entry] of Object.entries(override.rules ?? {})) {
+      if (isRuleEnabled(entry)) overrideActive.add(rule);
+    }
+  }
+}
+const testTimingConfig = join(engineDir, "tooling/test-timing/oxlint.json");
+if (existsSync(testTimingConfig)) {
+  for (const layer of loadConfigLayers(testTimingConfig)) {
+    for (const [rule, entry] of Object.entries(layer.rules ?? {})) {
+      if (isRuleEnabled(entry)) overrideActive.add(rule);
+    }
+    for (const override of layer.overrides ?? []) {
+      for (const [rule, entry] of Object.entries(override.rules ?? {})) {
+        if (isRuleEnabled(entry)) overrideActive.add(rule);
+      }
+    }
+  }
+}
+const activeRules = new Set<string>(overrideActive);
+for (const [rule, enabled] of rootRules) {
+  if (enabled) activeRules.add(rule);
+}
+const policyRule = config.rules?.["swarmready/no-policy-suppression"];
+const protectedRules =
+  Array.isArray(policyRule) &&
+  policyRule.length >= 2 &&
+  typeof policyRule[1] === "object" &&
+  policyRule[1] !== null &&
+  "rules" in policyRule[1] &&
+  Array.isArray((policyRule[1] as { rules?: unknown }).rules)
+    ? (policyRule[1] as { rules: unknown[] }).rules.filter(
+        (rule): rule is string => typeof rule === "string",
+      )
+    : [];
+const missingRules = protectedRules.filter((rule) => !activeRules.has(rule));
+if (missingRules.length > 0)
+  throw new Error(
+    `engine/.oxlintrc.json: protected rules listed in swarmready/no-policy-suppression are not active in the effective Oxlint config: ${missingRules.join(", ")}. Enable them in engine/.oxlintrc.json or in an extended on-disk preset.`,
+  );
 function listFiles(bin: string, ...args: string[]): string[] {
   return execFileSync(
     process.execPath,

@@ -121,6 +121,54 @@ void test("ratchet rejects root and override weakening for every retained rule",
   result = runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
   assert.equal(result.status, 1, result.stderr);
   for (const rule of retained) assert.ok(result.stderr.includes(`overrides sets "${rule}"`), rule);
+
+  const nonPresetRetained = retained.filter((rule) => !(rule in preset.rules));
+  const oxlint = join(engine, "node_modules/.bin/oxlint");
+  for (const single of ["import/no-commonjs", "import/no-cycle"] as const) {
+    if (!nonPresetRetained.includes(single)) continue;
+    git(root, "reset", "--hard", "-q", base);
+    const deleted = JSON.parse(readFileSync(join(root, "engine/.oxlintrc.json"), "utf8")) as Config;
+    delete deleted.rules[single];
+    writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(deleted));
+    commit(root);
+    const printed = JSON.parse(runBin(root, oxlint, "--print-config").stdout) as {
+      rules?: Record<string, unknown>;
+    };
+    assert.equal(printed.rules?.[single], undefined, single);
+    const guardResult = run(root, guard);
+    assert.equal(guardResult.status, 1, guardResult.stderr);
+    assert.ok(guardResult.stderr.includes(single), single);
+  }
+
+  git(root, "reset", "--hard", "-q", base);
+  const droppedBoth = JSON.parse(
+    readFileSync(join(root, "engine/.oxlintrc.json"), "utf8"),
+  ) as Config;
+  delete droppedBoth.rules["import/no-commonjs"];
+  delete droppedBoth.rules["import/no-cycle"];
+  droppedBoth.rules["swarmready/no-policy-suppression"][1].rules = droppedBoth.rules[
+    "swarmready/no-policy-suppression"
+  ][1].rules.filter((rule) => rule !== "import/no-commonjs" && rule !== "import/no-cycle");
+  writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(droppedBoth));
+  commit(root);
+  result = runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
+  assert.equal(result.status, 1, result.stderr);
+  assert.ok(result.stderr.includes("swarmready/no-policy-suppression"), result.stderr);
+
+  git(root, "reset", "--hard", "-q", base);
+  const deletedAll = JSON.parse(
+    readFileSync(join(root, "engine/.oxlintrc.json"), "utf8"),
+  ) as Config;
+  for (const rule of nonPresetRetained) delete deletedAll.rules[rule];
+  writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(deletedAll));
+  commit(root);
+  const guardAll = run(root, guard);
+  assert.equal(guardAll.status, 1, guardAll.stderr);
+  for (const rule of nonPresetRetained) assert.ok(guardAll.stderr.includes(rule), rule);
+  result = runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
+  assert.equal(result.status, 1, result.stderr);
+  for (const rule of ["eslint/eqeqeq", "typescript/await-thenable"])
+    assert.ok(result.stderr.includes(`rules["${rule}"]`), rule);
 });
 
 void test("guard rejects disabled type options and unapproved nested configs", (t) => {
