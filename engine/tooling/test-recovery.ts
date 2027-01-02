@@ -102,6 +102,22 @@ export function readFailures(
   return failures;
 }
 
+export function unrecoverableReason(result: FileResult): string | null {
+  if (!result.failed) return null;
+  const analysis = classifyTimeouts({
+    processExit: result.failures === null ? "crashed" : "completed",
+    failures: result.failures ?? [],
+    samples: [],
+  });
+  return analysis.classification === "functional" || analysis.classification === "environment"
+    ? analysis.summary
+    : null;
+}
+
+export function isGuaranteedUnrecoverable(result: FileResult): boolean {
+  return unrecoverableReason(result) !== null;
+}
+
 export async function recoverTestFiles(
   tests: TestFiles,
   failed: FileResult[],

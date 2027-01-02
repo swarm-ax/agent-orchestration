@@ -1,4 +1,4 @@
-import { selectQuotaProjection } from "../commands/ops/check-data.ts";
+import { selectPreferenceProjection, selectQuotaProjection } from "../commands/ops/check-data.ts";
 import { stamped } from "../commands/ops/check-followups.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { stampOf } from "../outcomes/dates.ts";
@@ -14,7 +14,7 @@ export function datedFollowups(followups: YamlValue | undefined): boolean {
   if (!Array.isArray(followups)) return true;
   return followups.every(
     (entry) =>
-      entry instanceof Map &&
+      !(entry instanceof Map) ||
       ["recorded_at", "after", "seen_at"].some((key) => {
         const value = entry.get(key);
         return stamped(value ?? null) || numericStamp(value) !== undefined;
@@ -71,6 +71,10 @@ export function projectSelectQuotaMetadata(assets: YamlMap, ranged = false): Yam
   return projected.every((provider, index) => provider === providers[index])
     ? assets
     : new Map(assets).set("providers", projected);
+}
+
+export function projectSelectPreferences(assets: YamlMap): YamlMap {
+  return selectPreferenceProjection(assets);
 }
 
 export function withoutOrchestrator(assets: YamlMap): YamlMap {

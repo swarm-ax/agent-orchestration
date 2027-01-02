@@ -347,12 +347,12 @@ export const cases = [
   select(
     "provider.groups exhausted unsafe positive int name",
     pool("groups", "[{name: 9007199254740993, models: [gpt-6-2-sol], status: exhausted}]"),
-    { exit: 1, reason: "a group name that needs Python" },
+    { exit: 1, reason: "assets text form" },
   ),
   select(
     "provider.groups exhausted unsafe negative int name",
     pool("groups", "[{name: -9007199254740993, models: [gpt-6-2-sol], status: exhausted}]"),
-    { exit: 1, reason: "a group name that needs Python" },
+    { exit: 1, reason: "assets text form" },
   ),
   select(
     "provider.groups exhausted map name",

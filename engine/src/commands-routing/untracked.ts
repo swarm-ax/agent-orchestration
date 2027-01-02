@@ -242,6 +242,8 @@ export function selectLadder(
   });
 }
 
+export { directStaleNote } from "./ledger-lines.ts";
+
 export { selectOrchestratorRef, SELF_REF } from "./select-orchestrator.ts";
 
 export { selectQuery } from "./select-query.ts";

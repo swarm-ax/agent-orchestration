@@ -2,9 +2,9 @@
   "schema": "runner-pool-v1",
   "poolCapacity": 60,
   "burstReserve": 10,
-  "maxRunsPerRepo": 15,
+  "maxRunsPerRepo": 60,
   "requestTimeoutMs": 4000,
-  "totalTimeoutMs": 8000,
+  "totalTimeoutMs": 16000,
   "maxConcurrency": 4,
   "repos": [
     { "repo": "swarm-ax/agent-orchestration", "weight": 0.5 },

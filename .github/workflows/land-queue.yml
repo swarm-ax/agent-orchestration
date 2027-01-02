@@ -290,6 +290,7 @@ jobs:
           permission-pull-requests: read
       - name: Judge the shadow batch
         env: &verdict
+          AO_PR_RECOVERY: ${{ vars.AO_PR_RECOVERY }}
           LAND_QUEUE_BACKOFF_WAKE: ${{ vars.LAND_QUEUE_BACKOFF_WAKE }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ACTIONS_TOKEN: ${{ github.token }}
@@ -345,6 +346,7 @@ jobs:
           permission-statuses: write
           permission-workflows: write
       - name: Certify and land the batch
+        id: certify
         env: *verdict
         run: >-
           node engine/tooling/land-queue/coordinator.ts finalize --mode=live --batch-id="$BATCH_ID"
@@ -354,3 +356,11 @@ jobs:
           --lane="$LANE" --engine-build="$ENGINE_BUILD_RESULT" --engine-publish="$ENGINE_PUBLISH"
           --source-hash="$SOURCE_HASH" --hash-defect="$HASH_DEFECT"
           --prebuilt-artifact="$PREBUILT_ARTIFACT" --prebuilt-digest="$PREBUILT_DIGEST"
+      - name: Dispatch flaky test evidence recording
+        if: success() && steps.certify.outputs.green_pair != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GREEN_PAIR: ${{ steps.certify.outputs.green_pair }}
+        run: |
+          timeout 5s gh workflow run flaky-rule-gap.yml --ref main -f green_pair="$GREEN_PAIR" ||
+            echo "::warning::Could not dispatch flaky test evidence recording"

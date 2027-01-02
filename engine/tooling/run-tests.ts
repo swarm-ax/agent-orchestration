@@ -17,7 +17,12 @@ import {
   validateFocusedArgs,
 } from "./run-test-files.ts";
 import { withScratchDir } from "./scratch-dir.ts";
-import { recoverTestFiles, startTestRecovery, type FileResult } from "./test-recovery.ts";
+import {
+  recoverTestFiles,
+  startTestRecovery,
+  unrecoverableReason,
+  type FileResult,
+} from "./test-recovery.ts";
 import { loadProcessWeights, readObservedProcessWeights } from "./test-timing/process-weights.ts";
 
 const ENGINE_TEST_SCRATCH_BYTES = 256 * 2 ** 20;
@@ -319,7 +324,14 @@ async function runTests(values: GroupArgs) {
   const { group } = values;
   await withTestSession(group === "unit" || group === "native", async (tests) => {
     let sampler: ReturnType<typeof startTestRecovery> = null;
+    const stopState: { unrecoverable: string | null } = { unrecoverable: null };
     const failed: FileResult[] = [];
+    const stopOnUnrecoverable = (result: FileResult): string | undefined => {
+      const summary = unrecoverableReason(result);
+      if (summary === null) return undefined;
+      stopState.unrecoverable = summary;
+      return `unrecoverable test failure: ${result.file} (${summary})`;
+    };
     try {
       sampler = startTestRecovery(group);
       for (const [label, paths, limit] of selected) {
@@ -334,6 +346,7 @@ async function runTests(values: GroupArgs) {
           sampler !== null,
           false,
           label !== "unit",
+          sampler !== null ? stopOnUnrecoverable : undefined,
         );
         failed.push(...results.filter((result) => result.failed));
         if (logDuration && Date.now() - started >= 420_000) {
@@ -343,7 +356,9 @@ async function runTests(values: GroupArgs) {
         }
         if (process.exitCode !== undefined || (!sampler && failed.length > 0)) break;
       }
-      if (failed.length > 0 && process.exitCode === undefined) {
+      if (stopState.unrecoverable !== null && process.exitCode === 1) {
+        console.error(`test recovery: ${stopState.unrecoverable}`);
+      } else if (failed.length > 0 && process.exitCode === undefined) {
         const recovered =
           sampler !== null &&
           (await recoverTestFiles(tests, failed, sampler.stop(), processWeight));

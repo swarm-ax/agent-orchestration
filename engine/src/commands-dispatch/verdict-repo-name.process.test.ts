@@ -89,6 +89,45 @@ const own: Case[] = [
     ...foreign,
     ledger: lines(short, bare()),
   }),
+  shorthand("named beside an unrelated implementation", {
+    ledger: lines(short, bare({ event: "implementation", ref: "#99" })),
+  }),
+  shorthand("named beside an unrelated implementation from another checkout", {
+    ...foreign,
+    ledger: lines(short, bare({ event: "implementation", ref: "#99" })),
+  }),
+  shorthand("named beside another repository's unrelated implementation", {
+    ledger: lines(short, bare({ event: "implementation", repo: "q", ref: "#99" })),
+  }),
+  shorthand("named beside another repository's unrelated implementation from another checkout", {
+    ...foreign,
+    ledger: lines(short, bare({ event: "implementation", repo: "q", ref: "#99" })),
+  }),
+  shorthand("implementer named beside an unrelated implementation", {
+    ledger: lines(
+      { ...short, role: "implementer" },
+      bare({ event: "implementation", repo: "q", ref: "#99" }),
+    ),
+  }),
+  shorthand("orchestrator named beside an unrelated implementation", {
+    ledger: lines(
+      {
+        ...short,
+        role: "orchestrator",
+        complexity: null,
+        risk: null,
+        rubric: {
+          size: 1,
+          uncertainty: 1,
+          deps: 1,
+          consequences: 1,
+          verification: 1,
+          coordination: 1,
+        },
+      },
+      bare({ event: "implementation", repo: "q", ref: "#99" }),
+    ),
+  }),
   shorthand("named with a mismatched --ref", { args: named("r", { "--ref": "#13" }) }),
 ];
 
@@ -157,10 +196,15 @@ const shorthandDoubts: Case[] = [
     ledger: lines(short, { ...rounds(1)[0], repo: "s", ref: "#12", ref_identity: undefined }),
     defers: true,
   }),
-  shorthand("named beside an implementation", {
-    ...foreign,
-    ledger: lines(short, bare({ event: "implementation", ref: "#99" })),
+  shorthand("named beside an implementation naming the requested item", {
+    ledger: lines(short, bare({ event: "implementation", ref: "#12" })),
     defers: true,
+    strictState: true,
+  }),
+  shorthand("named beside another repository's implementation naming the requested item", {
+    ledger: lines(short, bare({ event: "implementation", repo: "q", ref: "plan:work-12" })),
+    defers: true,
+    strictState: true,
   }),
 ];
 
@@ -350,6 +394,59 @@ const matching: Case[] = [
       ledger: lines(receipt({ role }), ...plan),
     }),
   ),
+  shorthand("named beside an unrelated historical local plan", {
+    ledger: lines(
+      short,
+      ...plan.map((row) => ({ ...row, base: "1".repeat(40), head: "2".repeat(40) })),
+    ),
+    prepare: (repo) => void pull(repo),
+  }),
+  shorthand(
+    "named beside another repository's unrelated historical local plan from another checkout",
+    {
+      ...foreign,
+      ledger: lines(
+        short,
+        ...plan.map((row) => ({ ...row, repo: "q", base: "1".repeat(40), head: "2".repeat(40) })),
+      ),
+      prepare: (repo) => void pull(repo),
+    },
+  ),
+  beside("shorthand reviewer named beside an overlapping local plan", {
+    args: named("r"),
+    ledger: lines(short, ...plan),
+    strictState: true,
+    oracleExitCode: 3,
+  }),
+  beside(
+    "shorthand reviewer named beside another repository's overlapping local plan from another checkout",
+    {
+      ...foreign,
+      args: named("r"),
+      ledger: lines(short, ...plan.map((row) => ({ ...row, repo: "q" }))),
+      strictState: true,
+      oracleExitCode: 3,
+    },
+  ),
+  beside("shorthand reviewer named with mismatched --ref beside an overlapping local plan", {
+    args: named("r", { "--ref": "#13" }),
+    ledger: lines(short, ...plan),
+    strictState: true,
+    oracleExitCode: 3,
+  }),
+  shorthand("named beside an implementation on the checkout base", {
+    ledger: lines(short, ...plan.slice(0, 1)),
+    prepare: (repo) => void pull(repo),
+    defers: true,
+    strictState: true,
+  }),
+  shorthand("named with --final-review beside an unrelated implementation", {
+    args: final("#12"),
+    ledger: lines(short, bare({ event: "implementation", ref: "#99" })),
+    prepare: (repo) => void pull(repo),
+    defers: true,
+    strictState: true,
+  }),
 ];
 
 // Python refuses a bare number that select did not mark, whatever repository is named. The engine

@@ -39,6 +39,8 @@ jobs:
     outputs:
       run_suite: ${{ steps.changes.outputs.run_suite }}
       run_references: ${{ steps.changes.outputs.run_references }}
+      queue_shards: ${{ github.event_name != 'pull_request' && steps.queue-process-selection.outputs.shards || '' }}
+      queue_process_full: ${{ github.event_name != 'pull_request' && steps.queue-process-selection.outputs.full || '' }}
     steps:
       # A stalled HTTP transfer (under 1000 B/s for 30 s) fails the git command, so actions/checkout retries it
       # (3 attempts, 10-20 s apart) instead of hanging until the job timeout.
@@ -358,6 +360,51 @@ jobs:
             echo 'run_suite=true' >> "$GITHUB_OUTPUT"
             echo 'run_references=false' >> "$GITHUB_OUTPUT"
           fi
+      - name: Set up Node for queue shard selection
+        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Set up pnpm for queue shard selection
+        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: engine/package.json
+      - name: Locate pnpm store and metadata cache
+        id: pnpm-paths
+        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        working-directory: engine
+        run: |
+          store=$(pnpm store path)
+          metadata=$(pnpm config get cache-dir)
+          if [ -z "$metadata" ] || [ "$metadata" = undefined ]; then
+            metadata="${XDG_CACHE_HOME:-$HOME/.cache}/pnpm"
+          fi
+          printf 'store=%s\nmetadata=%s\n' "$store" "$metadata" >> "$GITHUB_OUTPUT"
+      - name: Restore pnpm cache for queue shard selection
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: pnpm-cache
+        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        with:
+          path: |
+            ${{ steps.pnpm-paths.outputs.store }}
+            ${{ steps.pnpm-paths.outputs.metadata }}
+          key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
+      - if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        working-directory: engine
+        run: bash ../scripts/worktree-setup.sh
+      - name: Select queue process test shards
+        id: queue-process-selection
+        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        working-directory: engine
+        env:
+          EVENT_NAME: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
+          CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
+          # Queue runs size their shards from the shared runner pool; a failed read uses a static budget.
+          RUNNER_POOL_CONFIG: .github/runner-pool.json
+          GH_TOKEN: ${{ github.token }}
+        run: pnpm exec node tooling/select-process-tests.ts --event "$EVENT_NAME" --base "$CANDIDATE_BASE" --github-output "$GITHUB_OUTPUT"
 
   ts-unit-and-gates:
     needs: ts-selection
@@ -376,10 +423,8 @@ jobs:
       dependencies: ${{ steps.dependencies.outcome }}
       comments: ${{ steps.comments.outcome }}
       diff_base: ${{ steps.diff-base.outputs.sha }}
-      land_process_weights: ${{ steps.process-weights.outputs.weights }}
       process_shards: ${{ steps.process-selection.outputs.shards }}
       process_full: ${{ steps.process-selection.outputs.full }}
-      queue_shards: ${{ github.event_name != 'pull_request' && steps.process-selection.outputs.shards || '' }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -485,40 +530,12 @@ jobs:
           path: engine/swarmready-flaky-recovery.json
           if-no-files-found: error
           retention-days: 7
-      - name: Refresh weights from green land runs
-        id: process-weights
-        if: inputs.base_sha != '' && github.workflow == 'ao-land-queue' && github.ref == 'refs/heads/main' && vars.AO_PROCESS_WEIGHT_REFRESH != 'off'
-        continue-on-error: true
-        timeout-minutes: 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          scratch=$(mktemp -d)
-          trap 'rm -rf "$scratch"' EXIT
-          since=$(date -u -d '7 days ago' +%F)
-          runs=$(timeout 8s gh run list --repo "$GITHUB_REPOSITORY" --workflow land-queue.yml --branch main \
-            --status success --created ">=$since" --limit 3 --json databaseId --jq '.[].databaseId')
-          logs=()
-          for id in $runs; do
-            [[ "$id" =~ ^[1-9][0-9]*$ ]] || continue
-            if timeout 8s gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/runs/$id/logs" > "$scratch/run.zip" &&
-              timeout 3s unzip -p "$scratch/run.zip" '[0-9]*_typescript _ ts-process-queue (*).txt' > "$scratch/$id.log" 2>/dev/null; then
-              echo "Using process timing evidence from green land run $id"
-              logs+=(--log "$scratch/$id.log")
-            fi
-          done
-          if (( ${#logs[@]} )); then
-            env -u GH_TOKEN node tooling/test-timing/refresh-weights.ts "${logs[@]}" --github-output "$GITHUB_OUTPUT"
-          fi
       - name: Select process test shards
         id: process-selection
+        if: github.event_name == 'pull_request'
         env:
-          AO_PROCESS_WEIGHT_OVERRIDES: ${{ steps.process-weights.outputs.weights }}
-          EVENT_NAME: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
+          EVENT_NAME: ${{ github.event_name }}
           CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
-          # Queue runs size their shards from the shared runner pool; a failed read uses a static budget.
-          RUNNER_POOL_CONFIG: .github/runner-pool.json
-          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
         run: pnpm exec node tooling/select-process-tests.ts --event "$EVENT_NAME" --base "$CANDIDATE_BASE" --github-output "$GITHUB_OUTPUT"
 
   ts-bridge:
@@ -606,22 +623,22 @@ jobs:
         uses: *upload-recovery
         with: *recovery-artifact
 
-  # Full process tests in 4 to 12 shards for merge_group, push, and workflow_dispatch. They start only after
-  # unit/gates succeed, so a broken batch fails fast without spending more runners.
+  # Full process tests in 4 to 12 shards for merge_group, push, workflow_dispatch, and land-queue batches.
+  # Starts in parallel with ts-unit-and-gates and ts-bridge right after ts-selection; PR CI already ran
+  # ts-unit-and-gates before admission, and the typescript aggregate still requires all of them to succeed.
   ts-process-queue:
-    needs: [ts-selection, ts-unit-and-gates]
-    if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success' }}
+    needs: ts-selection
+    if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}
     runs-on: ubuntu-latest
     # A saturated pool still gets 4 shards (about 20 minutes each); jobs over the 30-runner ceiling wait for a runner.
     timeout-minutes: 35
     strategy:
       fail-fast: true
       matrix:
-        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.queue_shards || '["1/12","2/12","3/12","4/12","5/12","6/12","7/12","8/12","9/12","10/12","11/12","12/12"]') }}
+        shard: ${{ fromJSON(needs.ts-selection.outputs.queue_shards || '["1/12","2/12","3/12","4/12","5/12","6/12","7/12","8/12","9/12","10/12","11/12","12/12"]') }}
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: ${{ matrix.shard }}
-      AO_PROCESS_WEIGHT_OVERRIDES: ${{ needs.ts-unit-and-gates.outputs.land_process_weights }}
       AO_REQUIRE_ENGINE_SANDBOX: "1"
     steps:
       - *checkout
@@ -674,8 +691,8 @@ jobs:
           RUN_SUITE: ${{ needs.ts-selection.outputs.run_suite }}
           RUN_REFERENCES: ${{ needs.ts-selection.outputs.run_references }}
           PROCESS_SHARDS: ${{ needs.ts-unit-and-gates.outputs.process_shards }}
-          QUEUE_SHARDS: ${{ needs.ts-unit-and-gates.outputs.queue_shards }}
-          PROCESS_FULL: ${{ needs.ts-unit-and-gates.outputs.process_full }}
+          QUEUE_SHARDS: ${{ needs.ts-selection.outputs.queue_shards }}
+          PROCESS_FULL: ${{ github.event_name == 'pull_request' && needs.ts-unit-and-gates.outputs.process_full || needs.ts-selection.outputs.queue_process_full }}
           EVENT_NAME: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
         run: |
           case "$RUN_SUITE/$RUN_REFERENCES" in
@@ -772,11 +789,11 @@ jobs:
         env:
           GIT_HTTP_LOW_SPEED_LIMIT: "1000"
           GIT_HTTP_LOW_SPEED_TIME: "30"
-        if: needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && inputs.base_sha == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: needs.ts-selection.outputs.run_suite == 'true' && ((github.event_name == 'pull_request' && needs.ts-unit-and-gates.outputs.process_full == 'true') || (github.event_name != 'pull_request' && needs.ts-selection.outputs.queue_process_full == 'true')) && inputs.base_sha == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
       - name: Compute validation marker
         id: validation-key
-        if: runner.os == 'Linux' && needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && inputs.base_sha == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: runner.os == 'Linux' && needs.ts-selection.outputs.run_suite == 'true' && ((github.event_name == 'pull_request' && needs.ts-unit-and-gates.outputs.process_full == 'true') || (github.event_name != 'pull_request' && needs.ts-selection.outputs.queue_process_full == 'true')) && inputs.base_sha == '' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         continue-on-error: true
         env:
           BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}

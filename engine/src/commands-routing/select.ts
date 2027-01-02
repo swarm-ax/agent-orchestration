@@ -56,6 +56,7 @@ import {
   type RoutingResult,
 } from "./types.ts";
 import {
+  directStaleNote,
   selectQuery,
   selectLadder,
   selectOrchestratorRef,
@@ -455,9 +456,10 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
   // Python includes a defaults detail line with --full when assets are absent.
   if (full && !present) deferNow("flag needs argparse");
   if (!pairs.length) {
-    if (present) plainAssets(env);
+    const stale = present ? directStaleNote(plainAssets(env), env) : undefined;
     return decided(
       2,
+      ...(stale === undefined ? [] : [stale]),
       action(
         "all candidates refused this item; report to the owner with each refusal's provider and excerpt",
       ),

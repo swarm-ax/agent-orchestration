@@ -127,32 +127,41 @@ class LocalCheck(unittest.TestCase):
         self.assertTrue(output.endswith("ok: repository rules\n"))
 
     def test_real_check_paths_select_affected_checks(self):
+        deferred = "note: behaviour deferred to CI (replay inputs changed); run locally with python3 tools/repo.py behaviour"
         for path, expected in (
-            ("tools/new_replay_helper.py", (1, 1)),
-            ("tools/happy-path-budgets.json", (1, 1)),
-            ("tools/repo_checks.py", (1, 1)),
-            ("tools/repo_lock.py", (1, 1)),
-            ("skills/agent-orchestration/scripts/orch_dispatch_check.py", (0, 1)),
-            ("tests/fixtures/gate-stories/queue-in-queue-checks.json", (0, 1)),
-            (".github/swarmready/ci-recovery/contract.test.mjs", (0, 1)),
-            ("engine/npm/packages.json", (0, 1)),
+            ("tools/new_replay_helper.py", (1, 0)),
+            ("tools/happy-path-budgets.json", (1, 0)),
+            ("tools/repo_checks.py", (1, 0)),
+            ("tools/repo_lock.py", (1, 0)),
+            ("skills/agent-orchestration/scripts/orch_dispatch_check.py", (0, 0)),
+            ("tests/fixtures/gate-stories/queue-in-queue-checks.json", (0, 0)),
+            (".github/swarmready/ci-recovery/contract.test.mjs", (0, 0)),
+            ("engine/npm/packages.json", (0, 0)),
         ):
             with self.subTest(path=path):
                 _git(self.root, "reset", "--hard", "origin/main")
                 self.change(path)
-                rc, calls, _ = self.verify()
+                rc, calls, output = self.verify()
                 self.assertEqual((rc, calls), (0, expected))
+                self.assertIn(deferred, output)
+                self.assertNotIn("behaviour skipped", output)
 
     def test_docs_and_python_tests_skip_replay(self):
         for path in ("docs/cli-api.md", "tests/test_repo_local_check.py"):
             with self.subTest(path=path):
                 _git(self.root, "reset", "--hard", "origin/main")
                 self.change(path)
-                self.assertEqual(self.verify()[:2], (0, (0, 0)))
+                rc, calls, output = self.verify()
+                self.assertEqual((rc, calls), (0, (0, 0)))
+                self.assertIn("behaviour skipped (no replay input changes)", output)
+                self.assertNotIn("behaviour deferred to CI", output)
 
     def test_untracked_gate_story_selects_behaviour(self):
         self.change("tests/fixtures/gate-stories/new-case.json", commit=False)
-        self.assertEqual(self.verify()[1], (0, 1))
+        rc, calls, output = self.verify()
+        self.assertEqual((rc, calls), (0, (0, 0)))
+        self.assertIn("note: behaviour deferred to CI (replay inputs changed); run locally with python3 tools/repo.py behaviour", output)
+        self.assertTrue(repo.local_check_plan(self.root, "origin/main", ci=True)[1])
 
     def test_staged_gate_change_survives_worktree_revert(self):
         path = "skills/agent-orchestration/scripts/orch_dispatch_check.py"
@@ -161,19 +170,26 @@ class LocalCheck(unittest.TestCase):
         (self.root / path).write_text("staged\n", encoding="utf-8")
         _git(self.root, "add", "--", path)
         _git(self.root, "restore", "--source=HEAD", "--", path)
-        self.assertEqual(self.verify()[1], (0, 1))
+        rc, calls, output = self.verify()
+        self.assertEqual((rc, calls), (0, (0, 0)))
+        self.assertIn("note: behaviour deferred to CI (replay inputs changed); run locally with python3 tools/repo.py behaviour", output)
+        self.assertTrue(repo.local_check_plan(self.root, "origin/main", ci=True)[1])
 
-    def test_missing_base_runs_both_checks(self):
+    def test_missing_base_runs_self_test_and_defers_behaviour(self):
         _git(self.root, "remote", "remove", "origin")
-        self.assertEqual(self.verify()[1], (1, 1))
+        rc, calls, output = self.verify()
+        self.assertEqual((rc, calls), (0, (1, 0)))
+        self.assertIn("note: behaviour deferred to CI (replay inputs changed); run locally with python3 tools/repo.py behaviour", output)
 
     def test_ci_behaviour_selection_reuses_local_inputs_and_includes_ci_runtime(self):
         for path, expected in (
             ("docs/cli-api.md", "skip"),
+            ("tests/test_repo_local_check.py", "skip"),
             ("tools/repo.py", "run"),
             ("skills/agent-orchestration/references/repo-policy.md", "run"),
             ("tests/fixtures/behaviour/sample.json", "run"),
             (".github/swarmready/ci-recovery/contract.test.mjs", "run"),
+            ("engine/npm/packages.json", "run"),
             ("engine/src/brief.ts", "run"),
             (".nvmrc", "run"),
             (".github/workflows/validate.yml", "run"),
@@ -211,6 +227,7 @@ class LocalCheck(unittest.TestCase):
     def test_self_test_failure_fails_combined_check(self):
         self.change("tools/gate_fuzz.py")
         rc, calls, output = self.verify(self_rc=1)
-        self.assertEqual((rc, calls), (1, (1, 1)))
+        self.assertEqual((rc, calls), (1, (1, 0)))
+        self.assertIn("note: behaviour deferred to CI (replay inputs changed); run locally with python3 tools/repo.py behaviour", output)
         decisions = [line for line in output.splitlines() if line.startswith(("ok: ", "error: "))]
-        self.assertEqual(decisions, ["error: 1 problem(s); action: fix the self-test or behaviour failures reported above"])
+        self.assertEqual(decisions, ["error: 1 problem(s); action: fix the self-test failures reported above"])

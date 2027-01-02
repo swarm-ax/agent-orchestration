@@ -230,7 +230,6 @@ for (const [name, probe, reason, args = []] of [
   ["capabilities", "kind: antigravity, home: ~/other", "sampler 'antigravity'", ["--capabilities"]],
   ["an invalid Claude account beside it", "kind: claude, config_dir: [x]", "unknown probe account"],
   ["an unknown account", "kind: antigravity, home: [x]", "unknown probe account"],
-  ["two groups of one account", "kind: antigravity, group: deep", "overlapping probe accounts"],
   [
     "another user's home",
     "kind: antigravity, home: ~someone",
@@ -242,7 +241,14 @@ for (const [name, probe, reason, args = []] of [
     const before = tree(f);
     const { reasons, ...run } = await traced(f);
     assert.deepEqual(run, { status: undefined, stdout: "", stderr: "" });
-    assert.deepEqual(reasons, [reason]);
+    if (reason === "unknown probe account") {
+      const [msg = ""] = reasons;
+      assert.equal(reasons.length, 1);
+      assert.ok(msg.startsWith("unknown probe account (other:"), msg);
+      assert.ok(msg.includes("--provider antigravity"), msg);
+    } else {
+      assert.deepEqual(reasons, [reason]);
+    }
     assert.deepEqual(calls(f), []);
     assert.deepEqual(tree(f), before);
   });

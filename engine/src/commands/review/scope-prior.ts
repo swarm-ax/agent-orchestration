@@ -51,7 +51,16 @@ export type PriorResult =
 
 /** Python reads `a-pull-b` as flattened, `item` as empty, and skips `@`, `?` and non-ASCII. */
 const UNPROVEN = pythonRegex(String.raw`pull|issue|merge_request|^item\Z|[@?]|[^\x20-\x7e]`, "i");
+const PATH_PREFIX = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:[\\/])`);
 const SHORT_NUM = pythonRegex(String.raw`\A(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
+const PLAIN_WORK = new Set<unknown>(["select", "select-receipt", "dispatch-check", "complete"]);
+const BLOCKING_RESULTS = new Set<unknown>(
+  "findings blocking blocked fail failed redesign hold error".split(" "),
+);
+const DISALLOWED_FIELDS =
+  "amendment_of amends parent_digest parent_row_id parent_conflict pin pinned disputed_authorship author_conflict cap_decision obligation disappearing_obligation obligations blocking".split(
+    " ",
+  );
 const isUnproven = (raw: string, ref: string): boolean => UNPROVEN.test(ref) || UNPROVEN.test(raw);
 const addPr = (s: Scan, pos: number, e: PyObject, r: sr.ResolvedScopeRef): void => {
   // Both callers require identical forge identities. Only GitHub shares issue and PR numbers.
@@ -95,7 +104,6 @@ const isAltVerified = (entry: PyObject, id: unknown, c: Ctx): boolean => {
     c.r.identity.kind !== "unknown" &&
     isVerifiedForge(id) &&
     sr.sameIdentity(id, c.r.identity) &&
-    !entry.has("ref_shadow") &&
     entry.get("repo") === c.row.repo &&
     h.isStr(label) &&
     short !== "" &&
@@ -265,17 +273,58 @@ function scanOther(s: Scan, pos: number, entry: PyObject, id: unknown, c: Ctx) {
   return undefined;
 }
 
+const isUnverifiedId = (id: unknown): boolean => {
+  if (!(id instanceof Map) || id.size !== 5 || id.get("version") !== 1) return false;
+  if (id.get("kind") === "unverified") {
+    const k: unknown = id.get("item_kind");
+    return (
+      (k === "pr" || k === "issue" || k === "unknown") &&
+      h.isStr(id.get("item_id")) &&
+      h.isStr(id.get("claim"))
+    );
+  }
+  return (
+    id.get("kind") === "local" &&
+    id.get("external") === "unverified" &&
+    ["namespace", "local_id"].every((k) => h.isStr(id.get(k)) && id.get(k) !== "")
+  );
+};
+
+const isPlainControlFree = (e: PyObject): boolean => {
+  if (DISALLOWED_FIELDS.some((k) => Boolean(e.get(k)))) return false;
+  const links: unknown = e.get("linked_issues");
+  if (links !== undefined && links !== null && (!Array.isArray(links) || links.length > 0))
+    return false;
+  const findings: unknown = e.get("findings");
+  if (Array.isArray(findings) && findings.length > 0) return false;
+  const result = e.get("result");
+  return !(h.isStr(result) && BLOCKING_RESULTS.has(result.toLowerCase()));
+};
+
+const isPlainSameWork = (e: PyObject, id: unknown, c: Ctx): boolean =>
+  PLAIN_WORK.has(e.get("event")) &&
+  e.get("ref") === c.raw &&
+  isPlainControlFree(e) &&
+  (!e.has("ref_identity") || isUnverifiedId(id));
+
+const exactUnverifiedSubject = (e: PyObject, c: Ctx, unv: boolean): boolean =>
+  !PATH_PREFIX.test(c.raw) &&
+  !c.raw.includes("://") &&
+  e.get("event") !== "review-cap" &&
+  isPlainControlFree(e) &&
+  (c.row.ref === c.raw || (c.r.claimName !== "" && c.r.itemId !== "") || unv);
+
 const sameOk = (e: PyObject, id: unknown, c: Ctx, unv: boolean): boolean =>
   e.get("repo") === c.row.repo &&
-  sr.sameIdentity(id, c.r.identity) &&
-  (c.r.verified || (unv && (c.r.identity.kind === "unverified" || sameImplRange(e, c.row)))) &&
   (!c.r.hasClaim || sr.POS_INT.test(c.r.itemId) || (unv && c.r.itemId === "")) &&
   !(sr.PR_DASH.test(c.row.ref) && !sr.PR_DASH.test(c.raw)) &&
   (!isUnproven(c.raw, c.row.ref) ||
     (c.r.verified &&
       isCleanScopeRefUrl(c.raw) &&
       (c.row.ref.length < 64 || !UNPROVEN.test(c.r.claimName)))) &&
-  (!e.has("ref_shadow") || c.r.identity.kind === "unknown" || unv);
+  (sr.sameIdentity(id, c.r.identity)
+    ? c.r.verified || exactUnverifiedSubject(e, c, unv)
+    : isPlainSameWork(e, id, c));
 
 function finishPrior(s: Scan, row: Receipt, verified: boolean, git?: sr.Git): PriorResult {
   if ((s.evidence !== undefined || s.unresolved) && !verified && s.plans.works.length > 0)
@@ -332,10 +381,14 @@ export function prior(
     // shadow_match runs for implementations before filtering by range, never for review rounds.
     if (
       entry.get("event") === "implementation" &&
-      (r.identity.kind === "unknown" || r.identity.kind === "unverified")
+      (r.identity.kind === "unknown" ||
+        r.identity.kind === "unverified" ||
+        r.identity.external === "unverified")
     ) {
       s.unresolved = true;
-      s.adv = `advisory: ${pyShown(raw, 160)} (scope) current=same shadow=unresolved\n`;
+      if (r.identity.external !== "unverified") {
+        s.adv = `advisory: ${pyShown(raw, 160)} (scope) current=same shadow=unresolved\n`;
+      }
     }
     if (sameImplRange(entry, row)) recordEvidence(s, entry, row);
   }

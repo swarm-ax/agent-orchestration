@@ -57,7 +57,6 @@ for (const run of [runLiveProbeCommand, runProbeCommand]) {
   }
   for (const [name, extra] of [
     ["unsupported", "  - id: claude\n"],
-    ["overlap", "  - id: second\n    probe: {kind: antigravity}\n"],
     ["unsafe writer", ""],
   ] as const) {
     void test("admission " + run.name + " " + name, (t) => {
@@ -70,6 +69,36 @@ for (const run of [runLiveProbeCommand, runProbeCommand]) {
       assert.equal(fs.readFileSync(f.file, "utf8"), initial + extra);
     });
   }
+  void test("admission " + run.name + " overlap", (t) => {
+    const f = fixture(t, initial + "  - id: second\n    probe: {kind: antigravity}\n");
+    const seenAssets: string[] = [];
+    const seenRows: string[] = [];
+    const sample = () => {
+      f.calls.push("sample");
+      seenAssets.push(fs.readFileSync(f.file, "utf8"));
+      return good;
+    };
+    const result = run(f.args, {
+      ...f.options,
+      samplers: { antigravity: sample, codex: sample },
+      onQuotaSamples: (_ledger, rows) => {
+        seenRows.push(...rows.map((row) => row.provider));
+        f.calls.push("publish");
+      },
+    });
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(f.calls, ["sample", "rename", "sample", "rename", "publish"]);
+    assert.ok(!(seenAssets[0] ?? "").includes("used_percent: 20"));
+    assert.ok((seenAssets[1] ?? "").includes("id: antigravity"));
+    assert.ok((seenAssets[1] ?? "").includes("used_percent: 20"));
+    assert.deepEqual(seenRows, ["antigravity", "second"]);
+    const saved = fs.readFileSync(f.file, "utf8");
+    const first = saved.slice(saved.indexOf("id: antigravity"), saved.indexOf("id: second"));
+    const second = saved.slice(saved.indexOf("id: second"));
+    assert.ok(first.includes("used_percent: 20"), saved);
+    assert.ok(second.includes("used_percent: 20"), saved);
+  });
 }
 void test("direct entry uses public Claude sampling and defers when transport is absent", (t) => {
   const f = fixture(t, "providers:\n  - id: claude\n    probe: {kind: claude, config_dir: .}\n");
@@ -177,11 +206,31 @@ void test("unexpected lock-phase errors stay native before any visible write", (
   assert.equal(fs.readFileSync(f.file, "utf8"), initial);
 });
 
-void test("two home spellings for the same account defer before the first call", (t) => {
+void test("two home spellings for the same account run two ordered evaluations", (t) => {
   const f = fixture(t, initial + "  - id: other\n    probe: {kind: antigravity, home: ~/alias}\n");
   fs.symlinkSync(".", join(f.home, "alias"));
-  assert.equal(runLiveProbeCommand(f.args, f.options).status, "defer");
-  assert.deepEqual(f.calls, []);
+  const seenAssets: string[] = [];
+  const seenRows: string[] = [];
+  const sample = () => {
+    f.calls.push("sample");
+    seenAssets.push(fs.readFileSync(f.file, "utf8"));
+    return good;
+  };
+  const result = runLiveProbeCommand(f.args, {
+    ...f.options,
+    samplers: { antigravity: sample, codex: sample },
+    onQuotaSamples: (_ledger, rows) => {
+      seenRows.push(...rows.map((row) => row.provider));
+      f.calls.push("publish");
+    },
+  });
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(f.calls, ["sample", "rename", "sample", "rename", "publish"]);
+  assert.ok(!(seenAssets[0] ?? "").includes("used_percent: 20"));
+  assert.ok((seenAssets[1] ?? "").includes("id: antigravity"));
+  assert.ok((seenAssets[1] ?? "").includes("used_percent: 20"));
+  assert.deepEqual(seenRows, ["antigravity", "other"]);
 });
 
 void test("mixed results validate prior readings at publication without replay", (t) => {
@@ -322,8 +371,33 @@ void test("an admission rehearsal stops before the first provider request", (t) 
   assert.deepEqual(f.calls, []);
 });
 
+void test("another group of the same account runs independently in order", (t) => {
+  const f = fixture(t, `${initial}  - id: other\n    probe: {kind: antigravity, group: other}\n`);
+  const seenAssets: string[] = [];
+  const seenRows: string[] = [];
+  const sample = () => {
+    f.calls.push("sample");
+    seenAssets.push(fs.readFileSync(f.file, "utf8"));
+    return good;
+  };
+  const result = runProbeCommand(f.args, {
+    ...f.options,
+    samplers: { antigravity: sample, codex: sample },
+    onQuotaSamples: (_ledger, rows) => {
+      seenRows.push(...rows.map((row) => row.provider));
+      f.calls.push("publish");
+    },
+  });
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(f.calls, ["sample", "rename", "sample", "rename", "publish"]);
+  assert.ok(!(seenAssets[0] ?? "").includes("used_percent: 20"));
+  assert.ok((seenAssets[1] ?? "").includes("id: antigravity"));
+  assert.ok((seenAssets[1] ?? "").includes("used_percent: 20"));
+  assert.deepEqual(seenRows, ["antigravity", "other"]);
+});
+
 for (const [name, second] of [
-  ["another group of the same account", "group: other"],
   ["a parent segment in home", "home: ~/x/../y"],
   ["a trailing slash in home", "home: ~/y/"],
 ] as const) {

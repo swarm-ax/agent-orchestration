@@ -3,7 +3,7 @@ import { deferNow, guarded, type CommandResult } from "../shared/result.ts";
 import { logStamp, type LedgerMutationEnv } from "./common.ts";
 import { logFriction, logRevert } from "./friction.ts";
 import { logAttempt } from "./log-attempt.ts";
-import { refForm, safeRef } from "./log-item.ts";
+import { forgeRef, refForm, safeRef } from "./log-item.ts";
 import { logCheckout } from "./log-repo.ts";
 import { count } from "./log-row.ts";
 import { applySurfaceRule, SURFACE_RULES } from "./log-rungs.ts";
@@ -90,6 +90,17 @@ function withAssets(flags: Flags, env: LedgerMutationEnv): LedgerMutationEnv {
   return assets === "" ? env : { ...env, assetsPath: assets };
 }
 
+/** A `--full` call defers unless it is a plain attempt or a forge completion verified later. */
+function checkFull(flags: Flags, event: string, ref: string): void {
+  if (!flags.has("--full")) return;
+  const fullForge = event === "complete" && forgeRef(ref) !== undefined;
+  if (
+    !["select", "complete"].includes(event) ||
+    (ref !== "" && !fullForge && (!safeRef(ref) || !flags.has("--repo")))
+  )
+    deferNow("full attempt details need Python");
+}
+
 /** Append an attempt or note to the ledger. A failed completion with a stage appends its signal in the same write. */
 export function runLogMutation(argv: readonly string[], input: LedgerMutationEnv): CommandResult {
   return guarded(() => {
@@ -109,12 +120,7 @@ export function runLogMutation(argv: readonly string[], input: LedgerMutationEnv
     checkEventFlags(flags, env, event);
     const checked = logCheckout(text(flags, "--repo-dir"), env);
     const ref = text(flags, "--ref");
-    if (
-      flags.has("--full") &&
-      (!["select", "complete"].includes(event) ||
-        (ref !== "" && (!safeRef(ref) || !flags.has("--repo"))))
-    )
-      deferNow("full attempt details need Python");
+    checkFull(flags, event, ref);
     if (event === "friction") return logFriction(flags, env, checked, refForm(flags, event, ref));
     if (checked === undefined) {
       logStamp(flags, env);

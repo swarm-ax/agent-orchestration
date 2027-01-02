@@ -16,8 +16,13 @@ import { basename, dirname, join } from "node:path";
 
 import { stringifyJsonAscii } from "../../core/json-ascii.ts";
 import { strip } from "../../core/yaml.ts";
-import { markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
-import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
+import { aheadOfBatch, markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
+import {
+  countLockChange,
+  deferOnUnsafeLock,
+  holdLockDb,
+  requireFreshLock,
+} from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
 import {
@@ -225,6 +230,15 @@ export function appendPreflight(real: string, rotateAt?: number): void {
   }
 }
 
+/** An earlier row of the batch may create the ledger or fill it, so this one may have to rotate it. */
+function requireBatchTarget(real: string): void {
+  requireFreshLock(real + LEDGER_LOCK);
+  allow(dirname(real), constants.R_OK | constants.W_OK | constants.X_OK);
+  const mask = process.umask(0o077);
+  process.umask(mask);
+  if ((mask & 0o700) !== 0) deferNow("the umask hides a new ledger from its owner");
+}
+
 /** Only ENOENT permits a marked create. Check the returned descriptor in either case. */
 function openPlain(path: string, flags = OPEN, changed?: () => void): number {
   let fd = -1;
@@ -256,6 +270,10 @@ export interface LedgerLock {
  */
 export function withLedgerLock<T>(real: string, work: () => T, locks?: LedgerLock): T {
   if (locks !== undefined) return locks.lock(real + LEDGER_LOCK, work);
+  return countLockChange(real + LEDGER_LOCK, () => holdingLedgerLock(real, work));
+}
+
+function holdingLedgerLock<T>(real: string, work: () => T): T {
   let held: ReturnType<typeof holdLockDb>;
   try {
     held = holdLockDb(real + LEDGER_LOCK);
@@ -461,6 +479,7 @@ export function appendLine(
   rotateAt: number,
   locks?: LedgerLock,
 ): void {
+  if (aheadOfBatch()) requireBatchTarget(real);
   if (isAbsent(dirname(real))) {
     guard?.();
     prepareLedgerDir(real);

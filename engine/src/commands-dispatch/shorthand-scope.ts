@@ -276,10 +276,7 @@ function checkShorthandScope(
     inProject() &&
     foreign(entry);
   const implementations = scanScopeLedger(view, row, ref, inProject, otherRepo);
-  if (implementations.length > 0) {
-    if (byName) defer("other rows name the requested item");
-    requireNoPlanTransfer(implementations, where);
-  }
+  if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
   if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
   return inProject() ? { status: "allow" } : { status: "refuse", message: SCOPE_REFUSAL };
 }

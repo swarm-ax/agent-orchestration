@@ -32,7 +32,7 @@ export function rankUntracked(
     call.available,
     (pairs, empty) =>
       role === "reviewer"
-        ? rankReviewer(within(pairs, empty), host)
+        ? rankReviewer({ ...within(pairs, empty), reserveStages: [1, 2, 3] }, host)
         : rankTracked(within(pairs, empty), host, context.harness),
     ({ rung, candidates, stage }) => ({ rungs: [rung, ...candidates], stage }),
   );

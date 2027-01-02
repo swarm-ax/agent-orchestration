@@ -595,7 +595,9 @@ class ValidationReuseWiring(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "requires git and bash from the workflow runner")
     def test_typescript_selection_runs_references_tests_for_skill_file_changes(self):
         workflow = self.workflow("typescript")
-        script = textwrap.dedent(workflow.split("id: changes\n", 1)[1].split("        run: |\n", 1)[1].split("\n\n  ", 1)[0])
+        script = textwrap.dedent(
+            re.split(r"\n      - |\n\n  ", workflow.split("id: changes\n", 1)[1].split("        run: |\n", 1)[1], maxsplit=1)[0]
+        )
         cases = (
             ("skills/agent-orchestration/references/changelog.md", "", "false", "true"),
             ("skills/agent-orchestration/references/new-topic.md", "", "false", "true"),

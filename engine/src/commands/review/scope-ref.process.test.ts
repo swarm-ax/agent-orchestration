@@ -1048,7 +1048,6 @@ void test("r1 findings F1-F6 parity and defers with non-GitHub remote", () => {
     ["F5b padded plan", " acme/widget#12 ", plan, [], 0],
     ["F5c padded alt impl", " acme/widget#12 ", [impl("acme/widget#12", gh, c1, c3)], [], 0],
     ["F6 hash plan", "#", plan, [], 0],
-    ["extra PR-5 full prior range", "PR-5", [impl("PR-5", pr5, c0, c1)], ["--full"], 0],
   ];
   for (const [label, ref, seed, extra, pyCode, needle] of deferred) {
     const path = seeded(seed);
@@ -1090,6 +1089,7 @@ void test("r1 findings F1-F6 parity and defers with non-GitHub remote", () => {
       "merge_requests/12, https://forge.example/team/example/-/issues/12",
     ],
     ["extra PR-5 same-range repeat", "PR-5", [impl("PR-5", pr5, c1, c3)], ["--full"]],
+    ["extra PR-5 full prior range", "PR-5", [impl("PR-5", pr5, c0, c1)], ["--full"]],
     [
       "extra acme/other#12 same-range repeat",
       "acme/other#12",

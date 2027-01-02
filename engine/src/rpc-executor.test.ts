@@ -85,6 +85,30 @@ void test("invalid callers fail before touching state and parsing takes preceden
   }
   assert.equal(existsSync(join(root, "bad")), false);
 });
+void test("a batch of an invalid caller goes to Python whole, or is refused when Python is blocked", () => {
+  const keyed = snapshot("bad", "--idempotency-key=one");
+  const bytes = Buffer.from(
+    JSON.stringify([
+      { ...snapshot("bad"), id: 1 },
+      { ...keyed, id: 2 },
+    ]),
+  );
+  const invalid = { ...caller, cwd: "relative" };
+  assert.equal(executeRpc(bytes, invalid), undefined);
+  const env = { ...caller.env, AO_ALLOW_PYTHON: "0" };
+  const replies = JSON.parse(executeRpc(bytes, { ...invalid, env }) ?? "[]") as {
+    id: number;
+    error: { code: number };
+  }[];
+  assert.deepEqual(
+    replies.map(({ id, error }) => [id, error.code]),
+    [
+      [1, -32000],
+      [2, -32000],
+    ],
+  );
+  assert.equal(existsSync(join(root, "bad")), false);
+});
 void test("board JSON, unrecognized options and abbreviated keys defer before effects", () => {
   for (const [command, argv] of [
     ["board", ["--json"]],

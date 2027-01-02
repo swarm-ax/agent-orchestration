@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -360,4 +360,91 @@ void test("amendments that push a patch budget over the cap preserve Python's ho
   ];
   const stdout = parity(rows, 3);
   assert.ok(stdout.includes("advisory: PR-7: 4 review rounds exceed cap 3"), stdout);
+});
+
+for (const [label, options, row, rel] of [
+  [
+    "cap action preserves relative ledger spelling and quoting",
+    { max_rounds: 1 },
+    { result: "findings", finding_classes: { security: 1 } },
+    "../it's dir/ledger.jsonl",
+  ],
+  [
+    "redesign advisory preserves relative ledger spelling and quoting",
+    { max_rounds: 3 },
+    redesign,
+    "../it's dir/redesign.jsonl",
+  ],
+  [
+    "escalation advisory preserves relative ledger spelling and quoting",
+    { max_rounds: 3 },
+    finding,
+    "../it's dir/escalate.jsonl",
+  ],
+  [
+    "cap action with omitted --ledger keeps default ledger beside assets",
+    { max_rounds: 1 },
+    { result: "findings", finding_classes: { security: 1 } },
+    null,
+  ],
+] as const) {
+  void test(label, (t) => {
+    const fx = makeRepoFixture(
+      "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n- Review-options: " +
+        JSON.stringify(options) +
+        "\n",
+    );
+    t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+    const ledger =
+      rel === null
+        ? fx.assets.slice(0, fx.assets.lastIndexOf("/") + 1) + "ledger.jsonl"
+        : `${fx.repo}/${rel}`;
+    mkdirSync(ledger.slice(0, ledger.lastIndexOf("/")), { recursive: true, mode: 0o700 });
+    const seed = { ...cleanRow(ref, fx.base, fx.head, "one"), ...row };
+    writeFileSync(ledger, JSON.stringify(seed) + "\n");
+    const state = fx.dir + "/forge.json";
+    writeFileSync(
+      state,
+      JSON.stringify({
+        repo: "github.com/org/demo",
+        target: ref,
+        base: fx.base,
+        head: fx.head,
+        base_ref: "main",
+        draft: false,
+        merge_queue: false,
+      }),
+    );
+    const args = [
+      "--target",
+      ref,
+      "--ref",
+      ref,
+      "--repo-dir",
+      fx.repo,
+      "--risk",
+      "low",
+      "--forge-state",
+      state,
+      "--assets",
+      fx.assets,
+      "--write-receipt",
+      fx.dir + "/receipt",
+      ...(rel === null ? [] : ["--ledger", rel]),
+    ];
+    const env = { ...fx.env, AO_ALLOW_PYTHON: "0", AO_NO_DAEMON: "1" };
+    const py = runPy(args, fx.repo, env);
+    const actual = landCheckCmd(args, { cwd: fx.repo, env });
+    assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+    assert.deepEqual(actual, { status: "handled", ...py });
+  });
+}
+
+void test("empty --ledger falls back to policy ledgerPath in protocol advisories", (t) => {
+  const rows = [
+    round("ordinary"),
+    { ...subject, event: "review-cap", decision: "close-and-redesign" },
+  ];
+  const lines = compareProtocol(t, rows, {}, { ledger: "" });
+  assert.ok((lines[0] ?? "").includes("--ledger ledger"), JSON.stringify(lines));
 });
