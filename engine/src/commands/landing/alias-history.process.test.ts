@@ -101,7 +101,7 @@ const cells: Cell[] = [
     "a moved repository, relative assets",
     "move",
     gh,
-    { ...absent, more: ["--assets", "../state/assets.yaml"], assets: "", rows: (k) => [moved(k)] },
+    { source: "absent", more: ["--assets", "../state/assets.yaml"], rows: (k) => [moved(k)] },
   ],
   [
     "a moved repository after a cap decision",
