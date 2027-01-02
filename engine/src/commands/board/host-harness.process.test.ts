@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { runBoard } from "./entry.ts";
 
@@ -122,12 +123,7 @@ export function check(spec: Spec): void {
       LANG: "C.UTF-8",
       ...spec.env,
     };
-    if (spec.git === true)
-      assert.equal(
-        spawnSync("git", ["init", "-q", work], { env: { ...env, GIT_CONFIG_NOSYSTEM: "1" } })
-          .status,
-        0,
-      );
+    if (spec.git === true) initHermeticGit(work, { env });
     const assetsPath = join(home, "assets.yaml");
     if (spec.assets !== null) write(assetsPath, spec.assets ?? ASSETS);
     for (const [name, text] of Object.entries(spec.plans ?? {}))

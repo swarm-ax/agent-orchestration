@@ -181,8 +181,41 @@ function build(layout: Layout): string {
   for (const [path, text] of Object.entries(body)) writeFileSync(where(path), text);
   for (const [path, target] of Object.entries(layout.links ?? {})) symlinkSync(target, where(path));
   for (const path of layout.fifos ?? []) assert.equal(spawnSync("mkfifo", [where(path)]).status, 0);
-  if (layout.git !== undefined)
-    assert.equal(spawnSync("git", ["init", "-q", join(dir, layout.git)]).status, 0);
+  if (layout.git !== undefined) {
+    const repo = join(dir, layout.git);
+    const setupEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "maintenance.auto",
+      GIT_CONFIG_VALUE_0: "false",
+      GIT_CONFIG_KEY_1: "gc.auto",
+      GIT_CONFIG_VALUE_1: "0",
+    };
+    delete setupEnv["GIT_DIR"];
+    delete setupEnv["GIT_WORK_TREE"];
+    delete setupEnv["GIT_COMMON_DIR"];
+    delete setupEnv["GIT_INDEX_FILE"];
+    assert.equal(
+      spawnSync(
+        "git",
+        ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "--template=", repo],
+        { env: setupEnv },
+      ).status,
+      0,
+    );
+    assert.equal(
+      spawnSync("git", ["-C", repo, "config", "--local", "maintenance.auto", "false"], {
+        env: setupEnv,
+      }).status,
+      0,
+    );
+    assert.equal(
+      spawnSync("git", ["-C", repo, "config", "--local", "gc.auto", "0"], { env: setupEnv }).status,
+      0,
+    );
+  }
   for (const [path, mode] of Object.entries(layout.modes ?? {})) chmodSync(join(dir, path), mode);
   return dir;
 }
@@ -441,4 +474,43 @@ await test("the code opens each path once and never stats it first", () => {
   for (const file of ["usage.ts", "usage-store.ts"]) assert.doesNotMatch(source(file), SYNC, file);
   const store = source("usage-store.ts");
   assert.ok(store.includes("O_NOFOLLOW | O_NONBLOCK") && store.includes("fsyncSync(fd)"));
+});
+
+await test("build git setup isolates maintenance.auto and gc.auto from parent GIT_DIR", () => {
+  const cleanEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    LANG: "C.UTF-8",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+  const decoy = mkdtempSync(join(tmpdir(), "usage-defer-decoy-"));
+  const savedGitDir = process.env["GIT_DIR"];
+  let dir = "";
+  try {
+    assert.equal(spawnSync("git", ["init", "-q", decoy], { env: cleanEnv }).status, 0);
+    process.env["GIT_DIR"] = join(decoy, ".git");
+    dir = build({ git: "work" });
+    for (const [setting, expected] of [
+      ["maintenance.auto", "false"],
+      ["gc.auto", "0"],
+    ] as const) {
+      const decoyCfg = spawnSync("git", ["-C", decoy, "config", "--local", "--get", setting], {
+        env: cleanEnv,
+        encoding: "utf8",
+      });
+      assert.notEqual(decoyCfg.status, 0, `decoy ${setting} must not be modified`);
+      const fixtureCfg = spawnSync(
+        "git",
+        ["-C", join(dir, "work"), "config", "--local", "--get", setting],
+        { env: cleanEnv, encoding: "utf8" },
+      );
+      assert.equal(fixtureCfg.status, 0, fixtureCfg.stderr);
+      assert.equal(fixtureCfg.stdout.trim(), expected, `fixture ${setting}`);
+    }
+  } finally {
+    if (savedGitDir === undefined) delete process.env["GIT_DIR"];
+    else process.env["GIT_DIR"] = savedGitDir;
+    if (dir !== "") rmSync(dir, { recursive: true, force: true });
+    rmSync(decoy, { recursive: true, force: true });
+  }
 });

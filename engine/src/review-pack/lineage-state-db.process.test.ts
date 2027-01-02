@@ -66,7 +66,35 @@ function repository(t: TestContext) {
     git("commit", "--allow-empty", "-m", message);
     return git("rev-parse", "HEAD");
   };
-  git("init", "-q");
+  const setupEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+  delete setupEnv["GIT_DIR"];
+  delete setupEnv["GIT_WORK_TREE"];
+  delete setupEnv["GIT_COMMON_DIR"];
+  delete setupEnv["GIT_INDEX_FILE"];
+  const initRes = spawnSync(
+    "git",
+    ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "--template=", cwd],
+    { env: setupEnv, encoding: "utf8" },
+  );
+  assert.equal(initRes.status, 0, initRes.stderr);
+  assert.equal(
+    spawnSync("git", ["-C", cwd, "config", "--local", "maintenance.auto", "false"], {
+      env: setupEnv,
+      encoding: "utf8",
+    }).status,
+    0,
+  );
+  assert.equal(
+    spawnSync("git", ["-C", cwd, "config", "--local", "gc.auto", "0"], {
+      env: setupEnv,
+      encoding: "utf8",
+    }).status,
+    0,
+  );
   return { cwd, write, commit, stateDb: join(root, "state.sqlite") };
 }
 

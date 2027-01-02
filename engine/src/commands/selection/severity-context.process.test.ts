@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
 import { dispatchSliceA } from "../../slice-router/entry.ts";
 
 // Differential parity of `severity` and `policy --context-tokens`: the real orch.py and the
@@ -206,7 +207,7 @@ const paths = (work: string): void => {
 };
 const stale = { GIT_COMMON_DIR: "/nonexistent" };
 const repository = (work: string): void => {
-  assert.equal(spawnSync("git", ["init", "-q"], { cwd: work }).status, 0);
+  initHermeticGit(work);
   mkdirSync(join(work, "sub"));
 };
 const arabic = prefs(

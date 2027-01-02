@@ -17,6 +17,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { runReviewRoundCommand } from "./review-round-cli.ts";
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
 
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const NATIVE = fileURLToPath(new URL("../../native.ts", import.meta.url));
@@ -49,7 +50,7 @@ function makeFixture(name: string, extraPrefs = "") {
     assert.equal(res.status, 0, res.stderr);
     return res.stdout.trim();
   };
-  git("init", "-b", "main");
+  initHermeticGit(repo, { args: ["-b", "main"], env: COMMIT_ENV });
   git("remote", "add", "origin", "https://github.com/org/demo.git");
   writeFileSync(
     join(repo, "AGENTS.md"),

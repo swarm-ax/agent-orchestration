@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { initHermeticGit } from "../../tooling/git-hermetic.fixture.ts";
 import { dispatchSliceA } from "../slice-router/entry.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
@@ -95,10 +96,10 @@ function inSandbox(
       chmodSync(Buffer.from(join(cwd, path), spec.rawPlans ? "latin1" : "utf8"), 0);
     for (const [path, target] of Object.entries(spec.links ?? {}))
       symlinkSync(target, join(home, path));
-    if (spec.git === true) spawnSync("git", ["init", "-q"], { cwd });
+    if (spec.git === true) initHermeticGit(cwd);
     if (spec.repo !== undefined) {
       lay(join(sandbox, "repo"), spec.repo);
-      spawnSync("git", ["init", "-q"], { cwd: join(sandbox, "repo") });
+      initHermeticGit(join(sandbox, "repo"));
     }
     // Not `join`, which would collapse a `..` the case is about.
     run(

@@ -5,6 +5,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
 import {
   COMMIT_ENV,
   ORCH,
@@ -217,7 +218,7 @@ function makeChainRepo(name: string) {
     git("commit", "-m", msg);
     return git("rev-parse", "HEAD");
   };
-  git("init", "-b", "main");
+  initHermeticGit(cwd, { args: ["-b", "main"], env: COMMIT_ENV });
   writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
   writeFileSync(join(cwd, "app.ts"), "export const v = 0;\n");
   writeFileSync(join(cwd, "other.ts"), "export const o = 0;\n");

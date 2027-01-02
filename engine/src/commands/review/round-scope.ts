@@ -4,17 +4,15 @@ import { isPrintableText } from "../landing/forge/forge-text.ts";
 import { sortedCompactDigest } from "../landing/forge/markers.ts";
 import { repository } from "../ledger/forge-ref.ts";
 import { complete, derive, type Decoded, type SourceRow } from "../shared/identity-sources.ts";
+import { exactUnverified } from "./exact-unverified-ref.ts";
 import { foreignEvidence, recordedCommits, type Evidence } from "./foreign-rows.ts";
 import { localPr, ownLabel } from "./identity-witnesses.ts";
-import { matchMixed, mixedPre } from "./mixed-ref-spellings.ts";
+import { cleanSpelling as sClean, matchMixed, mixedPre, rawClaim } from "./mixed-ref-spellings.ts";
 import * as ad from "./round-adapters.ts";
-import { rawClaim } from "./round-claim.ts";
 
 const R = ad.pythonRegex;
 const ITEM = R(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const NUM = R(String.raw`^[1-9][0-9]*\Z`);
-const CLEAN = R(String.raw`[^A-Za-z0-9._#:-]+`, "g");
-const DASH = R(String.raw`^-+|-+\Z`, "g");
 const LPATH = R(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:[/\\])`);
 const PR_RT = ["pull", "pulls", "pull-requests", "merge_requests"];
 const PARENTS = ["parent_digest", "parent_row_id", "amendment_of", "amends"];
@@ -23,8 +21,6 @@ const str = (r: Py, k: string) => (typeof r.get(k) === "string" ? (r.get(k) as s
 const valid = (v: unknown): v is string => ne(v) && ad.strip(v) !== "" && isPrintableText(v);
 export const canonProj = (v: unknown, al: ad.Aliases): string | undefined =>
   valid(v) ? (al.get(v) ?? v) : undefined;
-const sClean = (v: string) =>
-  ad.strip(v).replaceAll(CLEAN, "-").replaceAll(DASH, "").slice(0, 64) || "item";
 const fv = (f: SourceRow["derivation"]["kind"]) => (f.ok ? f.value : undefined);
 type Py = ad.PyObject;
 type Claim = readonly [string, string | null, string];
@@ -284,7 +280,8 @@ function preGitCheck(q: Req, d: Deps, scan: ScopeScan, isPr: boolean, forge: boo
 function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
   if (q.raw !== q.trimmed && scan.n > 0) d.defer("unported review history");
   const [forge, isPr] = [Boolean(claim?.[0].includes("/")), localPr.test(q.trimmed)];
-  preGitCheck(q, d, scan, isPr, forge);
+  const unv = exactUnverified(q, d.aliases, scan, isPr, forge, claim);
+  if (!unv) preGitCheck(q, d, scan, isPr, forge);
   const bareReq = new Map<string, ad.PyJson>([["repo", q.repo]]);
   bareReq.set("ref", cleanRef(q.raw) ?? "item");
   const reqId = d.reqId(q.repo);
@@ -323,18 +320,18 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     const own = ownForge(e, q);
     if (own && !(same && sameDecoded(reqDec, e.decoded))) d.defer(deferWhy(q, e.rv, forge));
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
-    const hitSame = own || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
+    const hitSame = own || unv || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
     const hit = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
-    const res = hit ?? matchMixed(reqSrc, e, same, reqDec);
-    if (res === undefined) d.defer(deferWhy(q, e.rv, forge));
-    if (res === "same" && e.rv !== q.label) hasMixed = true;
-    return res;
+    return hit ?? matchMixed(reqSrc, e, same, reqDec) ?? d.defer(deferWhy(q, e.rv, forge));
   };
   for (const e of scan.hits) {
     const res = evalOne(e);
     if (byDig.has(e.digest) && byDig.get(e.digest) !== res) d.defer("unported review history");
     byDig.set(e.digest, res);
-    if (res === "same") sameRefs.add(e.rv ?? "");
+    if (res === "same") {
+      sameRefs.add(e.rv ?? "");
+      if (e.rv !== q.label) hasMixed = true;
+    }
   }
   return { byDig, sameRefs, reqDec, reqSrc, hasMixed, foreign };
 }
