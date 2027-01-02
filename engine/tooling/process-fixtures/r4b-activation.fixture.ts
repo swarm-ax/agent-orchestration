@@ -306,6 +306,7 @@ export function assertMatches(
   );
   assert.equal(actual.stdout, expected.stdout, `${label}: stdout mismatch`);
   assert.equal(actual.stderr, expectedStderr ?? expected.stderr, `${label}: stderr mismatch`);
+  assert.equal(actual.ledgerExists, expected.ledgerExists, `${label}: ledger existence mismatch`);
   assert.deepEqual(actual.ledgerDelta, expected.ledgerDelta, `${label}: ledger delta mismatch`);
   assert.deepEqual(actual.gates, expected.gates, `${label}: gates mismatch`);
   assert.deepEqual(actual.receipt, expected.receipt, `${label}: receipt mismatch`);

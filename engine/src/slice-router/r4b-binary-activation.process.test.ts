@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import {
@@ -27,9 +27,7 @@ import { github } from "../commands/landing/node-compositor-fixture.test.ts";
 const NATIVE_BIN = process.env.AO_TEST_NATIVE_BIN;
 const LINEAGE_OFF_NOTE =
   "lineage: v1 r1 without cross-PR lineage (AO_NO_DAEMON=1 turns lineage off)\n";
-const MERGE_CHAIN_DEFER =
-  "error: merge chain\n" +
-  "action: this orch land-check call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n";
+const BRIDGE_PY = resolve(import.meta.dirname, "../../bridge.py");
 
 const frozenArgs = (fx: CaseFx, base: string, head: string) => [
   "--ref",
@@ -70,7 +68,6 @@ type Scenario = {
   readonly policy?: string;
   readonly tsStderr?: string;
   readonly prepare: (fx: CaseFx) => (who: Engine) => Snapshot;
-  readonly checkDefer?: (actual: Snapshot, expected: Snapshot, label: string) => void;
   readonly verify: (expected: Snapshot, fx: CaseFx) => void;
 };
 
@@ -145,13 +142,19 @@ const SCENARIOS: readonly Scenario[] = [
       const head2 = git(fx.repo, ["rev-parse", "HEAD"]);
       assert.notEqual(head2, fx.head, "fixture head must advance past reviewed head");
       expectHold("held:landing-hold:")(s);
-      assert.ok(
-        s.opsLog.includes('"operation": "read"') || s.opsLog.includes('"operation":"read"'),
-        s.opsLog,
+      const ops = s.opsLog
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Row);
+      assert.deepEqual(
+        ops.map((op) => op.operation),
+        ["read", "status"],
+        `expected read then status operations in adapter log: ${s.opsLog}`,
       );
-      assert.ok(
-        s.opsLog.includes(head2),
-        `adapter status must see advanced head ${head2}: ${s.opsLog}`,
+      assert.equal(
+        ops[1]?.expected_head,
+        head2,
+        `status operation must carry advanced head ${head2}: ${s.opsLog}`,
       );
       assert.ok(
         s.stdout.includes(`evidence: ${fx.base}..${fx.head} (full)`),
@@ -217,7 +220,7 @@ const SCENARIOS: readonly Scenario[] = [
       assert.ok(s.rc === 0 || s.rc === 3, `unexpected rc=${s.rc}: ${s.stdout}${s.stderr}`),
   },
   {
-    name: "automatic merge (land-check defers merge chain pre-lock with 0 writes)",
+    name: "automatic merge (land-check carries clean review across disjoint merge)",
     prepare: (fx) => {
       const { base1, merged } = makeAutoMerge(fx);
       fx.setForge({ base: base1, head: merged });
@@ -225,22 +228,6 @@ const SCENARIOS: readonly Scenario[] = [
         fx.run(who, "land-check", frozenArgs(fx, base1, merged), {
           seedRows: [cleanRow(REF, fx.base, fx.head, "r-pre-merge")],
         });
-    },
-    checkDefer: (actual, expected, label) => {
-      assert.equal(actual.pyStubCalled, false, `${label}: must not invoke Python`);
-      assert.deepEqual(
-        [actual.rc, actual.stdout, actual.stderr],
-        [1, "", MERGE_CHAIN_DEFER],
-        label,
-      );
-      assert.equal(actual.ledgerExists, true, `${label}: seeded ledger must still exist`);
-      assert.equal(actual.ledgerBytes, actual.seedBytes, `${label}: seeded ledger bytes changed`);
-      assert.deepEqual(
-        [actual.ledgerDelta, actual.gates, actual.receipt],
-        [[], undefined, undefined],
-        label,
-      );
-      assert.ok(expected.stdout.includes("advisory: chained merge"), expected.stdout);
     },
     verify: expectPass("advisory: chained merge"),
   },
@@ -357,9 +344,7 @@ for (const scenario of SCENARIOS) {
     const exec = scenario.prepare(fx);
     const expected = exec("python");
     const actual = exec(engine);
-    const label = `${scenario.name} (${engine} vs python)`;
-    if (scenario.checkDefer !== undefined) scenario.checkDefer(actual, expected, label);
-    else assertMatches(actual, expected, label, scenario.tsStderr);
+    assertMatches(actual, expected, `${scenario.name} (${engine} vs python)`, scenario.tsStderr);
     scenario.verify(expected, fx);
   };
   void test(`R4b node vs python: ${scenario.name}`, runFor("node"));
@@ -381,8 +366,7 @@ void test("R4b hybrid gate: land-check defers cleanly while stage is not approve
     mkdirSync(state, { recursive: true });
     writeFileSync(ledger, seed);
     rmSync(fx.pyStubLog, { force: true });
-    const argv = [
-      testCliEntry(),
+    const cliArgs = [
       "land-check",
       ...frozenArgs(fx, fx.base, fx.head),
       "--ledger",
@@ -392,7 +376,7 @@ void test("R4b hybrid gate: land-check defers cleanly while stage is not approve
       "--write-receipt",
       receipt,
     ];
-    const res = spawnSync(process.execPath, argv, {
+    const res = spawnSync(process.execPath, [testCliEntry(), ...cliArgs], {
       cwd: fx.repo,
       encoding: "utf8",
       input: "",
@@ -408,10 +392,10 @@ void test("R4b hybrid gate: land-check defers cleanly while stage is not approve
       },
     });
     assert.ifError(res.error);
-    return { res, ledger, receipt };
+    return { res, cliArgs, ledger, receipt };
   };
 
-  // With Python fallback enabled, hybrid defers unapproved R4b land-check with 0 output/writes and 1 shim call.
+  // With Python fallback enabled, hybrid defers unapproved R4b land-check with 0 output/writes and 1 exact shim call.
   const fb = runHybrid("fallback", {});
   assert.equal(fb.res.status, 99, fb.res.stdout + fb.res.stderr);
   assert.equal(fb.res.stdout, "", "hybrid must not emit stdout before delegating to Python");
@@ -422,22 +406,14 @@ void test("R4b hybrid gate: land-check defers cleanly while stage is not approve
   assert.equal(existsSync(fb.receipt), false, "receipt must not be written");
   assert.equal(existsSync(fx.pyStubLog), true, "hybrid must invoke Python shim once");
   const lines = readFileSync(fx.pyStubLog, "utf8").split("\n").filter(Boolean);
-  assert.equal(
-    lines.length,
-    1,
-    `expected exactly 1 Python shim call, got ${lines.length}: ${lines.join("\n")}`,
-  );
-  for (const token of [
-    "land-check",
-    "--ref",
-    "--target",
-    "--forge-state",
-    "--ledger",
-    "--assets",
-    "--write-receipt",
-  ]) {
-    assert.ok((lines[0] ?? "").includes(token), `shim args missing ${token}: ${lines[0]}`);
-  }
+  const expectedShim = [
+    join(fx.dir, "py-stub-bin", "python3"),
+    "-I",
+    BRIDGE_PY,
+    "--cli",
+    ...fb.cliArgs,
+  ].join(" ");
+  assert.deepEqual(lines, [expectedShim], `unexpected Python shim invocation: ${lines.join("\n")}`);
 
   // With AO_ALLOW_PYTHON=0, hybrid runs the ported TS engine directly without calling Python.
   const noPy = runHybrid("no-python", { AO_ALLOW_PYTHON: "0" });
