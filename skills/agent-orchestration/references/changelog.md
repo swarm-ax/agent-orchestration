@@ -1,5 +1,23 @@
 # Orchestrator changelog
 
+## 0.152.12
+
+- Release `scope` to the native engine by default. Unsupported forms still defer to Python. Pin the command to Python with `preferences.runtime.slice_overrides.scope: python` in `assets.yaml` (Part of `#618`).
+- Defer selection, emergency access and approval checks to the local Python interpreter when supported versions can disagree on an authorization timestamp. Keep standard offset timestamps and microsecond expiry comparisons native.
+- Use the same provider and model-group quota field rules for the restricted and full assets readers in native selection. Keep original readings for ranking and defer unsupported shapes before recording.
+- Let the land queue read pull request check runs with its scoped workflow token.
+- Resolve Git against the current PATH and working directory on each native engine call.
+- Skip missing PATH entries without starting a child process for each entry.
+- Fix land queue `metrics` dropping every batch that lists the skipped backoff wake job.
+- Handle URLs in native `log --note` with the same redaction and ledger output as Python.
+- Warn about newly added short process-test timeouts and use a shared hang cutoff for the MCP CLI help and merged-result pump tests.
+- Preserve long local event IDs and colon-delimited thread IDs in native `report` rows and duplicate detection.
+- Native `scope` now checks the ancestry of reviewed local plans before it takes the reviews lock.
+- If a locked recheck needs ancestry, `scope` leaves the admission decision to Python without writing a receipt.
+- Record reviewer selections with an explicit catalog and review range in the TypeScript engine. Preserve the catalog and ledger in final review commands and recheck inputs under the reviews lock.
+- Let Python report invalid reviewer selection arguments before the engine can hold an unverified reference or suggest a retry.
+- Twin parity cases detect Python fallback when the child drops the bridge marker environment variable.
+
 ## 0.152.11
 
 - Link land queue failure comments to the jobs that supplied the failure evidence.
