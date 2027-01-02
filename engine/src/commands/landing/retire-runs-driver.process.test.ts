@@ -1,4 +1,4 @@
-// Red -> Green tests for retiring `runsDriver` in `cap-eligibility.ts` and `cap-cycle.ts`.
+// Red -> Green tests for pre-effect isolation in `cap-eligibility.ts` and `cap-cycle.ts`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {

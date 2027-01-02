@@ -2,7 +2,7 @@
 import * as rev from "../review/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { pending, validate } from "./cap-eligibility.ts";
-import { patchRefusal } from "./cap-patch.ts";
+import { patchRefusal, requireLocalDiff } from "./cap-patch.ts";
 import {
   same,
   invalid,
@@ -142,6 +142,8 @@ export function afterRebase(
   if ([old.base, old.head, base, head].every(rev.isCommitSha)) {
     const a = rev.uniqueMergeBase(git, old.base, old.head);
     const b = rev.uniqueMergeBase(git, base, head);
+    if (a !== undefined && old.base !== a) requireLocalDiff(git, old, rc.o.env);
+    if (b !== undefined && base !== b) requireLocalDiff(git, { base, head }, rc.o.env);
     if (
       a !== undefined &&
       b !== undefined &&
