@@ -314,8 +314,8 @@ for (const event of ["select", "complete"])
     compare(label, [{ ...row, repo: "other", ref: "docs-cleanup" }]);
     compare(label, [{ ...row, ref: "x".repeat(64) }]);
     compare(label, [{ ...row, ref: null }]);
+    compare(label, [{ ...row, ref: label }]);
     for (const patch of [
-      { ref: label },
       { ref: "team/example#7" },
       { ref: "PR-007" },
       { ref: "github.com-team-example#7" },
