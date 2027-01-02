@@ -1,5 +1,51 @@
 # Orchestrator changelog
 
+## 0.152.12
+
+- Release `scope` to the native engine by default. Unsupported forms still defer to Python. Pin the command to Python with `preferences.runtime.slice_overrides.scope: python` in `assets.yaml` (Part of `#618`).
+- Defer selection, emergency access and approval checks to the local Python interpreter when supported versions can disagree on an authorization timestamp. Keep standard offset timestamps and microsecond expiry comparisons native.
+- Gate `VersionObservation.replay()` with `git-effects.ts` before `git merge-tree --write-tree`, deferring effectful or partial replays (drivers, clean/smudge filters, LFS, `merge.renormalize`, divergent attributes, promisor/missing objects including index-only `.gitattributes`) before invocation so hybrid runs never exceed Python's effect count.
+- Reorder `movedHold()` to run `VersionObservation.transition()` before `patchFiles()`, isolate `nodePatchId()` with `GIT_FLAGS`/`GIT_ENV`, and reuse `VersionObservation` in `buildPatchHooks()`.
+- Replace `Map`/`Set` iterator spreads and `Map` entries-iterator loops in `git-effects.ts` so it compiles and runs under `scriptc` native builds.
+- Port `inheritedRef` in `engine/src/commands/review/review-append.ts` to mirror Python's `_claim`, 64-code-point digest rule, and local filesystem path stripping for legacy rows without `ref_identity` (Part of `#617`, `#618`).
+- Share `service_tier`, `approved_emergency`, and `approved_fast` validation rules between main validation (`check-data.ts` / `check-prefs.ts`), the closed assets reader (`assets-shape.ts`), and select refusal checks (`quiet-assets.ts`). Keep default `quiet-assets` and `plainPool` strict, and defer unmodelled or non-portable approval inputs before any effect.
+- Share `followups`, `preferences` container, and non-approval preference field rules between the closed assets reader and the full-select check projection, and ignore non-mapping `followups` entries when checking for undated records.
+- Use the same provider and model-group quota field rules for the restricted and full assets readers in native selection. Keep original readings for ranking and defer unsupported shapes before recording.
+- Native `dispatch-check` can verify a matching `--repo-name` `--final-review` receipt natively after local-plan checks while keeping range-retry, implementer/shorthand/orchestrator, foreign-checkout, and shadowed-history cases cleanly deferred to Python (Refs #618).
+- Native `dispatch-check` can verify a matching `--repo-name` shorthand receipt alongside unrelated implementation rows while deferring overlapping local plans, plan transfers, and colliding item rows to Python.
+- Preserve archived and rolled-up ledger rows in shadow routing when the active ledger file is absent, and create an empty active file (mode `0666` masked by `umask`) during Python ledger rotation (`recreate=False` on `_switch_locked` to match the native engine's `archiveLedger`) (#3561, #618).
+- Record flaky tests when both parallel land-queue probes pass and surface gaps in blocking test lint after fixes reach main.
+- Dispatch issue reporting separately from the queue and retain distinct batch observations even after a recent recovery report.
+- Let the land queue read pull request check runs with its scoped workflow token.
+- Resolve Git against the current PATH and working directory on each native engine call.
+- Skip missing PATH entries without starting a child process for each entry.
+- Support symlinked decision ledgers and symlinked parent directories natively in `ledger-scan` while pinning the symlink hop chain, resolved path, and target descriptor identity across scan and verify.
+- Reject dangling symlinks, symlink loops, non-regular targets, forbidden suffix targets (`.order`, `.rollup*`, `.usage.jsonl`), and mid-scan or pre-lock repoints before any write.
+- Add pure TypeScript linked-issue edge verification module (`engine/src/commands/review/linked-issue-edge.ts`) porting `evaluate_linked_issue_edge`, `recheck_linked_issue_edge`, and blocker collection from `orch_gate_identity_issue_edges.py` with differential tests against Python.
+- Native `review-round` admits numbered local PR refs (`pr-N` / `PR-N`) with own canonical `ref_identity` history on non-`--cap` rounds (including `--delta-from`, `--resolves`, and `--adjudicate`), and `reviewAuthorRuns` skips runless rows before calling `shadowMatch`, matching Python.
+- Handle native `log --event complete --full` when `--ref` is a forge URL or short ref with a resolved `pr` or `issue` identity from a fetch remote in the checkout (deferring `unknown` and `unverified` identities to Python).
+- Fix land queue `metrics` dropping every batch that lists the skipped backoff wake job.
+- Answer `review-round` candidate tree SHAs natively in `reviewedRange`, matching Python's eligibility validation, evidence checks, and pre-lock deferral for `--from-report` candidates.
+- Resolve unique fetched remote default tips and format unverified-base refusals natively in `reviewedRange` while preserving promisor deferrals.
+- Handle URLs in native `log --note` with the same redaction and ledger output as Python.
+- Handle aliased probe targets sharing the same canonical account in order instead of deferring with `overlapping probe accounts`: reuse one live request when identity, credential fingerprint, request parameters, and cache rules match (keeping per-target policy, thresholds, `manual_reset`, and quota rows), run two ordered evaluations for injected doubles and `--fresh` (still honoring 429 cooldowns), and defer ambiguous overlaps pre-effect naming the conflicting provider IDs.
+- Canonicalize Claude usage-cache keys on the resolved realpath so symlinked aliases share a single cache file and distinct real accounts sharing a lexical path stay isolated.
+- Include normalized `group` in Antigravity probe target identity so distinct group filters on the same `home` run independently.
+- Warn about newly added short process-test timeouts and use a shared hang cutoff for the MCP CLI help and merged-result pump tests.
+- Preserve long local event IDs and colon-delimited thread IDs in native `report` rows and duplicate detection.
+- Wire git-based delta, cross-range, and range-diff/merge-resolution evidence checks into linked-issue `--resolves` validation in `review-round` (Refs #618, Refs #1716).
+- Native `review-round` now handles merge-resolution delta recovery and cross-base merge history resolution (`_reviewed_merge_sources`, `_pending_merge_resolutions`, `_record_merge_resolution_advice`, `_full_review_after_target_merges`), removing the remaining `merge-resolution` defers from `range-diff-git.ts` (Refs #618).
+- Native `review-round` now verifies mixed `merge-resolution`, `range-diff`, and `delta_from` histories during `--resolves` and `--merge-from` validation instead of deferring to Python (Refs #618).
+- Handle `NO_CANDIDATE` and `OUTSIDE_NO_LOCALITY` rows natively in `scope` across all events (including `review-cap`, `dispatch-check`, `select-receipt`, `implementation`, and `review-round`), `unverified` rows with empty `item_id`, `linked_issues: null`, 64-character foreign refs, and mixed GitHub/non-GitHub remotes while keeping locality, `ctx.locked`, control-flag, `MOVE_HOLD`, cohort, and advisory-emitting rows deferred.
+- Native `scope` now checks the ancestry of reviewed local plans before it takes the reviews lock.
+- If a locked recheck needs ancestry, `scope` leaves the admission decision to Python without writing a receipt.
+- Handle same-label `ref_shadow` history rows, unverified same-label targets without `--full` (including `PR-12` `ref_shadow` parity), and plain same-label non-implementation work rows natively in `scope` (Refs `#618`).
+- Record reviewer selections with an explicit catalog and review range in the TypeScript engine. Preserve the catalog and ledger in final review commands and recheck inputs under the reviews lock.
+- Answer reserve reviewer picks and orchestrator ladders in native `select`. Leave possible short-reset follow-ups to Python before taking the reviews lock.
+- Let Python report invalid reviewer selection arguments before the engine can hold an unverified reference or suggest a retry.
+- Record the expected unverified reviewer selection hold in the twin parity cases and test that unrelated answers and extra writes remain visible.
+- Twin parity cases detect Python fallback when the child drops the bridge marker environment variable.
+
 ## 0.152.11
 
 - Link land queue failure comments to the jobs that supplied the failure evidence.
