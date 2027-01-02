@@ -284,7 +284,8 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
   const reqSrc = derive(bareReq, () => reqDec, { raw: q.raw, position: scan.n });
   const [rAuth, rPath] = epOf(reqSrc);
   const rEp = epKey(rAuth, rPath);
-  const [byDig, sameRefs] = [new Map<string, mx.MixedRes>(), new Set<string>()];
+  const byDig = new Map<string, mx.MixedRes>();
+  const [sameRefs, exactDigs] = [new Set<string>(), new Set<string>()];
   let [hasMixed, hasUnres] = [false, false];
   const isTied = (e: Entry, cEp: string | undefined, cc: string) => {
     const ri = e.row.get("ref_identity");
@@ -320,17 +321,21 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     return res ?? d.defer(deferWhy(q, e.rv, forge));
   };
   for (const e of scan.hits) {
-    const res = evalOne(e);
-    if (byDig.has(e.digest) && byDig.get(e.digest) !== res) d.defer("unported review history");
+    const [res, dup] = [evalOne(e), byDig.has(e.digest)];
+    if (dup && (byDig.get(e.digest) !== res || res === "unresolved"))
+      d.defer("unported review history");
     byDig.set(e.digest, res);
-    if (res === "unresolved") hasMixed = hasUnres = true;
-    else if (res === "same") {
+    if (res === "unresolved") {
+      hasMixed = hasUnres = true;
+      if (mx.isExactUnresolved(e, q)) exactDigs.add(e.digest);
+    } else if (res === "same") {
       sameRefs.add(e.rv ?? "");
       if (e.rv !== q.label) hasMixed = true;
     }
   }
   const unres = hasUnres ? mx.summarizeUnresolved(scan.hits, byDig, q, d) : undefined;
-  return { byDig, sameRefs, reqDec, reqSrc, hasMixed, foreign, unres };
+  const exact = (dig: string) => (exactDigs.has(dig) ? q.raw : undefined);
+  return { byDig, exact, sameRefs, reqDec, reqSrc, hasMixed, foreign, unres };
 }
 const isSkip = (r: ad.PyObject) =>
   (!ad.pyTruthy(r.get("ref")) && !r.has("ref_identity")) ||
@@ -358,7 +363,8 @@ export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
   const shadowMatch: RoundScope["shadowMatch"] = (raw, ok, reader, print, ns) => {
     const r = asPyRow(raw);
     if (isSkip(r)) return false;
-    const allowed = mx.allowRow(ev.byDig.get(rowDigest(r)), ev.sameRefs, r, reader);
+    const dig = rowDigest(r);
+    const allowed = mx.allowRow(ev.byDig.get(dig), ev.sameRefs, r, reader, ev.exact(dig));
     if (["rounds", "finding_total"].includes(reader)) return allowed;
     // #618: reconcile missing checkout advisories on newly admitted foreign rows.
     if (reader === "checkout" && ev.foreign.has(() => rowDigest(r))) return allowed;

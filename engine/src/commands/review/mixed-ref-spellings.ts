@@ -18,6 +18,7 @@ import { rawClaim } from "./round-claim.ts";
 export { rawClaim };
 export {
   allowRow,
+  isExactUnresolved,
   mixedBudget,
   summarizeUnresolved,
   type MixedBudget,
@@ -114,6 +115,16 @@ function isHashRequestForItem(trimmed: string, item: string): boolean {
   return !qualified || host === host.toLowerCase();
 }
 
+function preUnproven(e: MixedForgeEntry, q: MixedForgeReq): boolean {
+  const dItem = e.source.derivation.item;
+  const it = dItem.ok ? dItem.value : dItem.safeHint;
+  if (it === undefined) return false;
+  const cl = q.trimmed.includes("://") ? rawClaim(q.trimmed) : undefined;
+  const reqOk =
+    isHashRequestForItem(q.trimmed, it) || (cl !== undefined && cl[0] !== "" && cl[2] === it);
+  return reqOk && unprovenStored(e, q, it);
+}
+
 /**
  * Pre-git guard for `preGitCheck`: admits a stored shorthand row (non-GitHub or GitHub R1
  * `kind="unknown"` + `proof.fetch`) or a safe unproven GitHub hyphen/bare `#N` row past the
@@ -134,8 +145,7 @@ export function mixedPre(e: MixedForgeEntry, q: MixedForgeReq): boolean {
       (sc[0] === "github.com" && cl !== undefined && cl[0] !== "" && cl[2] === item)
     );
   }
-  const it = e.source.derivation.item.ok ? e.source.derivation.item.value : undefined;
-  return it !== undefined && isHashRequestForItem(q.trimmed, it) && unprovenStored(e, q, it);
+  return preUnproven(e, q);
 }
 
 function matchShorthand(

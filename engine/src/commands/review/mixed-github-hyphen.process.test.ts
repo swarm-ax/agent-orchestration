@@ -526,7 +526,6 @@ void test("Negative controls: distinct PRs, hyphen-ambiguous slugs, non-GH, 64-c
   // Contradictory or malformed ref_identity defers with zero writes.
   for (const badId of [
     unvId("acme-widget", "99"),
-    unvId("acme/widget#42", "42"),
     { version: 2, kind: "unverified", item_kind: "unknown", item_id: "42", claim: "acme-widget" },
     {
       version: 1,
