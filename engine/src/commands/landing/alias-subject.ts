@@ -3,7 +3,7 @@ import { committedRepoHistory, recordedCommits } from "../review/foreign-rows.ts
 import { aliasRepo, fetchRepositories } from "../review/round-adapters.ts";
 import { classify, resolveRoundRef } from "../review/round-claim.ts";
 import { asPyRow } from "../review/round-scope.ts";
-import { classifySubject } from "../review/subject-identity.ts";
+import { classifySubject, type ScopedEdges } from "../review/subject-identity.ts";
 import type { AliasRequest, Subject } from "./alias-request.ts";
 import {
   named,
@@ -12,6 +12,7 @@ import {
   type JsonObject,
   type LandArgs,
   type LandingInputs,
+  type LandingStop,
 } from "./entry.ts";
 import { pull } from "./plan-identity.ts";
 import type { PlanContext } from "./plan-overlap.ts";
@@ -30,6 +31,20 @@ export type Context = Pick<AliasRequest, "a" | "assets" | "owners"> & {
 function sourceOf(a: LandArgs): AliasRequest["source"] {
   if (named(a, "forge_state")) return "saved";
   return named(a, "adapter") ? "live" : "absent";
+}
+
+type Conflict = (requested: string) => LandingStop | undefined;
+/** `conflict`, and whether a direct landing asked for another project than the checkout's. */
+export function noteConflict(
+  direct: boolean | undefined,
+  conflict: Conflict,
+): { asked: () => boolean; conflict: Conflict } {
+  let asked = false;
+  const noted: Conflict = (requested) => {
+    asked = direct === true;
+    return conflict(requested);
+  };
+  return { asked: () => asked, conflict: noted };
 }
 
 export function aliasRequest(
@@ -66,10 +81,7 @@ export function aliasRequest(
   };
 }
 
-export function acquireSubject(
-  request: AliasRequest,
-  linked: ReadonlyMap<number, "same" | "unresolved">,
-): Subject {
+export function acquireSubject(request: AliasRequest, linked: ScopedEdges): Subject {
   const { git, aliases, raw, item, project, tip, entries } = request;
   const remotes = git(["remote"]).text.trim().split("\n");
   const fetched = new Set(fetchRepositories(git, remotes).map(([, path]) => path));

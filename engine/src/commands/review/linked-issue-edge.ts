@@ -183,6 +183,15 @@ function rowMatches(e: Row, t: T, proj: string, al?: Aliases) {
   const r = d.route;
   return r.ok && r.value.toLowerCase() === "issues" && matchFlat(e.row?.keys ?? [], auth, t);
 }
+type Scope = Readonly<Record<"canonicalProject" | "base" | "head", string>>;
+const covers = (e: Row, t: T, s: Scope, al?: Aliases) =>
+  sha(e.base) === s.base && sha(e.head) === s.head && rowMatches(e, t, s.canonicalProject, al);
+/** The rows that an edge already granted stands for. */
+export function withinLinkedIssue(edge: LinkedIssueEdge, aliases: Aliases): (row: Row) => boolean {
+  const issue = parseCanonicalIssueTarget(edge.issueTarget);
+  return (row) => issue !== undefined && covers(row, issue, edge, aliases);
+}
+
 export function collectLinkedIssueBlockers(r: Rows, ts: Ts, p: string, a?: Aliases): Strs {
   const hit = (e: Row) => e.blocking && ts.some((t) => rowMatches(e, t, p, a));
   return [...new Set(r.flatMap((e, i) => (hit(e) ? [tagOf(e, i)] : [])))];
@@ -216,8 +225,8 @@ function finishEval(ctx: Ctx, b: readonly [T, T, string, string, string], blks: 
   const [pr, ch, canonicalProject, base, head] = b;
   const no = makeDenier(ctx);
   if (blks.length > 0) return no("possible_blocker", "blockers", blks, true);
-  const ok = (e: Row) =>
-    sha(e.base) === base && sha(e.head) === head && rowMatches(e, ch, canonicalProject, o.aliases);
+  const scope = { canonicalProject, base, head };
+  const ok = (e: Row) => covers(e, ch, scope, o.aliases);
   const hits = o.rows.flatMap((e, i) => (ok(e) ? [[e, tagOf(e, i)] as const] : []));
   const u = (f: (e: Row) => boolean) => [...new Set(hits.filter(([e]) => f(e)).map(([, t]) => t))];
   const uI = u((e) => e.event === "implementation");
