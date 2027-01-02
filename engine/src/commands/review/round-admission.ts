@@ -2,12 +2,11 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import * as e1 from "./entry-e1.ts";
-import { inputGit } from "./node-cap-hooks.ts";
+import { inputGit, unresolvedReviewSlot } from "./node-cap-hooks.ts";
 import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as po from "./plan-overlap.ts";
 import * as ad from "./round-adapters.ts";
-import { unresolvedReviewSlot } from "./round-adjacency.ts";
 import {
   classify,
   matchesSpelling,

@@ -16,6 +16,7 @@ import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 
 export { createCorrectionPorts, nodeCapHistory };
+export { unresolvedReviewSlot } from "./round-adjacency.ts";
 
 const IDX = pythonRegex(String.raw`^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?\n`);
 const HUNK = pythonRegex(String.raw`^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@`);

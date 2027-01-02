@@ -114,7 +114,8 @@ for (const [
     const before = readFileSync(pyLedger);
     if (first !== "self")
       assert.equal(rows(pyLedger)[0]?.version_target !== undefined, seedReadable);
-    if (verified) assert.equal((rows(pyLedger)[0]?.ref_identity as { kind: string }).kind, "pr");
+    if (verified)
+      assert.equal((rows(pyLedger)[0]?.ref_identity as { kind: string } | undefined)?.kind, "pr");
     const index = pyLedger + ".gates.json";
     const gates = existsSync(index) ? readFileSync(index) : undefined;
     const args = [
