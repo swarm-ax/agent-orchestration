@@ -123,9 +123,13 @@ function labelKeyOf(ref: string, targetAuth: string): string {
   const url = parseWebUrl(ref);
   if (url !== null) return `url:${url.key}`;
   const tgt = parseTarget(ref);
-  if (tgt !== null) return tgt.key;
+  if (tgt !== null) return `url:${tgt.key}`;
   const hl = hostlessRef.exec(ref);
   return hl !== null ? `${fold(hl[1] ?? "", targetAuth)}#${hl[2] ?? ""}` : landKey(ref);
+}
+export function matchesOwnerLabel(item: ForgeItem, label: string, ref: unknown): boolean {
+  const auth = item.repo.split("/")[0] ?? "";
+  return safeStr(ref) && labelKeyOf(label, auth) === labelKeyOf(ref, auth);
 }
 function validEdgeRef(ref: string): boolean {
   if (!safeStr(ref) || ref.includes("@")) return false;

@@ -7,6 +7,7 @@ import * as rev from "../review/entry.ts";
 import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
+export { noteConflict } from "./alias-subject.ts";
 export { aliasHistory } from "./forge-recovery.ts";
 import * as f from "./forge/entry.ts";
 import {

@@ -8,6 +8,8 @@ import { isDict, pyTruthy, type Aliases, type PyObject } from "./round-adapters.
 import * as scope from "./round-scope.ts";
 
 type Base = { branch: string; sha: string; current: boolean; name: string | null };
+export type ScopedEdge = "same" | "unresolved" | "owner_legacy_ref";
+export type ScopedEdges = ReadonlyMap<number, ScopedEdge>;
 export type SubjectSnapshot = {
   raw: string;
   requested?: string;
@@ -19,10 +21,12 @@ export type SubjectSnapshot = {
   present: ReadonlySet<string>;
   history: readonly string[];
   live?: boolean;
-  linked?: ReadonlyMap<number, "same" | "unresolved">;
+  linked?: ScopedEdges;
 };
 
 const skip = new Set<unknown>(["gate", "usage", "quota-sample", "identity-correction"]);
+export const inScope = ([, row]: Entry): boolean =>
+  !skip.has(row.get("event")) && row.get("component") !== "skill:agent-orchestration";
 const attemptKeys = ["attempt_key", "cycle", "selection", "attempt"];
 const parentKeys = ["parent_digest", "parent_row_id", "amendment_of", "amends"];
 function first(row: PyObject, keys: string[]) {
@@ -81,13 +85,10 @@ function locality(
   return { local: witnesses.length > 0, denyOnly: witnesses.length > 0 && !strong, witnesses };
 }
 
-function rowSource(row: PyObject, position: number, digest: string) {
+const intact = (label: string) => Array.from(label).length < 64 && cleanRef(label) === label;
+export function rowSource(row: PyObject, position: number, digest: string): SourceRow {
   const decoded = scope.decodeRow(row);
-  if (
-    decoded?.[0] === "legacy" &&
-    Array.from(decoded[2]).length < 64 &&
-    cleanRef(decoded[2]) === decoded[2]
-  ) {
+  if (decoded?.[0] === "legacy" && intact(decoded[2])) {
     const [, namespace, local_id] = decoded;
     const copy = new Map(row);
     copy.set("ref_identity", scope.asPyRow({ version: 1, kind: "local", namespace, local_id }));
@@ -103,7 +104,9 @@ function observe(q: SubjectSnapshot, req: SourceRow, [position, row]: Entry) {
   const [hit, prefix] = scope.directHit(req, source);
   const url = q.raw.includes("://") && (q.raw.includes("?") || q.raw.includes("#"));
   const projected = !hit && url && row.get("ref") === cleanRef(q.raw);
-  const linked = q.linked?.get(position);
+  const edge = q.linked?.get(position);
+  const owner = edge === "owner_legacy_ref";
+  const linked = owner ? "same" : edge;
   const direct = hit || projected || (row.get("event") === "escalate" && row.get("ref") === q.raw);
   const tokens = source.keys.filter((k) => k.startsWith("item:") && req.keys.includes(k));
   if (projected || (hit && prefix)) tokens.push("__prefix__");
@@ -120,6 +123,7 @@ function observe(q: SubjectSnapshot, req: SourceRow, [position, row]: Entry) {
   return {
     ...evidence,
     prefix: projected || (hit && prefix),
+    owner,
     linked,
     linkedOnly: linked !== undefined && !direct,
     attempt,
@@ -255,10 +259,9 @@ const unresolved = (component: string, reason = "missing_proof"): Decision => ({
 });
 const same: Decision = { relation: "same", reason: "verified" };
 function decide(q: SubjectSnapshot, req: SourceRow, r: Observation, parent: boolean): Decision {
-  if (r.linkedOnly)
-    return r.linked === "same"
-      ? { relation: "same", reason: "linked_issue" }
-      : unresolved("linked_issue");
+  const edgeReason = r.owner ? "verified_owner_edge" : "linked_issue";
+  if (r.linkedOnly && r.linked !== "same") return unresolved("linked_issue");
+  if (r.linkedOnly) return { relation: "same", reason: edgeReason };
   if (!r.direct && !parent) return distinct("no_candidate");
   const other = req.project !== undefined && r.project !== undefined && req.project !== r.project;
   if (other && !r.local) return distinct("outside_no_locality");
@@ -268,6 +271,7 @@ function decide(q: SubjectSnapshot, req: SourceRow, r: Observation, parent: bool
   if (other) return unresolved("project", "label_conflict");
   if (separated) return separated;
   if (r.prefix) return unresolved("prefix");
+  if (r.linked === "same") return { relation: "same", reason: edgeReason };
   if (r.project === undefined) return unresolved("project");
   return compareProof(q, req, r);
 }
@@ -379,12 +383,7 @@ export function classifySubject(
   const project = scope.canonProj(q.requested, q.aliases) ?? verified;
   const input = scope.asPyRow({ repo: project, ref: cleanRef(q.raw), ref_identity: q.identity });
   const request = derive(input, () => scope.decodeRow(input), { raw: q.raw });
-  const observed = entries
-    .filter(
-      ([, row]) =>
-        !skip.has(row.get("event")) && row.get("component") !== "skill:agent-orchestration",
-    )
-    .map((e) => observe(q, request, e));
+  const observed = entries.filter(inScope).map((e) => observe(q, request, e));
   const parents = resolveParents(observed);
   indexEvidence(observed);
   const cohort = contradiction(request, observed, q.live);

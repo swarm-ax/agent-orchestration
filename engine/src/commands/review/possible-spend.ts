@@ -53,7 +53,7 @@ function candidate(item: Item, order: number, project: Subject["project"]) {
   const outcome =
     hold ?? (edge === undefined && specificOutcomes.has(item.reason) ? item.reason : relation);
   const cap = nonempty(row.get("cap_decision")) !== undefined;
-  const linked = edge !== undefined || item.linkedOnly;
+  const linked = !item.owner && (edge !== undefined || item.linkedOnly);
   const blocking = isBlocking(row);
   return { item, order, event, hold, relation, outcome, linked, cap, blocking };
 }
@@ -270,8 +270,7 @@ export function possibleReviewSpend(subject: Subject, options: Options = {}): Po
   const possibleSpend = count(slots, roundCounting, () => true, true);
   const provenSpend = count(slots, roundCounting, () => false, false);
   const lowerDisplayCount = count(slots, roundCounting, (slot) => slot.legacyHit, false);
-  const linkedBlocker =
-    linkedIssueHasPossibleBlockers || rows.some((r) => r.item.linked !== undefined && r.blocking);
+  const linkedBlocker = linkedIssueHasPossibleBlockers || rows.some((r) => r.linked && r.blocking);
   const signals = [
     possibleSpend >= spendLimit ? "possible_spend_at_limit" : undefined,
     conflictingLinks ? "conflicting_slot_link" : undefined,

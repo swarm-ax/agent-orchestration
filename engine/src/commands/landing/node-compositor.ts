@@ -250,7 +250,7 @@ export function nodeCompositorPorts(
         const git = nf.nodeCheckoutGit(env, repoDir);
         nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git);
         const claim = nr.nameClaim(nr.reviewOnlyForgeRef(a, ref)) ?? ref;
-        const names = nr.ledgerNames(load(), claim, git, emit);
+        const names = nr.ledgerNames(load(), claim, git, emit, note.asked());
         checkNames = (entries) => {
           const prior = names.filter((n) => n !== pre.gate.repo);
           const next = nr.ledgerNames(entries, ref, git).filter((n) => n !== pre.gate.repo);
@@ -271,7 +271,8 @@ export function nodeCompositorPorts(
       const own = { direct: opts.direct, owners: pre.owners, planned, load, emit };
       const assetsPath = files.realpath(pre.assetsPath);
       const history = nf.aliasHistory(li, { ...pfO, ...own, assetsPath });
-      const res = ld.landingPolicy({ ...li, ...inputs, loaded, projectConflict: history.conflict });
+      const note = nf.noteConflict(opts.direct, history.conflict);
+      const res = ld.landingPolicy({ ...li, ...inputs, loaded, projectConflict: note.conflict });
       if ("rc" in res) {
         if (history.report(res, o.out)) return res.rc;
         if (res.lastReason === "repo-identity") {

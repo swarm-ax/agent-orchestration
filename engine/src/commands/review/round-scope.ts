@@ -111,7 +111,7 @@ export function decodeRow(row: Py): Decoded | undefined {
   if (r === null) return undefined;
   return [cl[1] ?? (r.startsWith("github.com/") ? "pr" : "unknown"), r, cl[2]];
 }
-function candidateNumber(row: ad.PyObject): string | undefined {
+export function candidateNumber(row: ad.PyObject): string | undefined {
   const f = row.get("ref_identity");
   if (row.has("ref_identity") && (!ad.isDict(f) || f.get("external") !== "unverified"))
     return ad.isDict(f) && ne(f.get("item_id")) ? str(f, "item_id") : undefined;
@@ -129,7 +129,8 @@ function compareLocal(a: Decoded, b: Decoded, al?: ad.Aliases) {
   const [leg, loc] = a[0] === "legacy" ? [a, b] : [b, a];
   return leg[2] === (cleanRef(loc[2]) ?? "item") ? ("unresolved" as const) : ("distinct" as const);
 }
-function compareRefs(a: Decoded | undefined, b: Decoded | undefined, al?: ad.Aliases) {
+type Key = Decoded | undefined;
+export function compareRefs(a: Key, b: Key, al?: ad.Aliases): "same" | "distinct" | "unresolved" {
   if (!a || !b || a[0] === "claim" || b[0] === "claim") return "unresolved" as const;
   if (a[1] === b[1] && a[2] === b[2] && isForge(a[0]) && isForge(b[0])) {
     if (a[1].startsWith("github.com/") || a[0] === "github" || b[0] === "github")

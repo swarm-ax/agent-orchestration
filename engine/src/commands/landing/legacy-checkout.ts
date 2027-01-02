@@ -3,9 +3,17 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
+import { asPyRow, candidateNumber, compareRefs, decodeRow } from "../review/round-scope.ts";
 import { defer, foreignNumberCandidate } from "./complex-ref.ts";
-import { aliasRepo, parseForgeItem, repoKey, type LandingPolicy } from "./entry.ts";
-import { policyKey, webClaim, type ForgeItem } from "./forge-item.ts";
+import {
+  aliasRepo,
+  parseForgeItem,
+  repoKey,
+  type LandingPolicy,
+  policyKey,
+  webClaim,
+  type ForgeItem,
+} from "./entry.ts";
 import { legacyPrUrlKey } from "./forge/ref-key.ts";
 import { legacyLabel } from "./legacy-item-refs.ts";
 import { isShortRef, observe, repeatedShortClaim } from "./ref-shadow.ts";
@@ -45,39 +53,61 @@ function claim(label: string, item: ForgeItem): "external" | "local" | null {
   return "local";
 }
 
-function checkoutClaim(raw: rev.Entry[1], item: ForgeItem) {
-  const label = raw.get("ref");
-  if (
-    typeof label !== "string" ||
-    raw.has("ref_identity") ||
-    rev.isTelemetry(raw.get("event")) ||
-    raw.get("component") === TELEMETRY
-  )
-    return null;
-  const ranged = commits.some((key) => {
+function hasRange(raw: rev.Entry[1]) {
+  return commits.some((key) => {
     const sha = raw.get(key);
     return typeof sha === "string" && rev.isCommitSha(sha);
   });
-  const candidate = ranged ? claim(label, item) : null;
+}
+
+function checkoutClaim(raw: rev.Entry[1], item: ForgeItem) {
+  const label = raw.get("ref");
+  if (typeof label !== "string" || raw.has("ref_identity")) return null;
+  const candidate = claim(label, item);
   if (candidate === null) return null;
   return candidate === "external" && item.repo.startsWith("github.com/") ? "same" : "unresolved";
 }
 
-function addRowCommits(
-  row: rev.Entry[1],
-  repo: string,
-  candidates: Map<string, string[]>,
-): boolean {
-  let ranged = false;
+function addRowCommits(row: rev.Entry[1], repo: string, candidates: Map<string, string[]>): void {
   for (const key of commits) {
     const sha = row.get(key);
     if (typeof sha !== "string" || !rev.isCommitSha(sha)) continue;
-    ranged = true;
     const names = candidates.get(sha) ?? [];
     names.push(repoKey(repo));
     candidates.set(sha, names);
   }
-  return ranged;
+}
+
+function checkoutShadow(ref: string, emit: (line: string) => void, conflict: boolean) {
+  const item = parseForgeItem(ref);
+  const target = conflict && item ? decodeRow(asPyRow({ ref })) : undefined;
+  const number = candidateNumber(asPyRow({ ref }));
+  return (row: rev.Entry[1], admitted: boolean) => {
+    const repo = row.get("repo");
+    if (!conflict && typeof repo !== "string") return;
+    if (rev.isTelemetry(row.get("event")) || !hasRange(row)) return;
+    if (!item) {
+      const named = admitted || (conflict && candidateNumber(row) === number);
+      if (named && isShortRef(ref))
+        observe(
+          emit,
+          ref,
+          "checkout",
+          admitted ? "same" : "distinct",
+          "unresolved",
+          repeatedShortClaim(row, ref, repo),
+        );
+      return;
+    }
+    if (!conflict) {
+      const shadow = admitted ? null : checkoutClaim(row, item);
+      if (shadow !== null) observe(emit, ref, "checkout", "distinct", shadow);
+      return;
+    }
+    const answer = compareRefs(decodeRow(row), target);
+    if (answer === "unresolved" && !admitted && candidateNumber(row) !== item.itemId) return;
+    observe(emit, ref, "checkout", admitted ? "same" : "distinct", answer);
+  };
 }
 
 // refRows' checkout-name projection, using the exact entries the decision will see.
@@ -86,23 +116,19 @@ export function ledgerNames(
   ref: string,
   git: rev.Git,
   emit?: (line: string) => void,
+  aliasConflict?: boolean,
 ): string[] {
   const rk = ledgerRefKey(ref);
-  const item = emit && parseForgeItem(ref);
-  const shortRef = emit !== undefined && !item && isShortRef(ref);
-
+  // A correction can change what a row names, so its ledger keeps the plain comparison.
+  const corrected = entries.some(([, row]) => row.get("event") === "identity-correction");
+  const shadowRow = emit && checkoutShadow(ref, emit, aliasConflict === true && !corrected);
   const candidates = new Map<string, string[]>();
   for (const [, row] of entries) {
     const repo = row.get("repo");
-    if (typeof repo !== "string" || row.get("component") === TELEMETRY) continue;
-    if (ledgerRefKey(row.get("ref")) !== rk) {
-      const shadow = item ? checkoutClaim(row, item) : null;
-      if (emit && shadow !== null) observe(emit, ref, "checkout", "distinct", shadow);
-      continue;
-    }
-    const ranged = addRowCommits(row, repo, candidates);
-    if (shortRef && ranged && !rev.isTelemetry(row.get("event")))
-      observe(emit, ref, "checkout", "same", "unresolved", repeatedShortClaim(row, ref, repo));
+    if (row.get("component") === TELEMETRY) continue;
+    const admitted = ledgerRefKey(row.get("ref")) === rk;
+    shadowRow?.(row, admitted);
+    if (admitted && typeof repo === "string") addRowCommits(row, repo, candidates);
   }
   if (!candidates.size) return [];
   const input = Buffer.from([...candidates.keys()].join("\n") + "\n");
