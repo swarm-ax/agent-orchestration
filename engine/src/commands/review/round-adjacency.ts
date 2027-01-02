@@ -32,16 +32,14 @@ function project(
   const roundCounting =
     preference(assets, "review.round_counting") === "review" ? "review" : "patch";
   const view = possibleReviewSpend(subject, { roundCounting });
-  return {
-    unresolvedSlot: view.slots.at(-1)?.unresolved === true,
-    bundle: {
-      slotRuns: view.slots.map((slot) => slot.latest.row.get("run_id")),
-      unresolved: view.unresolvedSlotDigests.size > 0,
-      lowerDisplayCount: view.lowerDisplayCount,
-      transferred: false, // Admission excludes repository transfers.
-      rawRef: raw,
-    },
+  const bundle: CapBundle = {
+    slotRuns: view.slots.map<unknown>((slot) => slot.latest.row.get("run_id")),
+    unresolved: view.unresolvedSlotDigests.size > 0,
+    lowerDisplayCount: view.lowerDisplayCount,
+    transferred: false, // Admission excludes repository transfers.
+    rawRef: raw,
   };
+  return { unresolvedSlot: view.slots.at(-1)?.unresolved === true, bundle };
 }
 
 type Identity = Readonly<Record<string, unknown>> | undefined;
