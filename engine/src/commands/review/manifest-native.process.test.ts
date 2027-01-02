@@ -2,7 +2,6 @@
 // Exercises untracked/ignored subdirectories, binary edits, deletions, chmod, and symlinks so any
 // scriptc coercion bug in defaultCheckIgnore (or silent omission in attachManifest) fails loudly.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -22,6 +21,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { buildNativeProbe } from "../../../tooling/parity/native-probe.ts";
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { isHexSha } from "./manifest-git.ts";
 
 const engine = fileURLToPath(new URL("../../..", import.meta.url));
@@ -129,9 +129,9 @@ function normalizeRows(ledgerPath: string): { readonly rows: Row[]; readonly rev
   const rows = lines.map((line) => {
     const row = JSON.parse(line) as Row;
     const copy: Row = { ...row };
-    if (copy.idempotency_key !== undefined) {
-      assert.equal(typeof copy.idempotency_key, "string");
-      assert.equal(isHexSha(String(copy.idempotency_key), 32), true);
+    const key = copy.idempotency_key;
+    if (key !== undefined) {
+      assert.ok(typeof key === "string" && isHexSha(key, 32));
       delete copy.idempotency_key;
     }
     return copy;
@@ -194,7 +194,7 @@ function runReviewRound(
   const res = spawnSync(file, argv, {
     cwd: fixture.cwd,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: home,
@@ -233,7 +233,7 @@ function runProbe(
   const res = spawnSync(binary, [fixture.cwd, fixture.base, fixture.head, out], {
     cwd: fixture.cwd,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: PROCESS_HANG_TIMEOUT_MS,
     env: {
       PATH: `${stubDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       HOME: root,
@@ -291,12 +291,8 @@ function assertFullBinaryRowParity(
   assert.equal(native.stderr, py.stderr, `${tag}: native vs python stderr`);
   assert.equal(native.stdout, node.stdout, `${tag}: native vs node stdout`);
   assert.equal(native.stderr, node.stderr, `${tag}: native vs node stderr`);
-  assert.equal(typeof native.row.candidate_manifest_sha256, "string", `${tag}: missing manifest`);
-  assert.equal(
-    isHexSha(String(native.row.candidate_manifest_sha256), 64),
-    true,
-    `${tag}: invalid manifest`,
-  );
+  const manifest = native.row.candidate_manifest_sha256;
+  assert.ok(typeof manifest === "string" && isHexSha(manifest, 64), `${tag}: invalid manifest`);
   assert.deepEqual(native.rows, node.rows, `${tag}: native vs node complete written rows`);
   assert.deepEqual(native.rows, py.rows, `${tag}: native vs python complete written rows`);
 }
@@ -338,12 +334,8 @@ void test("scriptc-compiled attachManifest writes the exact same candidate_manif
     );
     assert.deepEqual(node.rows, py.rows, `${tag}: node vs python complete written rows`);
     const nativeRow = runProbe(root, tag, binary, fixture, stubDir);
-    assert.equal(typeof nativeRow.candidate_manifest_sha256, "string", `${tag}: missing manifest`);
-    assert.equal(
-      isHexSha(String(nativeRow.candidate_manifest_sha256), 64),
-      true,
-      `${tag}: invalid manifest`,
-    );
+    const manifest = nativeRow.candidate_manifest_sha256;
+    assert.ok(typeof manifest === "string" && isHexSha(manifest, 64), `${tag}: invalid manifest`);
     assert.deepEqual(
       nativeRow,
       {
