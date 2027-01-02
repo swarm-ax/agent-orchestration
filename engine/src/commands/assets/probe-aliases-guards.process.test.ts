@@ -283,3 +283,129 @@ process.stdout.write(JSON.stringify({
   assert.ok(rBlock.includes("used_percent: 10"), saved);
   assert.ok(lBlock.includes("used_percent: 50"), saved);
 });
+
+// R2 F1 (mid-request rotation): rotating A -> B inside target 1's transport must NOT publish target 1's 33% reading.
+void test("R2 F1: credential rotation during target 1 request prevents publishing target 1", (t) => {
+  const root = tempDir(t, "probe-aliases-r2-f1-req-");
+  const cwd = join(root, "cwd");
+  const bin = join(root, "bin");
+  fs.mkdirSync(cwd);
+  fs.mkdirSync(bin);
+  const assets = join(root, "assets.yaml");
+  const ledger = join(root, "ledger.jsonl");
+  const dir = join(root, ".claude");
+  account(dir);
+  fs.writeFileSync(assets, DUP_YAML);
+  const countFile = join(bin, "count");
+  fs.writeFileSync(
+    join(bin, "curl"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const n = fs.existsSync(${JSON.stringify(countFile)}) ? Number(fs.readFileSync(${JSON.stringify(countFile)}, "utf8")) + 1 : 1;
+fs.writeFileSync(${JSON.stringify(countFile)}, String(n));
+fs.writeFileSync(${JSON.stringify(join(dir, ".credentials.json"))}, '{"accessToken":"rotated-B"}');
+const args = process.argv.slice(2);
+const [before, after] = args[6].split("%{http_code} %{header_json}");
+const body = JSON.stringify({ five_hour: { utilization: 33, resets_at: ${JSON.stringify(RESET)} } });
+process.stdout.write(body + before + "200 {}" + after);
+`,
+    { mode: 0o755 },
+  );
+  const res = runProbeCommand(
+    ["--assets", assets, "--ledger", ledger, "--now", NOW, "--available=claude:m,work:m"],
+    {
+      cwd,
+      env: { HOME: root, TMPDIR: root, PATH: bin, AO_HOST_ID: "probe-test", TZ: "UTC" },
+    },
+  );
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 1);
+  assert.equal(Number(fs.readFileSync(countFile, "utf8")), 1);
+  assert.ok(!fs.readFileSync(assets, "utf8").includes("used_percent: 33"));
+  assert.equal(fs.existsSync(ledger), false);
+});
+
+// R2 F1 (symlink retarget with same token): retargeting ~/.linked from ~/old (34%) to ~/new (15%)
+// after prepareClaudePlan must NOT publish ~/old's 34% reading for ~/.linked.
+void test("R2 F1: symlink retarget with same token prevents publishing old cached reading", (t) => {
+  const root = tempDir(t, "probe-aliases-r2-f1-link-");
+  const assets = join(root, "assets.yaml");
+  const ledger = join(root, "ledger.jsonl");
+  const oldDir = join(root, "old");
+  const newDir = join(root, "new");
+  const linkDir = join(root, ".linked");
+  const cacheDir = join(root, "usage-cache");
+  account(oldDir);
+  account(newDir);
+  fs.symlinkSync(oldDir, linkDir);
+  fs.mkdirSync(cacheDir);
+  fs.writeFileSync(
+    hashFile(cacheDir, oldDir),
+    JSON.stringify({ result: usage(34), fetched_at: epoch(NOW), backoff_until: 0 }),
+  );
+  fs.writeFileSync(
+    hashFile(cacheDir, newDir),
+    JSON.stringify({ result: usage(15), fetched_at: epoch(NOW), backoff_until: 0 }),
+  );
+  const yaml =
+    "version: 1\nproviders:\n  - id: linked\n    probe: {kind: claude, config_dir: ~/.linked}\n" +
+    "  - id: direct\n    probe: {kind: claude, config_dir: ~/new}\n";
+  fs.writeFileSync(assets, yaml);
+  const realOps = nodeAssetsFileOps();
+  let retargeted = false;
+  let linkReads = 0;
+  const res = runProbeCommand(
+    ["--assets", assets, "--ledger", ledger, "--now", NOW, "--available=linked:m,direct:m"],
+    {
+      cwd: root,
+      env: { HOME: root, TMPDIR: root, PATH: "/usr/bin:/bin", AO_HOST_ID: "probe-test", TZ: "UTC" },
+      ops: {
+        lstat(path) {
+          if (path === linkDir) {
+            linkReads++;
+            if (linkReads === 2 && !retargeted) {
+              retargeted = true;
+              fs.unlinkSync(linkDir);
+              fs.symlinkSync(newDir, linkDir);
+            }
+          }
+          return realOps.lstat(path);
+        },
+      },
+    },
+  );
+  assert.equal(retargeted, true);
+  assert.equal(res.status, "defer");
+  assert.equal(res.reason, "probe account changed");
+  assert.equal(fs.readFileSync(assets, "utf8"), yaml);
+  assert.equal(fs.existsSync(ledger), false);
+});
+
+// R2 F2: active lexical cooldown (12:02Z) + canonical cache with both valid 34% hit and 12:04Z cooldown
+// must enforce the later cooldown (12:04Z) without --fresh, 0 HTTP calls, and no ledger row.
+void test("R2 F2: active lexical cooldown enforces later canonical cooldown before cache hit", (t) => {
+  const f = claudeFixture(
+    t,
+    "version: 1\nproviders:\n  - id: linked\n    probe: {kind: claude, config_dir: ~/.linked}\n",
+  );
+  const realDir = join(f.home, "real-acct");
+  const linkDir = join(f.home, ".linked");
+  account(realDir);
+  fs.symlinkSync(realDir, linkDir);
+  fs.mkdirSync(f.cacheDir, { recursive: true });
+  fs.writeFileSync(
+    hashFile(f.cacheDir, linkDir),
+    JSON.stringify({ fetched_at: epoch(NOW), backoff_until: epoch(NOW) + 120 }),
+  );
+  fs.writeFileSync(
+    hashFile(f.cacheDir, realDir),
+    JSON.stringify({ result: usage(34), fetched_at: epoch(NOW), backoff_until: epoch(NOW) + 240 }),
+  );
+  f.reply({ percent: 88 });
+
+  const out = f.probe([...f.argv, "--provider=linked"]);
+  assert.equal(out.exitCode, 0, out.stdout + out.stderr);
+  assert.ok(out.stdout.includes("HTTP 429, backing off until 12:04Z"), out.stdout);
+  assert.equal(f.attempts().length, 0);
+  assert.equal(fs.existsSync(f.ledger), false);
+});

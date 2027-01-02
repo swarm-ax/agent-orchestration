@@ -147,6 +147,9 @@ function liveRun(entry: AliasRegistration, leader: LeaderState): () => ProbeSamp
     // Marked before the request: from here the write guard bars Python and a second sampler.
     markWrite();
     const sample = entry.run();
+    // Re-verify after the request settles so a mid-request credential rotation or symlink retarget
+    // never publishes the old account's reading to assets.yaml.
+    verifyBoundAccount(entry);
     recordSettled(leader, sample);
     return sample;
   };
@@ -186,7 +189,9 @@ export function createAliasCoordinator(opts: AliasCoordinatorOptions): AliasCoor
           return {
             run: () => {
               verifyBoundAccount(entry);
-              return entry.run();
+              const sample = entry.run();
+              verifyBoundAccount(entry);
+              return sample;
             },
           };
         }

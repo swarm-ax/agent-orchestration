@@ -171,7 +171,11 @@ export function prepareTargets(
       if (cfg.group !== undefined && typeof cfg.group !== "string")
         deferNow("unknown probe identity");
       if (!plan.reserve) return () => ({ kind: "local", sample: run() });
-      const key = identity(kind, cfg, c, account);
+      const key =
+        account?.real !== undefined
+          ? JSON.stringify([kind, account.real])
+          : identity(kind, cfg, c, account);
+      const verifyIdentity = () => identity(kind, cfg, c, account);
       const slot = aliases.register({
         pid,
         kind,
@@ -182,11 +186,12 @@ export function prepareTargets(
         tokenDigest: plan.tokenDigest,
         verifyToken: plan.verifyToken,
         effectiveKey: plan.effectiveKey,
-        verifyIdentity: () => identity(kind, cfg, c, account),
+        verifyIdentity,
         run,
       });
       if (slot === undefined) {
         return () => {
+          if (verifyIdentity() !== key) deferNow("probe account changed");
           if (plan.verifyToken !== undefined && plan.verifyToken() !== plan.tokenDigest)
             deferNow("probe account changed");
           return { kind: "local", sample: run() };

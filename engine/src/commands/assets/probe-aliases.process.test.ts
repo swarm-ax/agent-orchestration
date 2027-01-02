@@ -312,7 +312,7 @@ void test("ambiguous alias with credential mismatch defers pre-effect naming con
         lstat(path) {
           if (path === dir) {
             reads++;
-            if (reads === 3) {
+            if (reads === 2) {
               fs.writeFileSync(join(dir, ".credentials.json"), '{"accessToken":"swapped"}');
             }
           }

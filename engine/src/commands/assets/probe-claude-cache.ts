@@ -174,9 +174,11 @@ export function evaluateCaches(
       : (toFloat(readCache(lexicalPath, token).entry.get("backoff_until")) ?? 0);
   const ts = epochSeconds(now);
   // Preserve active 429 cooldowns from Python/base lexical caches without importing usage readings.
-  if (ts < legacyBackoff && legacyBackoff >= canonicalBackoff) {
-    if (outsideUtc(legacyBackoff)) deferNow("Claude usage cache timestamp outside UTC range");
-    return { latest, choice: { kind: "backoff", until: legacyBackoff } };
+  // When any active lexical cooldown exists, enforce the later applicable cooldown before a cache hit.
+  if (ts < legacyBackoff) {
+    const activeBackoff = Math.max(legacyBackoff, canonicalBackoff);
+    if (outsideUtc(activeBackoff)) deferNow("Claude usage cache timestamp outside UTC range");
+    return { latest, choice: { kind: "backoff", until: activeBackoff } };
   }
   if (
     latest.result &&
