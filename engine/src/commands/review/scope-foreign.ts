@@ -60,7 +60,7 @@ const sClean = (v: string): string =>
 const isForge = (d: string): boolean =>
   d === "pr" || d === "issue" || d === "unknown" || d === "github";
 
-export const hasControlField = (plain: Record<string, unknown>): boolean =>
+const hasControlField = (plain: Record<string, unknown>): boolean =>
   CONTROLS.some((f) => Boolean(plain[f]));
 export function noLinkedIssues(plain: Record<string, unknown>): boolean {
   const links = plain.linked_issues;
