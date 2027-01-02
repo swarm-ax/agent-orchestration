@@ -236,36 +236,38 @@ export function lastPolicyBlobIndex(run: (exec: Exec) => void): number {
   return at;
 }
 
-void test("direct path with merge chain: post-append finding holds, reuse verifies current ledger, missing row re-appends", async (t) => {
-  const runChain = (fx: DirectFx, exec?: Exec) => {
-    const parsed = parseLandCheck(["land-check", ...fx.args], {
-      cwd: fx.repo,
-      home: fx.env["HOME"],
-    });
-    assert.equal(parsed.status, "ok");
-    const lines: string[] = [];
-    const env = {
-      cwd: fx.repo,
-      env: fx.env,
-      out: (l: string) => void lines.push(l),
-      ...(exec ? { exec } : {}),
-    };
-    const basePorts = nodeCompositorPorts(env);
-    const ports: typeof basePorts = {
-      ...basePorts,
-      reviewEvidence: (c, cr, em) => {
-        const ev = basePorts.reviewEvidence(c, cr, em);
-        return typeof ev === "number" ? ev : { ...ev, chain: { merges: [fx.base] } };
-      },
-    };
-    const rc = p8.landCheckCmd({ ...parsed.namespace }, ports);
-    const rows = readFileSync(fx.ledger, "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as Row);
-    return { rc, lines, chainRows: rows.filter((r) => r["event"] === "merge-review-chain") };
+export function runDirectChain(fx: DirectFx, exec?: Exec, envMore?: Record<string, string>) {
+  const parsed = parseLandCheck(["land-check", ...fx.args], {
+    cwd: fx.repo,
+    home: fx.env["HOME"],
+  });
+  assert.equal(parsed.status, "ok");
+  const lines: string[] = [];
+  const env = {
+    cwd: fx.repo,
+    env: { ...fx.env, ...envMore },
+    out: (l: string) => void lines.push(l),
+    ...(exec ? { exec } : {}),
   };
+  const basePorts = nodeCompositorPorts(env);
+  const ports: typeof basePorts = {
+    ...basePorts,
+    reviewEvidence: (c, cr, em) => {
+      const ev = basePorts.reviewEvidence(c, cr, em);
+      return typeof ev === "number" ? ev : { ...ev, chain: { merges: [fx.base] } };
+    },
+  };
+  const rc = p8.landCheckCmd({ ...parsed.namespace }, ports);
+  const rows = readFileSync(fx.ledger, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Row);
+  return { rc, lines, chainRows: rows.filter((r) => r["event"] === "merge-review-chain") };
+}
+
+void test("direct path with merge chain: post-append finding holds, reuse verifies current ledger, missing row re-appends", async (t) => {
+  const runChain = (fx: DirectFx, exec?: Exec) => runDirectChain(fx, exec);
   const atBlob = (fx: DirectFx, inject: () => void) => {
     fx.reset();
     const at = lastPolicyBlobIndex((exec) => void runChain(fx, exec));
