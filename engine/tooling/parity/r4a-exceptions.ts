@@ -6,6 +6,13 @@ import { isDeepStrictEqual as eq } from "node:util";
 
 import { normalizedAntibodyPath } from "../../src/brief-paths.ts";
 import { LINEAGE_ACTIONS } from "../../src/state-store/entry.ts";
+import {
+  isArray,
+  isPlainObj,
+  isStringArray,
+  sameOptFiles,
+  sameOptForge,
+} from "./r4a-certified-blobs.ts";
 
 export {
   CERTIFIED_BLOBS_WARNING_ID,
@@ -88,13 +95,16 @@ const LINEAGE_CLOSED =
 const LINEAGE_IGNORED_HOST =
   "lineage: ignoring host AO_DAEMON_STATE_STORE for isolated profile; action: unset AO_DAEMON_STATE_STORE or point it at an isolated path";
 
-const isObj = (v: unknown): v is JsonRow =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
+const isObj = isPlainObj;
 const hasRef = (r: JsonRow): boolean => typeof r.ref === "string" && r.ref !== "";
 const sameEffects = (a: Effects, b: Effects): boolean =>
+  isPlainObj(a) &&
+  isPlainObj(b) &&
+  isStringArray(a.writes) &&
+  isStringArray(b.writes) &&
   eq([...a.writes].sort(), [...b.writes].sort()) &&
-  eq(a.files ?? {}, b.files ?? {}) &&
-  (a.forge ?? "") === (b.forge ?? "");
+  sameOptFiles(a, b) &&
+  sameOptForge(a, b);
 const sameOracle = (r: RunSnapshot, o: OracleReply): boolean =>
   r.exit === o.exit && r.stdout === o.stdout && r.stderr === o.stderr && sameEffects(r, o);
 const sameHead = (py: RunSnapshot, ts: RunSnapshot, o: OracleReply): boolean =>
@@ -106,12 +116,16 @@ const hasBlocking = (v: unknown): boolean =>
   Object.entries(v).some(
     ([k, c]) => BLOCKING.has(k) && typeof c === "number" && Number.isFinite(c) && c > 0,
   );
-const validPaths = (ps: readonly string[]): boolean =>
+const validPaths = (ps: unknown): boolean =>
+  isArray(ps) &&
   ps.length > 0 &&
   ps.length <= 64 &&
-  ps.every(
-    (p, i) => p !== "" && normalizedAntibodyPath(p) === p && (i === 0 || (ps[i - 1] ?? "") < p),
-  );
+  ps.every((p, i) => {
+    if (typeof p !== "string" || p === "" || normalizedAntibodyPath(p) !== p) return false;
+    if (i === 0) return true;
+    const prev = ps[i - 1];
+    return typeof prev === "string" && prev < p;
+  });
 const fullOid = (v: unknown): boolean => typeof v === "string" && FULL_OID.test(v);
 const isSuppressible = (m: ShadowMark): boolean =>
   m.current === "same" && m.shadow === "unresolved";
@@ -146,7 +160,8 @@ function parseShadowArray(v: unknown): ShadowMark[] | undefined {
 function parseShadowAdvisory(line: string): ShadowMark | undefined {
   const m = SHADOW_ADV_RE.exec(line);
   if (m === null) return undefined;
-  const [, reader = "", current = "", shadow = ""] = m;
+  const [, reader, current, shadow] = m;
+  if (reader === undefined || current === undefined || shadow === undefined) return undefined;
   return SHADOW_READERS.has(reader) && current !== shadow ? { reader, current, shadow } : undefined;
 }
 
@@ -265,7 +280,7 @@ function lineageLineFor(c: LineageCond): readonly [slot: string, lines: readonly
   if (c.kind === "ignored-host-store") return ["host", [LINEAGE_IGNORED_HOST]];
   if (c.kind === "redesign-close-skipped") return ["redesign", [LINEAGE_CLOSED]];
   if (c.kind === "v1-disabled") return V1_DISABLED.has(c.cause) ? v1Line(c.cause) : null;
-  if (c.action === "") return null;
+  if (c.action !== undefined && (typeof c.action !== "string" || c.action === "")) return null;
   const act = c.action === undefined ? "" : `; action: ${c.action}`;
   if (c.kind === "v1-failure")
     return V1_FAIL.has(pair(c.cause, c.action)) ? v1Line(c.cause, act) : null;

@@ -339,3 +339,154 @@ void test("D-certified-blobs-warning accepts all 11 closed causes and rejects QU
   for (const [label, item] of bad)
     assert.equal(isCertifiedBlobsWarningException(item), false, label);
 });
+
+void test("D-certified-blobs-warning rejects absent-vs-empty and wrong-type fields on all three sides", () => {
+  const repair =
+    "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
+  const stderr = `certified blobs not recorded (the git range failed); ${repair}\n`;
+  const row: JsonRow = {
+    event: "review-round",
+    repo: "orchard",
+    ref: "github.com/acme/orchard#7",
+    run_id: "r1",
+    result: "clean",
+    dirty: false,
+    base: BASE,
+    head: HEAD,
+  };
+  const rawRow = JSON.stringify(row);
+  const stdout = "round: 1/3\naction: review complete\n";
+  const writes = ["ledger.jsonl"];
+  const clean: CertifiedBlobsWarningDifference = {
+    python: { exit: 0, stdout, stderr: "", rows: [row], rawRows: [rawRow], writes },
+    engine: { exit: 0, stdout, stderr, rows: [row], rawRows: [rawRow], writes },
+    oracle: { exit: 0, stdout, stderr: "", rawRows: [rawRow], writes },
+    cause: "the git range failed",
+    certification: { replayed: false },
+  };
+  assert.equal(isCertifiedBlobsWarningException(clean), true, "baseline without optional fields");
+
+  const sides = ["python", "engine", "oracle"] as const;
+  const patchSide = (
+    base: CertifiedBlobsWarningDifference,
+    side: (typeof sides)[number],
+    patch: Record<string, unknown>,
+  ) => ({ ...base, [side]: { ...base[side], ...patch } }) as CertifiedBlobsWarningDifference;
+  const patchAll = (base: CertifiedBlobsWarningDifference, patch: Record<string, unknown>) =>
+    ({
+      ...base,
+      python: { ...base.python, ...patch },
+      engine: { ...base.engine, ...patch },
+      oracle: { ...base.oracle, ...patch },
+    }) as CertifiedBlobsWarningDifference;
+
+  for (const side of sides) {
+    assert.equal(
+      isCertifiedBlobsWarningException(patchSide(clean, side, { files: {} })),
+      false,
+      `${side} files:{} vs absent`,
+    );
+    assert.equal(
+      isCertifiedBlobsWarningException(patchSide(clean, side, { files: undefined })),
+      false,
+      `${side} files:undefined vs absent`,
+    );
+    assert.equal(
+      isCertifiedBlobsWarningException(patchSide(clean, side, { rawFiles: {} })),
+      false,
+      `${side} rawFiles:{} vs absent`,
+    );
+    assert.equal(
+      isCertifiedBlobsWarningException(patchSide(clean, side, { rawFiles: undefined })),
+      false,
+      `${side} rawFiles:undefined vs absent`,
+    );
+    assert.equal(
+      isCertifiedBlobsWarningException(patchSide(clean, side, { forge: "" })),
+      false,
+      `${side} forge:"" vs absent`,
+    );
+    assert.equal(
+      isCertifiedBlobsWarningException(patchSide(clean, side, { forge: undefined })),
+      false,
+      `${side} forge:undefined vs absent`,
+    );
+    assert.equal(
+      isCertifiedBlobsWarningException(patchSide(clean, side, { rawStdout: undefined })),
+      false,
+      `${side} rawStdout:undefined vs absent`,
+    );
+  }
+
+  const wrongTypes: readonly (readonly [string, unknown])[] = [
+    ["files: null", patchAll(clean, { files: null })],
+    ["files: array", patchAll(clean, { files: [] })],
+    ["files: number", patchAll(clean, { files: 123 })],
+    ["files: string", patchAll(clean, { files: "x" })],
+    ["files: Uint8Array", patchAll(clean, { files: new Uint8Array([1]) })],
+    ["files: undefined value", patchAll(clean, { files: { a: undefined } })],
+    ["files: Uint8Array value", patchAll(clean, { files: { a: Buffer.from("x") } })],
+    [
+      "files: undefined value vs empty string",
+      patchSide(patchAll(clean, { files: { a: "" } }), "engine", { files: { a: undefined } }),
+    ],
+    ["rawFiles: null", patchAll(clean, { rawFiles: null })],
+    ["rawFiles: array", patchAll(clean, { rawFiles: [] })],
+    ["rawFiles: number", patchAll(clean, { rawFiles: 123 })],
+    ["rawFiles: string", patchAll(clean, { rawFiles: "x" })],
+    ["rawFiles: undefined value", patchAll(clean, { rawFiles: { a: undefined } })],
+    ["rawFiles: number value", patchAll(clean, { rawFiles: { a: 42 } })],
+    ["rawStdout: null", patchAll(clean, { rawStdout: null })],
+    ["rawStdout: string", patchAll(clean, { rawStdout: stdout })],
+    ["rawStdout: array", patchAll(clean, { rawStdout: [] })],
+    ["rawStdout: number", patchAll(clean, { rawStdout: 7 })],
+    ["rawStderr: null", patchAll(clean, { rawStderr: null })],
+    [
+      "rawStderr: string",
+      patchSide(patchAll(clean, { rawStderr: "" }), "engine", { rawStderr: stderr }),
+    ],
+    ["rawStderr: array", patchAll(clean, { rawStderr: [] })],
+    ["rawStderr: number", patchAll(clean, { rawStderr: 7 })],
+    ["rawRows: null", patchAll(clean, { rawRows: null })],
+    ["rawRows: string", patchAll(clean, { rawRows: rawRow })],
+    ["rawRows: number element", patchAll(clean, { rawRows: [123] })],
+    ["rawRows: null element", patchAll(clean, { rawRows: [null] })],
+    ["writes: null", patchAll(clean, { writes: null })],
+    ["writes: string", patchAll(clean, { writes: "ledger.jsonl" })],
+    ["writes: number", patchAll(clean, { writes: 1 })],
+    ["writes: number element", patchAll(clean, { writes: [123] })],
+    ["forge: null", patchAll(clean, { forge: null })],
+    ["forge: number", patchAll(clean, { forge: 123 })],
+    ["certification: null", { ...clean, certification: null }],
+    ["certification.replayed: string", { ...clean, certification: { replayed: "false" } }],
+    [
+      "certification.options: null",
+      { ...clean, certification: { replayed: false, options: null } },
+    ],
+    [
+      "certification.priorRows: null",
+      { ...clean, certification: { replayed: false, priorRows: null } },
+    ],
+    [
+      "certification.priorRows: non-object",
+      { ...clean, certification: { replayed: false, priorRows: [123] } },
+    ],
+    [
+      "certification.coverage: null",
+      { ...clean, certification: { replayed: false, coverage: null } },
+    ],
+    [
+      "certification.independence: array authors",
+      {
+        ...clean,
+        certification: { replayed: false, independence: { authors: [], verifies: () => true } },
+      },
+    ],
+  ];
+  for (const [label, item] of wrongTypes)
+    assert.equal(
+      isCertifiedBlobsWarningException(item as CertifiedBlobsWarningDifference),
+      false,
+      label,
+    );
+});
