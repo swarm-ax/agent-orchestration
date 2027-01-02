@@ -478,11 +478,7 @@ jobs:
         with: *pnpm-cache
       - name: Check vendored CI recovery
         id: ci-recovery
-        run: |
-          cmp node_modules/@swarm-ax/swarmready/dist/ci-recovery/classifier.js ../.github/swarmready/ci-recovery/classifier.js
-          cmp node_modules/@swarm-ax/swarmready/dist/ci-recovery/github.js ../.github/swarmready/ci-recovery/github.js
-          cmp node_modules/@swarm-ax/swarmready/LICENSE ../.github/swarmready/ci-recovery/LICENSE
-          node ../.github/swarmready/ci-recovery/contract.test.mjs
+        run: node tooling/check-ci-recovery.ts
       - name: Find the diff base
         id: diff-base
         working-directory: .
