@@ -273,6 +273,56 @@ function captureOmitted(
   return captured.exitCode === 0;
 }
 
+function resolveBridgeAssets(
+  argv: readonly string[],
+  cmd: string | undefined,
+  subArgv: readonly string[],
+  opts: Opts,
+  read: ReadBytes,
+): { assets: YamlMap | undefined; flag: string | undefined } | undefined {
+  const defAssets = bridgeGate(argv, cmd, opts, read);
+  if (defAssets === undefined || cmd === undefined) return undefined;
+  const flag = scanAssetsFlag(subArgv);
+  const autoSave = cmd === "check" || cmd === "probe";
+  if (flag === null && !autoSave) return undefined;
+  const assets =
+    flag === undefined
+      ? defAssets
+      : flag === null
+        ? undefined
+        : tryLoadAssetsMap(opts.env, opts.cwd, flag, read);
+  return assets === undefined && !autoSave ? undefined : { assets, flag: flag ?? undefined };
+}
+
+/** Read-only check of whether discovery can supply offers, hold without Python, or pass through. */
+export function selectDiscoveryOutcome(
+  argv: readonly string[],
+  opts: { env: DiscoveryEnv; cwd: string; read?: ReadBytes | undefined },
+): "supply" | "held" | "passthrough" {
+  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
+  if (cmd !== "select") return "passthrough";
+  const read = opts.read ?? readAssetsBytes;
+  const res = resolveBridgeAssets(argv, cmd, subArgv, { ...opts, read }, read);
+  if (res?.assets === undefined) return "passthrough";
+  const admitOpts = {
+    command: cmd,
+    argv: subArgv,
+    env: opts.env,
+    cwd: opts.cwd,
+    globalHarness,
+    assets: res.assets,
+    read,
+  };
+  const admitted = admitDiscovery(admitOpts);
+  if (admitted.kind === "admitted") return "supply";
+  if (admitted.kind === "held" && admitted.event === "hold_conflicting_cache") return "held";
+  const refresh =
+    (admitted.kind === "passthrough" && admitted.refresh === true) ||
+    (admitted.kind === "held" && admitted.event === "hold_missing_cache");
+  if (refresh && mayCapture(admitOpts)) return "supply";
+  return admitted.kind === "held" ? "held" : "passthrough";
+}
+
 function runBridge(argv: readonly string[], opts: Opts): BridgeRun {
   const { cmd, subArgv: original, globalHarness } = splitLeadingHarness(argv);
   const probe = probeArgvBeforeConfig(cmd, original, opts.env);
@@ -284,22 +334,12 @@ function runBridge(argv: readonly string[], opts: Opts): BridgeRun {
       ? Array.from(probe.flags, ([name, value]) => (value === true ? name : `${name}=${value}`))
       : original;
   const read = opts.read ?? readAssetsBytes;
-  const defAssets = bridgeGate(argv, cmd, opts, read);
-  if (defAssets === undefined || cmd === undefined) return run(argv);
-  const flag = scanAssetsFlag(subArgv);
-  const autoSave = cmd === "check" || cmd === "probe";
-  if (flag === null && !autoSave) return run(argv);
-  const assets =
-    flag === undefined
-      ? defAssets
-      : flag === null
-        ? undefined
-        : tryLoadAssetsMap(opts.env, opts.cwd, flag, read);
-  if (assets === undefined && !autoSave) return run(argv);
+  const resolved = resolveBridgeAssets(argv, cmd, subArgv, opts, read);
+  if (resolved === undefined || cmd === undefined) return run(argv);
   return runWithAssets(
-    { argv, subArgv, cmd, globalHarness, assetsArg: flag ?? undefined },
+    { argv, subArgv, cmd, globalHarness, assetsArg: resolved.flag },
     opts,
-    assets,
+    resolved.assets,
     read,
   );
 }

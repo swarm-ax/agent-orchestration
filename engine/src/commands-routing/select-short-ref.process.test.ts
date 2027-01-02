@@ -485,6 +485,16 @@ void test("prefixed hold without a remote places --repo-dir after select and red
 void test("prefixed select argument errors, full refs and started rounds keep Python's answer", () => {
   const at = fixture();
   const plain = (text: string) => text.replaceAll(IDS, "ID");
+  const noOffers = [
+    "select",
+    "--role",
+    "reviewer",
+    ...PICK.slice(0, -2),
+    "--run-id",
+    "auto",
+    "--ref",
+    "#7",
+  ];
   const badArgs: readonly (readonly string[])[] = [
     ["--harness", "codex", ...REVIEW, "--ref", "#7", "--risk", "lowest"],
     [
@@ -497,20 +507,11 @@ void test("prefixed select argument errors, full refs and started rounds keep Py
       "--not-a-real-option",
     ],
     ["--", ...REVIEW, "--ref", "#7", "--risk", "lowest"],
-    [
-      "--",
-      "select",
-      "--implementer",
-      "claude:claude-opus-5-5",
-      "--ref",
-      "#7",
-      "--complexity",
-      "standard",
-      "--risk",
-      "low",
-      "--run-id",
-      "auto",
-    ],
+    ["--", ...noOffers],
+    ["--harness=", ...noOffers],
+    ["--harness", "-1", ...noOffers],
+    ["--ha=codex", "--harness=", ...noOffers],
+    ["--harness", "codex", ...noOffers, "--assets", "absent.yaml"],
     ["--harness", "-=a b", ...REVIEW, "--ref", "#7"],
     ["--harness", "--role", ...REVIEW, "--ref", "#7"],
     ["--h", "codex", ...REVIEW, "--ref", "#7"],
@@ -521,6 +522,10 @@ void test("prefixed select argument errors, full refs and started rounds keep Py
     assert.deepEqual(hy, py, argv.join(" "));
     assert.equal(at.rows(), "", argv.join(" "));
   }
+  const missingCache = at.run("hybrid", ["--harness", "codex", ...noOffers]);
+  assert.equal(missingCache.rc, 1, missingCache.out + missingCache.err);
+  assert.ok(missingCache.out.includes("AO_HARNESS_DISCOVERY_FILE"), missingCache.out);
+  assert.equal(at.rows(), "");
   for (const refArgs of [
     ["--ref", "-1#7"],
     ["--ref", FULL, "--ref", "-1#7"],
@@ -544,24 +549,16 @@ void test("prefixed select argument errors, full refs and started rounds keep Py
     }),
   );
   cached.env.AO_DISCOVERY_FILE = cache;
-  const omitted = [
-    "--harness",
-    "codex",
-    "select",
-    "--role",
-    "reviewer",
-    ...PICK.slice(0, -2),
-    "--run-id",
-    "auto",
-    "--ref",
-    "#7",
-  ];
-  const heldCached = cached.run("hybrid", omitted);
-  assert.equal(heldCached.rc, 3, heldCached.out + heldCached.err);
-  assert.equal(cached.rows(), "");
-  const rerunCached = cached.run("hybrid", printed(heldCached.out));
-  assert.equal(rerunCached.rc, 0, rerunCached.out + rerunCached.err);
-  assert.notEqual(cached.rows(), "");
+  for (const prefix of [["--harness", "codex"], ["--harness="]] as const) {
+    if (prefix[0] === "--harness=") cached.env.AGENT_ORCHESTRATION_HARNESS = "codex";
+    const heldCached = cached.run("hybrid", [...prefix, ...noOffers]);
+    assert.equal(heldCached.rc, 3, heldCached.out + heldCached.err);
+    assert.equal(cached.rows(), "");
+    const rerunCached = cached.run("hybrid", printed(heldCached.out));
+    assert.equal(rerunCached.rc, 0, rerunCached.out + rerunCached.err);
+    assert.notEqual(cached.rows(), "");
+    writeFileSync(cached.ledger, "");
+  }
   for (const prefix of [["--harness", "codex"], ["--ha=codex"], ["--"]] as const) {
     const args = [...prefix, ...REVIEW, "--ref", FULL];
     const answers = (["python", "hybrid"] as const).map((mode) => {

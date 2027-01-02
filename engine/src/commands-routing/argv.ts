@@ -369,11 +369,10 @@ export function parseFlags(
 }
 
 /** The syntax check also covers options whose effects the engine leaves to Python. */
-export function acceptsSelectArgv(
+export function selectArgvState(
   spec: Spec,
   argv: readonly string[],
-  requireOffers = false,
-): boolean {
+): "invalid" | "offers" | "omitted" {
   const meta = COMMAND_OPTIONS[spec.command];
   try {
     const { argv: safe } = sanitizeRefArgs(meta, argv, () => {
@@ -381,9 +380,9 @@ export function acceptsSelectArgv(
     });
     // Discovery can supply offers after routing. Check the tokens the caller actually supplied.
     const flags = runParse({ spec, meta, argv: safe, advisory: "", silent: true });
-    return !requireOffers || hasSelectOffers(flags);
+    return hasSelectOffers(flags) ? "offers" : "omitted";
   } catch (error) {
-    if (error instanceof SilentParseError || deferralReason(error) !== undefined) return false;
+    if (error instanceof SilentParseError || deferralReason(error) !== undefined) return "invalid";
     throw error;
   }
 }

@@ -181,11 +181,18 @@ export async function prefixedSelectHold(
   }
   const route = routeContext(assets, env, options);
   const { holdPrefixedSelect } = await import("./slice-a.ts");
-  const result = holdPrefixedSelect(split.prefix, split.subArgv, {
-    route,
-    cwd,
-    ...(fallbackAssets === undefined ? {} : { assetsPath: fallbackAssets }),
-  });
+  let prefixedDiscovery: () => "supply" | "held" | "passthrough" = () => "passthrough";
+  if (options.allowPython !== false) {
+    const { selectDiscoveryOutcome } = await import("./bridge-discovery.ts");
+    prefixedDiscovery = () =>
+      selectDiscoveryOutcome(original, { env: base, cwd, read: options.read });
+  }
+  const result = holdPrefixedSelect(
+    split.prefix,
+    split.subArgv,
+    { route, cwd, ...(fallbackAssets === undefined ? {} : { assetsPath: fallbackAssets }) },
+    prefixedDiscovery,
+  );
   if (result === undefined) return undefined;
   return result.status === "defer"
     ? { status: "defer", argv: ["select", ...split.subArgv], reason: result.reason }

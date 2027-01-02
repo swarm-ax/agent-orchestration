@@ -12,6 +12,7 @@ import {
   runDefer,
   runEscalate,
   runSelectCommand,
+  type PrefixedDiscovery,
   type RoutingResult,
 } from "../commands-routing/entry.ts";
 import {
@@ -87,6 +88,7 @@ export function holdPrefixedSelect(
   prefix: readonly string[],
   argv: readonly string[],
   ctx: SliceAContext,
+  prefixedDiscovery?: PrefixedDiscovery,
 ): SliceAResult | undefined {
   const route = routeCommand("select", ctx.route);
   if (route.runtime !== "native" && route.runtime !== "node") return undefined;
@@ -94,7 +96,7 @@ export function holdPrefixedSelect(
     const env = resolveEnv(ctx, false);
     if (typeof env === "string") return undefined;
     env.repoRoot = ctx.repoRoot ?? checkoutRoot(ctx) ?? "";
-    const held = holdSelectShortRef(argv, env, prefix);
+    const held = holdSelectShortRef(argv, env, prefix, prefixedDiscovery);
     return held === undefined ? undefined : normalize(held);
   } catch (error) {
     noteHandlerError(error);
