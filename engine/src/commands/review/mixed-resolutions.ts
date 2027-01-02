@@ -2,7 +2,7 @@
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { VersionObservation } from "../landing/version-observation.ts";
 import { hasFullCoverage } from "./coverage.ts";
-import { REMERGE_FLAGS, type CommitRange, type Git, type Row } from "./merge-chain.ts";
+import { isCommitSha, REMERGE_FLAGS, type CommitRange, type Git, type Row } from "./merge-chain.ts";
 import { hasRangeDiff, isSet, reviewOutcome, type ReviewOptions } from "./merge-patch.ts";
 import * as g from "./range-delta-git.ts";
 import * as rd from "./range-diff-git.ts";
@@ -48,17 +48,68 @@ export function checkReviewedExternalMerge(msg: string, rows: readonly Row[], o:
     throw new Defer("reviewed external merge in delta needs Python");
 }
 
-function deltaCov(git: Git, dir: string, rows: readonly Row[], b: string, s: string, e: string) {
-  const cov = (x: unknown, y: unknown, z: unknown) =>
-    g.deltaCoverage(git, dir, rows, String(x), String(y), String(z));
-  const out = cov(b, s, e);
-  for (const r of [...rows].reverse()) {
-    if (r.dirty !== false || !out.has(g.rKey(r.base, r.head))) continue;
-    if (r.scope === "merge-resolution" && r.result === "clean")
-      out.add(g.rKey(r.old_base, r.old_head));
-    else if (isSet(r.delta_from)) for (const k of cov(r.base, r.delta_from, r.head)) out.add(k);
+const NON_CLEAN = new Set<unknown>(g.REVIEW_RESULTS.slice(1));
+
+function intermediateRanges(
+  git: Git,
+  dir: string,
+  allRows: readonly Row[],
+  b: string,
+  s: string,
+  e: string,
+  out: Set<string>,
+): void {
+  if (dir === "" || s === e || !isCommitSha(s) || !isCommitSha(e)) return;
+  const cands = new Set<string>();
+  for (const r of allRows)
+    if (
+      r.base === b &&
+      r.dirty === false &&
+      r.head !== s &&
+      r.head !== e &&
+      NON_CLEAN.has(r.result)
+    )
+      cands.add(String(r.head));
+  if (cands.size === 0) return;
+  const rv = git(["rev-list", "--ancestry-path", `${s}..${e}`]);
+  if (rv.code !== 0) {
+    const fetch = ["git", "-C", dir, "fetch", "--all"].map(shellQuote).join(" ");
+    g.fail(`restore the Git history for delta ${s}..${e} with ${fetch} and retry`);
   }
-  return out;
+  for (const sha of rv.text.split("\n")) if (cands.has(sha)) out.add(g.rKey(b, sha));
+}
+
+function deltaCov(
+  git: Git,
+  dir: string,
+  allRows: readonly Row[],
+  earlierRows: readonly Row[],
+  b: string,
+  s: string,
+  e: string,
+): { readonly ranges: Set<string>; readonly history: readonly Row[] } {
+  const ranges = new Set<string>([g.rKey(b, s)]);
+  const history: Row[] = [];
+  for (const r of [...earlierRows].reverse()) {
+    if (r.dirty !== false || !ranges.has(g.rKey(r.base, r.head))) continue;
+    history.push(r);
+    if (isSet(r.delta_from)) ranges.add(g.rKey(r.base, r.delta_from));
+    if (r.scope === "merge-resolution" && r.result === "clean")
+      ranges.add(g.rKey(r.old_base, r.old_head));
+  }
+  intermediateRanges(git, dir, allRows, b, s, e, ranges);
+  for (const r of history)
+    if (isSet(r.delta_from))
+      intermediateRanges(
+        git,
+        dir,
+        allRows,
+        String(r.base),
+        String(r.delta_from),
+        String(r.head),
+        ranges,
+      );
+  return { ranges, history };
 }
 
 function mergeSources(git: Git, cur: Range, rows: readonly Row[], o: Opts) {
@@ -133,10 +184,12 @@ function pendingRuns(ctx: Ctx, [n, row]: Num, earlier: readonly Num[], o: Opts) 
     p.head !== row.head;
   if (bRows.some(isNested)) throw new Defer("nested delta resolution in merge source needs Python");
   const [b, d, h] = [String(row.base), String(row.delta_from), String(row.head)];
-  const rng = deltaCov(ctx.git, ctx.repoDir, bRows, b, d, h);
+  const eRows = earlier.map(([, r]) => r);
+  const { ranges: rng, history } = deltaCov(ctx.git, ctx.repoDir, eRows, bRows, b, d, h);
+  const histSet = new Set<Row>(history);
   const done = new Set<string>();
   for (const [m, p] of before)
-    if (rng.has(g.rKey(p.base, p.head)) && p.dirty === false && okOut(p, m, o))
+    if (histSet.has(p) && okOut(p, m, o))
       for (const id of list(p.resolves)) done.add(keyOf(id) || id);
   const req: string[] = [];
   for (const [m, p] of earlier) {
@@ -154,7 +207,7 @@ export function landingMergeSourceDeltas(
   o: Opts,
 ): Num[] | string {
   const elig: Num[] = [];
-  let pend: [number, Row, string[] | null] | undefined;
+  const pend: [number, Row, string[] | null][] = [];
   for (const entry of oldRev) {
     const [n, row] = entry;
     if (!isSet(row.delta_from) || !okOut(row, n, o)) {
@@ -162,12 +215,20 @@ export function landingMergeSourceDeltas(
       continue;
     }
     const runs = pendingRuns(ctx, entry, earlier, o);
-    if (runs !== undefined) pend = [n, row, runs];
+    if (runs !== undefined) pend.push([n, row, runs]);
     else elig.push(entry);
   }
-  if (pend !== undefined) {
-    if (elig.length > 0) throw new Defer("multi-row pending delta merge source needs Python");
-    return deltaAction(ctx, pend, earlier, o);
+  if (pend.length > 1) throw new Defer("multi-row pending delta merge source needs Python");
+  if (pend.length === 1) {
+    const one = pend[0] as [number, Row, string[] | null];
+    if (elig.length === 0) return deltaAction(ctx, one, earlier, o);
+    const [, pRow, pRuns] = one;
+    const runSet = new Set((pRuns ?? []).map(keyOf));
+    const allInRuns =
+      pRuns !== null && pRuns.length > 0 && elig.every(([, p]) => runSet.has(keyOf(p.run_id)));
+    if (allInRuns && g.diffStatus(ctx.git, String(pRow.delta_from), String(pRow.head)) === 0)
+      return deltaAction(ctx, one, earlier, o);
+    throw new Defer("multi-row pending delta merge source needs Python");
   }
   const done = new Set<string>();
   for (const [, r] of elig)
@@ -193,7 +254,7 @@ export function validateMergeAwareResolutions(
   }
   const ex: Range = [String(row.base), String(row.head)];
   const cov = g.truthy(d)
-    ? deltaCov(git, repoDir, hist, ex[0], String(d), ex[1])
+    ? deltaCov(git, repoDir, hist, hist, ex[0], String(d), ex[1]).ranges
     : new Set<string>();
   const obs = new VersionObservation(git, repoDir, String(row.ref));
   let mCache: Set<string> | undefined;

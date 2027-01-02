@@ -11,8 +11,8 @@ import { Defer } from "./report-text.ts";
 import * as res from "./resolutions.ts";
 
 export { Defer };
-export const { preservesPatch } = mp;
-export const { validateMergeAwareResolutions } = mr;
+export { preservesPatch } from "./merge-patch.ts";
+export { validateMergeAwareResolutions } from "./mixed-resolutions.ts";
 
 type Row = mc.Row;
 type Range = mc.CommitRange;
@@ -144,9 +144,12 @@ function checkPrior(
   }
   const auth = rangeAuthor(d.authorFor, cat, old[0], old[1]);
   if (!auth.ok) return scopeNeeded(d, ref, auth.b, auth.h, retry);
-  const merged = oldRev.some(([, r]) => mp.isSet(r.delta_from))
-    ? mr.landingMergeSourceDeltas(pCtx, oldRev, earlier, d.options)
-    : mp.mergeSourceReviews(old, earlier, [...oldRev], prefix, d.preserves);
+  const combined = [...oldRev];
+  const baseMerged = mp.mergeSourceReviews(old, earlier, combined, prefix, d.preserves);
+  if (isStr(baseMerged)) return baseMerged;
+  const merged = combined.some(([, r]) => mp.isSet(r.delta_from))
+    ? mr.landingMergeSourceDeltas(pCtx, combined, earlier, d.options)
+    : baseMerged;
   if (isStr(merged)) return merged;
   const qual = merged.filter(
     ([, r]) =>

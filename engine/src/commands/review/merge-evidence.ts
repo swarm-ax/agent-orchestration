@@ -8,8 +8,7 @@ import * as mh from "./mixed-history.ts";
 import { checkEarlierRangeDiffRow, type RangeEvidenceContext } from "./range-evidence.ts";
 import type { Retry } from "./resolutions.ts";
 
-export const { preservesPatch, reviewEntries, reviewOutcome } = mp;
-export type ReviewOptions = mp.ReviewOptions;
+export { preservesPatch, reviewEntries, reviewOutcome, type ReviewOptions } from "./merge-patch.ts";
 
 export interface MergeEvidenceContext extends mh.MergeBase {
   readonly path: string;
@@ -26,7 +25,7 @@ export function validateMergeEvidence(
   n: number,
   rows: readonly mc.Row[],
   explicit: readonly string[],
-  options: ReviewOptions,
+  options: mp.ReviewOptions,
   retry: Retry,
   ctx: MergeEvidenceContext,
 ): string | undefined {
