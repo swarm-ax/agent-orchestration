@@ -6,7 +6,13 @@ import { test } from "node:test";
 import { parseYaml, type Exec, type ExecOutcome, type YamlMap } from "../../core/entry.ts";
 import { ledgerEntries } from "../review/entry.ts";
 import { runWithoutPython } from "../shared/standalone.ts";
-import { revalidateLedgerDecision, reviewEvidenceWithCap } from "./compositor.ts";
+import {
+  checkedReviews,
+  decideReviews,
+  landOneCall,
+  revalidateLedgerDecision,
+  reviewEvidenceWithCap,
+} from "./entry-p8.ts";
 import { approvedLinkedIssueRecheck, evidenceLinkedIssueGuard } from "./linked-issue-check.ts";
 import { nodeCompositorPorts } from "./node-compositor.ts";
 
@@ -206,7 +212,10 @@ void test("linked close-and-redesign stops before the PR cap and emits once afte
     const s = makeScenario(dir, [implementation, round, close, prRound]);
     const [a, pre, pol] = s.ctx;
     const probe = { ...pre, gate: { ...pre.gate, hold: () => 3 } };
-    assert.deepEqual(s.ports.linkedRecovery?.([{ ...a }, probe, pol], s.entries), [3, null, null]);
+    assert.deepEqual(
+      s.ports.linkedRecovery?.([{ ...a }, probe, pol], s.entries, () => undefined),
+      [3, null, null],
+    );
     assert.equal(s.out.length, 0);
     assert.equal(s.holds.length, 0);
     const result = reviewEvidenceWithCap(
@@ -231,12 +240,14 @@ void test("linked close-and-redesign stops before the PR cap and emits once afte
 void test("a granted issue leaves the PR round budget and limit run independent", () => {
   withTmp((dir) => {
     const s = makeScenario(dir, [implementation, round, prRound], { maxRounds: 2 });
-    assert.equal(s.ports.linkedRecovery?.(s.ctx, s.entries), null);
+    const recover = s.ports.linkedRecovery;
+    assert.ok(recover);
+    assert.equal(recover(s.ctx, s.entries, s.ports.out), null);
     assert.equal(s.lp.ref, PR);
     const cap = s.ports.capLandingRecovery(s.ctx, s.entries, s.ports.out);
     assert.deepEqual(cap, { stopped: null, recovery: null, final: null });
     s.lp.options.max_rounds = 1;
-    assert.equal(s.ports.linkedRecovery(s.ctx, s.entries), null);
+    assert.equal(recover(s.ctx, s.entries, s.ports.out), null);
     assert.equal(s.ctx[0]["_limit_run"], undefined);
     assert.notEqual(s.ports.capLandingRecovery(s.ctx, s.entries, s.ports.out).recovery, null);
     assert.equal(s.ctx[0]["_limit_run"], "pr-round");
@@ -250,7 +261,7 @@ void test("stale forge state or missing implementation excludes the issue cap", 
       makeScenario(dir, [implementation, round, close], { forgeState: "stale.json" }),
       makeScenario(dir, [round, close]),
     ]) {
-      assert.equal(s.ports.linkedRecovery?.(s.ctx, s.entries), null);
+      assert.equal(s.ports.linkedRecovery?.(s.ctx, s.entries, s.ports.out), null);
       assert.equal(s.holds.length, 0);
     }
   });
@@ -261,12 +272,14 @@ void test("possible blockers defer or hold without recording even without an imp
     const blocker = { ...round, result: "findings", findings: ["blocking-finding"] };
     const s = makeScenario(dir, [blocker, close]);
     const before = readFileSync(s.ledgerPath, "utf8");
-    const recover = () => s.ports.linkedRecovery?.(s.ctx, s.entries);
+    const recover = () => s.ports.linkedRecovery?.(s.ctx, s.entries, s.ports.out);
     assert.throws(recover, { message: "linked-issue blocker" });
     assert.deepEqual(runWithoutPython(recover), [3, null, null]);
     assert.equal(s.holds.length, 1);
-    assert.equal(s.holds[0]?.r, "review-identity");
-    assert.equal(s.holds[0].rec, false);
+    const [hold] = s.holds;
+    assert.ok(hold);
+    assert.equal(hold.r, "review-identity");
+    assert.equal(hold.rec, false);
     assert.equal(readFileSync(s.ledgerPath, "utf8"), before);
   });
 });
@@ -296,5 +309,84 @@ void test("ledger revalidation preserves the initial granted edge when the issue
     assert.equal(stop?.lastReason, "review-identity");
     assert.equal(s.out.length, 1);
     assert.ok(s.out[0]?.includes("linked-issue edge failed recheck") === true);
+  });
+});
+
+void test("checkedReviews and landOneCall capture linkedRecovery holds in emit buffer after protocolReminder", () => {
+  withTmp((dir) => {
+    const s = makeScenario(dir, [implementation, round, close, prRound]);
+    const oneCallOut: string[] = [];
+    const rc = landOneCall(
+      s.ctx[0],
+      { out: (l) => void oneCallOut.push(l), reviewFix: () => "fix" },
+      (_ns, outerEmit) => {
+        // Mirror makeLandingGate: gate default fallback writes to landOneCall's outerEmit.
+        const rawHold = s.gate.hold;
+        s.gate.hold = (r, act, rec, em) => rawHold(r, act, rec, em ?? outerEmit);
+        return checkedReviews(s.gate, outerEmit, (bufEmit) =>
+          decideReviews(
+            s.ctx,
+            {
+              ...s.ports,
+              out: outerEmit,
+              readReviewEntries: () => s.entries,
+              protocolReminder: () => () => "keep protocol reminder",
+              capLandingRecovery: () => assert.fail("PR cap must not run"),
+            },
+            bufEmit,
+          ),
+        );
+      },
+    );
+    assert.equal(rc, 3);
+    assert.equal(oneCallOut.length, 2);
+    const [first, second] = oneCallOut;
+    assert.equal(first, "advisory: keep protocol reminder");
+    assert.ok(second !== undefined && second.startsWith("held: "));
+    assert.ok(!second.includes("advisory: keep protocol reminder"));
+    assert.equal(s.out.length, 0);
+  });
+});
+
+void test("revalidateLedgerDecision routes linkedRecovery cap and blocker holds to its own emit buffer", () => {
+  withTmp((dir) => {
+    const capScenario = makeScenario(dir, [implementation, round, close, prRound]);
+    const capBuf: string[] = [];
+    const capStop = revalidateLedgerDecision(
+      capScenario.ctx,
+      {
+        ...capScenario.ports,
+        admissionHold: () => null,
+        readReviewEntries: () => capScenario.entries,
+        protocolReminder: () => () => null,
+        capLandingRecovery: () => assert.fail("PR cap must not run"),
+      },
+      (l) => void capBuf.push(l),
+    );
+    assert.equal(capStop?.lastReason, "review-cap");
+    assert.deepEqual(capScenario.out, [], "must not bypass revalidateLedgerDecision buffer");
+    assert.equal(capBuf.length, 1);
+    assert.ok(capBuf[0]?.startsWith("action: hold landing;") === true);
+
+    const blocker = { ...round, result: "findings", findings: ["blocking-finding"] };
+    const blkScenario = makeScenario(dir, [blocker, close]);
+    const blkBuf: string[] = [];
+    const blkStop = runWithoutPython(() =>
+      revalidateLedgerDecision(
+        blkScenario.ctx,
+        {
+          ...blkScenario.ports,
+          admissionHold: () => null,
+          readReviewEntries: () => blkScenario.entries,
+          protocolReminder: () => () => null,
+          capLandingRecovery: () => assert.fail("PR cap must not run"),
+        },
+        (l) => void blkBuf.push(l),
+      ),
+    );
+    assert.equal(blkStop?.lastReason, "review-identity");
+    assert.deepEqual(blkScenario.out, [], "blocker hold must not bypass revalidation buffer");
+    assert.equal(blkBuf.length, 1);
+    assert.ok(blkBuf[0]?.includes("resolve blocking linked-issue findings") === true);
   });
 });

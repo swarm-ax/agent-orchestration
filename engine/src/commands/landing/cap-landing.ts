@@ -279,19 +279,20 @@ export function capLandingRecovery(rc: RC, emit?: Emit): Outcome {
 /** `orch_landing_once.linked_recovery`: check a granted linked issue's cap decision before the PR's cap. */
 export function linkedCapLandingRecovery(
   rc: RC,
+  emit?: Emit,
 ): readonly [number, string | null, ld.FinalRange | null] | null {
   const { a, pre, pol } = rc;
   const entries = rc.entries ?? defer("cap ledger snapshot");
   const dec = resolveLinkedIssueRecovery(
     { a, prepared: pre.prepared, repo: pol.lp.repo, aliases: pol.lp.aliases },
     entries,
-    (r, m) => pre.gate.hold(r, m, false),
+    (r, m) => pre.gate.hold(r, m, false, emit),
   );
   if (dec.kind === "none") return null;
   if (dec.kind === "stop") return dec.result;
   // Isolate the issue's limit run. The shared gate emits a stop once and is silent in probes.
   const lp = Object.assign({}, pol.lp, { ref: dec.target });
-  const cap = capLandingRecovery({ ...rc, a: { ...a }, pol: Object.assign({}, pol, { lp }) });
+  const cap = capLandingRecovery({ ...rc, a: { ...a }, pol: Object.assign({}, pol, { lp }) }, emit);
   return cap.stopped !== null ? [cap.stopped, cap.recovery, cap.final] : null;
 }
 
