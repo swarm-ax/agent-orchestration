@@ -280,7 +280,7 @@ void test("Shape 2: GitHub verified slug matches Python; legacy & slug CLI ref d
     },
     MIXED,
   );
-  expectDefer(
+  expectParity(
     t,
     {
       remote: GH,
@@ -289,8 +289,7 @@ void test("Shape 2: GitHub verified slug matches Python; legacy & slug CLI ref d
       reqRef: "github.com-acme-widget#42",
       modes: RC,
     },
-    MIXED,
-    pyHold,
+    (_m, out, rc) => assert.ok(rc === 3 && out.includes("inspect identity"), out),
   );
 });
 
