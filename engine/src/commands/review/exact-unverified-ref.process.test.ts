@@ -410,6 +410,7 @@ void test("same-range second round on unverified ref charges round 2/3 identical
   );
   assert.ok(held.py.stdout.includes("round: 2/3 for short-hyphen#42"), held.py.stdout);
   assert.equal((JSON.parse(held.pyRows.at(-1) ?? "{}") as Row).charge_v1, 1);
+  // r1 is NOT lost: r2 preserves the same verified patch (charge_v1: 0, preserved_from), and r3 on a new head reports 2/3, matching Python.
   assert.ok(
     held.repairTs.stdout.includes(`advisory: ${canon} (checkout) current=distinct shadow=same`) &&
       held.repairTs.stdout.includes(`round: 1/3 for ${canon}`),
