@@ -6,15 +6,21 @@ import { dirname, join, normalize } from "node:path";
 import { deadlines } from "./git-ops.ts";
 import {
   existingBlobs,
+  findCollisions,
   noFetchGit,
   oneLine,
   parseNameStatus,
   readBlobs,
   runMergeTree,
+  sanitizeDisplay,
+  shellQuote,
+  type Collision,
   type DiffSummary,
+  type MergeableCollision,
 } from "./stale-main-git.ts";
 
 const MAIN_REF = "refs/remotes/origin/main";
+const MAX_LISTED_RISKS = 5;
 const MAX_LISTED_TESTS = 5;
 const OXLINT_BIN = join(import.meta.dirname, "../../node_modules/oxlint/bin/oxlint");
 const FUNCTION_LIMITS_CFG = join(import.meta.dirname, "../function-limits.json");
@@ -27,7 +33,6 @@ const isLimitFile = (path: string) =>
   /^engine\/.*\.(?:ts|mts|cts|tsx|mjs)$/u.test(path) && path !== CATALOG_PATH;
 const lineCount = (source: string) => source.split("\n").length - Number(source.endsWith("\n"));
 const defaultLimit = (path: string) => (/\.(?:test|fixture)\.[^.]+$/u.test(path) ? 600 : 400);
-const shellQuote = (v: string) => (/^[\w./:-]+$/u.test(v) ? v : `'${v.replaceAll("'", `'\\''`)}'`);
 
 type RiskEntry = { file: string; reasons: string[]; conflict: boolean };
 type OxlintDiag = {
@@ -37,7 +42,6 @@ type OxlintDiag = {
   labels?: { span?: { line?: number } }[];
 };
 type LintInput = { file: string; content: string; prefix: string };
-type Collision = { file: string; mainPath: string; prPath: string; conflictPaths: string[] };
 
 function relativeImports(source: string, filePath: string): string[] {
   const dir = dirname(filePath);
@@ -81,23 +85,6 @@ function findRelevantTests(
     }
   }
   return [...matched].sort();
-}
-
-function findCollisions(mainDiff: DiffSummary, prDiff: DiffSummary): Collision[] {
-  const cols: Collision[] = [];
-  for (const [basePath, mainPath] of mainDiff.byBase) {
-    const prPath = prDiff.byBase.get(basePath);
-    if (prPath === undefined) continue;
-    const file = mainDiff.renames.get(basePath) ?? prDiff.renames.get(basePath) ?? basePath;
-    if (!isLimitFile(file) && !isLimitFile(mainPath) && !isLimitFile(prPath)) continue;
-    cols.push({
-      file,
-      mainPath,
-      prPath,
-      conflictPaths: [...new Set([basePath, mainPath, prPath])],
-    });
-  }
-  return cols.sort((a, b) => a.file.localeCompare(b.file));
 }
 
 function diagLabel(diag: OxlintDiag): string {
@@ -179,11 +166,12 @@ function findSameFileRisks(
   const wanted = new Set(cols.flatMap((c) => c.conflictPaths));
   const { tree, conflicted } = runMergeTree(cwd, mainSha, headSha, wanted);
   const risks: RiskEntry[] = [];
-  const mergeable: Collision[] = [];
+  const mergeable: MergeableCollision[] = [];
   for (const col of cols) {
     if (col.conflictPaths.some((p) => conflicted.has(p)))
       risks.push({ file: col.file, reasons: ["conflict"], conflict: true });
-    else mergeable.push(col);
+    else if (col.mainPath !== undefined && col.prPath !== undefined)
+      mergeable.push({ ...col, mainPath: col.mainPath, prPath: col.prPath });
   }
   if (tree === undefined || mergeable.length === 0) return { risks, tree };
   const baseSpec = (f: string) =>
@@ -219,18 +207,23 @@ function findSameFileRisks(
   appendComplexityRisks(byFile, lintInputs, mainByFile);
   for (const [file, reasons] of byFile)
     if (reasons.length > 0) risks.push({ file, reasons, conflict: false });
-  return { risks: risks.sort((a, b) => a.file.localeCompare(b.file)), tree };
+  return {
+    risks: risks.sort(
+      (a, b) => Number(b.conflict) - Number(a.conflict) || a.file.localeCompare(b.file),
+    ),
+    tree,
+  };
 }
 
 function buildWorktreeCommand(
   mainShort: string,
   headShort: string,
-  risks: readonly RiskEntry[],
+  hasConflict: boolean,
+  listedRisks: readonly RiskEntry[],
   listedTests: readonly string[],
 ): string {
-  if (risks.some((entry) => entry.conflict))
-    return `git merge-tree --write-tree ${mainShort} ${headShort}`;
-  const lintFiles = risks.map((e) => shellQuote(e.file.slice("engine/".length)));
+  if (hasConflict) return `git merge-tree --write-tree ${mainShort} ${headShort}`;
+  const lintFiles = listedRisks.map((e) => shellQuote(e.file.slice("engine/".length)));
   const allEngine = listedTests.length > 0 && listedTests.every((p) => p.startsWith("engine/"));
   const inner: string[] = [];
   if (lintFiles.length > 0) {
@@ -262,19 +255,25 @@ function formatAdvisory(
   tests: readonly string[],
 ): string {
   const parts = [`origin/main@${mainShort}`];
-  if (risks.length > 0)
-    parts.push(`risk=${risks.map((e) => `${e.file} (${e.reasons.join(", ")})`).join(", ")}`);
+  const hasConflict = risks.some((entry) => entry.conflict);
+  const listedRisks = risks.slice(0, MAX_LISTED_RISKS);
+  if (risks.length > 0) {
+    const items = listedRisks
+      .map((e) => `${sanitizeDisplay(e.file)} (${e.reasons.join(", ")})`)
+      .join(", ");
+    const more =
+      risks.length > listedRisks.length ? `, +${risks.length - listedRisks.length} more` : "";
+    parts.push(`risk=${items}${more}`);
+  }
   const listedTests = tests.slice(0, MAX_LISTED_TESTS);
   if (tests.length > 0) {
-    const names = listedTests.map((p) => p.split("/").at(-1) ?? p).join(", ");
+    const names = listedTests.map((p) => sanitizeDisplay(p.split("/").at(-1) ?? p)).join(", ");
     const more =
       tests.length > listedTests.length ? `, +${tests.length - listedTests.length} more` : "";
     parts.push(`tests=${tests.length} (${names}${more})`);
   }
-  return oneLine(
-    `stale-main: ${parts.join(" ")}; action: ${buildWorktreeCommand(mainShort, headShort, risks, listedTests)}`,
-    4096,
-  );
+  const command = buildWorktreeCommand(mainShort, headShort, hasConflict, listedRisks, listedTests);
+  return `stale-main: ${parts.join(" ")}; action: ${command}`;
 }
 
 /** Single-line advisory comparing `head` against the local `origin/main` ref (never fetches). */
@@ -302,8 +301,15 @@ export function staleMainAdvice(head: string, cwd: string): string | undefined {
     const prDiff = parseNameStatus(
       noFetchGit(cwd, ["diff", "--name-status", "-M", "-z", `${baseSha}..${head}`]),
     );
-    if (mainDiff.paths.size === 0 || prDiff.paths.size === 0) return undefined;
-    const { risks, tree } = findSameFileRisks(cwd, mainSha, head, findCollisions(mainDiff, prDiff));
+    const mainEmpty = mainDiff.paths.size === 0 && mainDiff.deleted.size === 0;
+    const prEmpty = prDiff.paths.size === 0 && prDiff.deleted.size === 0;
+    if (mainEmpty || prEmpty) return undefined;
+    const { risks, tree } = findSameFileRisks(
+      cwd,
+      mainSha,
+      head,
+      findCollisions(mainDiff, prDiff, isLimitFile),
+    );
     const candidates = findRelevantTests(cwd, mainSha, prDiff, mainDiff);
     const tests = existingBlobs(cwd, tree ?? mainSha, candidates);
     return risks.length === 0 && tests.length === 0

@@ -264,3 +264,146 @@ void test("F5: emitted merged-tree command fails when nested test fails and pass
   );
   assert.equal(r.git("worktree", "list", "--porcelain").split("\n\n").length, 1);
 });
+
+void test("F6: modify/delete conflicts are detected in both directions while F2 still holds", (t) => {
+  // Direction A: origin/main deletes src/foo.ts while PR modifies src/foo.ts.
+  const a = makeRepo(t);
+  a.write("src/foo.ts", "export const foo = 1;\n");
+  a.commit("base");
+  a.git("checkout", "-qb", "feature");
+  a.write("src/foo.ts", "export const foo = 2;\n");
+  const headA = a.commit("pr modifies foo");
+  a.git("checkout", "-q", "main");
+  a.git("rm", "-q", "src/foo.ts");
+  a.git("update-ref", "refs/remotes/origin/main", a.commit("main deletes foo"));
+  a.git("checkout", "-q", "feature");
+
+  const lineA = staleMainAdvice(headA, a.cwd);
+  assert.ok(
+    lineA !== undefined,
+    "expected modify/delete conflict advisory (main deletes, PR edits)",
+  );
+  assert.ok(!lineA.includes("\n"), `expected single line, got: ${JSON.stringify(lineA)}`);
+  assert.match(lineA, /src\/foo\.ts \(conflict\)/u);
+  assert.match(lineA, /git merge-tree --write-tree/u);
+
+  // Direction B: PR deletes src/bar.ts while origin/main modifies src/bar.ts.
+  const b = makeRepo(t);
+  b.write("src/bar.ts", "export const bar = 1;\n");
+  b.commit("base");
+  b.git("checkout", "-qb", "feature");
+  b.git("rm", "-q", "src/bar.ts");
+  const headB = b.commit("pr deletes bar");
+  b.git("checkout", "-q", "main");
+  b.write("src/bar.ts", "export const bar = 2;\n");
+  b.git("update-ref", "refs/remotes/origin/main", b.commit("main modifies bar"));
+  b.git("checkout", "-q", "feature");
+
+  const lineB = staleMainAdvice(headB, b.cwd);
+  assert.ok(
+    lineB !== undefined,
+    "expected modify/delete conflict advisory (PR deletes, main edits)",
+  );
+  assert.ok(!lineB.includes("\n"), `expected single line, got: ${JSON.stringify(lineB)}`);
+  assert.match(lineB, /src\/bar\.ts \(conflict\)/u);
+  assert.match(lineB, /git merge-tree --write-tree/u);
+
+  // Confirm F2 still holds: origin/main deletes src/foo.test.ts while PR edits src/foo.ts.
+  const c = makeRepo(t);
+  c.write("src/foo.ts", "export const foo = 1;\n");
+  c.write("src/foo.test.ts", "export const t = 1;\n");
+  c.commit("base");
+  c.git("checkout", "-qb", "feature");
+  c.write("src/foo.ts", "export const foo = 2;\n");
+  const headC = c.commit("pr edits foo");
+  c.git("checkout", "-q", "main");
+  c.git("rm", "-q", "src/foo.test.ts");
+  c.git("update-ref", "refs/remotes/origin/main", c.commit("main deletes foo.test.ts"));
+  c.git("checkout", "-q", "feature");
+
+  assert.equal(staleMainAdvice(headC, c.cwd), undefined);
+});
+
+void test("F7a: consecutive spaces in test path are preserved and emitted command executes cleanly", (t) => {
+  const r = makeRepo(t);
+  r.write("engine/package.json", '{"type":"module"}\n');
+  r.write("engine/src/app.ts", "export const run = () => 1;\n");
+  r.commit("base");
+
+  r.git("checkout", "-qb", "feature");
+  r.write("engine/src/app.ts", "export const run = () => 2;\n");
+  const head = r.commit("pr updates app");
+
+  r.git("checkout", "-q", "main");
+  r.write(
+    "engine/src/two  spaces.test.ts",
+    'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { run } from "./app.ts";\nvoid test("ok", () => { assert.equal(run(), 2); });\n',
+  );
+  r.git("update-ref", "refs/remotes/origin/main", r.commit("main adds spaced test"));
+  r.git("checkout", "-q", "feature");
+
+  const line = staleMainAdvice(head, r.cwd);
+  assert.ok(line !== undefined, "expected stale-main advisory");
+  assert.ok(!line.includes("\n"), `expected single line, got: ${JSON.stringify(line)}`);
+  assert.ok(
+    line.includes("'src/two  spaces.test.ts'"),
+    `expected consecutive spaces preserved in shell quote, got: ${line}`,
+  );
+  const command = line.split("action: ")[1] ?? "";
+  const syntax = spawnSync("bash", ["-n", "-c", command], { encoding: "utf8" });
+  assert.equal(syntax.status, 0, `bash -n failed: ${syntax.stderr}`);
+  const run = spawnSync("bash", ["-c", command], {
+    cwd: r.cwd,
+    env: cleanTestEnv(COMMIT_ENV),
+    encoding: "utf8",
+  });
+  assert.equal(
+    run.status,
+    0,
+    `expected spaced test command to pass, got ${run.status}\nstdout: ${run.stdout}\nstderr: ${run.stderr}`,
+  );
+  assert.equal(r.git("worktree", "list", "--porcelain").split("\n\n").length, 1);
+});
+
+void test("F7b: 36+ matching files stay bounded and produce syntactically valid bash command", (t) => {
+  const r = makeRepo(t);
+  const baseLines = Array.from({ length: 380 }, (_, i) => `export const v${i} = ${i};`).join("\n");
+  const count = 36;
+  for (let n = 0; n < count; n++) {
+    const id = String(n).padStart(2, "0");
+    r.write(`engine/src/very-long-module-directory-name/collision-file-${id}.ts`, `${baseLines}\n`);
+  }
+  r.commit("base");
+
+  r.git("checkout", "-qb", "feature");
+  const prExtra = Array.from({ length: 12 }, (_, i) => `export const p${i} = ${i};`).join("\n");
+  for (let n = 0; n < count; n++) {
+    const id = String(n).padStart(2, "0");
+    r.write(
+      `engine/src/very-long-module-directory-name/collision-file-${id}.ts`,
+      `${prExtra}\n${baseLines}\n`,
+    );
+  }
+  const head = r.commit("pr grows 36 files");
+
+  r.git("checkout", "-q", "main");
+  const mainExtra = Array.from({ length: 12 }, (_, i) => `export const m${i} = ${i};`).join("\n");
+  for (let n = 0; n < count; n++) {
+    const id = String(n).padStart(2, "0");
+    r.write(
+      `engine/src/very-long-module-directory-name/collision-file-${id}.ts`,
+      `${baseLines}\n${mainExtra}\n`,
+    );
+  }
+  r.git("update-ref", "refs/remotes/origin/main", r.commit("main grows 36 files"));
+  r.git("checkout", "-q", "feature");
+
+  const line = staleMainAdvice(head, r.cwd);
+  assert.ok(line !== undefined, "expected stale-main advisory for 36 collisions");
+  assert.ok(!line.includes("\n"), `expected single line, got: ${JSON.stringify(line)}`);
+  assert.match(line, /\+31 more/u);
+  const command = line.split("action: ")[1] ?? "";
+  assert.ok(command.endsWith(")"), `command appears truncated: ${command.slice(-80)}`);
+  const syntax = spawnSync("bash", ["-n", "-c", command], { encoding: "utf8" });
+  assert.equal(syntax.status, 0, `bash -n failed (status ${syntax.status}): ${syntax.stderr}`);
+});

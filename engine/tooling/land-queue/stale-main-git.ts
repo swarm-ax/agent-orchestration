@@ -16,6 +16,68 @@ const isTestPath = (path: string) => /\.test\.[cm]?[jt]s$/u.test(path);
 export const oneLine = (text: string, maxLen = 200): string =>
   redact(text).replaceAll(/\s+/gu, " ").trim().slice(0, maxLen);
 
+export const sanitizeDisplay = (text: string): string => text.replaceAll(/[\r\n]+/gu, " ");
+
+export function shellQuote(value: string): string {
+  if (/^[\w./:-]+$/u.test(value)) return value;
+  if (/[\r\n]/u.test(value)) {
+    const escaped = value
+      .replaceAll("\\", "\\\\")
+      .replaceAll("'", "\\'")
+      .replaceAll("\n", "\\n")
+      .replaceAll("\r", "\\r");
+    return `$'${escaped}'`;
+  }
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
+export type Collision = {
+  file: string;
+  mainPath: string | undefined;
+  prPath: string | undefined;
+  conflictPaths: string[];
+};
+export type MergeableCollision = Collision & { mainPath: string; prPath: string };
+
+export function findCollisions(
+  mainDiff: DiffSummary,
+  prDiff: DiffSummary,
+  isLimitFile: (path: string) => boolean,
+): Collision[] {
+  const cols: Collision[] = [];
+  for (const [basePath, mainPath] of mainDiff.byBase) {
+    const prPath = prDiff.byBase.get(basePath);
+    if (prPath !== undefined) {
+      const file = mainDiff.renames.get(basePath) ?? prDiff.renames.get(basePath) ?? basePath;
+      if (isLimitFile(file) || isLimitFile(mainPath) || isLimitFile(prPath))
+        cols.push({
+          file,
+          mainPath,
+          prPath,
+          conflictPaths: [...new Set([basePath, mainPath, prPath])],
+        });
+      continue;
+    }
+    if (prDiff.deleted.has(basePath))
+      cols.push({
+        file: mainPath,
+        mainPath,
+        prPath: undefined,
+        conflictPaths: [...new Set([basePath, mainPath])],
+      });
+  }
+  for (const [basePath, prPath] of prDiff.byBase) {
+    if (mainDiff.byBase.has(basePath) || !mainDiff.deleted.has(basePath)) continue;
+    cols.push({
+      file: prPath,
+      mainPath: undefined,
+      prPath,
+      conflictPaths: [...new Set([basePath, prPath])],
+    });
+  }
+  return cols.sort((a, b) => a.file.localeCompare(b.file));
+}
+
 export type DiffSummary = {
   paths: Set<string>;
   deleted: Set<string>;
