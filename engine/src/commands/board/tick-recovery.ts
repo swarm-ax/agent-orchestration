@@ -31,6 +31,19 @@ export type RecoveryOptions = {
 
 type ScopeEnv = { cwd: string; home: string; env?: NodeJS.ProcessEnv };
 
+const COMMAND_KINDS = new Set([
+  "no-thread",
+  "self-assigned",
+  "finished-unreported",
+  "not open",
+  "quota",
+  "failed",
+]);
+
+/** Whether this alert's recovery block emits `orch.py` commands using `--assets` or `--repo`. */
+export const usesRecoveryOptions = (alert: Observation): boolean =>
+  COMMAND_KINDS.has(alert.classification);
+
 /** Resolve `--assets` and `--repo` for recovery commands matching Python's `orch_tick.py` and `_item_action`. */
 export function recoveryOptions(env: ScopeEnv, parsed: Parsed): RecoveryOptions {
   const vars = env.env ?? process.env;
@@ -40,17 +53,17 @@ export function recoveryOptions(env: ScopeEnv, parsed: Parsed): RecoveryOptions 
   let assets: string | undefined;
   let itemAssets: string | undefined;
   if (typeof rawAssets === "string") {
-    const rawExpanded = expandUser(rawAssets, home);
     const expanded = absPath(rawAssets, env.cwd, home);
-    if (rawExpanded === undefined || expanded === undefined)
-      return deferNow("assets path needs Python");
+    if (expanded === undefined) return deferNow("assets path needs Python");
     assets = expanded;
-    const defRaw = filled(vars.AGENT_ORCHESTRATION_ASSETS)
-      ? vars.AGENT_ORCHESTRATION_ASSETS
-      : "~/.config/agent-orchestration/assets.yaml";
-    const defExpanded = expandUser(defRaw, home);
-    if (defExpanded === undefined) return deferNow("assets path needs Python");
-    if (realPathLoose(pyJoin(env.cwd, rawExpanded)) !== realPathLoose(pyJoin(env.cwd, defExpanded)))
+    const rawEnv = vars.AGENT_ORCHESTRATION_ASSETS;
+    const defPath =
+      rawEnv !== undefined && rawEnv !== ""
+        ? rawEnv
+        : expandUser("~/.config/agent-orchestration/assets.yaml", home);
+    if (defPath === undefined) return deferNow("assets path needs Python");
+    // Match `orch_plans.py:_item_action`: `realpath(ap)` and `realpath(def_assets())` do not expand `~`.
+    if (realPathLoose(pyJoin(env.cwd, rawAssets)) !== realPathLoose(pyJoin(env.cwd, defPath)))
       itemAssets = expanded;
   }
   let repo: string | undefined;

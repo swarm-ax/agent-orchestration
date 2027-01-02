@@ -19,6 +19,7 @@ import process from "node:process";
 import test from "node:test";
 
 import { runTick } from "./entry.ts";
+import { recoveryOptions } from "./tick-recovery.ts";
 
 const root = new URL("../../../..", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
@@ -430,4 +431,58 @@ await test("F7: symlink replaced by directory between visits matches Python 3.14
       t.mock.restoreAll();
       syncBuiltinESMExports();
     }
+  }));
+
+await test("F8: non-item alerts (cancelled, stalled codex/non-codex) skip recoveryOptions under bad AGENT_ORCHESTRATION_ASSETS", () =>
+  withBox((box) => {
+    const a = join(box.dir, "custom", "assets.yaml");
+    const bad = join(box.dir, "bad-utf8");
+    const mk = spawnSync(
+      "python3",
+      ["-c", "import os, sys; os.symlink(b'\\xff', sys.argv[1])", bad],
+      {
+        encoding: "utf8",
+      },
+    );
+    assert.equal(mk.status, 0, mk.stderr);
+    box.env.AO_ALLOW_PYTHON = "0";
+
+    const stCancel = seed(a, [row("a-1", "t-1")], [thr("t-1", "cancelled")], box.work);
+    box.env.AGENT_ORCHESTRATION_ASSETS = `${bad}/../assets.yaml`;
+    assert.ok(runParity(box, argsFor(a, "--full"), stCancel).includes("cancelled for p/a-1"));
+
+    box.env.AGENT_ORCHESTRATION_ASSETS = "~root/assets.yaml";
+    assert.ok(runParity(box, argsFor(a, "--full"), stCancel).includes("cancelled for p/a-1"));
+
+    box.env.AGENT_ORCHESTRATION_ASSETS = `${bad}/../assets.yaml`;
+    const stStall = seed(a, [row("a-1", "t-1")], [thr("t-1", "unknown")], box.work);
+    assert.ok(runParity(box, argsFor(a, "--full"), stStall).includes("stalled"));
+
+    const stCodex = seed(a, [row("a-1", "t-1")], [thr("t-1", "unknown")], box.work, {
+      harness: "codex",
+    });
+    assert.ok(runParity(box, argsFor(a, "--full"), stCodex).includes("codex exec resume"));
+  }));
+
+await test("F9: '~/' in AGENT_ORCHESTRATION_ASSETS and --assets matches Python realpath without premature expanduser", () =>
+  withBox((box) => {
+    const lit = join(box.work, "~", ".config", "agent-orchestration", "assets.yaml");
+    const st = seed(box.defaultAssets, [row("a-1", "t-1")], [thr("t-1", "failed")], box.work);
+    seed(lit, [row("a-1", "t-1")], [thr("t-1", "failed")], box.work);
+    box.env.AGENT_ORCHESTRATION_ASSETS = "~/.config/agent-orchestration/assets.yaml";
+    const out = runParity(box, argsFor(box.defaultAssets, "--full"), st);
+    assert.ok(out.includes(`--only a-1 --assets ${box.defaultAssets}`));
+    assert.ok(out.includes(`'--thread-harness=<harness>' --assets ${box.defaultAssets}`));
+
+    // Direct unit check on `rawAssets`: `orch_plans.py:271` calls `realpath(ap)` before `expanduser(ap)`.
+    // (End-to-end `tick --assets ~/...` separately hits pre-existing `tickScope` expansion in `tick-policy.ts:76`.)
+    delete box.env.AGENT_ORCHESTRATION_ASSETS;
+    const opts = recoveryOptions(
+      { cwd: box.work, home: box.home, env: box.env },
+      {
+        flags: new Map([["--assets", "~/.config/agent-orchestration/assets.yaml"]]),
+        positionals: [],
+      },
+    );
+    assert.deepEqual(opts, { assets: box.defaultAssets, itemAssets: box.defaultAssets });
   }));

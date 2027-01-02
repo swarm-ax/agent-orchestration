@@ -12,7 +12,12 @@ import type { Rows } from "./input.ts";
 import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
 import type { TickHost, Time } from "./state.ts";
-import { recoveryLines, recoveryOptions, requireRecoverable } from "./tick-recovery.ts";
+import {
+  recoveryLines,
+  recoveryOptions,
+  requireRecoverable,
+  usesRecoveryOptions,
+} from "./tick-recovery.ts";
 import { itemLabel, readTierChanges, tierLines, worktreeSummary } from "./tick-tiers.ts";
 
 const STALL_MINUTES = 60;
@@ -127,7 +132,10 @@ export function report(
     const counts = [...kinds]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([kind, count]) => `${count} ${kind}`);
-    const opts = found.selected.length > 0 ? getRecoveryOptions() : {};
+    const needsOpts = found.selected.some(
+      ({ assignments }) => assignments[0] !== undefined && usesRecoveryOptions(assignments[0]),
+    );
+    const opts = needsOpts ? getRecoveryOptions() : {};
     while (lines.length > 0) lines.pop();
     lines.push(
       "conversations: " + (counts.length > 0 ? counts.join(", ") : "no in-progress items"),
@@ -159,7 +167,8 @@ export function report(
     mine === undefined
       ? first.alerts
       : first.alerts.filter((alert) => alert.owning_thread === mine);
-  requireRecoverable(scopedAlerts, pdir, scopedAlerts.length > 0 ? getRecoveryOptions() : {});
+  const opts = scopedAlerts.some(usesRecoveryOptions) ? getRecoveryOptions() : {};
+  requireRecoverable(scopedAlerts, pdir, opts);
   beforeTierActions?.(scopedAlerts.some((alert) => alert.classification === "stalled"));
   changes = readTierChanges(env, host, first.active);
   advisory = worktreeSummary(env, host);
