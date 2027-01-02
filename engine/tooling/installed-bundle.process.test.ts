@@ -14,6 +14,8 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -159,9 +161,10 @@ await test("the installed Node bundle starts every transport", { timeout: 180_00
       const afterSlow = await run(orch, ["--rpc"], env, request(6, "daemon.health"));
       assert.equal(afterSlow.status, 0, afterSlow.stdout + afterSlow.stderr + output);
       const healthResult = (JSON.parse(afterSlow.stdout) as Reply).result as
-        | { lane2_workers?: number }
+        | { lane2_workers?: number; fallbacks?: number }
         | undefined;
       assert.ok((healthResult?.lane2_workers ?? 0) >= 1, afterSlow.stdout + output);
+      assert.equal(healthResult?.fallbacks, 0, afterSlow.stdout + output);
       const tools = await run(
         orch,
         ["mcp"],
@@ -211,6 +214,212 @@ await test("the installed Node bundle starts every transport", { timeout: 180_00
       await closed;
     }
   });
+
+  await t.test(
+    "bundled daemon serves slow-io via selfEntry() TS worker without Python",
+    async () => {
+      const cacheDir = join(env.XDG_CACHE_HOME ?? "", "agent-orchestration");
+      const bundleEntry = readdirSync(cacheDir, { recursive: true, withFileTypes: true }).find(
+        (entry) => entry.isFile() && entry.name.endsWith(".mjs"),
+      );
+      assert.ok(bundleEntry !== undefined, `no .mjs bundle under ${cacheDir}`);
+      const bundlePath = join(bundleEntry.parentPath, bundleEntry.name);
+      const trapDir = join(root, "no-python-bin");
+      const trapMark = join(root, "python-spawned");
+      mkdirSync(trapDir, { recursive: true });
+      for (const name of ["python", "python3"]) {
+        const bin = join(trapDir, name);
+        writeFileSync(bin, `#!/bin/sh\ntouch ${JSON.stringify(trapMark)}\nexit 97\n`, {
+          mode: 0o700,
+        });
+      }
+      const isolatedEnv = { ...env, PATH: `${trapDir}:${env.PATH ?? ""}` };
+      const child = spawn("sh", [orch, "daemon", "--foreground"], {
+        env: isolatedEnv,
+        cwd: env.HOME,
+      });
+      let output = "";
+      child.stdout.on("data", (text) => (output += String(text)));
+      child.stderr.on("data", (text) => (output += String(text)));
+      const closed = once(child, "close", { signal: AbortSignal.timeout(15_000) });
+      try {
+        for (let tries = 0; !output.includes("listening "); tries += 1) {
+          assert.ok(tries < 300 && child.exitCode === null, "the daemon did not start: " + output);
+          await delay(100);
+        }
+        const before = await run(orch, ["--rpc"], isolatedEnv, request(1, "daemon.health"));
+        const beforeRes = (JSON.parse(before.stdout) as Reply).result as
+          | { pid?: number; lane2_workers?: number; fallbacks?: number; ts_backend?: boolean }
+          | undefined;
+        assert.equal(beforeRes?.pid, child.pid, before.stdout + output);
+        assert.equal(beforeRes?.ts_backend, true, before.stdout + output);
+        assert.equal(beforeRes.lane2_workers, 0, before.stdout + output);
+        const beforeFallbacks = beforeRes.fallbacks ?? 0;
+
+        const slow = await run(
+          orch,
+          ["--rpc"],
+          isolatedEnv,
+          request(2, "query", { command: "land-check", argv: ["--help"] }),
+        );
+        assert.equal(slow.status, 0, slow.stdout + slow.stderr + output);
+        assert.match(slow.stdout, /usage: orch\.py land-check/u, slow.stdout + output);
+        assert.equal(existsSync(trapMark), false, "slow-io spawned Python instead of TS worker");
+
+        const after = await run(orch, ["--rpc"], isolatedEnv, request(3, "daemon.health"));
+        const afterRes = (JSON.parse(after.stdout) as Reply).result as
+          | { pid?: number; lane2_workers?: number; fallbacks?: number }
+          | undefined;
+        assert.equal(afterRes?.pid, child.pid, after.stdout + output);
+        assert.ok((afterRes?.lane2_workers ?? 0) >= 1, after.stdout + output);
+        assert.equal(afterRes?.fallbacks, beforeFallbacks, after.stdout + output);
+
+        if (process.platform === "linux" && child.pid !== undefined) {
+          const workers: string[][] = [];
+          for (const entry of readdirSync("/proc")) {
+            const pid = Number(entry);
+            if (!Number.isInteger(pid) || pid <= 0) continue;
+            try {
+              const status = readFileSync(`/proc/${entry}/status`, "utf8");
+              if (!status.includes(`\nPPid:\t${child.pid}\n`)) continue;
+              const cmdline = readFileSync(`/proc/${entry}/cmdline`, "utf8")
+                .split("\0")
+                .filter((part) => part !== "");
+              workers.push(cmdline);
+            } catch {
+              // Process exited while scanning /proc.
+            }
+          }
+          assert.ok(
+            workers.some((args) => args[1] === bundlePath && args.includes("--rpc-worker")),
+            `expected Node worker running ${bundlePath} --rpc-worker, saw ${JSON.stringify(workers)}`,
+          );
+        }
+      } finally {
+        child.kill("SIGTERM");
+        await closed;
+      }
+    },
+  );
+
+  await t.test(
+    "bundled daemon watches symlinked SKILL.md targets and symlinked skill folders",
+    async () => {
+      const skillDir = join(root, "skill");
+      const skillMd = join(skillDir, "SKILL.md");
+      const originalSkill = readFileSync(skillMd);
+      const socket = join(env.XDG_RUNTIME_DIR ?? "", "ao", "d.sock");
+      const boot = async (scriptPath: string) => {
+        const child = spawn("sh", [scriptPath, "daemon", "--foreground"], { env, cwd: env.HOME });
+        let output = "";
+        let errors = "";
+        child.stdout.on("data", (text) => (output += String(text)));
+        child.stderr.on("data", (text) => (errors += String(text)));
+        const closed = once(child, "close", { signal: AbortSignal.timeout(15_000) });
+        for (let tries = 0; !output.includes("listening "); tries += 1) {
+          assert.ok(
+            tries < 300 && child.exitCode === null,
+            "the daemon did not start: " + output + errors,
+          );
+          await delay(100);
+        }
+        return { child, closed, errors: () => errors };
+      };
+
+      const verifySymlinkSkill = async (
+        label: string,
+        activeSkillDir: string,
+        scriptPath: string,
+      ) => {
+        const linkPath = join(activeSkillDir, "SKILL.md");
+        const targetPath = join(activeSkillDir, "SKILL.real.md");
+        const altPath = join(activeSkillDir, "SKILL.alt.md");
+        writeFileSync(targetPath, originalSkill);
+        writeFileSync(altPath, Buffer.concat([originalSkill, Buffer.from("\n")]));
+        rmSync(linkPath, { force: true });
+        symlinkSync("SKILL.real.md", linkPath);
+
+        // Edit via target (and metadata-only chmod keeps alive).
+        const edited = await boot(scriptPath);
+        try {
+          chmodSync(targetPath, lstatSync(targetPath).mode);
+          await delay(300);
+          assert.equal(edited.child.exitCode, null, `${label} chmod: ${edited.errors()}`);
+          appendFileSync(targetPath, "\n");
+          await edited.closed;
+          assert.equal(edited.child.exitCode, 0, `${label} target edit: ${edited.errors()}`);
+          assert.ok(
+            edited.errors().includes("Source changed at "),
+            `${label} target edit stderr: ${edited.errors()}`,
+          );
+          assert.equal(existsSync(socket), false);
+        } finally {
+          if (edited.child.exitCode === null) edited.child.kill("SIGTERM");
+        }
+
+        // Atomic rename replacement of the target file.
+        writeFileSync(targetPath, originalSkill);
+        const renamed = await boot(scriptPath);
+        try {
+          const staged = targetPath + ".next";
+          writeFileSync(staged, Buffer.concat([originalSkill, Buffer.from("\n")]));
+          renameSync(staged, targetPath);
+          await renamed.closed;
+          assert.equal(renamed.child.exitCode, 0, `${label} target rename: ${renamed.errors()}`);
+          assert.ok(
+            renamed.errors().includes("Source changed at "),
+            `${label} target rename stderr: ${renamed.errors()}`,
+          );
+          assert.equal(existsSync(socket), false);
+        } finally {
+          if (renamed.child.exitCode === null) renamed.child.kill("SIGTERM");
+        }
+
+        // Replacing the symlink itself to point at another file.
+        writeFileSync(targetPath, originalSkill);
+        const retargeted = await boot(scriptPath);
+        try {
+          const nextLink = linkPath + ".next";
+          symlinkSync("SKILL.alt.md", nextLink);
+          renameSync(nextLink, linkPath);
+          await retargeted.closed;
+          assert.equal(
+            retargeted.child.exitCode,
+            0,
+            `${label} symlink retarget: ${retargeted.errors()}`,
+          );
+          assert.ok(
+            retargeted.errors().includes("Source changed at "),
+            `${label} symlink retarget stderr: ${retargeted.errors()}`,
+          );
+          assert.equal(existsSync(socket), false);
+        } finally {
+          if (retargeted.child.exitCode === null) retargeted.child.kill("SIGTERM");
+        }
+
+        rmSync(linkPath, { force: true });
+        rmSync(targetPath, { force: true });
+        rmSync(altPath, { force: true });
+        writeFileSync(linkPath, originalSkill);
+      };
+
+      try {
+        await verifySymlinkSkill("real-skill-dir", skillDir, orch);
+        const realSkillDir = join(root, "real-skill");
+        renameSync(skillDir, realSkillDir);
+        symlinkSync(realSkillDir, skillDir);
+        try {
+          await verifySymlinkSkill("symlink-skill-dir", skillDir, orch);
+        } finally {
+          unlinkSync(skillDir);
+          renameSync(realSkillDir, skillDir);
+        }
+      } finally {
+        rmSync(skillMd, { force: true });
+        writeFileSync(skillMd, originalSkill);
+      }
+    },
+  );
 
   await t.test("bundled daemon watches its bundle file and SKILL.md", async () => {
     const cacheDir = join(env.XDG_CACHE_HOME ?? "", "agent-orchestration");
