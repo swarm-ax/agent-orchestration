@@ -143,6 +143,50 @@ const CASES: readonly Case[] = [
     now: "2026-12-29T12:30:00+13:00",
     resetsAt: "2026-12-29T13:00:00",
   },
+  // R1 counterexamples: sign used as date-time separator must stay naive in --now offset.
+  {
+    name: "R1 dash separator 2026-12-29-17 keeps +02:00 offset",
+    workerTz: "Pacific/Auckland",
+    callerTz: "America/New_York",
+    now: "2026-12-29T01:00:00+02:00",
+    resetsAt: "2026-12-29-17",
+  },
+  {
+    name: "R1 dash separator 2026-12-29-1700 keeps +02:00 offset",
+    workerTz: "Pacific/Auckland",
+    callerTz: "America/New_York",
+    now: "2026-12-29T01:00:00+02:00",
+    resetsAt: "2026-12-29-1700",
+  },
+  {
+    name: "R1 plus separator 2026-12-29+17 keeps +02:00 offset",
+    workerTz: "Pacific/Auckland",
+    callerTz: "America/New_York",
+    now: "2026-12-29T01:00:00+02:00",
+    resetsAt: "2026-12-29+17",
+  },
+  // R2 counterexamples: seconds and fractional seconds in offset are preserved verbatim.
+  {
+    name: "R2 offset with seconds +13:00:01",
+    workerTz: "America/New_York",
+    callerTz: "UTC",
+    now: "2026-12-29T03:00:00Z",
+    resetsAt: "2026-12-29T17:00:00+13:00:01",
+  },
+  {
+    name: "R2 offset with fractional seconds +13:00:00.123456",
+    workerTz: "America/New_York",
+    callerTz: "UTC",
+    now: "2026-12-29T03:00:00Z",
+    resetsAt: "2026-12-29T17:00:00+13:00:00.123456",
+  },
+  {
+    name: "R2 offset with comma fractional seconds -05:00:00,123",
+    workerTz: "Pacific/Auckland",
+    callerTz: "UTC",
+    now: "2026-12-29T21:00:00Z",
+    resetsAt: "2026-12-29T17:00:00-05:00:00,123",
+  },
 ];
 
 function callerEnv(
