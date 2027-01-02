@@ -270,7 +270,9 @@ const SCENARIOS: readonly Scenario[] = [
         { seedRows: [baseImpl], withReceipt: false, withNow: true },
       );
       assert.equal(pre.rc, 0, pre.stdout + pre.stderr);
-      const preRow = pre.ledgerDelta.find((r) => (r as Row).event === "review-round") as Row;
+      const preRow = pre.ledgerDelta.find(
+        (r): r is Row => typeof r === "object" && r !== null && (r as Row).event === "review-round",
+      );
       assert.ok(preRow !== undefined, "expected seeded review-round row");
       const args = [
         "--ref",
