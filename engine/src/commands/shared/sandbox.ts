@@ -76,72 +76,73 @@ export function realPathOf(path: string): string {
   }
 }
 
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+const isOsError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "code" in error &&
+  typeof (error as NodeJS.ErrnoException).code === "string";
+
 function linkTargetOrNone(next: string): string | undefined {
-  let isLink = false;
+  let raw: Buffer;
   try {
-    isLink = lstatSync(next).isSymbolicLink();
+    if (!lstatSync(next).isSymbolicLink()) return undefined;
+    raw = readlinkSync(next, { encoding: "buffer" });
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") return deferNow("path cannot be resolved");
+    if (isOsError(error)) return undefined;
+    throw error;
   }
-  if (!isLink) return undefined;
   try {
-    return readlinkSync(next);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    return strictUtf8.decode(raw);
+  } catch {
     return deferNow("path cannot be resolved");
   }
 }
 
-function joinRealPath(
-  base: string,
-  rest: string,
-  seen: Map<string, string | null>,
-): [string, boolean] {
-  let path = base;
-  let remaining = rest;
-  if (remaining.startsWith("/")) {
-    path = "/";
-    remaining = remaining.slice(1);
-  }
-  while (remaining !== "") {
-    const slash = remaining.indexOf("/");
-    const name = slash < 0 ? remaining : remaining.slice(0, slash);
-    remaining = slash < 0 ? "" : remaining.slice(slash + 1);
+function pushTargetParts(rest: (string | null)[], target: string): void {
+  const parts = target.split("/");
+  for (let i = parts.length - 1; i >= 0; i--) rest.push(parts[i] ?? "");
+}
+
+/**
+ * Python 3.14 `os.path.realpath(path, strict=False)` for POSIX paths: resolves symlinks
+ * component-by-component before collapsing `..`, ignores `OSError` (preserving the component),
+ * breaks symlink loops by keeping the loop path and continuing with remaining segments, and
+ * defers on invalid UTF-8 symlink targets rather than substituting U+FFFD.
+ */
+export function realPathLoose(filename: string): string {
+  const rest: (string | null)[] = filename.split("/").reverse();
+  let path = "/";
+  const seen = new Map<string, string | null>();
+  while (rest.length > 0) {
+    const name = rest.pop();
+    if (name === undefined) break;
+    if (name === null) {
+      const link = rest.pop();
+      if (typeof link === "string") seen.set(link, path);
+      continue;
+    }
     if (name === "" || name === ".") continue;
     if (name === "..") {
       path = path === "/" ? "/" : dirname(path);
       continue;
     }
     const next = path === "/" ? "/" + name : path + "/" + name;
+    const cached = seen.get(next);
+    if (cached !== undefined) {
+      path = cached ?? next;
+      continue;
+    }
     const target = linkTargetOrNone(next);
     if (target === undefined) {
       path = next;
       continue;
     }
-    if (seen.has(next)) {
-      const cached = seen.get(next);
-      if (cached !== null && cached !== undefined) {
-        path = cached;
-        continue;
-      }
-      return [next, false];
-    }
+    if (target.startsWith("/")) path = "/";
     seen.set(next, null);
-    const [resolved, ok] = joinRealPath(path, target, seen);
-    if (!ok) return [remaining === "" ? resolved : resolved + "/" + remaining, false];
-    seen.set(next, resolved);
-    path = resolved;
+    rest.push(next, null);
+    pushTargetParts(rest, target);
   }
-  return [path, true];
-}
-
-/**
- * Python `os.path.realpath(path, strict=False)` for POSIX paths: resolves symlinks
- * component-by-component before collapsing `..` and tolerates missing targets / dangling links.
- */
-export function realPathLoose(path: string): string {
-  const [resolved] = joinRealPath("/", path, new Map());
-  return resolved;
+  return path;
 }

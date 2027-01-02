@@ -3,7 +3,15 @@
 // and non-ASCII paths) and `--repo`, matching `orch_tick.py` and `orch_plans.py` byte-for-byte.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -163,7 +171,7 @@ await test("explicit --assets matching default emits --assets on exhaust/select 
     );
     const out = runParity(
       box,
-      ["--assets", box.defaultAssets, "--snapshot", "s.json", "--now", DAY],
+      ["--assets", box.defaultAssets, "--full", "--snapshot", "s.json", "--now", DAY],
       state,
     );
     assert.ok(
@@ -171,7 +179,7 @@ await test("explicit --assets matching default emits --assets on exhaust/select 
     );
     assert.ok(out.includes(`--ref a-1 --assets ${box.defaultAssets}`));
     assert.ok(!out.includes(`--only a-1 --assets`));
-    assert.ok(!out.includes(`--thread-harness=<harness> --assets`));
+    assert.ok(!out.includes(`'--thread-harness=<harness>' --assets`));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
@@ -193,7 +201,7 @@ await test("explicit --assets symlinked to AGENT_ORCHESTRATION_ASSETS omits --as
     box.env.AGENT_ORCHESTRATION_ASSETS = realAssets;
     const out = runParity(
       box,
-      ["--assets", linkAssets, "--snapshot", "s.json", "--now", DAY],
+      ["--assets", linkAssets, "--full", "--snapshot", "s.json", "--now", DAY],
       state,
       realAssets,
     );
@@ -201,7 +209,7 @@ await test("explicit --assets symlinked to AGENT_ORCHESTRATION_ASSETS omits --as
       out.includes(`Exhaust: orch.py exhaust '<provider>' '<error>' --assets ${linkAssets}`),
     );
     assert.ok(!out.includes(`--only a-1 --assets`));
-    assert.ok(!out.includes(`--thread-harness=<harness> --assets`));
+    assert.ok(!out.includes(`'--thread-harness=<harness>' --assets`));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
@@ -220,7 +228,7 @@ await test("relative and abs --assets with spaces and quotes match Python byte-f
     );
     const out = runParity(
       box,
-      ["--assets", absAssets, "--snapshot", "s.json", "--now", DAY],
+      ["--assets", absAssets, "--full", "--snapshot", "s.json", "--now", DAY],
       state,
     );
     assert.ok(out.includes(`'${absAssets.replaceAll("'", `'"'"'`)}'`));
@@ -230,7 +238,7 @@ await test("relative and abs --assets with spaces and quotes match Python byte-f
     writeFileSync(snapInDir, readFileSync(join(box.work, "s.json")));
     const relOut = runParity(
       relBox,
-      ["--assets", `home/${dirName}/assets.yaml`, "--snapshot", "s.json", "--now", DAY],
+      ["--assets", `home/${dirName}/assets.yaml`, "--full", "--snapshot", "s.json", "--now", DAY],
       state,
     );
     assert.equal(relOut, out);
@@ -505,6 +513,88 @@ await test("F3: recoveryOptions is resolved once before the claim lock is taken"
     } finally {
       child.kill();
     }
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("F1 (EACCES): unreadable parent in AGENT_ORCHESTRATION_ASSETS matches Python realpath(strict=False)", () => {
+  const box = makeBox();
+  const noAccess = join(box.dir, "noaccess");
+  try {
+    mkdirSync(noAccess, { mode: 0o000 });
+    const customAssets = join(box.dir, "custom", "assets.yaml");
+    const state = seedAssets(
+      customAssets,
+      { p: plan("owner-1", [row("a-1", "t-1")]) },
+      [thread("t-1", "failed")],
+      box.work,
+    );
+    box.env.AGENT_ORCHESTRATION_ASSETS = `${noAccess}/sub/../assets.yaml`;
+    const out = runParity(
+      box,
+      ["--assets", customAssets, "--full", "--snapshot", "s.json", "--now", DAY],
+      state,
+      box.defaultAssets,
+    );
+    assert.ok(out.includes(`--only a-1 --assets ${customAssets}`));
+  } finally {
+    chmodSync(noAccess, 0o755);
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("F5: symlink loop loop-a -> loop-b -> loop-a with loop-a/../assets.yaml matches Python", () => {
+  const box = makeBox();
+  try {
+    const loopA = join(box.dir, "loop-a");
+    const loopB = join(box.dir, "loop-b");
+    symlinkSync(loopB, loopA);
+    symlinkSync(loopA, loopB);
+    const rootAssets = join(box.dir, "assets.yaml");
+    const state = seedAssets(
+      rootAssets,
+      { p: plan("owner-1", [row("a-1", "t-1")]) },
+      [thread("t-1", "failed")],
+      box.work,
+    );
+    box.env.AGENT_ORCHESTRATION_ASSETS = `${loopA}/../assets.yaml`;
+    const out = runParity(
+      box,
+      ["--assets", rootAssets, "--full", "--snapshot", "s.json", "--now", DAY],
+      state,
+      box.defaultAssets,
+    );
+    assert.ok(!out.includes(`--only a-1 --assets`));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("F6: invalid UTF-8 symlink target defers instead of colliding with literal U+FFFD", () => {
+  const box = makeBox();
+  try {
+    const customAssets = join(box.dir, "custom", "assets.yaml");
+    seedAssets(
+      customAssets,
+      { p: plan("owner-1", [row("a-1", "t-1")]) },
+      [thread("t-1", "failed")],
+      box.work,
+    );
+    const badLink = join(box.dir, "bad-utf8");
+    const pyLink = spawnSync(
+      "python3",
+      ["-c", "import os, sys; os.symlink(b'\\xff', sys.argv[1])", badLink],
+      { encoding: "utf8" },
+    );
+    assert.equal(pyLink.status, 0, pyLink.stderr);
+    box.env.AGENT_ORCHESTRATION_ASSETS = `${badLink}/../assets.yaml`;
+    const nat = runTick(
+      ["--assets", customAssets, "--full", "--snapshot", "s.json", "--now", DAY],
+      { cwd: box.work, assetsPath: box.defaultAssets, home: box.home, env: box.env },
+    );
+    assert.equal(nat.status, "defer");
+    assert.equal(nat.reason, "path cannot be resolved");
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
