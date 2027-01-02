@@ -142,12 +142,13 @@ function collectHistoryCommits(
 ): { commits: string[]; logFailed: boolean } {
   const revisions = safeTip !== null ? ["HEAD", safeTip] : ["HEAD"];
   let log = repoNameLog(safeGit, revisions);
-  if (log.code !== 0 && safeTip !== null) log = repoNameLog(safeGit, ["HEAD"]);
+  const initialFailed = log.code !== 0;
+  if (initialFailed && safeTip !== null) log = repoNameLog(safeGit, ["HEAD"]);
   const commits = new Set<string>(revisions);
   if (log.code === 0) {
     for (const tok of log.text.split(SPACE)) if (tok !== "") commits.add(tok);
   }
-  return { commits: [...commits].sort(), logFailed: log.code !== 0 };
+  return { commits: [...commits].sort(), logFailed: initialFailed || log.code !== 0 };
 }
 
 /** Positive-witness `Repo-name` history over `HEAD` (+ optional `baseTip`), without `--all`. */
@@ -161,7 +162,9 @@ export function committedRepoHistory(
     git(
       [
         "--no-replace-objects",
-        ...(args[0] === "log" ? ["log", "--no-textconv", ...args.slice(1)] : args),
+        ...(args[0] === "log"
+          ? ["log", "--no-textconv", "--regexp-ignore-case", ...args.slice(1)]
+          : args),
       ],
       input,
     );
@@ -172,8 +175,12 @@ export function committedRepoHistory(
   const shallow = shallowRes.code === 0 && shallowRes.text.trim() === "true";
   if (shallowRes.code !== 0 || (!shallow && shallowRes.text.trim() !== "false"))
     unreadablePolicy = true;
-  const { commits, logFailed } = collectHistoryCommits(safeGit, safeBaseTip(baseTip));
-  if (logFailed) unreadablePolicy = true;
+  const safeTip = safeBaseTip(baseTip);
+  const { commits, logFailed } = collectHistoryCommits(safeGit, safeTip);
+  if (logFailed) {
+    unreadablePolicy = true;
+    unreadableCommit ??= safeTip;
+  }
   const committedSet = new Set<string>();
   for (const commit of commits) {
     const status = inspectCommit(root, commit, safeGit, aliases, committedSet);

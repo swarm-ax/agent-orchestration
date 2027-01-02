@@ -132,10 +132,11 @@ function incompleteHistoryHold(input: PolicyInput, aliases: Aliases): LandingSto
   const baseTip = input.prepared === null ? input.localTip : input.prepared.state.base;
   const history = committedRepoHistory(root, checkoutGit(root), baseTip, aliases);
   if (history.complete) return undefined;
-  const rc = input.a["plan"] === true ? 1 : 3;
+  const isPlan = input.a["plan"] === true;
+  const rc = isPlan ? 1 : 3;
   if (history.shallow) {
     const repoArg = shellQuote(optStr(input.a, "_repo_spelling") ?? root);
-    const retry = landCheckCommand(input.replay);
+    const retry = landCheckCommand(input.replay, isPlan ? ["--plan"] : []);
     return stop(
       `${HOLD}cannot verify Repo-name history in a shallow clone; run git -C ${repoArg} fetch --unshallow && ${retry}`,
       rc,

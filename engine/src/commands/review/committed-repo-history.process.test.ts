@@ -319,13 +319,44 @@ void test("repo-identity alias gate: healthy E03 passes, shallow/E06 hold native
     assert.ok((shHold.action ?? "").includes("fetch --unshallow"));
     assert.ok(!(shHold.action ?? "").includes("repo_aliases"));
 
-    // Same with --plan -> rc=1, recorded=null
+    // Same with --plan -> rc=1, recorded=null, recovery command preserves --plan (F3)
     const shPlanHold = landingPolicy(
       makePolicyInput(sh, { a: { repo_name: "candidate", plan: true } }),
     );
     assert.ok("rc" in shPlanHold);
     assert.equal(shPlanHold.rc, 1);
     assert.equal(shPlanHold.recorded, null);
+    assert.ok((shPlanHold.action ?? "").includes("--plan"), shPlanHold.action ?? "");
+
+    // F1: valid lowercase historical repo-name is collected with complete=true
+    const rLow = join(root, "f1-lower");
+    gitCmd(root, ["init", "-b", "main", rLow]);
+    commitAgents(rLow, "## Orchestration\n- repo-name: oldlower\n", "lower");
+    commitAgents(rLow, "## Orchestration\n- Repo-name: example\n", "head");
+    const hLow = committedRepoHistory(rLow, makeGit(rLow));
+    assert.deepEqual(hLow.committed, ["example", "oldlower"]);
+    assert.equal(hLow.complete, true);
+
+    // F2: readable side-branch baseTip with deleted intermediate ancestor commit -> incomplete, w=0 hold
+    const rF2 = join(root, "f2-corrupt-anc");
+    gitCmd(root, ["init", "-b", "main", rF2]);
+    commitAgents(rF2, "## Orchestration\n- Repo-name: example\n", "main");
+    gitCmd(rF2, ["checkout", "-b", "side"]);
+    const midSha = commitAgents(rF2, "## Orchestration\n- Repo-name: old\n", "old");
+    const sideTip = commitAgents(rF2, "## Orchestration\n- Repo-name: base\n", "base");
+    gitCmd(rF2, ["checkout", "main"]);
+    unlinkSync(join(rF2, ".git", "objects", midSha.slice(0, 2), midSha.slice(2)));
+    const hF2 = committedRepoHistory(rF2, makeGit(rF2), sideTip);
+    assert.equal(hF2.complete, false);
+    assert.equal(hF2.unreadablePolicy, true);
+    assert.ok(hF2.committed.includes("example") && hF2.committed.includes("base"));
+    const f2Hold = landingPolicy(
+      makePolicyInput(rF2, { localTip: sideTip, a: { repo_name: "candidate" } }),
+    );
+    assert.ok("rc" in f2Hold);
+    assert.equal(f2Hold.rc, 3);
+    assert.equal(f2Hold.recorded, null);
+    assert.ok(!(f2Hold.action ?? "").includes("repo_aliases"));
 
     // Extra red case 3: E06 duplicate Repo-name row "b" -> native hold (rc=3, recorded=null, names commit, never alias)
     const r6 = join(root, "e06-hold");
@@ -356,10 +387,52 @@ void test("repo-identity alias gate: healthy E03 passes, shallow/E06 hold native
   });
 });
 
-void test("end-to-end land-check CLI writes zero files (w=0) on shallow and E06 alias conflicts", () => {
+function writeStateFiles(root: string, name: string, legacyRepo: string) {
+  const dir = join(root, name);
+  gitCmd(root, ["init", "-b", "main", dir]);
+  const [assetsPath, ledgerPath, gatesPath, receiptPath] = [
+    join(dir, "assets.yaml"),
+    join(dir, "ledger.jsonl"),
+    join(dir, "gates.json"),
+    join(dir, "receipt.json"),
+  ];
+  writeFileSync(
+    assetsPath,
+    `preferences:\n  review:\n    legacy_item_refs:\n      github.com/org/example#7:\n        repo: ${legacyRepo}\n        ref: PR-7\n`,
+  );
+  const initialLedger =
+    JSON.stringify({
+      event: "review-round",
+      repo: legacyRepo,
+      ref: "PR-7",
+      base: "1".repeat(40),
+      head: "2".repeat(40),
+      result: "clean",
+    }) + "\n";
+  writeFileSync(ledgerPath, initialLedger);
+  return { assetsPath, ledgerPath, gatesPath, receiptPath, initialLedger };
+}
+
+function writeForgeState(path: string, base: string, head: string): string {
+  writeFileSync(
+    path,
+    JSON.stringify({
+      repo: "github.com/org/example",
+      target: "github.com/org/example#7",
+      base,
+      base_ref: "main",
+      head,
+      draft: false,
+      checks: { state: "success", required: [], failing: [], pending: [] },
+      merge_queue: false,
+    }),
+  );
+  return path;
+}
+
+void test("end-to-end land-check CLI: shallow (cand), manual, and --plan preserve --plan with w=0", () => {
   withTmp((root) => {
-    const src = join(root, "src");
-    const sh = join(root, "sh");
+    const [src, sh] = [join(root, "src"), join(root, "sh")];
     gitCmd(root, ["init", "-b", "main", src]);
     commitAgents(src, "## Orchestration\n- Repo-name: hidden-old\n", "old");
     const base = commitAgents(src, "## Orchestration\n- Repo-name: example\n", "base");
@@ -371,50 +444,11 @@ void test("end-to-end land-check CLI writes zero files (w=0) on shallow and E06 
     gitCmd(sh, ["remote", "set-url", "origin", "https://github.com/org/example.git"]);
     gitCmd(sh, ["update-ref", "refs/remotes/origin/main", base]);
 
-    const stateDir = join(root, "state");
-    const assetsPath = join(stateDir, "assets.yaml");
-    const ledgerPath = join(stateDir, "ledger.jsonl");
-    const gatesPath = join(stateDir, "gates.json");
-    const receiptPath = join(stateDir, "receipt.json");
-    gitCmd(root, ["init", "-b", "main", stateDir]); // just ensures dir exists
-    const assetsYaml = [
-      "preferences:",
-      "  review:",
-      "    legacy_item_refs:",
-      "      github.com/org/example#7:",
-      "        repo: candidate",
-      "        ref: PR-7",
-      "",
-    ].join("\n");
-    writeFileSync(assetsPath, assetsYaml);
-    const initialLedger =
-      JSON.stringify({
-        event: "review-round",
-        repo: "candidate",
-        ref: "PR-7",
-        base: "1".repeat(40),
-        head: "2".repeat(40),
-        result: "clean",
-      }) + "\n";
-    writeFileSync(ledgerPath, initialLedger);
-
-    const forgeStatePath = join(root, "forge-state.json");
-    writeFileSync(
-      forgeStatePath,
-      JSON.stringify({
-        repo: "github.com/org/example",
-        target: "github.com/org/example#7",
-        base,
-        base_ref: "main",
-        head,
-        draft: false,
-        checks: { state: "success", required: [], failing: [], pending: [] },
-        merge_queue: false,
-      }),
-    );
-
+    const st = writeStateFiles(root, "state-sh", "candidate");
+    const forgeState = writeForgeState(join(root, "forge-sh.json"), base, head);
     const env = { ...process.env, HOME: root, AO_ALLOW_PYTHON: "0", AO_NO_DAEMON: "1" };
-    // Saved --forge-state + shallow (cand) -> native hold rc=3, w=0, names fetch --unshallow
+
+    // Saved --forge-state + shallow (cand) -> native hold rc=3, w=0
     const res = landCheckCmd(
       [
         "land-check",
@@ -427,13 +461,13 @@ void test("end-to-end land-check CLI writes zero files (w=0) on shallow and E06 
         "--target",
         "github.com/org/example#7",
         "--forge-state",
-        forgeStatePath,
+        forgeState,
         "--assets",
-        assetsPath,
+        st.assetsPath,
         "--ledger",
-        ledgerPath,
+        st.ledgerPath,
         "--write-receipt",
-        receiptPath,
+        st.receiptPath,
         "--risk",
         "low",
       ],
@@ -441,20 +475,16 @@ void test("end-to-end land-check CLI writes zero files (w=0) on shallow and E06 
     );
     assert.equal(res.status, "handled");
     assert.equal(res.exitCode, 3, `stdout=${res.stdout} stderr=${res.stderr}`);
-    assert.ok(res.stdout.includes("fetch --unshallow"), res.stdout);
-    assert.ok(!res.stdout.includes("repo_aliases"), res.stdout);
-    assert.equal(
-      readFileSync(ledgerPath, "utf8"),
-      initialLedger,
-      "ledger.jsonl must not be written",
-    );
-    assert.equal(existsSync(gatesPath), false, "gates.json must not be created");
-    assert.equal(existsSync(receiptPath), false, "receipt must not be created");
+    assert.ok(res.stdout.includes("fetch --unshallow") && !res.stdout.includes("repo_aliases"));
+    assert.equal(readFileSync(st.ledgerPath, "utf8"), st.initialLedger);
+    assert.equal(existsSync(st.gatesPath), false);
+    assert.equal(existsSync(st.receiptPath), false);
 
-    // Absent (manual --ref #7) + shallow -> native hold rc=3, w=0
-    const manualRes = landCheckCmd(
+    // Absent manual --ref #7 + --plan (F3) -> rc=1, w=0, recovery command keeps --plan
+    const planRes = landCheckCmd(
       [
         "land-check",
+        "--plan",
         "--repo",
         sh,
         "--repo-name",
@@ -466,9 +496,9 @@ void test("end-to-end land-check CLI writes zero files (w=0) on shallow and E06 
         "--head",
         head,
         "--assets",
-        assetsPath,
+        st.assetsPath,
         "--ledger",
-        ledgerPath,
+        st.ledgerPath,
         "--risk",
         "low",
         "--now",
@@ -476,68 +506,67 @@ void test("end-to-end land-check CLI writes zero files (w=0) on shallow and E06 
       ],
       { cwd: root, env },
     );
-    assert.equal(manualRes.status, "handled");
-    assert.equal(manualRes.exitCode, 3);
-    assert.ok(manualRes.stdout.includes("fetch --unshallow"), manualRes.stdout);
-    assert.ok(!manualRes.stdout.includes("repo_aliases"), manualRes.stdout);
-    assert.equal(readFileSync(ledgerPath, "utf8"), initialLedger);
-    assert.equal(existsSync(gatesPath), false);
+    assert.equal(planRes.status, "handled");
+    assert.equal(planRes.exitCode, 1, `stdout=${planRes.stdout} stderr=${planRes.stderr}`);
+    assert.ok(planRes.stdout.includes("fetch --unshallow"), planRes.stdout);
+    assert.ok(planRes.stdout.includes("--plan"), `F3: expected --plan in ${planRes.stdout}`);
+    assert.ok(!planRes.stdout.includes("repo_aliases"), planRes.stdout);
+    assert.equal(readFileSync(st.ledgerPath, "utf8"), st.initialLedger);
+    assert.equal(existsSync(st.gatesPath), false);
+  });
+});
 
-    // E06 duplicate Repo-name row "b" + --forge-state -> native hold rc=3, w=0, names dup commit
-    const r6 = join(root, "e06-cli");
-    gitCmd(root, ["init", "-b", "main", r6]);
-    const dupSha = commitAgents(r6, "## Orchestration\n- Repo-name: a\n- Repo-name: b\n", "dup");
-    const base6 = commitAgents(r6, "## Orchestration\n- Repo-name: example\n", "base");
-    writeFileSync(join(r6, "change.txt"), "feature\n");
-    gitCmd(r6, ["add", "change.txt"]);
-    gitCmd(r6, ["commit", "-m", "pr-head"]);
-    const head6 = gitCmd(r6, ["rev-parse", "HEAD"]);
-    gitCmd(r6, ["remote", "add", "origin", "https://github.com/org/example.git"]);
-    gitCmd(r6, ["update-ref", "refs/remotes/origin/main", base6]);
-    const forgeState6 = join(root, "forge-state-6.json");
-    writeFileSync(
-      forgeState6,
-      JSON.stringify({
-        repo: "github.com/org/example",
-        target: "github.com/org/example#7",
-        base: base6,
-        base_ref: "main",
-        head: head6,
-        draft: false,
-        checks: { state: "success", required: [], failing: [], pending: [] },
-        merge_queue: false,
-      }),
-    );
-    const e06Res = landCheckCmd(
-      [
-        "land-check",
-        "--repo",
-        r6,
-        "--repo-name",
-        "candidate",
-        "--ref",
-        "github.com/org/example#7",
-        "--target",
-        "github.com/org/example#7",
-        "--forge-state",
-        forgeState6,
-        "--assets",
-        assetsPath,
-        "--ledger",
-        ledgerPath,
-        "--write-receipt",
-        receiptPath,
-        "--risk",
-        "low",
-      ],
-      { cwd: root, env },
-    );
-    assert.equal(e06Res.status, "handled");
-    assert.equal(e06Res.exitCode, 3);
-    assert.ok(e06Res.stdout.includes(dupSha), `expected ${dupSha} in ${e06Res.stdout}`);
-    assert.ok(!e06Res.stdout.includes("repo_aliases"), e06Res.stdout);
-    assert.equal(readFileSync(ledgerPath, "utf8"), initialLedger);
-    assert.equal(existsSync(gatesPath), false);
-    assert.equal(existsSync(receiptPath), false);
+void test("end-to-end land-check CLI: E06 rows a/b and lowercase duplicate repo-name (F1) hold with w=0", () => {
+  withTmp((root) => {
+    const env = { ...process.env, HOME: root, AO_ALLOW_PYTHON: "0", AO_NO_DAEMON: "1" };
+    for (const [label, key, rowName] of [
+      ["e06-a", "Repo-name", "a"],
+      ["e06-b", "Repo-name", "b"],
+      ["e06-lower", "repo-name", "b"],
+    ] as const) {
+      const repo = join(root, label);
+      gitCmd(root, ["init", "-b", "main", repo]);
+      const dupSha = commitAgents(repo, `## Orchestration\n- ${key}: a\n- ${key}: b\n`, "dup");
+      const base = commitAgents(repo, `## Orchestration\n- ${key}: example\n`, "base");
+      writeFileSync(join(repo, "change.txt"), "feature\n");
+      gitCmd(repo, ["add", "change.txt"]);
+      gitCmd(repo, ["commit", "-m", "pr-head"]);
+      const head = gitCmd(repo, ["rev-parse", "HEAD"]);
+      gitCmd(repo, ["remote", "add", "origin", "https://github.com/org/example.git"]);
+      gitCmd(repo, ["update-ref", "refs/remotes/origin/main", base]);
+      const st = writeStateFiles(root, `state-${label}`, rowName);
+      const forgeState = writeForgeState(join(root, `forge-${label}.json`), base, head);
+      const res = landCheckCmd(
+        [
+          "land-check",
+          "--repo",
+          repo,
+          "--repo-name",
+          rowName,
+          "--ref",
+          "github.com/org/example#7",
+          "--target",
+          "github.com/org/example#7",
+          "--forge-state",
+          forgeState,
+          "--assets",
+          st.assetsPath,
+          "--ledger",
+          st.ledgerPath,
+          "--write-receipt",
+          st.receiptPath,
+          "--risk",
+          "low",
+        ],
+        { cwd: root, env },
+      );
+      assert.equal(res.status, "handled", label);
+      assert.equal(res.exitCode, 3, `${label}: stdout=${res.stdout} stderr=${res.stderr}`);
+      assert.ok(res.stdout.includes(dupSha), `${label}: expected ${dupSha} in ${res.stdout}`);
+      assert.ok(!res.stdout.includes("repo_aliases"), `${label}: ${res.stdout}`);
+      assert.equal(readFileSync(st.ledgerPath, "utf8"), st.initialLedger, label);
+      assert.equal(existsSync(st.gatesPath), false, label);
+      assert.equal(existsSync(st.receiptPath), false, label);
+    }
   });
 });
