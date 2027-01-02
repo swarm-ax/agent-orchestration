@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { LanePool, classifyLane, parseDaemonLimits, shouldSplitLaneBatch } from "./daemon-lanes.ts";
+import { interpreter } from "./daemon-path.ts";
+import { canUsePython } from "./daemon-worker.ts";
 
 type LaneWorker = ReturnType<NonNullable<ConstructorParameters<typeof LanePool>[0]["spawnWorker"]>>;
 
@@ -858,4 +860,14 @@ await test("a call without Python tries TypeScript again, and each barrier has i
   assert.equal(await pool.dispatch(line, request, undefined, { python: true }), line);
   assert.deepEqual(spawned, ["ts:false", "python:false", "python:true"]);
   await pool.close();
+});
+
+await test("canUsePython enforces AO_ALLOW_PYTHON=0 even with a valid recorded interpreter", () => {
+  const found = interpreter();
+  assert.ok(found !== undefined, "expected python3 on PATH for interpreter check");
+  assert.equal(canUsePython(found, "ts", {}), true);
+  assert.equal(canUsePython(found, "ts", { AO_ALLOW_PYTHON: "0" }), false);
+  assert.equal(canUsePython(undefined, "python", {}), true);
+  assert.equal(canUsePython(undefined, "python", { AO_ALLOW_PYTHON: "0" }), false);
+  assert.equal(canUsePython(undefined, "ts", {}), false);
 });

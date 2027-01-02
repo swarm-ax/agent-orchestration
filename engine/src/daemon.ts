@@ -28,14 +28,26 @@ import {
   type Frame,
 } from "./daemon-lanes.ts";
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
-import { interpreter, interpreterAt, interpreterId } from "./daemon-path.ts";
+import { interpreter, interpreterId } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
-import { confine, daemonBackend, planLine, workerProcess } from "./daemon-worker.ts";
+import {
+  canUsePython,
+  confine,
+  daemonBackend,
+  planBatch,
+  planLine,
+  withoutSettingsCache,
+  workerProcess,
+  type CallerDurability,
+} from "./daemon-worker.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
-
-type Caller = { cwd: string | undefined; py: string | null | undefined; assets: string };
+type Caller = CallerDurability & {
+  cwd: string | undefined;
+  py: string | null | undefined;
+  assets: string;
+};
 type PythonState = { python?: string | undefined; scriptsId?: string };
 type Dispatch = (l: string, b: unknown, sig?: AbortSignal, c?: Caller) => Promise<string>;
 
@@ -48,8 +60,64 @@ type Respond = (
   budget?: number,
   caller?: Caller,
 ) => Promise<string>;
-function splitBatch(items: unknown[]) {
-  return shouldSplitLaneBatch(items) || items.some(isServiceRpc) || items.some(isLedgerRpc);
+const isFrame = (v: unknown): v is Frame =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+function callerDurability(request: Frame): CallerDurability {
+  const { durable, durable_error } = request as Record<string, unknown>;
+  if (durable === undefined) return {};
+  if (durable === "on" || durable === "off") return { durable };
+  return {
+    durable: "error",
+    durableError: typeof durable_error === "string" ? durable_error : "invalid hello durability",
+  };
+}
+
+const skipBatchItem = (item: unknown) =>
+  isServiceRpc(item) ||
+  isLedgerRpc(item) ||
+  !isFrame(item) ||
+  df.isInvalidRequestHeader(item) ||
+  (item.cwd !== undefined && !df.validCwd(item.cwd));
+
+async function respondBatch(
+  line: string,
+  request: unknown[],
+  context: string,
+  state: Pick<ListenArgs, "events" | "backend" | "pins" | "config"> & {
+    allowPython: () => boolean;
+  },
+  dispatch: Dispatch,
+  signal?: AbortSignal,
+  caller?: Caller,
+): Promise<string> {
+  const { backend, pins, config, allowPython, events } = state;
+  const cwdOf = (item: unknown) =>
+    isFrame(item) && df.validCwd(item.cwd) ? item.cwd : caller?.cwd;
+  const pre = planBatch(
+    request,
+    context,
+    cwdOf,
+    skipBatchItem,
+    { backend, pins, durable: config.durable },
+    caller,
+    allowPython,
+  );
+  if (pre.error !== undefined) return rpcErrorReply(request, line, -32000, pre.error);
+  const split =
+    ((pre.noPython === undefined || backend !== "ts") && shouldSplitLaneBatch(request)) ||
+    request.some(isServiceRpc) ||
+    request.some(isLedgerRpc);
+  const reply = await df.dispatchBatch(
+    line,
+    request,
+    context,
+    caller?.cwd,
+    (itemLine, item) => dispatch(itemLine, item, signal, caller),
+    split,
+  );
+  events.committed(request, reply);
+  return reply;
 }
 
 function responder(
@@ -57,9 +125,12 @@ function responder(
   worker: Awaited<ReturnType<typeof workerProcess>>,
   lanePool: LanePool,
   timer: NodeJS.Timeout,
-  { events, services, backend }: Pick<ListenArgs, "events" | "services" | "backend">,
+  state: Pick<ListenArgs, "events" | "services" | "backend" | "pins" | "config"> & {
+    allowPython: () => boolean;
+  },
   dispatch: Dispatch,
 ): Respond {
+  const { events, services, backend } = state;
   const tsBackend = backend === "ts" || undefined;
   const workerPid = () => worker.child?.pid ?? process.pid;
   const resolveCwd = (req: Frame, c?: Caller) => (df.validCwd(req.cwd) ? req.cwd : c?.cwd);
@@ -69,16 +140,7 @@ function responder(
       return JSON.stringify({ ...header, error: { code: -32001, message: "VERSION_SKEW" } });
     if (Array.isArray(request) && request.length > 0) {
       timer.refresh();
-      const reply = await df.dispatchBatch(
-        line,
-        request,
-        context,
-        caller?.cwd,
-        (itemLine, item) => dispatch(itemLine, item, signal, caller),
-        splitBatch(request),
-      );
-      events.committed(request, reply);
-      return reply;
+      return respondBatch(line, request, context, state, dispatch, signal, caller);
     }
     if (request.cwd !== undefined && !df.validCwd(request.cwd))
       return df.invalidCwdReply(request, line);
@@ -222,12 +284,15 @@ async function serve(
         socket.end((await respond(line, "null", true, request)) + "\n");
         return;
       }
-      context = JSON.stringify(confine(request.context));
+      const callerCwd = df.validCwd(request.cwd) ? request.cwd : undefined;
+      const callerAssets = typeof request.assets === "string" ? request.assets : "";
+      context = JSON.stringify(confine(request.context, callerAssets, callerCwd));
       const py = typeof request.python === "string" ? request.python : null;
       caller = {
-        cwd: df.validCwd(request.cwd) ? request.cwd : undefined,
+        ...callerDurability(request),
+        cwd: callerCwd,
         py: request.context === undefined ? undefined : py,
-        assets: typeof request.assets === "string" ? request.assets : "",
+        assets: callerAssets,
       };
     }
     const control = controlFrame(request);
@@ -238,13 +303,13 @@ async function serve(
 }
 
 export async function daemon(seconds?: string, httpPort?: string): Promise<number> {
-  const config = await settings(true);
+  const selected = daemonBackend(process.env);
+  const config = await withoutSettingsCache(() => settings(true));
   const { idle, port, lane2MaxWorkers, lane2TimeoutMs } = parseDaemonLimits(
     config,
     seconds,
     httpPort,
   );
-  const selected = daemonBackend(process.env);
   const { EventBus, parseMaxWaiters } = await import("./daemon-events.ts");
   const { DaemonRuntimeServices } = await import("./daemon-runtime-services.ts");
   const events = new EventBus(config.capacity, parseMaxWaiters(process.env.AO_EVENT_MAX_WAITERS));
@@ -392,20 +457,16 @@ async function listen(args: ListenArgs): Promise<number> {
   // that already runs on Python may still leave the name to PATH.
   const recorded = interpreter();
   pythonState.python = interpreterId(recorded);
-  const canUsePython = () =>
-    process.env.AO_ALLOW_PYTHON !== "0" &&
-    (recorded === undefined
-      ? backend === "python"
-      : interpreterAt(recorded.path)?.id === recorded.id);
+  const allowPython = () => canUsePython(recorded, backend);
   const options = {
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
     durable: config.durable,
     backend,
     python: recorded?.path,
-    canUsePython,
+    canUsePython: allowPython,
     onSpawnPython: () => {
-      if (!canUsePython()) throw new Error("python3 changed");
+      if (!allowPython()) throw new Error("python3 changed");
       if (pythonState.scriptsId !== undefined) return;
       watchSources(sources.signal, stop, present([scriptsRoot, engineRoot + "/bridge.py"]), false);
       pythonState.scriptsId = directoryId(scriptsRoot);
@@ -456,8 +517,8 @@ async function listen(args: ListenArgs): Promise<number> {
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
       watchSources(sources.signal, stop, present([engineRoot + "/src", ...pyPaths]));
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
-      const python = () => (canUsePython() ? (recorded?.path ?? "python3") : undefined);
-      const run = { ...args, python };
+      const python = () => (allowPython() ? (recorded?.path ?? "python3") : undefined);
+      const run = { ...args, python, allowPython };
       await runServer(server, dispatcher, lanePool, fast, clients, stop, sources.signal, run);
     } finally {
       dispatcher.close();
@@ -487,7 +548,7 @@ async function runServer(
   clients: Map<number, () => void>,
   stop: () => void,
   signal: AbortSignal,
-  args: ListenArgs & { python: () => string | undefined },
+  args: ListenArgs & { python: () => string | undefined; allowPython: () => boolean },
 ) {
   const { path, idle, runtime, port, pythonState, python: launch } = args;
   let pending = 0;
@@ -505,9 +566,11 @@ async function runServer(
     pending++; // An async service reply (daemon.fleet.reconcile) also holds the idle timer.
     try {
       if (reply !== undefined) return await reply;
-      const slow = classifyLane(batch) === "slow-io";
+      const slow = Array.isArray(batch)
+        ? shouldSplitLaneBatch(batch)
+        : classifyLane(batch) === "slow-io";
       const { backend, pins, config } = args;
-      const plan = planLine(line, batch, { backend, pins, durable: config.durable });
+      const plan = planLine(line, batch, { backend, pins, durable: config.durable }, caller);
       const { error, python, shared, durable, noPython } = plan;
       if (error !== undefined) return rpcErrorReply(batch, line, -32000, error);
       if (!slow && shared) {

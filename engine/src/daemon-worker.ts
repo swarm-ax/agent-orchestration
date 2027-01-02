@@ -1,15 +1,44 @@
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
+import { isAbsolute, resolve } from "node:path";
 
 import { bridgeArgs } from "./bridge-script.ts";
 import { lineReader, validContext } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
-export { daemonBackend, planLine } from "./rpc-backend.ts";
+import { interpreterAt, type Interpreter } from "./daemon-path.ts";
+export { withoutSettingsCache } from "./daemon-settings.ts";
+export { daemonBackend, planBatch, planLine, type CallerDurability } from "./rpc-backend.ts";
 
-/** The caller's context. A daemon with `AO_ALLOW_PYTHON=0` extends it to code that reads the caller's. */
-export function confine(context: unknown): unknown {
-  if (process.env.AO_ALLOW_PYTHON !== "0" || !validContext(context)) return context ?? null;
-  return { ...context, env: { ...context.env, AO_ALLOW_PYTHON: "0" } };
+/** Whether this daemon may spawn or use Python under the current environment and interpreter identity. */
+export function canUsePython(
+  recorded: Interpreter | undefined,
+  backend: "python" | "ts",
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    env.AO_ALLOW_PYTHON !== "0" &&
+    (recorded === undefined
+      ? backend === "python"
+      : interpreterAt(recorded.path)?.id === recorded.id)
+  );
+}
+
+/** The caller's context, with relative global assets canonicalized and daemon `AO_ALLOW_PYTHON=0` propagated. */
+export function confine(context: unknown, callerAssets?: string, callerCwd?: string): unknown {
+  if (!validContext(context)) return context ?? null;
+  let env = context.env;
+  const raw = env.AGENT_ORCHESTRATION_ASSETS;
+  if (typeof raw === "string" && raw !== "" && !isAbsolute(raw)) {
+    const abs =
+      callerAssets !== undefined && isAbsolute(callerAssets)
+        ? callerAssets
+        : callerCwd !== undefined
+          ? resolve(callerCwd, raw)
+          : undefined;
+    if (abs !== undefined) env = { ...env, AGENT_ORCHESTRATION_ASSETS: abs };
+  }
+  if (process.env.AO_ALLOW_PYTHON === "0") env = { ...env, AO_ALLOW_PYTHON: "0" };
+  return env === context.env ? context : { ...context, env };
 }
 
 export async function workerProcess(

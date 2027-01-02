@@ -137,15 +137,89 @@ await test("a killed fallback worker of a durable TypeScript daemon acknowledges
   assert.deepEqual(rows(dir), ["row-0"]);
 });
 
+const tsSyncHook = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const dir = process.env.AO_SYNC_DIR, realSync = fs.fsyncSync;
+fs.fsyncSync = (fd) => {
+  const info = fs.fstatSync(fd);
+  const ledger = fs.statSync(dir + "/ledger", { throwIfNoEntry: false });
+  const idemDir = fs.statSync(dir + "/.idempotency", { throwIfNoEntry: false });
+  if (info.ino === ledger?.ino) {
+    const count = fs.readFileSync(dir + "/ledger", "utf8").trim().split("\\n").filter(Boolean).length;
+    fs.appendFileSync(dir + "/fsync-log", "ledger:" + count + "\\n");
+  } else if (info.ino === idemDir?.ino) {
+    fs.appendFileSync(dir + "/fsync-log", "dir:.idempotency\\n");
+  } else if (info.isFile() && fs.existsSync(dir + "/.idempotency")) {
+    for (const name of fs.readdirSync(dir + "/.idempotency")) {
+      if (!name.endsWith(".json")) continue;
+      const st = fs.statSync(dir + "/.idempotency/" + name, { throwIfNoEntry: false });
+      if (st?.ino === info.ino) {
+        fs.appendFileSync(dir + "/fsync-log", "receipt:" + name + "\\n");
+        break;
+      }
+    }
+  }
+  return realSync(fd);
+};
+syncBuiltinESMExports();`;
+
 for (const backend of ["python", ""])
   await test(`128 concurrent keyed writers all commit durably, backend=${backend || "default"}`, async (t) => {
     const { dir, start } = fixture(t);
     process.env.AO_DAEMON_BACKEND = backend;
+    const bridge = dir + "/engine/bridge.py";
+    const preload = `
+real_sync = os.fsync
+def trace_sync(fd):
+    info = os.fstat(fd)
+    home = os.environ["HOME"]
+    ledger = os.path.join(home, "ledger")
+    idem = os.path.join(home, ".idempotency")
+    log = os.path.join(home, "fsync-log")
+    if os.path.exists(ledger) and os.path.samestat(os.stat(ledger), info):
+        with open(ledger, "r", encoding="utf-8") as handle:
+            count = len([line for line in handle if line.strip()])
+        with open(log, "a", encoding="utf-8") as out:
+            out.write(f"ledger:{count}\\n")
+    elif os.path.exists(idem) and os.path.samestat(os.stat(idem), info):
+        with open(log, "a", encoding="utf-8") as out:
+            out.write("dir:.idempotency\\n")
+    elif os.path.isdir(idem):
+        for name in os.listdir(idem):
+            if not name.endswith(".json"):
+                continue
+            target = os.path.join(idem, name)
+            if os.path.exists(target) and os.path.samestat(os.stat(target), info):
+                with open(log, "a", encoding="utf-8") as out:
+                    out.write(f"receipt:{name}\\n")
+                break
+    real_sync(fd)
+os.fsync = trace_sync
+`;
+    writeFileSync(
+      bridge,
+      readFileSync(bridge, "utf8").replace("def main():", preload + "\ndef main():"),
+    );
+    if (backend === "") {
+      process.env.AO_SYNC_DIR = dir;
+      process.env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent(tsSyncHook);
+    }
     const child = start();
     await once(child.stdout, "data", timeout());
     const elapsed = await burst(dir, await client(dir), 0);
     const expected = Array.from({ length: 128 }, (_, i) => "burst-row-0-" + i);
     assert.deepEqual(rows(dir).sort(), expected.sort());
+    assert.equal(existsSync(dir + "/fsync-log"), true, "expected durable fsync barrier log");
+    const events = readFileSync(dir + "/fsync-log", "utf8")
+      .trim()
+      .split("\n");
+    const receipts = new Set(events.filter((e) => e.startsWith("receipt:")));
+    const ledgerCounts = events
+      .filter((e) => e.startsWith("ledger:"))
+      .map((e) => Number(e.slice("ledger:".length)));
+    assert.equal(receipts.size, 128, "every receipt must be fsynced before reply");
+    assert.equal(Math.max(0, ...ledgerCounts), 128, "final ledger sync must cover all 128 rows");
+    assert.ok(events.includes("dir:.idempotency"), "receipt directory must be fsynced");
     t.diagnostic(
       `burst ${elapsed.toFixed(1)} ms, overhead limit ${overheadLimitMs(hostFsyncPairMs(dir))} ms`,
     );
