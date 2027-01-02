@@ -25,7 +25,7 @@ export const isRacy = (st: Stamp, now: bigint): boolean =>
   now - (BigInt(st[3]) > BigInt(st[4]) ? BigInt(st[3]) : BigInt(st[4])) <= RACY_NS;
 
 type LinkHop = readonly [path: string, stamp: Stamp, target: string];
-export type ArchiveAnchor = string | Buffer;
+export type ArchiveAnchor = string;
 export type LedgerLoc = readonly [
   abs: string,
   dir: string,
@@ -181,15 +181,14 @@ export function hashFd(fd: number, len: bigint): string | undefined {
   }
   return h.digest("hex");
 }
-/** A bounded content witness for a recent archive, guarded by its descriptor stamp. */
-export function anchorArchive(path: string, exp: Stamp): string | Buffer | undefined {
+/** A full-file content witness for a recent archive, guarded by its descriptor stamp. */
+export function anchorArchive(path: string, exp: Stamp): string | undefined {
   let fd: number | undefined;
   try {
     fd = fs.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     const st = fs.fstatSync(fd, BIG);
     if (!st.isFile() || !sameStamp(stampOf(st), exp)) return undefined;
-    const anchors = anchorsFor(st.size);
-    const res = anchors === undefined ? hashFd(fd, st.size) : readAnchors(fd, st.size, anchors);
+    const res = hashFd(fd, st.size);
     return res !== undefined && sameStamp(stampOf(fs.fstatSync(fd, BIG)), exp) ? res : undefined;
   } catch {
     return undefined;
@@ -232,26 +231,11 @@ export function wholeRowsFollow(
   }
 }
 
-const ANCHOR = 4096;
-const FULL_HASH_BYTES = 2n * 1024n * 1024n;
 export type PrefixRead = {
   readonly len: bigint;
   readonly hash: string;
   readonly endsRow: boolean;
 };
-const anchorsFor = (len: bigint): Buffer | undefined =>
-  len > FULL_HASH_BYTES ? Buffer.alloc(3 * ANCHOR) : undefined;
-const anchorStarts = (len: number): number[] => [0, Math.floor((len - ANCHOR) / 2), len - ANCHOR];
-
-function readAnchors(fd: number, len: bigint, now: Buffer): Buffer | undefined {
-  for (const [i, start] of anchorStarts(Number(len)).entries())
-    for (let done = 0; done < ANCHOR;) {
-      const n = fs.readSync(fd, now, i * ANCHOR + done, ANCHOR - done, start + done);
-      if (n <= 0) return undefined;
-      done += n;
-    }
-  return now;
-}
 
 export function prefixIntact(fd: number, { len, hash }: PrefixRead): boolean {
   return hashFd(fd, len) === hash;
@@ -270,12 +254,7 @@ export function sameSegs(
     const expected = racy?.get(r[0]);
     if (expected === undefined) continue;
     const current = r[1] === null ? undefined : anchorArchive(r[0], r[1]);
-    if (
-      typeof expected === "string"
-        ? current !== expected
-        : !Buffer.isBuffer(current) || !current.equals(expected)
-    )
-      return false;
+    if (current !== expected) return false;
   }
   return true;
 }
