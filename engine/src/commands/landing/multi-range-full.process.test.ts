@@ -131,9 +131,10 @@ for (const lateral of [false, true])
     const tip = commit("side");
     git("checkout", "-q", "feat");
     git("merge", "-q", "--no-ff", tip, "-m", "merged");
-    const { actual, py } = run([first], lateral ? base : tip);
+    const { actual, py, saved, expected } = run([first], lateral ? base : tip);
     if (!lateral) assert.ok(py.stdout.includes("chained merge"), py.stdout);
-    assert.equal(actual.status, "defer");
+    assert.deepEqual(actual, { status: "handled", ...py });
+    assert.deepEqual(saved, expected);
   });
 void test("R1 F4 stale evidence with an intermediate finding", (t) => {
   const { run, first, base, commit } = setup(t);
