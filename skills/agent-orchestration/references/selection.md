@@ -41,7 +41,7 @@ Limit quota spend with delta re-reviews (`references/review.md`) and a per-pool 
 
 Run `scripts/orch history --calibration --check [--now ISO]` to inspect coverage, snapshot discounts, and
 walk-forward Brier, log-loss, and pick flips. The check trains on outcomes available before each prediction.
-Run `scripts/orch history --models` to inspect declared `replaces:` lineage and non-binding sibling hints for cold-start models.
+`history --models` and `board --models` require Python (until `#533` ports model views); without Python, use `scripts/orch history --compare MODEL[@EFFORT],MODEL[@EFFORT]` or `scripts/orch history --calibration --check`.
 Flip rates use receipts that recorded eligible offers and their hard precedence. Earlier receipts still
 contribute to outcome estimates when they identify an attempt.
 

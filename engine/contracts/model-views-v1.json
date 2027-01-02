@@ -3,8 +3,23 @@
   "row": 2,
   "status": "deferred-stub",
   "tracking_issue": "#533",
+  "design_issues": "#533-#543",
   "deferred_until": "post-PR-5b",
   "description": "Frozen schema-1 contract for `history --models` and `board --models` outputs (orch_model_views.py / engine/src/commands-ledger/history-models.ts).",
+  "constants": {
+    "open_e": 10,
+    "open_n": 15,
+    "format": 6,
+    "scores": [1.0, 0.5, 0.0]
+  },
+  "model_events": [
+    "model-open",
+    "model-rollback",
+    "model-snapshot",
+    "model-drift",
+    "capability-quarantine",
+    "effort-promotion"
+  ],
   "tolerance": 1e-9,
   "top_level_keys": ["schema", "as_of", "global_e_value", "strata", "empty_strata", "events"],
   "optional_top_level_keys": ["capabilities"],

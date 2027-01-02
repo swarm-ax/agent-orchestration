@@ -53,8 +53,8 @@ function strataLedger(flags: Flags, ledger: string, cache: boolean): string | un
 export function modelViewNoPythonLines(reason: string, board: boolean): string[] {
   const command = board ? "board --models" : "history --models";
   return [
-    `model views unavailable without Python (${reason}; deferred to #533 post-PR-5b)`,
-    `action: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py ${command}`,
+    `${command} unavailable without Python (${reason}; deferred to #533 post-PR-5b)`,
+    "action: use history --compare or history --calibration --check until #533 ports model views",
   ];
 }
 
