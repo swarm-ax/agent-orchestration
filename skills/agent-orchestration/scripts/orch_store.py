@@ -370,7 +370,7 @@ class JsonlStore(StorageBackend):
         if mode is None and os.path.exists(self.usage):
             raise OSError(f"restore {self.order} from the same backup as {self.usage}")
         if (mode or b"M") != desired:
-            self.ledger._rotate_locked(self.path, 1)
+            self.ledger._rotate_locked(self.path, 1, recreate=False)
             self._reserve(desired)
             return desired
         return mode

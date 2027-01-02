@@ -272,3 +272,92 @@ class RotatedLedgerWithoutActiveFileTests(unittest.TestCase):
             self.assertEqual(proc.stdout, out_py)
             self.assertFalse(ledger_py.exists())
             self.assertFalse(ledger_ts.exists())
+
+    def test_switch_locked_without_active_file_fails_closed_for_scope_and_review_round(self):
+        node_path = os.environ.get("AO_NODE_BIN") or shutil.which("node")
+        if not node_path:
+            self.skipTest("node binary not found")
+        node_bin = Path(node_path)
+        ver = subprocess.run(
+            [str(node_bin), "-p", "process.versions.node"],
+            capture_output=True, text=True, timeout=PROCESS_HANG_TIMEOUT,
+        )
+        if ver.returncode != 0 or int(ver.stdout.strip().split(".")[0]) < 24:
+            self.skipTest(f"node >= 24 required for native TS execution (found {ver.stdout.strip()!r})")
+        cli_ts = Path(__file__).resolve().parents[1] / "engine/src/cli.ts"
+
+        def _prepare(tmp: str):
+            _, repo_dir, base, head, assets_path, ledger, env = self._make_workspace(tmp)
+            ref = self._seed_rotated_rows(ledger, base, head, mode="archive")
+            rows_text = Path(f"{ledger}.archive-0000000000000001").read_text(encoding="utf-8")
+            Path(f"{ledger}.archive-0000000000000001").unlink()
+            ledger.write_text(rows_text, encoding="utf-8")
+            store = orch._ledger.backend(str(ledger))
+            with store.both_locks():
+                store._switch_locked(b"S")
+            self.assertFalse(ledger.exists())
+            self.assertTrue(list(ledger.parent.glob("ledger.jsonl.archive-*")))
+            return repo_dir, base, head, assets_path, ledger, env, ref
+
+        with tempfile.TemporaryDirectory() as tmp_py, tempfile.TemporaryDirectory() as tmp_ts:
+            repo_py, base_py, head_py, assets_py, ledger_py, env_py, ref_py = _prepare(tmp_py)
+            repo_ts, base_ts, head_ts, assets_ts, ledger_ts, env_ts, ref_ts = _prepare(tmp_ts)
+            ts_env = {k: v for k, v in env_ts.items() if k != "AO_ENGINE"}
+
+            scope_py = (
+                "scope", "--repo", str(repo_py), "--base", base_py, "--head", head_py, "--ref", ref_py,
+                "--author", "pool-b:claude-sonnet-5-6@high", "--author-role", "implementer",
+                "--assets", str(assets_py), "--ledger", str(ledger_py), "--catalog", CATALOG,
+            )
+            scope_ts = (
+                "scope", "--repo", str(repo_ts), "--base", base_ts, "--head", head_ts, "--ref", ref_ts,
+                "--author", "pool-b:claude-sonnet-5-6@high", "--author-role", "implementer",
+                "--assets", str(assets_ts), "--ledger", str(ledger_ts), "--catalog", CATALOG,
+            )
+            rc_py_s, out_py_s, err_py_s = self._run_py_cli(env_py, *scope_py)
+            ts_s = subprocess.run([str(node_bin), str(cli_ts), *scope_ts], capture_output=True, text=True, env=ts_env, timeout=PROCESS_HANG_TIMEOUT)
+            self.assertEqual(rc_py_s, 1, out_py_s + err_py_s)
+            self.assertEqual(ts_s.returncode, 1, ts_s.stdout + ts_s.stderr)
+            self.assertEqual(ts_s.stdout, out_py_s)
+            self.assertFalse(ledger_py.exists())
+            self.assertFalse(ledger_ts.exists())
+
+            cap_py = (
+                "review-round", "--cap", "--repo-dir", str(repo_py), "--ref", ref_py,
+                "--base", base_py, "--head", head_py, "--now", NOW,
+                "--assets", str(assets_py), "--ledger", str(ledger_py), "--catalog", CATALOG,
+            )
+            cap_ts = (
+                "review-round", "--cap", "--repo-dir", str(repo_ts), "--ref", ref_ts,
+                "--base", base_ts, "--head", head_ts, "--now", NOW,
+                "--assets", str(assets_ts), "--ledger", str(ledger_ts), "--catalog", CATALOG,
+            )
+            rc_py_c, out_py_c, err_py_c = self._run_py_cli(env_py, *cap_py)
+            ts_c = subprocess.run([str(node_bin), str(cli_ts), *cap_ts], capture_output=True, text=True, env=ts_env, timeout=PROCESS_HANG_TIMEOUT)
+            self.assertEqual(rc_py_c, 0, out_py_c + err_py_c)
+            self.assertIn(": final-review", out_py_c)
+            self.assertEqual(ts_c.returncode, 0, ts_c.stdout + ts_c.stderr)
+            self.assertIn(": final-review", ts_c.stdout)
+            before_py = ledger_py.read_text(encoding="utf-8") if ledger_py.exists() else ""
+            before_ts = ledger_ts.read_text(encoding="utf-8") if ledger_ts.exists() else ""
+
+            round_py = (
+                "review-round", "--repo-dir", str(repo_py), "--ref", ref_py, "--run-id", "rev-after-cap",
+                "--base", base_py, "--head", head_py, "--result", "clean", "--evidence", "checks:green",
+                "--reviewer", "pool-b:claude-sonnet-5-6@high", "--implementer", "gpt-6-2-sol",
+                "--assets", str(assets_py), "--ledger", str(ledger_py), "--catalog", CATALOG, "--now", NOW,
+            )
+            round_ts = (
+                "review-round", "--repo-dir", str(repo_ts), "--ref", ref_ts, "--run-id", "rev-after-cap",
+                "--base", base_ts, "--head", head_ts, "--result", "clean", "--evidence", "checks:green",
+                "--reviewer", "pool-b:claude-sonnet-5-6@high", "--implementer", "gpt-6-2-sol",
+                "--assets", str(assets_ts), "--ledger", str(ledger_ts), "--catalog", CATALOG, "--now", NOW,
+            )
+            rc_py_r, out_py_r, err_py_r = self._run_py_cli(env_py, *round_py)
+            ts_r = subprocess.run([str(node_bin), str(cli_ts), *round_ts], capture_output=True, text=True, env=ts_env, timeout=PROCESS_HANG_TIMEOUT)
+            self.assertEqual(rc_py_r, 1, out_py_r + err_py_r)
+            self.assertIn("review-round --cap", out_py_r)
+            self.assertEqual(ts_r.returncode, 1, ts_r.stdout + ts_r.stderr)
+            self.assertIn("review-round --cap", ts_r.stdout)
+            self.assertEqual(ledger_py.read_text(encoding="utf-8") if ledger_py.exists() else "", before_py)
+            self.assertEqual(ledger_ts.read_text(encoding="utf-8") if ledger_ts.exists() else "", before_ts)
