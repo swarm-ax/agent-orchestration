@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  closeSync,
+  constants,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -338,7 +347,7 @@ void test("negative control: mismatched --selection with --observed - defers wit
     ];
     const before = snapshotFiles(s.box);
     const { result: ts, stdinTaken } = runTs(s.box, s.env, recArgs, s.observedText);
-    assert.equal(stdinTaken, true);
+    assert.equal(stdinTaken, false);
     assert.equal(ts.status, "defer");
     assert.equal(ts.reason, "selection check needs Python");
     assert.deepEqual(snapshotFiles(s.box), before);
@@ -346,6 +355,120 @@ void test("negative control: mismatched --selection with --observed - defers wit
     rmSync(s.box.dir, { recursive: true, force: true });
   }
 });
+
+for (const [formLabel, obs] of [
+  ["--observed -", ["--observed", "-"]],
+  ["--observed=-", ["--observed=-"]],
+] as const) {
+  void test(`R1: unknown --selection with ${formLabel} leaves shared file descriptor unread`, () => {
+    const s = setupHarvest();
+    const stdinPath = join(s.box.dir, "shared-stdin.json");
+    writeFileSync(stdinPath, s.observedText);
+    const fd = openSync(stdinPath, "r");
+    try {
+      const recArgs = [
+        ...s.prepArgs,
+        "--thread",
+        "t-2",
+        "--thread-harness",
+        "t3",
+        "--worker-run",
+        "run-child-1",
+        "--selection",
+        "sel-unknown-r1",
+        "--state",
+        "in progress",
+        ...obs,
+      ];
+      const before = snapshotFiles(s.box);
+      const child = spawnSync(
+        process.execPath,
+        ["--input-type=module", "-e", NODE_DRIVER, JSON.stringify(recArgs)],
+        { cwd: s.box.work, env: s.env, stdio: [fd, "pipe", "pipe"], encoding: "utf8" },
+      );
+      assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
+      const parsed = JSON.parse(child.stdout) as {
+        result: { status: "defer"; reason: string } | { status: "handled" };
+        stdinTaken: boolean;
+      };
+      assert.equal(parsed.stdinTaken, false);
+      assert.equal(parsed.result.status, "defer");
+      assert.equal(parsed.result.reason, "selection check needs Python");
+      const remaining = Buffer.alloc(Buffer.byteLength(s.observedText) + 1);
+      const bytesRead = readSync(fd, remaining, 0, remaining.length, null);
+      assert.equal(
+        remaining.subarray(0, bytesRead).toString("utf8"),
+        s.observedText,
+        "expected shared stdin file descriptor bytes to remain completely unread",
+      );
+      assert.deepEqual(snapshotFiles(s.box), before);
+    } finally {
+      closeSync(fd);
+      rmSync(stdinPath, { force: true });
+      rmSync(s.box.dir, { recursive: true, force: true });
+    }
+  });
+
+  void test(`R1: unknown --selection with ${formLabel} does not block on an open FIFO pipe`, async () => {
+    const s = setupHarvest();
+    const fifoPath = join(s.box.dir, "stdin.fifo");
+    const mk = spawnSync("mkfifo", [fifoPath], { encoding: "utf8" });
+    assert.equal(mk.status, 0, mk.stderr);
+    const readerFd = openSync(fifoPath, constants.O_RDONLY | constants.O_NONBLOCK);
+    const writerFd = openSync(fifoPath, constants.O_WRONLY);
+    try {
+      const recArgs = [
+        ...s.prepArgs,
+        "--thread",
+        "t-2",
+        "--thread-harness",
+        "t3",
+        "--worker-run",
+        "run-child-1",
+        "--selection",
+        "sel-unknown-r1",
+        "--state",
+        "in progress",
+        ...obs,
+      ];
+      const before = snapshotFiles(s.box);
+      const child = spawn(
+        process.execPath,
+        ["--input-type=module", "-e", NODE_DRIVER, JSON.stringify(recArgs)],
+        { cwd: s.box.work, env: s.env, stdio: [readerFd, "pipe", "pipe"] },
+      );
+      // Keep writerFd open without EOF: reading the FIFO would wait ~1000 ms (DEFAULT_WAIT_MS).
+      let stdout = "";
+      let stderr = "";
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr?.on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      const exitCode = await new Promise<number | null>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("close", resolve);
+      });
+      assert.equal(exitCode, 0, `${stdout}\n${stderr}`);
+      const parsed = JSON.parse(stdout) as {
+        result: { status: "defer"; reason: string } | { status: "handled" };
+        stdinTaken: boolean;
+      };
+      assert.equal(parsed.stdinTaken, false);
+      assert.equal(parsed.result.status, "defer");
+      assert.equal(parsed.result.reason, "selection check needs Python");
+      assert.deepEqual(snapshotFiles(s.box), before);
+    } finally {
+      closeSync(writerFd);
+      closeSync(readerFd);
+      rmSync(fifoPath, { force: true });
+      rmSync(s.box.dir, { recursive: true, force: true });
+    }
+  });
+}
 
 for (const [label, extra] of [
   ["--observed with no value", ["--observed"]],

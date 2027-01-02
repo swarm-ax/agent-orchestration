@@ -53,6 +53,24 @@ function deferOnOtherWorker(bound: { worker?: unknown } | undefined, thread: str
     deferNow("bound receipt carries a different worker");
 }
 
+function readAllowedReceipt(
+  input: Parameters<typeof readReceipt>[0],
+  prepared: Parameters<typeof readReceipt>[1],
+  assets: Parameters<typeof readReceipt>[2],
+  journal: Parameters<typeof readReceipt>[3],
+  dEnv: Parameters<typeof readReceipt>[4],
+  item: string,
+  thread: string,
+): Accepted {
+  const found = readReceipt(input, prepared, assets, journal, dEnv, false);
+  if (typeof found === "string" || found.row.role === "orchestrator")
+    deferNow("selection check needs Python");
+  if (shorthandScope(item, found, dEnv).status !== "allow")
+    deferNow("selection scope needs Python");
+  deferOnOtherWorker(found.bound?.row, thread);
+  return found;
+}
+
 export function checkSelectionDispatch(
   env: DispatchEnv & { env: Readonly<Record<string, string | undefined>> },
   item: string,
@@ -91,12 +109,10 @@ export function checkSelectionDispatch(
   const prepared = prepareReceiptInput(input, dEnv);
   const journal = openDispatchJournal(prepared, dEnv, observed === "-" ? undefined : observed);
   const assets = receiptAssets(dEnv, prepared.assetsPath);
+  // Look up and validate the selection receipt before reading `--observed -` from stdin,
+  // matching Python's `dispatch_check_cmd` -> `_check_receipt_dispatch` -> `_dispatch_observed`.
+  const found = readAllowedReceipt(input, prepared, assets, journal, dEnv, item, thread);
   const file = normalizeObserved(args, dEnv, assets, prepared.assetsPath);
-  const found = readReceipt(input, prepared, assets, journal, dEnv, false);
-  if (typeof found === "string" || found.row.role === "orchestrator")
-    deferNow("selection check needs Python");
-  if (shorthandScope(item, found, dEnv).status !== "allow")
-    deferNow("selection scope needs Python");
   const checked = requireAttempt(args, found, dEnv);
   deferOnOtherWorker(checked.bound, thread);
   if (file?.worker !== undefined && file.worker !== thread)
