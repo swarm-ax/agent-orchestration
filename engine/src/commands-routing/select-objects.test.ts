@@ -515,3 +515,79 @@ await test("F8: object pruned between batch-check and lstat is not inferred as p
     }
   }
 });
+
+await test("F1: failing speculative batch discards partial results, falls back to cat-file -e, and avoids retrying the batch", () => {
+  const oidReq = oidFor(0x71);
+  const oidLoose = oidFor(0x72);
+  const oidBad = oidFor(0x73);
+  const oidOther = oidFor(0x74);
+  const root = mkdtempSync(join(tmpdir(), "select-objects-f1-fallback-"));
+  const objects = join(root, "objects");
+  mkdirSync(objects, { recursive: true });
+  const looseDir = join(objects, oidLoose.slice(0, 2));
+  mkdirSync(looseDir, { recursive: true });
+  writeFileSync(join(looseDir, oidLoose.slice(2)), "loose");
+  const batchCalls: string[][] = [];
+  const catFileECalls: string[] = [];
+  const git: Git = (args, input) => {
+    if (args[0] === "rev-parse" && args[1] === "--show-object-format") {
+      return {
+        code: 0,
+        stdout: "sha1\n",
+        stderr: "",
+        text: "sha1\n",
+        stdoutBytes: Buffer.from("sha1\n"),
+      };
+    }
+    if (args[0] === "rev-parse") {
+      const stdout = objects + "\n";
+      return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };
+    }
+    if (args[0] === "cat-file" && args[1] === "--batch-check=%(objectname)") {
+      assert.ok(input !== undefined);
+      const oids = Buffer.from(input).toString("utf8").trimEnd().split("\n");
+      batchCalls.push(oids);
+      // Valid lines for oidReq and oidLoose, followed by a corrupt line for oidBad.
+      const stdout = `${oidReq} missing\n${oidLoose}\n${oidBad} garbage\n${oidOther} missing\n`;
+      return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };
+    }
+    if (args[0] === "cat-file" && args[1] === "-e") {
+      const oid = args[2] ?? "";
+      catFileECalls.push(oid);
+      if (oid === oidLoose) {
+        return { code: 0, stdout: "", stderr: "", text: "", stdoutBytes: Buffer.alloc(0) };
+      }
+      if (oid === oidBad) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "error: packfile is corrupt\n",
+          text: "",
+          stdoutBytes: Buffer.alloc(0),
+        };
+      }
+      return { code: 1, stdout: "", stderr: "", text: "", stdoutBytes: Buffer.alloc(0) };
+    }
+    throw new Error(`unexpected git args: ${args.join(" ")}`);
+  };
+  try {
+    const journal = new ReadJournal();
+    const probe = objectProbe(git, {}, journal, () => [oidReq, oidLoose, oidBad, oidOther]);
+    // Requested missing OID succeeds via cat-file -e fallback.
+    assert.equal(probe(oidReq), false);
+    assert.equal(batchCalls.length, 1);
+    assert.deepEqual(catFileECalls, [oidReq]);
+    // Partial results were discarded: oidLoose and oidOther go via cat-file -e, never retrying batch-check.
+    assert.equal(probe(oidLoose), true);
+    assert.equal(probe(oidOther), false);
+    assert.equal(batchCalls.length, 1);
+    assert.deepEqual(catFileECalls, [oidReq, oidLoose, oidOther]);
+    // Counterexample: requested OID with stderr error still defers.
+    assert.throws(() => probe(oidBad), { message: "Git object lookup failed" });
+    assert.equal(batchCalls.length, 1);
+    assert.deepEqual(catFileECalls, [oidReq, oidLoose, oidOther, oidBad]);
+    assert.equal(journal.verify(), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

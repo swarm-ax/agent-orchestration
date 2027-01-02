@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -266,6 +267,48 @@ await test("damaged pack object header keeps cat-file -e present behavior and de
       env: f.env,
     });
     assert.equal(res.kind, "defer");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+await test("F1: ignored quota-sample pointing to a truncated pack does not poison missing handback-receipt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "select-f1-truncated-"));
+  try {
+    const f = baseFixture(root);
+    const g = (args: string[], input?: string) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=T", "-c", "user.email=t@e", "-c", "gc.auto=0", ...args],
+        { cwd: f.work, env: f.env, input, encoding: "utf8" },
+      ).trim();
+    const packed = g(["commit-tree", "HEAD^{tree}", "-m", "ignored-truncated"]);
+    g(["pack-objects", "-q", ".git/objects/pack/trunc"], packed + "\n");
+    g(["prune-packed"]);
+    const packDir = join(f.objects, "pack");
+    const truncPack = readdirSync(packDir).find(
+      (n) => n.startsWith("trunc-") && n.endsWith(".pack"),
+    );
+    assert.ok(truncPack !== undefined);
+    const packPath = join(packDir, truncPack);
+    chmodSync(packPath, 0o644);
+    truncateSync(packPath, 0);
+    await stablePack(packDir);
+
+    const rows = [
+      { ...HANDBACK, head: "1".padStart(40, "0") },
+      { event: "quota-sample", repo: "grove", ref: "#7", head: packed },
+    ];
+    writeFileSync(f.ledger, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    resetWrite();
+    const res = runSelect(ARGS, {
+      cwd: f.work,
+      repoRoot: f.work,
+      assetsPath: f.assetsPath,
+      env: f.env,
+    });
+    assert.equal(res.kind, "handled");
+    assert.equal(res.exitCode, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

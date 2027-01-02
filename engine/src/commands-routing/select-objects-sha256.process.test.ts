@@ -241,8 +241,13 @@ await test("truncated pack file with stderr error defers instead of caching miss
     await stablePack(packDir);
 
     const journal = new ReadJournal();
-    const probe = objectProbe(git, {}, journal, () => ["1".padStart(40, "0"), packed]);
-    assert.throws(() => probe("1".padStart(40, "0")), {
+    const missingOid = "1".padStart(40, "0");
+    const probe = objectProbe(git, {}, journal, () => [missingOid, packed]);
+    // F1: speculative OID in truncated pack must not poison an unrelated missing OID.
+    assert.equal(probe(missingOid), false);
+    assert.equal(journal.verify(), true);
+    // Counterexample: requesting the truncated pack OID itself still defers.
+    assert.throws(() => probe(packed), {
       message: "Git object lookup failed",
     });
   } finally {

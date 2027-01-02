@@ -80,6 +80,7 @@ export function objectProbe(
   const batchNeedsCheck = new Set<string>();
   const batchMissing = new Set<string>();
   let batched = false;
+  let batchBroken = false;
   const loosePath = (oid: string) => join(dir, oid.slice(0, 2), oid.slice(2));
   const snapshot = () => {
     try {
@@ -114,6 +115,39 @@ export function objectProbe(
     if (check.code !== 1) deferNow("Git object lookup failed");
     return conflictDefer("Git loose object disappeared during lookup");
   };
+  const singleLookup = (oid: string): boolean => {
+    const found = git(["cat-file", "-e", oid]);
+    if (found.stderr !== "" || (found.code !== 0 && found.code !== 1))
+      deferNow("Git object lookup failed");
+    if (found.code === 0) return true;
+    sealMissing(oid);
+    return false;
+  };
+  const parseBatch = (
+    unique: readonly string[],
+    found: { code: number; stdout: string; stderr: string },
+  ): { present: string[]; missing: string[]; requestedPresent: boolean } | undefined => {
+    if (found.code !== 0 || found.stderr !== "" || !found.stdout.endsWith("\n")) return undefined;
+    const lines = found.stdout.slice(0, -1).split("\n");
+    if (lines.length !== unique.length) return undefined;
+    const present: string[] = [];
+    const missingOids: string[] = [];
+    let requestedPresent = false;
+    for (let i = 0; i < unique.length; i++) {
+      const oid = unique[i];
+      const line = lines[i];
+      if (oid === undefined || line === undefined) return undefined;
+      if (line === `${oid} missing`) {
+        if (i !== 0 && batchMissing.size + missingOids.length < MAX_BATCH_OIDS)
+          missingOids.push(oid);
+        continue;
+      }
+      if (line !== oid) return undefined;
+      present.push(oid);
+      if (i === 0) requestedPresent = true;
+    }
+    return { present, missing: missingOids, requestedPresent };
+  };
   const isKnown = (oid: string): boolean =>
     batchPresentLoose.has(oid) ||
     batchNeedsCheck.has(oid) ||
@@ -134,38 +168,36 @@ export function objectProbe(
     const unique = collectBatch(requested, extras);
     const input = Buffer.from(unique.join("\n") + "\n");
     const found = git(["cat-file", "--batch-check=%(objectname)"], input);
-    if (found.code !== 0 || found.stderr !== "" || !found.stdout.endsWith("\n"))
-      deferNow("Git object lookup failed");
-    const lines = found.stdout.slice(0, -1).split("\n");
-    if (lines.length !== unique.length) deferNow("Git object lookup failed");
-    let requestedPresent = false;
-    for (let i = 0; i < unique.length; i++) {
-      const oid = unique[i];
-      const line = lines[i];
-      if (oid === undefined || line === undefined) deferNow("Git object lookup failed");
-      if (line === `${oid} missing`) {
-        if (i !== 0 && batchMissing.size < MAX_BATCH_OIDS) batchMissing.add(oid);
-        continue;
+    const parsed = parseBatch(unique, found);
+    if (parsed === undefined) {
+      // Never let a speculative candidate poison the requested OID or retry a broken batch per row.
+      if (unique.length > 1) {
+        batchBroken = true;
+        return singleLookup(requested);
       }
-      if (line !== oid) deferNow("Git object lookup failed");
+      deferNow("Git object lookup failed");
+    }
+    for (const oid of parsed.missing) batchMissing.add(oid);
+    for (const oid of parsed.present) {
       // Never infer packed presence from an absent loose file: a concurrent git prune
       // between batch-check and lstat looks identical to a packed object. Verify via cat-file -e.
       if (!isLooseAbsent(loosePath(oid))) batchPresentLoose.add(oid);
-      else if (i !== 0 && batchNeedsCheck.size < MAX_BATCH_OIDS) batchNeedsCheck.add(oid);
-      if (i === 0) requestedPresent = true;
+      else if (oid !== requested && batchNeedsCheck.size < MAX_BATCH_OIDS) batchNeedsCheck.add(oid);
     }
-    if (requestedPresent) return batchPresentLoose.has(requested) ? true : verifyPresent(requested);
+    if (parsed.requestedPresent)
+      return batchPresentLoose.has(requested) ? true : verifyPresent(requested);
     sealMissing(requested);
     return false;
   };
   return (oid) => {
     if (!isHexOid(oid, oidLength)) deferNow("unsupported Git object format");
+    if (loose.has(loosePath(oid))) return false;
+    if (batchBroken) return singleLookup(oid);
     if (batchNeedsCheck.has(oid)) return verifyPresent(oid);
     if (batchPresentLoose.has(oid)) {
       if (!isLooseAbsent(loosePath(oid))) return true;
       return verifyPresent(oid);
     }
-    if (loose.has(loosePath(oid))) return false;
     if (batchMissing.has(oid)) {
       batchMissing.delete(oid);
       sealMissing(oid);
