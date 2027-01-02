@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -117,6 +117,56 @@ await test("readDurability follows each edit of the file and of the path", (t) =
   writeFileSync(two, preference("on "));
   assert.deepEqual(readDurability(two), { state: "on" });
   assert.deepEqual(readDurability(dir + "/missing.yaml"), { state: "off" });
+});
+
+await test("R1: readDurability never caches errors across repeated reads of an unchanged broken file", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-r1-"));
+  const unreadable = join(dir, "unreadable.yaml");
+  t.after(() => {
+    if (existsSync(unreadable)) chmodSync(unreadable, 0o644);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const cases: { name: string; path: string; expected: string; setup: () => void }[] = [
+    {
+      name: "non-mapping root",
+      path: join(dir, "list.yaml"),
+      expected: "expected a top-level mapping",
+      setup: () => writeFileSync(join(dir, "list.yaml"), "- a\n"),
+    },
+    {
+      name: "invalid UTF-8",
+      path: join(dir, "bad-utf8.yaml"),
+      expected: "not valid UTF-8",
+      setup: () => writeFileSync(join(dir, "bad-utf8.yaml"), Buffer.from([0xff, 0xfe, 0xfd])),
+    },
+    {
+      name: "unknown daemon.durability value",
+      path: join(dir, "unknown.yaml"),
+      expected: "invalid preferences.daemon.durability",
+      setup: () => writeFileSync(join(dir, "unknown.yaml"), preference("maybe")),
+    },
+    ...(process.getuid?.() === 0
+      ? []
+      : [
+          {
+            name: "unreadable mode 000",
+            path: unreadable,
+            expected: "could not read the file",
+            setup: () => {
+              writeFileSync(unreadable, preference("on"));
+              chmodSync(unreadable, 0o000);
+            },
+          },
+        ]),
+  ];
+  for (const entry of cases) {
+    entry.setup();
+    const first = readDurability(entry.path);
+    const second = readDurability(entry.path);
+    assert.equal(first.state, "error", `${entry.name}: first read ${JSON.stringify(first)}`);
+    assert.ok(first.reason.includes(entry.expected), `${entry.name}: ${first.reason}`);
+    assert.deepEqual(second, first, `${entry.name}: second read must not cache error`);
+  }
 });
 
 await test("settings(true) reads daemon settings without creating a settings cache file", async (t) => {
