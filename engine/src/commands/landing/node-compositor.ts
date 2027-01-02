@@ -6,7 +6,7 @@ import { assetsUnchanged } from "./assets-watch.ts";
 import * as p8 from "./entry-p8.ts";
 import * as ld from "./entry.ts";
 import * as nf from "./node-facts.ts";
-import { makeLandingGate, type NodeGate } from "./node-landing-gate.ts";
+import { confirmObservedStatus, makeLandingGate, type NodeGate } from "./node-landing-gate.ts";
 import * as nr from "./node-reviews.ts";
 type Env = nf.p9a.NodeLandingEnv;
 type Ns = Record<string, unknown>;
@@ -375,21 +375,9 @@ export function nodeCompositorPorts(
     },
     reviewApproval: (c, ev, cr, em) => nr.nodeReviewApproval(ctxOf(c), ev, cr, em),
     confirmObservedStatus: (c, app, em) => {
-      const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
-      const pf = pre.landingPreflight;
-      if (!pf) {
-        const missing = ld.stop(ld.HOLD + "rerun land-check");
-        return nr.stopHold<NodeGate>(a, pre.gate, missing, "preflight", em);
-      }
-      const env: Env = Object.assign({}, envO, { out: em, assets: pre.assets });
-      const adm = nf.p9a.nodeAdmissionPorts(env, a, pre.decidedAssets);
-      const ad = { raw: pre.replay, ledgerRealpath: files.realpath(pol.ledgerPath) };
-      const qualifying = app.qualifying ? f.toPy(app.qualifying as unknown as ld.JsonObject) : null;
-      const ready = app.ready.map((r) => f.toPy(r as unknown as ld.JsonObject));
-      const { repo, ref, required } = pol.lp;
-      const r1 = { repoDir: pre.repoDir, repo, ref, current: pf.current, required };
-      const stop = f.confirmReviewedStatus(adm, a, ad, { ...r1, qualifying, ready });
-      return nr.stopHold<NodeGate>(a, pre.gate, stop, "receipt-or-forge", em);
+      const [pre, { ledgerPath, lp }] = [c[1] as NodePre, c[2] as NodePol];
+      const p1 = { ledgerPath, repo: lp.repo, ref: lp.ref, required: lp.required };
+      return confirmObservedStatus(envO, files, c[0], pre, p1, app, em);
     },
     approvedLanding: (c, ev, app, cap, em) => nr.nodeApprovedLanding(ctxOf(c), ev, app, cap, em),
   };
