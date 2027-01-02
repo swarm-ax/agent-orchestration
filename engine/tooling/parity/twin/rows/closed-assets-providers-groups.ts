@@ -10,9 +10,10 @@ const localPath = "home/.config/agent-orchestration/catalog.local.yaml";
 const localCatalog = [
   "models:",
   "  - id: fixture-model",
+  "    name: Fixture Model",
   "    family: fixture-family",
   "    cost: cheap",
-  "    rating: rated",
+  "    rating: estimated",
   "    scores: {low: 51}",
   "",
 ].join("\n");
@@ -58,7 +59,11 @@ function fields(
   return Object.entries(fixtures).flatMap(([key, values]) =>
     Object.entries(values).flatMap(([name, value], index) => {
       const row = select(`${scope}.${key} ${name}`, document(key, value));
-      return index === 0 ? routeVariants(row, uncommentedRoute) : [row];
+      const directExpected: TwinCase["expected"] =
+        key === "manual_reset"
+          ? { exit: 1, reason: "a provider cap or manual reset needs Python" }
+          : row.expected;
+      return index === 0 ? routeVariants(row, uncommentedRoute, directExpected) : [row];
     }),
   );
 }
@@ -67,6 +72,7 @@ function fields(
 function routeVariants(
   row: TwinCase,
   uncommentedRoute: "full" | "restricted-fallback" = "full",
+  directExpected: TwinCase["expected"] = row.expected,
 ): TwinCase[] {
   const assets = row.files?.[assetsPath] ?? "";
   return ["restricted", uncommentedRoute, "direct"].flatMap((route) =>
@@ -76,6 +82,7 @@ function routeVariants(
         route === "restricted" && !local
           ? row.name
           : `${row.name} (${route}, ${local ? "with" : "without"} local catalog)`,
+      expected: route === "direct" ? directExpected : row.expected,
       argv:
         route === "direct"
           ? [...row.argv, "--exclude-provider", "codex", "--exclude-provider", "claude"]
@@ -196,7 +203,7 @@ export const cases = [
   }),
   select("provider.aliases collides with another ID", pool("aliases", "[claude]"), {
     exit: 1,
-    reason: "ambiguous",
+    reason: "an ambiguous provider alias",
   }),
   select("provider.aliases empty map", pool("aliases", "{}"), {
     exit: 1,
@@ -220,7 +227,7 @@ export const cases = [
   select(
     "provider.manual_reset enabled (direct, without local catalog)",
     pool("manual_reset", "true"),
-    { exit: 1, reason: "assets shape" },
+    { exit: 1, reason: "a provider cap or manual reset needs Python" },
     ["--exclude-provider", "codex", "--exclude-provider", "claude"],
   ),
   // Invalid provider.aliases shapes defer to Python for its exact diagnostic.
@@ -316,8 +323,45 @@ export const cases = [
   select(
     "provider.manual_reset selected exhausted pool",
     pool("manual_reset", "true", "exhausted"),
-    { exit: 1, reason: "manual reset" },
+    { exit: 1, reason: "a manual reset may be offered" },
     [],
     codex,
+  ),
+  // F1: exhausted group names match Python's `name or "group"` or defer non-string values.
+  select(
+    "provider.groups exhausted omitted name",
+    pool("groups", "[{models: [gpt-6-2-sol], status: exhausted}]"),
+  ),
+  select(
+    "provider.groups exhausted empty name",
+    pool("groups", '[{name: "", models: [gpt-6-2-sol], status: exhausted}]'),
+  ),
+  select(
+    "provider.groups exhausted null name",
+    pool("groups", "[{name: null, models: [gpt-6-2-sol], status: exhausted}]"),
+  ),
+  select(
+    "provider.groups exhausted false name",
+    pool("groups", "[{name: false, models: [gpt-6-2-sol], status: exhausted}]"),
+  ),
+  select(
+    "provider.groups exhausted unsafe positive int name",
+    pool("groups", "[{name: 9007199254740993, models: [gpt-6-2-sol], status: exhausted}]"),
+    { exit: 1, reason: "a group name that needs Python" },
+  ),
+  select(
+    "provider.groups exhausted unsafe negative int name",
+    pool("groups", "[{name: -9007199254740993, models: [gpt-6-2-sol], status: exhausted}]"),
+    { exit: 1, reason: "a group name that needs Python" },
+  ),
+  select(
+    "provider.groups exhausted map name",
+    pool("groups", "[{name: {x: [1]}, models: [gpt-6-2-sol], status: exhausted}]"),
+    { exit: 1, reason: "a group name that needs Python" },
+  ),
+  select(
+    "provider.groups exhausted list name",
+    pool("groups", "[{name: [1], models: [gpt-6-2-sol], status: exhausted}]"),
+    { exit: 1, reason: "a group name that needs Python" },
   ),
 ] satisfies readonly TwinCase[];

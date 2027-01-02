@@ -173,11 +173,15 @@ export function quota(
   if (status === "exhausted") return note("provider exhausted");
   const group = models.modelGroup(pool, mid, found);
   if (group === undefined) return { pool, group: undefined, state: status };
-  const name = group.get("name") as string;
+  const rawName = group.get("name");
+  const name = models.truthy(rawName) ? rawName : "group";
   const state = models.scopeState(group, context.now);
-  if (state.expired)
-    note(`previous exhaustion in group ${name} expired -> treating as ${state.status}`);
-  if (state.status === "exhausted") return note(`group ${name} exhausted`);
+  if (state.expired || state.status === "exhausted") {
+    if (typeof name !== "string") deferNow("a group name that needs Python");
+    if (state.expired)
+      note(`previous exhaustion in group ${name} expired -> treating as ${state.status}`);
+    if (state.status === "exhausted") return note(`group ${name} exhausted`);
+  }
   const lock = models.modelLock(group, mid, found, context.now);
   if (lock?.expired === true) note("previous individual exhaustion expired -> treating as ok");
   else if (lock?.until !== undefined) {
