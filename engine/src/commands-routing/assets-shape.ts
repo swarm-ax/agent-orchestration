@@ -2,7 +2,11 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { selectPreferencesRule, selectRootRules } from "../commands/ops/check-data.ts";
+import {
+  selectPreferencesRule,
+  selectQuotaRules,
+  selectRootRules,
+} from "../commands/ops/check-data.ts";
 import {
   parseYaml,
   splitLines,
@@ -27,7 +31,6 @@ export {
 const unsupported = pythonRegex(String.raw`[\x00-\x1f\x7f]|[^\x00-\x7f\p{L}\p{M}\p{P}\p{S}]`);
 const printable = pythonRegex(String.raw`^[ -~]*\Z`);
 const poolId = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
-const instant = pythonRegex(String.raw`^20\d\d-[01]\d-[0-3]\dT[0-2]\d:[0-5]\d:[0-5]\d\+00:00\Z`);
 
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 
@@ -41,16 +44,10 @@ const oneOf =
 const prose: Check = (value) => typeof value === "string" && strip(value) !== "";
 const text: Check = (value) =>
   typeof value === "string" && printable.test(value) && strip(value) !== "";
-const stamp: Check = (value) => typeof value === "string" && instant.test(value);
 const listOf =
   (item: Check): Check =>
   (value) =>
     Array.isArray(value) && value.length > 0 && value.every(item);
-const mapOf =
-  (item: Check): Check =>
-  (value) =>
-    value instanceof Map && [...value].every(([key, v]) => printable.test(key) && item(v));
-
 function shaped(spec: ReadonlyMap<string, Check>, required: readonly string[] = []): Check {
   return (value) => {
     if (!(value instanceof Map) || required.some((key) => !value.has(key))) return false;
@@ -71,8 +68,7 @@ const closedGroup = shaped(
     ["models", listOf(text)],
     ["policy", policy],
     ["status", status],
-    ["exhausted_until", stamp],
-    ["exhausted_models", mapOf(stamp)],
+    ...selectQuotaRules(true),
   ]),
   ["name", "models"],
 );
@@ -88,7 +84,7 @@ const provider = shaped(
     ["pay_per_use", oneOf(true, false)],
     ["efforts", effortList],
     ["model_efforts", modelEfforts],
-    ["exhausted_until", stamp],
+    ...selectQuotaRules(false),
     ["groups", listOf(closedGroup)],
   ]),
   ["id", "status"],

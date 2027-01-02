@@ -1,3 +1,4 @@
+import { fileFlock } from "../idempotency-store.ts";
 import { keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
 import * as slices from "./entry.ts";
 import { gateCall, keyedGates, unkeyed } from "./keyed-gates.ts";
@@ -41,7 +42,7 @@ export function rpcMutation(
   caller: Caller,
   key: string,
 ): ReturnType<typeof keyedMutation> {
-  if (!keyedGates.has(command)) return keyedMutation(command, argv, caller, key);
+  if (!keyedGates.has(command)) return keyedMutation(command, argv, caller, key, fileFlock);
   const { cwd, env } = caller;
   if (env.AO_DAEMON_BACKEND === "python" || argv.includes("--json")) return;
   const pipe = caller.pipe === true;
@@ -68,5 +69,5 @@ export function rpcMutation(
   // Existing keys still go through conflict detection and revalidation.
   const { probe } = gate;
   const admit = () => probe !== undefined && !unkeyed(probe());
-  return keyedMutation(command, argv, caller, key, undefined, { ...gate, admit });
+  return keyedMutation(command, argv, caller, key, fileFlock, undefined, { ...gate, admit });
 }

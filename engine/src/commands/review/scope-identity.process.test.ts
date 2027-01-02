@@ -8,6 +8,7 @@ import { after, test } from "node:test";
 
 import { tree } from "../../slice-router/host-shape/tree.ts";
 import { runScopeCommand } from "./scope-cli.ts";
+import { recordScope } from "./scope-store.ts";
 
 const scripts = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
 const box = mkdtempSync(join(tmpdir(), "ao-scope-identity-"));
@@ -343,7 +344,68 @@ void test("scope ignores a reviewed plan only on a different merge base", () => 
   compare(label, [work, review]);
   compare(label, [{ ...work, base: start.toUpperCase() }, review]);
   compare(label, [work, review, { ...work, base: middle }, { ...review, base: middle }], middle);
-  compare(label, [{ ...work, head: middle }, review], start, false, 3);
+  compare(label, [{ ...work, head: middle }, review]);
+
+  g("switch", "-q", "--detach", start);
+  g("commit", "-q", "--allow-empty", "-m", "independent reviewed head");
+  const independent = g("rev-parse", "HEAD");
+  g("switch", "-q", "main");
+  const written = compare(label, [
+    { ...work, head: independent },
+    { ...review, head: independent },
+  ]);
+  assert.equal(written.length, 1);
+
+  const missing = "f".repeat(40);
+  compare(
+    label,
+    [
+      { ...work, head: missing },
+      { ...review, head: missing },
+    ],
+    start,
+    false,
+    0,
+  );
+});
+
+void test("scope defers if a late reviewed plan needs ancestry under the lock", () => {
+  const { dir, g, start, middle, compare } = fixture("late-plan-ancestry");
+  g("remote", "set-url", "origin", "https://github.com/team/example.git");
+  const [work] = compare("topic", []);
+  assert.ok(work);
+  const review = { ...work, event: "review-round", result: "clean" };
+  const input = [{ ...work, head: middle }, review]
+    .map((row) => JSON.stringify(row) + "\n")
+    .join("");
+  const path = seeded([]);
+  const result = recordScope(
+    path,
+    { map: new Map(), text: "" },
+    { cwd: dir, env },
+    {
+      event: "implementation",
+      repo: "example",
+      ref: "github.com/team/example#7",
+      base: start,
+      head: g("rev-parse", "HEAD"),
+      role: "orchestrator",
+      provider: "claude",
+      model: "claude-opus-5-5",
+      effort: "high",
+      family: "anthropic",
+    },
+    "2026-12-01T00:00:00Z",
+    [],
+    {
+      lock(name, runLocked) {
+        if (name.endsWith(".reviews.lock.sqlite")) writeFileSync(path, input);
+        return runLocked();
+      },
+    },
+  );
+  assert.deepEqual(result, { status: "defer", reason: "scope receipt identity" });
+  assert.equal(readFileSync(path, "utf8"), input);
 });
 
 void test("scope keeps uncertain local rows on the effective base fail closed", () => {

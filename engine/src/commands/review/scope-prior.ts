@@ -12,7 +12,7 @@ import * as sr from "./scope-ref.ts";
 import { createScopeRelation, type ScopeRelation } from "./scope-related.ts";
 
 export { createScopeRelation };
-export { inputAdvisory, resolveScopeInput, shQuote } from "./scope-ref.ts";
+export { inputAdvisory, resolveScopeInput, shQuote, type Git } from "./scope-ref.ts";
 
 type PyObject = Entry[1];
 export type CanonRepo = (raw: unknown) => string | null;
@@ -105,15 +105,21 @@ const isAltVerified = (entry: PyObject, id: unknown, c: Ctx): boolean => {
 };
 
 /** Exact `plan_refsw` single-plan overlap: `undefined` (none), `planRef`, or `null` (defer). */
-function matchPlan(s: Scan, row: Receipt): string | null | undefined {
+function matchPlan(s: Scan, row: Receipt, git?: sr.Git): string | null | undefined {
   // An earlier PR receipt or one on another base establishes an independent boundary.
   const works = s.plans.works.filter(
     (work) => !s.pr.some(([p, base]) => p < work.position || base !== work.base),
   );
-  // Ancestry queries would require Git during locked revalidation. Defer those chains.
+  // A locked rescan has no Git port. Defer if new evidence requires ancestry.
   try {
     const check = (plans: PlanRows) =>
-      planOverlap(plans, undefined, row, new Map(), () => h.defer("scope receipt identity"));
+      planOverlap(
+        plans,
+        undefined,
+        row,
+        new Map(),
+        git ?? (() => h.defer("scope receipt identity")),
+      );
     // A malformed identity alone cannot justify a hold. Keep a valid reviewed
     // chain even if another project has malformed evidence under the same name.
     const valid = (part: { position: number }) => !s.invalidPlans.has(part.position);
@@ -271,10 +277,10 @@ const sameOk = (e: PyObject, id: unknown, c: Ctx, unv: boolean): boolean =>
       (c.row.ref.length < 64 || !UNPROVEN.test(c.r.claimName)))) &&
   (!e.has("ref_shadow") || c.r.identity.kind === "unknown" || unv);
 
-function finishPrior(s: Scan, row: Receipt, verified: boolean): PriorResult {
+function finishPrior(s: Scan, row: Receipt, verified: boolean, git?: sr.Git): PriorResult {
   if ((s.evidence !== undefined || s.unresolved) && !verified && s.plans.works.length > 0)
     return { state: "identity" };
-  const overlap = s.plans.works.length > 0 ? matchPlan(s, row) : undefined;
+  const overlap = s.plans.works.length > 0 ? matchPlan(s, row, git) : undefined;
   if (overlap === null) return { state: "identity" };
   if (overlap !== undefined) return { state: "plan-overlap", planRef: overlap };
   const state = s.inconsistent
@@ -300,6 +306,7 @@ export function prior(
   canon: CanonRepo = ID_REPO,
   unv = false,
   related?: ScopeRelation,
+  git?: sr.Git,
 ): PriorResult {
   const c: Ctx = { row, raw, r, canon, related };
   const s: Scan = {
@@ -333,5 +340,5 @@ export function prior(
     if (sameImplRange(entry, row)) recordEvidence(s, entry, row);
   }
   if (related && !related.settled()) return { state: "identity" };
-  return finishPrior(s, row, r.verified && r.identity.kind !== "unknown");
+  return finishPrior(s, row, r.verified && r.identity.kind !== "unknown", git);
 }
