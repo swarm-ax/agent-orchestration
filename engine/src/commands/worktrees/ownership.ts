@@ -186,12 +186,13 @@ function checkContract(dir: string, binary: string, env: NodeJS.ProcessEnv): voi
     );
   try {
     const envelope = object(JSON.parse(result.stdout));
-    const { schema, closedRoot, unclaimed } = object(object(envelope.data).ownership);
+    const { schema, closedRoot, checkoutPin, unclaimed } = object(object(envelope.data).ownership);
     if (
       envelope.ok === true &&
       envelope.schema === 1 &&
       schema === 1 &&
       closedRoot === true &&
+      checkoutPin === true &&
       Array.isArray(unclaimed) &&
       unclaimed.includes("clear") &&
       unclaimed.includes("unknown")
