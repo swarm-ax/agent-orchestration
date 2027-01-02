@@ -1,9 +1,16 @@
+import { Buffer } from "node:buffer";
 import { lstatSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 import { RACY_NS, type ReadJournal } from "../commands/review/entry-e1.ts";
 import type { Git } from "../commands/review/refs.ts";
 import { conflictDefer, deferNow } from "./types.ts";
+
+// Bounded per-path loose-object tracking avoids racy-timestamp false defers from unrelated
+// commits touching objects/<2-hex>, while still capping lstat work at commit time.
+export const MAX_MISSING_OBJECTS = 1024;
+const MAX_BATCH_OIDS = 4096;
+const OBJECT_TYPES = new Set(["commit", "tree", "blob", "tag"]);
 
 const missing = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) === undefined;
 
@@ -34,6 +41,7 @@ export function objectProbe(
   git: Git,
   env: Readonly<Record<string, string | undefined>>,
   journal: ReadJournal,
+  candidateOids?: () => readonly string[],
 ): (oid: string) => boolean {
   const ordinary = () =>
     env.GIT_OBJECT_DIRECTORY === undefined && env.GIT_ALTERNATE_OBJECT_DIRECTORIES === undefined;
@@ -45,6 +53,10 @@ export function objectProbe(
   const alternates = join(dir, "info", "alternates");
   const pack = join(dir, "pack");
   const loose = new Set<string>();
+  const batchPresent = new Set<string>();
+  const batchMissing = new Set<string>();
+  let batched = false;
+  const loosePath = (oid: string) => join(dir, oid.slice(0, 2), oid.slice(2));
   const snapshot = () => {
     try {
       if (!ordinary() || !missing(alternates)) return undefined;
@@ -66,21 +78,64 @@ export function objectProbe(
       before.tags.every((tag, i) => tag === after.tags[i])
     );
   });
-  return (oid) => {
-    const path = join(dir, oid.slice(0, 2), oid.slice(2));
-    if (loose.has(path)) return false;
-    const found = git(["cat-file", "-e", oid]);
-    if (found.code === 0) return true;
-    if (found.code !== 1) deferNow("Git object lookup failed");
-    if (loose.size >= 32) deferNow("too many missing Git objects");
+  const sealMissing = (oid: string): void => {
+    const path = loosePath(oid);
+    if (loose.size >= MAX_MISSING_OBJECTS) deferNow("too many missing Git objects");
+    let absent: boolean;
     try {
-      if (missing(path)) {
-        loose.add(path);
-        return false;
-      }
+      absent = missing(path);
     } catch {
       deferNow("Git loose object is not readable");
     }
-    return conflictDefer("Git loose object appeared during lookup");
+    if (!absent) conflictDefer("Git loose object appeared during lookup");
+    loose.add(path);
+  };
+  const lookup = (requested: string, extras: readonly string[]): boolean => {
+    const seen = new Set<string>([requested]);
+    const unique: string[] = [requested];
+    for (const extra of extras) {
+      if (unique.length >= MAX_BATCH_OIDS) break;
+      if (
+        seen.has(extra) ||
+        batchPresent.has(extra) ||
+        batchMissing.has(extra) ||
+        loose.has(loosePath(extra))
+      )
+        continue;
+      seen.add(extra);
+      unique.push(extra);
+    }
+    const input = Buffer.from(unique.join("\n") + "\n");
+    const found = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);
+    if (found.code !== 0 || !found.stdout.endsWith("\n")) deferNow("Git object lookup failed");
+    const lines = found.stdout.slice(0, -1).split("\n");
+    if (lines.length !== unique.length) deferNow("Git object lookup failed");
+    for (let i = 0; i < unique.length; i++) {
+      const oid = unique[i];
+      const line = lines[i];
+      if (oid === undefined || line === undefined) deferNow("Git object lookup failed");
+      if (line === `${oid} missing`) {
+        if (i !== 0 && batchMissing.size < MAX_BATCH_OIDS) batchMissing.add(oid);
+        continue;
+      }
+      if (!line.startsWith(`${oid} `) || !OBJECT_TYPES.has(line.slice(oid.length + 1)))
+        deferNow("Git object lookup failed");
+      batchPresent.add(oid);
+    }
+    if (batchPresent.has(requested)) return true;
+    sealMissing(requested);
+    return false;
+  };
+  return (oid) => {
+    if (batchPresent.has(oid)) return true;
+    if (loose.has(loosePath(oid))) return false;
+    if (batchMissing.has(oid)) {
+      batchMissing.delete(oid);
+      sealMissing(oid);
+      return false;
+    }
+    const extras = batched ? [] : (candidateOids?.() ?? []);
+    batched = true;
+    return lookup(oid, extras);
   };
 }
