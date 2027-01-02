@@ -257,6 +257,10 @@ function planFile(path: string, context: PlanContext): Claim[] {
     return claims;
   } catch (error) {
     if (where === "here") throw error;
+    if (reason(error).includes("action:")) {
+      note(`plans: ${path}: counted, its links are mixed; ${action}`);
+      throw error;
+    }
     throw new Error(`${reason(error)}; ${action}`);
   }
 }
@@ -300,11 +304,48 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
     return [];
   }
   if (receipt !== undefined && !receipt.isFile()) throw new Error("unreadable plan receipts");
-  const receipts = [...readReceipts(path).values()].filter((row) => row.retired === undefined);
-  for (const { item } of receipts)
+  const receiptEntries = [...readReceipts(path).entries()].filter(
+    ([, row]) => row.retired === undefined,
+  );
+  const receipts = receiptEntries.map(([, row]) => row);
+  const receiptFile = `${path}${receiptSuffix}`;
+  for (const [key, record] of receiptEntries) {
+    const item = record.item;
+    if (text(item) && table.rows.has(item)) continue;
     // A bad row may be the receipt's own item: its row failure says what to fix.
-    if (!text(item) || (!table.rows.has(item) && bad.length === 0))
-      throw new Error("receipt without a plan item");
+    if (text(item) && bad.length > 0) continue;
+    const itemLabel = text(item) ? item : "<empty>";
+    const remediation = `action: restore item ${itemLabel} to ${path} or retire receipt ${key} in ${receiptFile} (set "retired": "item closed" after confirming the item is done), then rerun orch worktrees ownership`;
+    const fail = (why: string) =>
+      new Error(
+        `receipt ${key} in ${receiptFile} references missing item ${itemLabel}: ${why}; ${remediation}`,
+      );
+    if (!text(item)) throw fail("receipt item is missing or empty");
+    if (
+      [record.path, record.admin_dir, record.branch, record.pr].some((value) => value !== undefined)
+    )
+      throw fail("receipt carries its own ownership locator");
+    if (Object.hasOwn(record, "repo") && !(text(record.repo) && matches(record.repo)))
+      throw fail("receipt repo does not match this repository or is empty");
+    const thread = record.thread;
+    if (!text(thread) || thread !== thread.trim() || thread.startsWith("--"))
+      throw fail("receipt has no valid thread ID");
+    if (context.ids === undefined) throw fail("no valid sessions export is available");
+    context.named.add(thread);
+    if (!context.ids.has(thread)) {
+      if (context.request !== undefined) {
+        context.request.add(thread);
+        note(
+          `note: plans: ${path}:1: orphan receipt ${key} for missing item ${itemLabel} requested thread ${thread} from sessions export; ${remediation}`,
+        );
+        continue;
+      }
+      throw fail(`thread ${thread} is not in the sessions export`);
+    }
+    note(
+      `note: plans: ${path}:1: orphan receipt ${key} for missing item ${itemLabel} delegated to sessions export for thread ${thread}; ${remediation}`,
+    );
+  }
   const fields = table.columns.map(({ key, name }) => key ?? name.toLowerCase());
   const failures = bad.map(({ line, message }) => ({
     line,

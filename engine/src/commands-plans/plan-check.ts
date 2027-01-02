@@ -1,8 +1,17 @@
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { opaqueText, printable, pyPrintable, utf8Io } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { readReceipts } from "../plan-catalog/receipts.ts";
 import { headingOf, ownerNeeds, splitLines, stateSpan, unfenced } from "./plan-table.ts";
 import {
   absent,
@@ -214,6 +223,50 @@ function rowAdvice(table: Table | undefined, full: boolean): Advice {
   return out;
 }
 
+function orphanReceiptAdvice(
+  file: string,
+  table: Table | undefined,
+  env: PlansEnv,
+  plan: string,
+): Advice {
+  const receiptPath = file + ".dispatch.json";
+  const info = lstatSync(receiptPath, { throwIfNoEntry: false });
+  if (info === undefined) return { warns: [], fixes: [] };
+  const receiptName = safePath(env, plan + ".dispatch.json");
+  if (!info.isFile()) {
+    return {
+      warns: [`dispatch receipts file ${receiptName} is not a regular file`],
+      fixes: [`restore ${receiptName} as a readable regular JSON file`],
+    };
+  }
+  let receipts: ReturnType<typeof readReceipts>;
+  try {
+    receipts = readReceipts(file);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return {
+      warns: [`dispatch receipts file ${receiptName} could not be read: ${why}`],
+      fixes: [`restore or fix ${receiptName} as valid dispatch receipts JSON`],
+    };
+  }
+  const known =
+    table?.hasId === true ? new Set(table.rows.map((row) => row.id)) : new Set<string>();
+  const out: Advice = { warns: [], fixes: [] };
+  for (const [key, record] of receipts.entries()) {
+    if (record.retired !== undefined) continue;
+    const item = typeof record.item === "string" ? record.item : "";
+    if (item !== "" && known.has(item)) continue;
+    const itemLabel = item === "" ? "<empty>" : item;
+    out.warns.push(
+      `orphan dispatch receipt ${key} references missing item ${itemLabel} in ${receiptName}`,
+    );
+    out.fixes.push(
+      `restore item ${itemLabel} to the Items table or retire receipt ${key} in ${receiptName} (set "retired": "item closed" after confirming the item is done)`,
+    );
+  }
+  return out;
+}
+
 /** The action of a plan with something to fix; a long heading is cut so the line stays in bounds. */
 function repair(
   fixes: readonly string[],
@@ -245,7 +298,14 @@ function repair(
   );
 }
 
-function report(data: Buffer, file: string, plan: string, options: Options, locale: Locale) {
+function report(
+  data: Buffer,
+  file: string,
+  plan: string,
+  options: Options,
+  locale: Locale,
+  env: PlansEnv,
+) {
   const lines = splitLines(printable(opaqueText(data, "plan"), locale));
   const plain = unfenced(lines);
   const span = stateSpan(plain);
@@ -270,8 +330,9 @@ function report(data: Buffer, file: string, plan: string, options: Options, loca
   if (rows !== undefined)
     output.push(`items: ${rows.length} row(s), ${rows.filter(Boolean).length} need the owner`);
   const items = rowAdvice(table, options.full);
-  output.push(...[...warns, ...items.warns].map((warn) => "warn: " + warn));
-  fixes.push(...items.fixes);
+  const orphans = orphanReceiptAdvice(file, table, env, plan);
+  output.push(...[...warns, ...items.warns, ...orphans.warns].map((warn) => "warn: " + warn));
+  fixes.push(...items.fixes, ...orphans.fixes);
   if (fixes.length === 0 && !big)
     return handledAs(0, [
       ...output,
@@ -351,7 +412,7 @@ export function runPlanCheck(argv: readonly string[], env: PlansEnv): PlanComman
     const file = plan.startsWith("/") ? plan : `${env.cwd}/${plan}`;
     const data = readPlan(file);
     const result =
-      data === undefined ? unreadable(env, plan) : report(data, file, plan, options, locale);
+      data === undefined ? unreadable(env, plan) : report(data, file, plan, options, locale, env);
     if (result.status === "handled") printable(result.stdout, locale);
     return result;
   });
