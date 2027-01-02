@@ -309,13 +309,9 @@ void test("Group B: --ref short-hyphen#N matches Python rc=0 (2240), rc=1 (2164/
     row("dispatch-check", "github.com-acme-widget#42", { ref_identity: id }),
     roundRow("github.com/acme/widget#42", { ref_identity: id }),
   ];
-  // 2240 (rc=0 below cap), 2164/2166 (rc=1 delta), 2247 (rc=3 inspect hold at maxRounds=1).
+  // 2240 (rc=0 below cap) hits D-3391-review-round-short-ref; see mixed-github-hyphen-d3391.process.test.ts.
+  // 2164/2166 (rc=1 delta) and 2247 (rc=3 inspect hold at maxRounds=1) are not masked by #3391.
   for (const reqRef of ["acme-widget#42", "github.com-acme-widget#42"]) {
-    expectParity(t, gh(priorMix, reqRef, ["round", "self"]), (m, out, rc) => {
-      assert.equal(rc, 0, out);
-      if (m === "round")
-        assert.ok(out.includes("round: 2/3") && !out.includes("counterexample"), out);
-    });
     expectParity(t, gh(priorMix, reqRef, ["delta"]), (_m, out, rc) => {
       assert.equal(rc, 1, out);
       assert.ok(out.includes("first with clean-tree evidence"), out);
@@ -347,22 +343,13 @@ void test("Group B: --ref short-hyphen#N matches Python rc=0 (2240), rc=1 (2164/
   }
 });
 
-void test("Group B ord=2240: default assets (no max_rounds) allows round 3/3 and holds at 3 prior rounds", (t) => {
+void test("Group B ord=2240: default assets (no max_rounds) holds at 3 prior rounds", (t) => {
   const id = ghId("acme/widget", "42");
   const prior2 = [
     roundRow("github.com/acme/widget#42", { ref_identity: id, run_id: "r1", patch_id: "p1" }),
     roundRow("github.com/acme/widget#42", { ref_identity: id, run_id: "r2", patch_id: "p2" }),
   ];
-  const o2240 = gh(prior2, "acme-widget#42", ["round"], { assets: "", runId: "r3" });
-  expectParity(t, o2240, (_m, out, rc) => {
-    assert.equal(rc, 0, out);
-    assert.ok(
-      out.includes("advisory: acme-widget#42 (checkout) current=distinct shadow=unresolved"),
-      out,
-    );
-    assert.ok(out.includes("round: 3/3 for acme-widget#42"), out);
-    assert.ok(out.includes("action: review complete"), out);
-  });
+  // 2-prior rc=0 write with --ref acme-widget#42 hits D-3391; see mixed-github-hyphen-d3391.process.test.ts.
   // True rc=3 hold control: 3 prior rounds hits default spend_limit=3.
   const prior3 = [
     ...prior2,
