@@ -5,7 +5,6 @@ import { test } from "node:test";
 
 import { LINEAGE_ACTIONS } from "../../src/state-store/entry.ts";
 import {
-  CERTIFIED_BLOBS_WARNING_ID,
   FINDING_PATHS_ID,
   isFindingPathsException,
   isLineageStderrException,
@@ -24,7 +23,7 @@ import {
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);
 
-void test("deliberate-diffs.json preserves #3714 select entry and declares all five R4a gate exceptions", () => {
+void test("deliberate-diffs.json preserves #3714 select entry and declares all four R4a gate exceptions", () => {
   const file = join(import.meta.dirname, "deliberate-diffs.json");
   const parsed = JSON.parse(readFileSync(file, "utf8")) as {
     gate_exceptions: {
@@ -46,7 +45,6 @@ void test("deliberate-diffs.json preserves #3714 select entry and declares all f
     [FINDING_PATHS_ID, "#618", ["review-round"]],
     [REF_SHADOW_TELEMETRY_ID, "#618", ["review-round", "land-check"]],
     [LINEAGE_STDERR_ID, "#617", ["review-round"]],
-    [CERTIFIED_BLOBS_WARNING_ID, "#617", ["review-round"]],
   ] as const) {
     const entry = byId.get(id);
     assert.ok(entry !== undefined, `missing ${id}`);
