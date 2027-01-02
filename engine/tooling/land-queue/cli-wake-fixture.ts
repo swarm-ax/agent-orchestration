@@ -75,8 +75,32 @@ export function queue({
       requests.push(`${init.method} ${pathname}${search}`);
       if (init.method === fail)
         return Promise.resolve(new Response(`denied ${TOKEN}`, { status: 403 }));
-      if (init.method === "GET")
+      if (init.method === "GET") {
+        if (/\/actions\/runs\/\d+\/jobs$/u.test(pathname))
+          return Promise.resolve(
+            Response.json({
+              total_count: 1,
+              jobs: [
+                {
+                  id: 1,
+                  name: "typescript / check",
+                  status: "in_progress",
+                  conclusion: null,
+                  started_at: "2026-01-01T00:00:00Z",
+                  completed_at: null,
+                },
+              ],
+            }),
+          );
+        const runMatch = /\/actions\/runs\/(\d+)$/u.exec(pathname);
+        if (runMatch)
+          return Promise.resolve(
+            Response.json({ id: Number(runMatch[1]), status: "in_progress", conclusion: null }),
+          );
         return Promise.resolve(new Response(JSON.stringify({ workflow_runs: runs })));
+      }
+      if (/\/actions\/runs\/\d+\/cancel$/u.test(pathname))
+        return Promise.resolve(new Response(null, { status: 202 }));
       onWake?.();
       bodies.push(JSON.parse(init.body as string));
       runs.push({ status: "queued", display_title: "ao-land-queue 43-1" });
@@ -86,6 +110,7 @@ export function queue({
   let listed = 0;
   const done = () => Promise.resolve(null);
   const github: CliDeps["github"] = {
+    ...restStubs,
     pullStatusRest: () => assert.fail("unexpected status read"),
     failureCommentsRest: () => assert.fail("unexpected failure comment read"),
     postStatus: () => Promise.resolve(null),
@@ -100,8 +125,12 @@ export function queue({
     setBody: done,
     addLabel: done,
     removeLabel: done,
-    wakeWorkflow: actions.wakeWorkflow,
-    ...restStubs,
+    findActiveBatchRuns: (file, ref, match) => actions.findActiveBatchRuns(file, ref, match),
+    wakeWorkflow: (file, ref, options) => actions.wakeWorkflow(file, ref, options),
+    workflowRunRest: (id) => actions.workflowRunRest(id),
+    runJobsRest: (id, everyAttempt) => actions.runJobsRest(id, everyAttempt),
+    runJobsCompleteRest: (id) => actions.runJobsCompleteRest(id),
+    cancelRun: (id) => actions.cancelRun(id),
   };
   const readState = () => wal ?? null;
   const deps = {

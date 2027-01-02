@@ -135,7 +135,7 @@ const slot = (lane: 0 | 1, number: number): ProbeSlot => ({
 });
 
 void test("withdraw and status see every active probe of a version 2 WAL", async () => {
-  const pulls = [pull(5, ["land"]), pull(6, ["land"])];
+  const pulls = [pull(5, ["land"]), pull(6, ["land"]), pull(7, ["land"])];
   const line = (name: string, lane: number, number: number) =>
     `active: n9-1-${name} lane=${lane} base=${HEAD} candidate=${"b".repeat(40)} run=${20 + lane} pulls=#${number}`;
   const [left, right] = [line("L", 0, 5), line("R", 1, 6)];
@@ -147,16 +147,27 @@ void test("withdraw and status see every active probe of a version 2 WAL", async
     [[slot(1, 6)], [right]],
   ] as const) {
     const wal: QueueWal = { version: 2, probes: [...probes], requeueCounts: {}, updatedAt: 1 };
-    const active = queue({ pulls, wal });
-    assert.equal(await active.run("withdraw", "5"), 0);
-    assert.deepEqual([active.requests, active.listed()], [[], 0]);
+    const unrelated = queue({ pulls, wal });
+    assert.equal(await unrelated.run("withdraw", "7"), 0);
+    assert.deepEqual([unrelated.requests, unrelated.listed()], [[], 0]);
     const text = queue({ pulls, wal });
     await text.run("status");
-    assert.deepEqual(text.lines.slice(0, -2), [...expected, "queued: 2"]);
+    assert.deepEqual(text.lines.slice(0, -3), [...expected, "queued: 3"]);
     const json = queue({ pulls, wal });
     await json.run("status", "--json");
     assert.deepEqual((JSON.parse(json.lines[0] ?? "") as { active: unknown }).active, wal);
   }
+  const both: QueueWal = {
+    version: 2,
+    probes: [slot(0, 5), slot(1, 6)],
+    requeueCounts: {},
+    updatedAt: 1,
+  };
+  const emptied = queue({ pulls, wal: both });
+  assert.equal(await emptied.run("withdraw", "5"), 0);
+  assert.equal(emptied.posts(), 1);
+  assert.ok(emptied.requests.includes("POST /repos/o/r/actions/runs/20/cancel"));
+  assert.ok(!emptied.requests.includes("POST /repos/o/r/actions/runs/21/cancel"));
 });
 
 void test("withdraw names the retry command when the wake fails", async () => {

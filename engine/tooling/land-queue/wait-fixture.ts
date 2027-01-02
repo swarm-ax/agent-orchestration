@@ -94,8 +94,12 @@ export const restStubs = {
         files: { nodes: [], pageInfo: { hasNextPage: false, endCursor: "" } },
       },
     ]),
+  findActiveBatchRuns: (): never => assert.fail("unexpected batch run search"),
+  workflowRunRest: (): never => assert.fail("unexpected workflow run read"),
   workflowRunsRest: (): never => assert.fail("unexpected workflow run read"),
   runJobsRest: (): never => assert.fail("unexpected job read"),
+  runJobsCompleteRest: (): never => assert.fail("unexpected job read"),
+  cancelRun: (): never => assert.fail("unexpected run cancel"),
   mergedPullsSinceRest: (): never => assert.fail("unexpected merged pull read"),
 };
 
