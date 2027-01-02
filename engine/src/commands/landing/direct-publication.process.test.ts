@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs, {
   existsSync,
   mkdirSync,
@@ -11,193 +10,21 @@ import fs, {
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { join, resolve } from "node:path";
-import { test, type TestContext } from "node:test";
+import { join } from "node:path";
+import { test } from "node:test";
 
-import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { tryLockDb } from "../shared/lock-db.ts";
-import { parseLandCheck } from "../shared/namespace.ts";
-import { runWithoutPython } from "../shared/standalone.ts";
-import * as p8 from "./entry-p8.ts";
-import { landCheckCmd, nodeCompositorPorts } from "./entry-p9b.ts";
 import {
-  cleanRow,
-  git,
-  github,
-  makeAdapter,
-  makeRepoFixture,
+  ARCHIVE,
+  landCheckCmd,
+  lastPolicyBlobIndex,
+  makeDirectFixture,
   runPy,
-} from "./node-compositor-fixture.test.ts";
-
-const SCRIPTS = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
-const TARGET = "github.com/org/demo#7";
-const STALE = "existing";
-const ARCHIVE = ".archive-0000000000000001";
-type Row = Readonly<Record<string, unknown>>;
-
-function makeDirectFixture(
-  t: TestContext,
-  opts: {
-    mode?: "github" | "external" | "forge-state";
-    mergedCheck?: string;
-    advance?: boolean;
-  } = {},
-) {
-  const mode = opts.mode ?? "github";
-  const checkLine =
-    opts.mergedCheck === undefined ? "" : `- Merged-result check: ${opts.mergedCheck}\n`;
-  const fx = makeRepoFixture(
-    `## Orchestration\n- Repo-name: demo\n- Land: squash merge\n${checkLine}`,
-  );
-  const { dir, repo, assets, base, head } = fx;
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  let tip = base;
-  if (opts.advance) {
-    tip = git(repo, ["commit-tree", `${base}^{tree}`, "-p", base, "-m", "up"]);
-    git(repo, ["update-ref", "refs/remotes/origin/main", tip]);
-  }
-  const [bin, work, out] = [join(dir, "bin"), join(dir, "work"), join(dir, "out")];
-  for (const each of [bin, work, out]) mkdirSync(each);
-  writeFileSync(assets, "  landing:\n    merge_queue: off\n", { flag: "a" });
-  const calls = join(dir, "calls");
-  const env = {
-    ...github({ ...fx, base: tip, bin, calls }, false, true),
-    AO_NO_DAEMON: "1",
-    LANG: "C.UTF-8",
-  };
-  const [ledger, receipt] = [join(work, "ledger.jsonl"), join(out, "receipt")];
-  const [lock, writerLock] = [ledger + ".reviews.lock.sqlite", ledger + ".write.lock.sqlite"];
-  const forgeState = join(dir, "forge-state.json");
-  const live = {
-    repo: "github.com/org/demo",
-    target: TARGET,
-    base: tip,
-    head,
-    base_ref: "main",
-    draft: false,
-    merge_queue: false,
-  };
-  writeFileSync(forgeState, JSON.stringify(live));
-  const adapterPath =
-    mode === "external"
-      ? makeAdapter(
-          join(dir, "adapter"),
-          `open(${JSON.stringify(calls)}, "a").write("adapter\\n")\nprint(open(${JSON.stringify(forgeState)}).read())`,
-        )
-      : "github";
-  const args = [
-    "--ref",
-    TARGET,
-    "--target",
-    TARGET,
-    "--repo",
-    repo,
-    "--repo-name",
-    "demo",
-    "--risk",
-    "low",
-    "--base",
-    base,
-    "--head",
-    head,
-    "--ledger",
-    ledger,
-    "--assets",
-    assets,
-    "--write-receipt",
-    receipt,
-    ...(mode === "forge-state" ? ["--forge-state", forgeState] : ["--adapter", adapterPath]),
-  ];
-  const review = cleanRow(TARGET, base, head, "r1");
-  const reset = (rows: readonly Row[] = [review]) => {
-    for (const path of [work, out]) {
-      rmSync(path, { recursive: true, force: true });
-      mkdirSync(path);
-    }
-    writeFileSync(calls, "");
-    writeFileSync(receipt, STALE);
-    writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
-  };
-  const native = (more: Partial<Parameters<typeof landCheckCmd>[1]> = {}) =>
-    (mode === "external" ? runWithoutPython : <T>(run: () => T) => run())(() =>
-      landCheckCmd(["land-check", ...args], {
-        cwd: repo,
-        env: { ...env, ...more.env },
-        ...(more.exec ? { exec: more.exec } : {}),
-      }),
-    );
-  const python = (more: Record<string, string> = {}) => runPy(args, repo, { ...env, ...more });
-  const receiptText = () => readFileSync(receipt, "utf8");
-  const lateFinding = (runId = "late-block") => {
-    const res = spawnSync(
-      "python3",
-      [
-        join(SCRIPTS, "orch.py"),
-        "review-round",
-        "--ref",
-        TARGET,
-        "--ledger",
-        ledger,
-        "--assets",
-        assets,
-        "--run-id",
-        runId,
-        "--result",
-        "findings",
-        "--finding-class",
-        "false-pass=1",
-        "--evidence",
-        "late",
-        "--repo-name",
-        "demo",
-        "--repo-dir",
-        repo,
-        "--base",
-        base,
-        "--head",
-        head,
-      ],
-      { cwd: repo, env: { ...env, AO_ENGINE: "python" }, encoding: "utf8", timeout: 40_000 },
-    );
-    assert.equal(res.status, 0, res.stdout + res.stderr);
-  };
-  return {
-    ...fx,
-    adapterPath,
-    args,
-    bin,
-    calls,
-    env,
-    forgeState,
-    lateFinding,
-    ledger,
-    lock,
-    native,
-    out,
-    python,
-    receipt,
-    receiptText,
-    reset,
-    review,
-    work,
-    writerLock,
-  };
-}
-type DirectFx = ReturnType<typeof makeDirectFixture>;
-
-function lastPolicyBlobIndex(run: (exec: Exec) => void): number {
-  const calls: string[] = [];
-  run((req) => {
-    calls.push(req.args.join(" "));
-    return spawnUtf8Exec(req);
-  });
-  const at = calls.findLastIndex(
-    (c) => c.includes("ls-tree") && c.endsWith("-- .agents AGENTS.md"),
-  );
-  assert.ok(at >= 0, `no policy blob ls-tree call in ${JSON.stringify(calls)}`);
-  return at;
-}
+  spawnUtf8Exec,
+  STALE,
+  type DirectFx,
+} from "./direct-publication-chain.process.test.ts";
 
 for (const mode of ["github", "external", "forge-state"] as const)
   void test(`direct lock trace (${mode}): exact Git probe under both locks immediately before one rename`, (t) => {
@@ -318,6 +145,42 @@ PATH="\${PATH#*:}" exec git "$@"
   }
 });
 
+void test("direct path: concurrent blocking review-round and review-cap during publication hold", async (t) => {
+  for (const [name, write, expected] of [
+    [
+      "review-round findings",
+      (fx: DirectFx) => fx.lateFinding("late-pub"),
+      "review findings: late-pub",
+    ],
+    ["review-cap ask", (fx: DirectFx) => fx.lateCapAsk(), "review-round --cap"],
+  ] as const)
+    await t.test(name, () => {
+      const fx = makeDirectFixture(t, { mode: "github" });
+      fx.reset();
+      let fired = false;
+      const { openSync } = fs;
+      const staged = t.mock.method(fs, "openSync", (...a: Parameters<typeof openSync>) => {
+        if (!fired && String(a[0]).startsWith(join(fx.out, ".orch-")) && a[1] === "wx") {
+          fired = true;
+          write(fx);
+        }
+        return openSync(...a);
+      });
+      syncBuiltinESMExports();
+      try {
+        const result = fx.native();
+        assert.ok(fired);
+        assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+        assert.ok(result.stdout.includes(expected), result.stdout);
+        assert.equal(fx.receiptText(), STALE);
+        assert.deepEqual(readdirSync(fx.out), ["receipt"]);
+      } finally {
+        staged.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+});
+
 void test("direct path: late Python review-round finding before effect validation holds (locked.log repro)", (t) => {
   const fx = makeDirectFixture(t, { mode: "forge-state" });
   fx.reset();
@@ -413,7 +276,7 @@ void test("direct path: second invalidation reuses identical merged-result check
     let count = 0;
     const { openSync } = fs;
     const staged = t.mock.method(fs, "openSync", (...a: Parameters<typeof openSync>) => {
-      if (String(a[0]).includes(".orch-") && a[1] === "wx") fn(++count);
+      if (String(a[0]).startsWith(join(fx.out, ".orch-")) && a[1] === "wx") fn(++count);
       return openSync(...a);
     });
     syncBuiltinESMExports();
@@ -426,12 +289,7 @@ void test("direct path: second invalidation reuses identical merged-result check
   };
   fx.reset();
   const first = onStage((n) => {
-    if (n <= 2)
-      writeFileSync(
-        fx.ledger,
-        JSON.stringify(cleanRow(TARGET, fx.base, fx.head, `r-b${n}`)) + "\n",
-        { flag: "a" },
-      );
+    if (n <= 2) writeFileSync(fx.ledger, JSON.stringify(fx.review) + "\n", { flag: "a" });
   });
   assert.ok(first.res.status === "handled" && first.res.exitCode === 0, JSON.stringify(first.res));
   assert.equal(first.count, 3);
@@ -441,10 +299,7 @@ void test("direct path: second invalidation reuses identical merged-result check
   rmSync(mrCalls, { force: true });
   fx.reset();
   const second = onStage((n) => {
-    if (n === 1)
-      writeFileSync(fx.ledger, JSON.stringify(cleanRow(TARGET, fx.base, fx.head, "r-b1")) + "\n", {
-        flag: "a",
-      });
+    if (n === 1) writeFileSync(fx.ledger, JSON.stringify(fx.review) + "\n", { flag: "a" });
     else if (n === 2) fx.lateFinding("late-second");
   });
   assert.ok(
@@ -456,11 +311,15 @@ void test("direct path: second invalidation reuses identical merged-result check
 });
 
 void test("direct path: rotation, relink, interrupted row and continuous churn", async (t) => {
-  const onStage = (run: () => ReturnType<typeof landCheckCmd>, fn: (n: number) => void) => {
+  const onStage = (
+    outDir: string,
+    run: () => ReturnType<typeof landCheckCmd>,
+    fn: (n: number) => void,
+  ) => {
     let count = 0;
     const { openSync } = fs;
     const staged = t.mock.method(fs, "openSync", (...a: Parameters<typeof openSync>) => {
-      if (String(a[0]).includes(".orch-") && a[1] === "wx") fn(++count);
+      if (String(a[0]).startsWith(join(outDir, ".orch-")) && a[1] === "wx") fn(++count);
       return openSync(...a);
     });
     syncBuiltinESMExports();
@@ -475,6 +334,7 @@ void test("direct path: rotation, relink, interrupted row and continuous churn",
     const fx = makeDirectFixture(t, { mode: "forge-state" });
     fx.reset();
     const { res, count } = onStage(
+      fx.out,
       () => fx.native(),
       (n) => {
         if (n === 1) {
@@ -498,6 +358,7 @@ void test("direct path: rotation, relink, interrupted row and continuous churn",
       arg === fx.ledger ? join(linkDir, "ledger.jsonl") : arg,
     );
     const { res, count } = onStage(
+      fx.out,
       () => landCheckCmd(["land-check", ...linkedArgs], { cwd: fx.repo, env: fx.env }),
       (n) => {
         if (n === 1) {
@@ -514,6 +375,7 @@ void test("direct path: rotation, relink, interrupted row and continuous churn",
     const fx = makeDirectFixture(t, { mode: "forge-state" });
     fx.reset();
     const { res } = onStage(
+      fx.out,
       () => fx.native(),
       (n) => {
         if (n === 1) writeFileSync(fx.ledger, '{"event":"review-round"', { flag: "a" });
@@ -526,13 +388,10 @@ void test("direct path: rotation, relink, interrupted row and continuous churn",
     const fx = makeDirectFixture(t, { mode: "forge-state" });
     fx.reset();
     const { res, count } = onStage(
+      fx.out,
       () => fx.native(),
-      (n) => {
-        writeFileSync(
-          fx.ledger,
-          JSON.stringify(cleanRow(TARGET, fx.base, fx.head, `c-${n}`)) + "\n",
-          { flag: "a" },
-        );
+      () => {
+        writeFileSync(fx.ledger, JSON.stringify(fx.review) + "\n", { flag: "a" });
       },
     );
     assert.equal(count, 8);
@@ -577,103 +436,3 @@ PATH="\${PATH#*:}" exec git "$@"
     assert.ok(result.status === "handled" && result.exitCode === code, JSON.stringify(result));
     assert.equal(fx.receiptText() === STALE, code === 3);
   });
-
-void test("direct path with merge chain: post-append finding holds, reuse verifies current ledger, missing row re-appends", async (t) => {
-  const runChain = (fx: DirectFx, exec?: Exec) => {
-    const parsed = parseLandCheck(["land-check", ...fx.args], {
-      cwd: fx.repo,
-      home: fx.env["HOME"],
-    });
-    assert.equal(parsed.status, "ok");
-    const lines: string[] = [];
-    const env = {
-      cwd: fx.repo,
-      env: fx.env,
-      out: (l: string) => void lines.push(l),
-      ...(exec ? { exec } : {}),
-    };
-    const basePorts = nodeCompositorPorts(env);
-    const ports: typeof basePorts = {
-      ...basePorts,
-      reviewEvidence: (c, cr, em) => {
-        const ev = basePorts.reviewEvidence(c, cr, em);
-        return typeof ev === "number" ? ev : { ...ev, chain: { merges: [fx.base] } };
-      },
-    };
-    const rc = p8.landCheckCmd({ ...parsed.namespace }, ports);
-    const rows = readFileSync(fx.ledger, "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as Row);
-    return { rc, lines, chainRows: rows.filter((r) => r["event"] === "merge-review-chain") };
-  };
-  const atBlob = (fx: DirectFx, inject: () => void) => {
-    fx.reset();
-    const at = lastPolicyBlobIndex((exec) => void runChain(fx, exec));
-    fx.reset();
-    let [i, fired] = [0, false];
-    const out = runChain(fx, (req) => {
-      if (i++ === at && !fired) {
-        fired = true;
-        inject();
-      }
-      return spawnUtf8Exec(req);
-    });
-    assert.ok(fired);
-    return out;
-  };
-  await t.test("stable merge chain appends once and publishes", () => {
-    const fx = makeDirectFixture(t, { mode: "forge-state" });
-    fx.reset();
-    const { rc, chainRows } = runChain(fx);
-    assert.equal(rc, 0);
-    assert.equal(chainRows.length, 1);
-    assert.notEqual(fx.receiptText(), STALE);
-  });
-  await t.test(
-    "late Python review-round finding after chain append holds without replacing receipt",
-    () => {
-      const fx = makeDirectFixture(t, { mode: "forge-state" });
-      const { rc, lines, chainRows } = atBlob(fx, () => fx.lateFinding("late-chain-block"));
-      assert.equal(rc, 3, lines.join("\n"));
-      assert.ok(
-        lines.some((l) => l.includes("review findings: late-chain-block")),
-        lines.join("\n"),
-      );
-      assert.equal(chainRows.length, 1);
-      assert.equal(fx.receiptText(), STALE);
-    },
-  );
-  await t.test(
-    "benign relevant change after chain append redecides without duplicating chain row",
-    () => {
-      const fx = makeDirectFixture(t, { mode: "forge-state" });
-      const { rc, chainRows } = atBlob(fx, () =>
-        writeFileSync(
-          fx.ledger,
-          JSON.stringify(cleanRow(TARGET, fx.base, fx.head, "r-benign")) + "\n",
-          { flag: "a" },
-        ),
-      );
-      assert.equal(rc, 0);
-      assert.equal(chainRows.length, 1);
-      assert.notEqual(fx.receiptText(), STALE);
-    },
-  );
-  await t.test(
-    "rewriting ledger without the previous chain row re-appends instead of skipping",
-    () => {
-      const fx = makeDirectFixture(t, { mode: "forge-state" });
-      fx.reset();
-      const initial = readFileSync(fx.ledger, "utf8");
-      const { rc, chainRows } = atBlob(fx, () => {
-        writeFileSync(fx.ledger + ".tmp", initial);
-        renameSync(fx.ledger + ".tmp", fx.ledger);
-      });
-      assert.equal(rc, 0);
-      assert.equal(chainRows.length, 1);
-      assert.notEqual(fx.receiptText(), STALE);
-    },
-  );
-});
