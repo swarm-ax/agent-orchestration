@@ -89,6 +89,12 @@ export function prepareQueue(
   };
 }
 
+export function surfaceLines(rule?: string): string[] {
+  if (rule === undefined || rule === "") return [];
+  const surface = ["bounded-work", "harness"].includes(rule) ? "subagent" : "conversation";
+  return [`surface: ${surface} (${rule})`];
+}
+
 export function trackedQuotaHold(
   offers: Offers,
   call: ReviewerCall,
@@ -110,6 +116,7 @@ export function trackedQuotaHold(
   saveArchiveCache(host.pending, env.env);
   return handled(4, [
     ...held.advisories,
+    ...surfaceLines(call.surfaceRule),
     ...hold.notes,
     done.line,
     ...hold.tail,
