@@ -470,6 +470,179 @@ for (const [formLabel, obs] of [
   });
 }
 
+function setupHarvestWithLedger(transform: (ledger: string) => string) {
+  const s = setupHarvest();
+  const ledgerPath = join(s.box.home, "ledger.jsonl");
+  writeFileSync(ledgerPath, transform(readFileSync(ledgerPath, "utf8")));
+  return s;
+}
+
+const R1_MISMATCH_CASES: ReadonlyArray<{
+  name: string;
+  reason: string;
+  transform: (ledger: string) => string;
+}> = [
+  {
+    name: "receipt for another item",
+    reason: "the receipt names another ref",
+    transform: (ledger) =>
+      ledger
+        .split("\n")
+        .map((line) =>
+          line.includes('"event":"select-receipt"')
+            ? line
+                .replace('"ref":"item-7"', '"ref":"item-other"')
+                .replace('"local_id":"item-7"', '"local_id":"item-other"')
+            : line,
+        )
+        .join("\n"),
+  },
+  {
+    name: "receipt bound to another item with the same worker",
+    reason: "receipt already bound",
+    transform: (ledger) =>
+      ledger +
+      JSON.stringify({
+        ts: "2026-12-01T10:12:30+00:00",
+        event: "select",
+        repo: "orchard",
+        ref: "item-other",
+        run_id: "sel-fixture-1",
+        worker_run: "run-child-1",
+        worker: "t-2",
+        exact_run: true,
+        role: "implementer",
+        complexity: "standard",
+        risk: "low",
+        provider: "codex",
+        model: "gpt-6-2-sol",
+        effort: "low",
+        host_id: "0123456789abcdef0123456789abcdef",
+        idempotency_key: "bound-other-item-r1",
+        skill_version: "0.140.0",
+      }) +
+      "\n",
+  },
+];
+
+for (const scenario of R1_MISMATCH_CASES) {
+  for (const [formLabel, obs] of [
+    ["--observed -", ["--observed", "-"]],
+    ["--observed=-", ["--observed=-"]],
+  ] as const) {
+    void test(`R1: ${scenario.name} with ${formLabel} leaves shared file descriptor unread`, () => {
+      const s = setupHarvestWithLedger(scenario.transform);
+      const stdinPath = join(s.box.dir, "shared-stdin.json");
+      writeFileSync(stdinPath, s.observedText);
+      const fd = openSync(stdinPath, "r");
+      try {
+        const recArgs = [
+          ...s.prepArgs,
+          "--thread",
+          "t-2",
+          "--thread-harness",
+          "t3",
+          "--worker-run",
+          "run-child-1",
+          "--selection",
+          "sel-fixture-1",
+          "--state",
+          "in progress",
+          ...obs,
+        ];
+        const before = snapshotFiles(s.box);
+        const child = spawnSync(
+          process.execPath,
+          ["--input-type=module", "-e", NODE_DRIVER, JSON.stringify(recArgs)],
+          { cwd: s.box.work, env: s.env, stdio: [fd, "pipe", "pipe"], encoding: "utf8" },
+        );
+        assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
+        const parsed = JSON.parse(child.stdout) as {
+          result: { status: "defer"; reason: string } | { status: "handled" };
+          stdinTaken: boolean;
+        };
+        assert.equal(parsed.stdinTaken, false);
+        assert.equal(parsed.result.status, "defer");
+        assert.equal(parsed.result.reason, scenario.reason);
+        const remaining = Buffer.alloc(Buffer.byteLength(s.observedText) + 1);
+        const bytesRead = readSync(fd, remaining, 0, remaining.length, null);
+        assert.equal(
+          remaining.subarray(0, bytesRead).toString("utf8"),
+          s.observedText,
+          "expected shared stdin file descriptor bytes to remain completely unread",
+        );
+        assert.deepEqual(snapshotFiles(s.box), before);
+        const py = runPy(s.box, s.env, recArgs, s.observedText);
+        assert.equal(py.status, 1, `${py.stdout}\n${py.stderr}`);
+        assert.deepEqual(snapshotFiles(s.box), before);
+      } finally {
+        closeSync(fd);
+        rmSync(stdinPath, { force: true });
+        rmSync(s.box.dir, { recursive: true, force: true });
+      }
+    });
+
+    void test(`R1: ${scenario.name} with ${formLabel} does not block on an open FIFO pipe`, async () => {
+      const s = setupHarvestWithLedger(scenario.transform);
+      const fifoPath = join(s.box.dir, "stdin.fifo");
+      const mk = spawnSync("mkfifo", [fifoPath], { encoding: "utf8" });
+      assert.equal(mk.status, 0, mk.stderr);
+      const readerFd = openSync(fifoPath, constants.O_RDONLY | constants.O_NONBLOCK);
+      const writerFd = openSync(fifoPath, constants.O_WRONLY);
+      try {
+        const recArgs = [
+          ...s.prepArgs,
+          "--thread",
+          "t-2",
+          "--thread-harness",
+          "t3",
+          "--worker-run",
+          "run-child-1",
+          "--selection",
+          "sel-fixture-1",
+          "--state",
+          "in progress",
+          ...obs,
+        ];
+        const before = snapshotFiles(s.box);
+        const child = spawn(
+          process.execPath,
+          ["--input-type=module", "-e", NODE_DRIVER, JSON.stringify(recArgs)],
+          { cwd: s.box.work, env: s.env, stdio: [readerFd, "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout?.setEncoding("utf8");
+        child.stderr?.setEncoding("utf8");
+        child.stdout?.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        child.stderr?.on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        const exitCode = await new Promise<number | null>((resolve, reject) => {
+          child.once("error", reject);
+          child.once("close", resolve);
+        });
+        assert.equal(exitCode, 0, `${stdout}\n${stderr}`);
+        const parsed = JSON.parse(stdout) as {
+          result: { status: "defer"; reason: string } | { status: "handled" };
+          stdinTaken: boolean;
+        };
+        assert.equal(parsed.stdinTaken, false);
+        assert.equal(parsed.result.status, "defer");
+        assert.equal(parsed.result.reason, scenario.reason);
+        assert.deepEqual(snapshotFiles(s.box), before);
+      } finally {
+        closeSync(writerFd);
+        closeSync(readerFd);
+        rmSync(fifoPath, { force: true });
+        rmSync(s.box.dir, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
 for (const [label, extra] of [
   ["--observed with no value", ["--observed"]],
   ["--observed followed by known flag", ["--observed", "--state", "in progress"]],
