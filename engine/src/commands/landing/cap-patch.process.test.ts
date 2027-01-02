@@ -110,8 +110,8 @@ function untouched(
   return fx.parity(input.rows, 3, pattern, input.base);
 }
 
-// The probe cannot judge a mode change, so only the replay finds the changed patch. Python then
-// reads it, and its answer without one is known too: nothing defers after the replay.
+// The probe cannot judge a mode change. In a blobless clone where the replay does not match
+// the target tree (so cap-patch would have to fetch blobs for `git diff`), defer before any fetch.
 for (const broken of ["fetched", "offline", "order"])
   void test("a changed patch that only the replay finds: " + broken, (t) => {
     const fx = capFixture(t, { max_rounds: 2 });
@@ -119,8 +119,10 @@ for (const broken of ["fetched", "offline", "order"])
     fx.commit("later.ts");
     const objects = blobless(fx, broken === "fetched");
     if (broken === "order") fx.git("config", "diff.orderFile", fx.repo + "/missing-order");
-    const pattern = broken === "fetched" ? "(later.ts)" : "--close-and-redesign";
-    untouched(fx, { rows, base, objects }, pattern);
+    const before = objects();
+    const { actual } = fx.native(rows, base);
+    assert.deepEqual(actual, { status: "defer", reason: "cap replay requires lazy fetch" });
+    assert.deepEqual(objects(), before);
   });
 
 // A merge absent from the reviewed range needs an author, or proof that Git made it alone.

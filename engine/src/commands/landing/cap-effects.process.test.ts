@@ -528,10 +528,33 @@ void test("landing patch: lfs filter/pointer defers with zero executions (FP-MAI
   assert.ok(totalLfs <= pyLfs, `total LFS ${totalLfs} exceeded Python ${pyLfs}`);
 });
 
-void test("promisor repo with index-only missing .gitattributes defers with zero fetches", (t) => {
-  const box = prepare(t, "landing patch", "ordinary");
-  box.reset();
-  const remote = join(box.run, "attr-lazy.git");
+function makePromisor(box: ReturnType<typeof prepare>, remoteName: string, oid: string) {
+  const remote = join(box.run, remoteName);
+  const g = (...args: string[]) =>
+    execFileSync("git", ["-C", box.repo, ...args], {
+      env: box.request.env,
+      encoding: "utf8",
+    }).trim();
+  execFileSync("git", ["clone", "-q", "--bare", "--no-hardlinks", box.repo, remote], {
+    env: box.request.env,
+  });
+  for (const key of ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"])
+    execFileSync("git", ["-C", remote, "config", key, "true"], { env: box.request.env });
+  for (const [k, v] of [
+    ["core.repositoryformatversion", "1"],
+    ["extensions.partialClone", "lazy"],
+    ["remote.lazy.url", "file://" + remote],
+    ["remote.lazy.promisor", "true"],
+    ["remote.lazy.partialclonefilter", "blob:none"],
+    ["protocol.file.allow", "always"],
+  ] as const)
+    g("config", k, v);
+  const obj = join(box.repo, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+  renameSync(obj, obj + ".removed");
+  return { g, obj };
+}
+
+function stageMissingAttr(box: ReturnType<typeof prepare>, remoteName: string) {
   const attrPath = join(box.repo, ".gitattributes");
   writeFileSync(attrPath, "README.md merge=custom\n");
   const g = (...args: string[]) =>
@@ -543,21 +566,42 @@ void test("promisor repo with index-only missing .gitattributes defers with zero
   const oid = g("rev-parse", ":.gitattributes");
   unlinkSync(attrPath);
   g("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "tmp-attr");
-  execFileSync("git", ["clone", "-q", "--bare", "--no-hardlinks", box.repo, remote], {
-    env: box.request.env,
-  });
+  const res = makePromisor(box, remoteName, oid);
   g("reset", "-q", "--soft", "HEAD~1");
-  g("config", "core.repositoryformatversion", "1");
-  g("config", "extensions.partialClone", "lazy");
-  g("config", "remote.lazy.url", "file://" + remote);
-  g("config", "remote.lazy.promisor", "true");
-  g("config", "remote.lazy.partialclonefilter", "blob:none");
-  g("config", "protocol.file.allow", "always");
-  const obj = join(box.repo, ".git", "objects", oid.slice(0, 2), oid.slice(2));
-  renameSync(obj, obj + ".removed");
+  return res;
+}
+
+void test("promisor repo with index-only missing .gitattributes defers with zero fetches", (t) => {
+  const box = prepare(t, "landing patch", "ordinary");
+  box.reset();
+  const { obj } = stageMissingAttr(box, "attr-lazy.git");
   assert.equal(existsSync(obj), false);
   const engine = box.observe(box.native);
   assertZeroReplayEffects(engine);
   assert.equal(engine.result.status, "defer");
   assert.equal(existsSync(obj), false, "missing index-only .gitattributes was fetched");
+});
+
+void test("F1: missing commit on reachable promisor with driver defers with zero fetch/pack/driver", (t) => {
+  const box = prepare(t, "landing patch", "driver");
+  box.reset();
+  const { obj } = makePromisor(box, "commit-lazy.git", box.oldHead);
+  const engine = box.observe(box.native);
+  assertZeroReplayEffects(engine);
+  assert.equal(engine.result.status, "defer");
+  assert.equal(existsSync(obj), false, "missing commit was fetched before defer");
+});
+
+void test("F1: core.fsmonitor marker never executes during probe or index attribute check", (t) => {
+  const box = prepare(t, "landing patch", "ordinary");
+  box.reset();
+  const marker = join(box.run, "fsmonitor.log");
+  const fsmon = join(box.run, "fsmon.sh");
+  writeFileSync(fsmon, `#!/bin/sh\necho hit >> '${marker}'\nexit 1\n`, { mode: 0o755 });
+  const { g } = stageMissingAttr(box, "attr-fsmon.git");
+  g("config", "core.fsmonitor", fsmon);
+  const engine = box.observe(box.native);
+  assertZeroReplayEffects(engine);
+  assert.equal(engine.result.status, "defer");
+  assert.equal(existsSync(marker), false, "core.fsmonitor ran before defer");
 });

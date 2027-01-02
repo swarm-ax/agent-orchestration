@@ -84,14 +84,36 @@ function checkMergeAttributes(git: rev.Git, old: Range, next: Range, path: strin
   }
 }
 
+const SAFE_FLAGS: readonly string[] = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.hooksPath=/dev/null",
+];
+const ISO_FLAGS: readonly string[] = [...SAFE_FLAGS, "--no-lazy-fetch"];
+
+function isolateProbeGit(git: rev.Git): rev.Git {
+  let noLazy = true;
+  return (args, input) => {
+    const flags = noLazy ? ISO_FLAGS : SAFE_FLAGS;
+    const res = git([...flags, ...args], input);
+    if (noLazy && res.code === 129 && res.stderr.includes("no-lazy-fetch")) {
+      noLazy = false;
+      return git([...SAFE_FLAGS, ...args], input);
+    }
+    return res;
+  };
+}
+
 // Disjoint additions and modifications of regular files need no content merge or rename detection.
 // Compare the complete raw patch (including both object IDs and modes) on the new base.
 export function probeReplay(
-  git: rev.Git,
+  rawGit: rev.Git,
   old: Range,
   next: Range,
   options: { allowUnionConflict?: boolean; proveChange?: boolean } = {},
 ): boolean | "changed" | "conflict" | undefined {
+  const git = isolateProbeGit(rawGit);
   const upstream = changes(git, old.base, next.base);
   const patch = changes(git, old.base, old.head);
   if (!upstream || !patch) return undefined;

@@ -7,7 +7,14 @@ import { probeReplay } from "./replay-probe.ts";
 
 for (const driver of ["absent", "custom", "error"]) {
   void test("merge=text checks for a configured override: " + driver, () => {
-    const git: Git = (args) => {
+    const git: Git = (rawArgs) => {
+      let i = 0;
+      while (i < rawArgs.length) {
+        if (rawArgs[i] === "-c") i += 2;
+        else if (rawArgs[i] === "--no-lazy-fetch") i += 1;
+        else break;
+      }
+      const args = rawArgs.slice(i);
       let code = 0;
       let stdout = "";
       switch (args[0] ?? "") {

@@ -89,6 +89,11 @@ function validUtf8(bytes: Uint8Array): boolean {
 function hasBinaryPatch(text: string): boolean {
   return text.startsWith("GIT binary patch\n") || text.includes("\nGIT binary patch\n");
 }
+const PROMISOR_RE = String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`;
+const isPromisorMissing = (git: ad.Git, stderr: string): boolean =>
+  git(["config", "--get-regexp", PROMISOR_RE]).code === 0 ||
+  stderr.includes("lazy fetch") ||
+  stderr.includes("promisor");
 function nodePatchId(
   dir: string,
   env: h.Env,
@@ -101,7 +106,12 @@ function nodePatchId(
   const baseGit = ad.reviewGit(spawnUtf8Exec, options);
   const git: ad.Git = (args, input) => baseGit([...GIT_FLAGS, ...args], input);
   const d = git([...DIFF, base, head, "--"]);
-  if (d.code !== 0) return {};
+  if (d.code !== 0) {
+    // Under GIT_NO_LAZY_FETCH=1 a missing promisor blob makes `git diff` fail; defer before
+    // recordPatch() emits a divergent version_diff="unreadable" row without patch_id.
+    if (isPromisorMissing(git, d.stderr)) throw new h.Defer("patch diff requires lazy fetch");
+    return {};
+  }
   const bytePipe = !validUtf8(d.stdoutBytes) || d.stdoutBytes.includes(0);
   if (bytePipe && d.stdoutBytes.length > BYTE_PIPE_LIMIT)
     throw new h.Defer("binary or non-UTF-8 diff needs Python");

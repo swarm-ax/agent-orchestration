@@ -284,3 +284,33 @@ void test("nodePatchId isolates hooks, fsmonitor, and lazy fetch", () => {
     else g("config", "core.fsmonitor", prevFsmon);
   }
 });
+
+void test("nodePatchId defers on missing promisor blob instead of returning empty", () => {
+  const dir = mkdtempSync(join(box, "patchid-promisor-"));
+  const work = join(dir, "repo");
+  const remote = join(dir, "remote.git");
+  execFileSync("git", ["init", "-q", "-b", "main", "--template=", work], { env: gitEnv });
+  const g = (...args: string[]) =>
+    execFileSync("git", args, { cwd: work, env: gitEnv, encoding: "utf8" }).trim();
+  writeFileSync(join(work, "a.txt"), "one\n");
+  g("add", "a.txt");
+  g("commit", "-qm", "base");
+  const base = g("rev-parse", "HEAD");
+  writeFileSync(join(work, "a.txt"), "two\n");
+  g("add", "a.txt");
+  g("commit", "-qm", "head");
+  const head = g("rev-parse", "HEAD");
+  execFileSync("git", ["clone", "-q", "--bare", "--no-hardlinks", work, remote], { env: gitEnv });
+  g("config", "core.repositoryformatversion", "1");
+  g("config", "extensions.partialClone", "lazy");
+  g("config", "remote.lazy.url", "file://" + remote);
+  g("config", "remote.lazy.promisor", "true");
+  g("config", "remote.lazy.partialclonefilter", "blob:none");
+  const blob = g("rev-parse", `${base}:a.txt`);
+  rmSync(join(work, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+  const { patch } = makeHooks(work, base, head);
+  assert.throws(() => patch.patchId(base, head), {
+    name: "Error",
+    message: "patch diff requires lazy fetch",
+  });
+});
