@@ -80,6 +80,30 @@ function scriptedGit(responses: readonly GitResult[]): { git: Git; calls: string
   return { git, calls };
 }
 
+function isolationProbe(args: readonly string[]): GitResult | undefined {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (
+      arg === "--no-replace-objects" ||
+      arg === "--literal-pathspecs" ||
+      arg === "--no-lazy-fetch"
+    )
+      i += 1;
+    else if (arg === "-c") i += 2;
+    else break;
+  }
+  const cmd = args[i];
+  if (cmd === "config" && args.includes("--show-scope"))
+    return gitResult(0, "local\0core.bare\nfalse\0command\0core.fsmonitor\nfalse\0");
+  if (cmd === "rev-parse" && args.includes("--show-prefix"))
+    return gitResult(0, "\nfalse\nfalse\n\n");
+  if (cmd === "for-each-ref") return gitResult(0, "");
+  if (cmd === "diff-tree") return gitResult(0, "");
+  if (cmd === "merge-base" && args.includes("--all") && i > 0) return gitResult(0, `${OLD_BASE}\n`);
+  return undefined;
+}
+
 function loadedObservation(git: Git): VersionObservation {
   // Preload objects via the public loadObjects contract using a batch-check stub
   // that answers in whatever order loadObjects requests them.
@@ -96,10 +120,11 @@ function loadedObservation(git: Git): VersionObservation {
   };
   const obs = new VersionObservation(preload, "/checkout", SUBJECT);
   obs.loadObjects({ base: NEW_BASE, head: NEW_HEAD }, { base: OLD_BASE, head: OLD_HEAD });
-  // Swap underlying git port to the test's scripted git.
+  // Swap underlying git port to the test's scripted git, answering git-effects probes as clean.
+  const wrapped: Git = (args, input) => isolationProbe(args) ?? git(args, input);
   const target = obs as unknown as { git: Git; rawGit: Git };
-  target.git = git;
-  target.rawGit = git;
+  target.git = wrapped;
+  target.rawGit = wrapped;
   return obs;
 }
 

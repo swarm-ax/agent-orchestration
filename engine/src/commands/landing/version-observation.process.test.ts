@@ -585,12 +585,24 @@ void test("union conflict opt-in and rejection cases match Python", (t) => {
   for (const { name, base, head, prior, expected, env, at } of unionCases(repo)) {
     const row = { base, head, run_id: "updated" };
     const options = { allowRewrite: true, allowUnionConflict: true };
+    if (name === "non-UTF8 path" || name === "custom merge attribute") {
+      // git-effects.ts fails closed before merge-tree when diff-tree has non-UTF-8 paths
+      // or when effective attributes differ across replay inputs and the index.
+      const reason =
+        name === "non-UTF8 path" ? "non-utf8 git output" : "cap replay attributes differ";
+      assert.equal(
+        deferred(repo, { op: "record", row, prior, at, ...options }, reason, env).kind,
+        expected,
+        name,
+      );
+      continue;
+    }
     assert.equal(
       agree(repo, { op: "record", row, prior, at, ...options }, env).kind,
       expected,
       name,
     );
-    if (expected === "base-update-union-conflict" && name !== "non-UTF8 path") {
+    if (expected === "base-update-union-conflict") {
       assert.equal(agree(repo, { op: "record", row, prior }).kind, "patch-changed", name);
       assert.equal(agree(repo, { op: "preserves", row, prior }), false, name);
     }
