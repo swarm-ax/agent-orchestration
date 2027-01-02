@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -94,7 +94,7 @@ void test("the check of a stored result writes nothing but the caches it refresh
 });
 
 void test("a receipt names a state file once it is in place, and not one that failed", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "wrote-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "wrote-")));
   t.after(() => {
     rmSync(root, { recursive: true });
     resetWrite();

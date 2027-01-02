@@ -21,7 +21,7 @@ import type { TestContext } from "node:test";
 import { beforeEffects, rehearse } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { nodeLocks, peekFileLocked, PyOSError, useFileLock } from "./entry.ts";
-import { holdFile } from "./file-lock.ts";
+import { flock, holdFile } from "./file-lock.ts";
 
 const SCRIPTS = join(import.meta.dirname, "../../../../../skills/agent-orchestration/scripts");
 const ORACLE = String.raw`
@@ -128,6 +128,8 @@ void test("an unusable lock file reads as Python reads it", (t) => {
 });
 
 void test("a lock that is no lock database is the flock that Python takes on the same file", (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
   const root = scratch(t);
   const path = join(root, "land.x.lock");
   const locks = nodeLocks(clock);
@@ -147,6 +149,8 @@ void test("a lock that is no lock database is the flock that Python takes on the
     locks.lock(path, () => python("try", path)),
     busy,
   );
+  // Asked from Python: a lock that was not released would make this process wait for itself.
+  assert.equal(python("try", path), "held");
   // The file is there now, so a reader takes it too.
   assert.equal(
     peekFileLocked(path, () => python("try", path)),
@@ -170,6 +174,8 @@ void test("a lock that is no lock database is the flock that Python takes on the
 });
 
 void test("a lock file replaced while this process waits is locked again", async (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
   const root = scratch(t);
   const [path, log] = [join(root, "x.lock"), join(root, "log")];
   // The first holder replaces the file, whose new inode a second one holds after the first is gone.

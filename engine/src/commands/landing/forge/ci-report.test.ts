@@ -2,7 +2,7 @@
 // tables decide, the advisory cache inside its lock, the live range's checks, and the GitHub rollup
 // read once per replay. ci-report.process.test.ts checks the same functions against Python.
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -232,7 +232,7 @@ void test("a cache limit below 1 or int() cannot read keeps the newest 500 finge
 });
 
 void test("a command saves its advisories at its end, and its second report knows the first", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "ci-report-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ci-report-")));
   const ledger = join(root, "ledger.jsonl");
   const cache = ledger + ".ci-advisories.json";
   const events: string[] = [];

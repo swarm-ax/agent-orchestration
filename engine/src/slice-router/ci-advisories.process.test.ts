@@ -5,6 +5,8 @@ import fs from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
+import { flock } from "../commands/landing/forge/file-lock.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import {
   adapted,
@@ -30,7 +32,8 @@ import {
 } from "./keyed-gates-fixture.test.ts";
 
 // The advisories that land-check prints once for a forge range. Both engines keep them in a cache
-// beside the ledger, under a lock that is a plain file (#3565).
+// beside the ledger, under a lock that is a plain file (#3565). Without flock(1) the engine leaves
+// that cache to Python, and has no store for a key.
 
 const cache = ledger + ".ci-advisories.json";
 const lock = cache + ".lock";
@@ -84,6 +87,8 @@ const saved = (files: string[]) => files.filter((file) => file.startsWith("ledge
 const shown = (stdout: string) => stdout.split("advisory: CI at ").length - 1;
 
 void test("a new advisory is printed and saved like Python, after one forge read", (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!fs.existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
   const put = (text: string, mode = 0o600) => fs.writeFileSync(cache, text, { mode });
   const link = (target: string) => fs.symlinkSync(target, lock);
   const cases: Record<string, [() => void, Env?]> = {
@@ -111,6 +116,8 @@ void test("a new advisory is printed and saved like Python, after one forge read
 });
 
 void test("a cache or lock that cannot be used prints the advisory and saves nothing", (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!fs.existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
   const cases: Record<string, () => void> = {
     "the cache is a folder": () => fs.mkdirSync(cache),
     "the lock is a folder": () => fs.mkdirSync(lock),
@@ -132,7 +139,9 @@ void test("a cache or lock that cannot be used prints the advisory and saves not
   }
 });
 
-void test("the same advisory is printed once, and again with --full", () => {
+void test("the same advisory is printed once, and again with --full", (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!fs.existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
   const before = () => assert.equal(shown(call(true, args).stdout), 1);
   const again = assertLikePython("again", before);
   assert.deepEqual([again.status, shown(again.stdout)], [0, 0]);
@@ -145,12 +154,14 @@ void test("the same advisory is printed once, and again with --full", () => {
 });
 
 void test("a landing waits for another process that holds the lock, and reads what it saved", async (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!fs.existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
   fresh(() => undefined);
   call(true, args);
   const known = fs.readFileSync(cache, "utf8");
   fresh(() => undefined);
   const save = `echo ready; sleep 1; printf %s '${known}' > '${cache}'`;
-  const holder = spawn("/usr/bin/flock", ["-x", lock, "sh", "-c", save]);
+  const holder = spawn(flock, ["-x", lock, "sh", "-c", save]);
   t.after(() => holder.kill());
   await new Promise((resolve) => holder.stdout.once("data", resolve));
   const { status, stdout } = call(false, args);
@@ -197,6 +208,8 @@ ${hook} syncBuiltinESMExports();`;
 });
 
 void test("the check of a stored success refreshes the cache and keeps the receipt", (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!fs.existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
   const line = keyed(args);
   const stored = () => {
     check({ status: "passed" });
@@ -233,7 +246,9 @@ void test("the check of a stored success refreshes the cache and keeps the recei
   assert.equal([...ledgerLines(ledger)].length, 1);
 });
 
-void test("a JSON-RPC call saves the cache like Python", () => {
+void test("a JSON-RPC call saves the cache like Python", (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!fs.existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
   const params = { command: "land-check", argv: keyed(args).slice(1) };
   const input = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "mutate", params }) + "\n";
   const before = () => {
@@ -252,7 +267,7 @@ void test("a JSON-RPC call saves the cache like Python", () => {
       env: { ...fixtureEnv, PATH, AO_NO_DAEMON: "1" },
       input,
       encoding: "utf8",
-      timeout: 60_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
     });
     const { result } = JSON.parse(done.stdout) as { result: { status: number; stdout: string } };
     const files = saved(left());
@@ -262,7 +277,9 @@ void test("a JSON-RPC call saves the cache like Python", () => {
   assert.deepEqual(answers[1], answers[0]);
 });
 
-void test("a keyed landing that empties the gate index names no file", () => {
+void test("a keyed landing that empties the gate index names no file", (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!fs.existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
   const line = keyed(manual);
   const named = [true, false].map((python) => {
     fs.rmSync(state, { recursive: true, force: true });
