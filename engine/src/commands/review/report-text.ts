@@ -4,7 +4,9 @@
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { absPath, expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../shared/paths.ts";
-import { Deferral as CommandDeferral } from "../shared/result.ts";
+import { Deferral as CommandDeferral, deferralReason } from "../shared/result.ts";
+
+export { deferralReason };
 
 // io.TextIOWrapper decodes 8192 bytes at a time, so an invalid byte only stops the lines of its chunk.
 const CHUNK = 8192;
