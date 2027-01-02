@@ -44,6 +44,13 @@
       "commands": ["review-round"],
       "difference": "Native review-round writes fixed-format best-effort `lineage:` notices or failure warnings on stderr (lineage-round.ts:56, redesign-close.ts:47-50, round-lineage.ts:165,192, state-store/path.ts:20) only for declared disablement, proven lineage failure, or already-closed-head skip. Successful or rangeless/inapplicable closures emit no warning. Exit code, stdout, ledger rows, and file/forge effects match Python byte-for-byte.",
       "rule": "r4a-exceptions.ts (isLineageStderrException) binds exact stderr lines and cardinality to explicit condition(s) (rejecting duplicates, mismatched causes, and spurious warnings), and requires exact oracle match on exit/stdout/rows/writes/files/forge."
+    },
+    {
+      "id": "D-certified-blobs-warning",
+      "ref": "#617",
+      "commands": ["review-round"],
+      "difference": "When native review-round fails best-effort certified-blob recording on a clean round (lineage-round.ts:32-75,256-293), it prints one fixed-format warning on stderr (`certified blobs not recorded (<cause>); the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them`) for the closed set of 11 causes only, never for the 3 QUIET intentional-off reasons (`AO_NO_DAEMON=1 turns lineage off`, `AO_ENGINE=python turns lineage off`, `no state store is configured`). Exit code, stdout, ledger rows, and file/forge effects match Python byte-for-byte.",
+      "rule": "r4a-exceptions.ts (isCertifiedBlobsWarningException) requires exact oracle match on exit/stdout/rows/writes/files/forge, empty oracle stderr, and one exact stderr line matching one of the 11 closed causes and exact REPAIR text; rejects QUIET reasons, empty/unknown causes, altered text, duplicates, stdout placement, or any exit/row/effect divergence."
     }
   ]
 }

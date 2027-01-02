@@ -270,7 +270,7 @@ void test("hybrid call NEVER writes review-round with both engines", async () =>
     "review-round",
     "--self",
     "--ref",
-    "PR-12",
+    "item-12",
     "--run-id",
     "s1",
     "--repo-dir",
@@ -295,7 +295,7 @@ void test("hybrid call NEVER writes review-round with both engines", async () =>
   });
   assert.equal(routerRc, 0, "hybrid must answer non---land review-round natively");
   assert.equal(pythonCalled, 0, "hybrid must not shadow-compare review-round");
-  assert.ok(stdout.includes("self-review: 1/2 for PR-12"), stdout);
+  assert.ok(stdout.includes("self-review: 1/2 for item-12"), stdout);
   assert.equal(readRows(sb.ledger).length, 1, "TS engine must write 1 row under hybrid");
 
   const sb2 = makeSandbox("hybrid-no-double-cli", "version: 1\n");
@@ -306,7 +306,7 @@ void test("hybrid call NEVER writes review-round with both engines", async () =>
     env: { ...sb2.env, AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "1" },
   });
   assert.equal(done.status, 0, done.stderr);
-  assert.ok(done.stdout.includes("self-review: 1/2 for PR-12"), done.stdout);
+  assert.ok(done.stdout.includes("self-review: 1/2 for item-12"), done.stdout);
   const rows = readRows(sb2.ledger);
   assert.equal(rows.length, 1, `expected 1 row, got ${rows.length}: ${JSON.stringify(rows)}`);
   assert.equal(rows[0]?.event, "self-review");

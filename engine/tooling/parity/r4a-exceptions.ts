@@ -11,6 +11,7 @@ export const REVIEW_ROUND_SHORT_REF_ID = "D-3391-review-round-short-ref";
 export const FINDING_PATHS_ID = "D-618-finding-paths";
 export const REF_SHADOW_TELEMETRY_ID = "D-618-ref-shadow-dead-telemetry";
 export const LINEAGE_STDERR_ID = "D-617-lineage-stderr";
+export const CERTIFIED_BLOBS_WARNING_ID = "D-certified-blobs-warning";
 
 export type JsonRow = Readonly<Record<string, unknown>>;
 type Effects = {
@@ -45,6 +46,7 @@ export type ReviewRoundShortRefDifference = Omit<BaseDiff, "oracle"> & {
 export type FindingPathsDifference = BaseDiff & { readonly expectedPaths: readonly string[] };
 export type RefShadowTelemetryDifference = BaseDiff & { readonly retainedHold: boolean };
 export type LineageStderrDifference = BaseDiff & { readonly conditions: readonly LineageCond[] };
+export type CertifiedBlobsWarningDifference = BaseDiff & { readonly cause: string };
 
 const setOf = (s: string) => new Set(s.split("|"));
 const BLOCKING = setOf("regression-vs-base|security|data-loss|false-pass|hang");
@@ -81,6 +83,11 @@ const LINEAGE_CLOSED =
   "lineage: redesign close skipped (the PR's lineage already closed at another head); the redesign builds on that closing";
 const LINEAGE_IGNORED_HOST =
   "lineage: ignoring host AO_DAEMON_STATE_STORE for isolated profile; action: unset AO_DAEMON_STATE_STORE or point it at an isolated path";
+const CERTIFIED_BLOBS_REPAIR =
+  "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
+const CERTIFIED_BLOBS_CAUSES = setOf(
+  "the git range failed|the round's reviews could not be read|the state store cannot be opened|the state store write failed|the state store has a newer or unknown schema|the state store is locked|the state store predates the lineage tables|the state store failed|the clock failed|a changed path is not UTF-8|lineage is off",
+);
 
 const isObj = (v: unknown): v is JsonRow =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -287,4 +294,12 @@ export function isLineageStderrException(d: LineageStderrDifference): boolean {
     slots.add(built[0]);
   }
   return true;
+}
+
+export function isCertifiedBlobsWarningException(d: CertifiedBlobsWarningDifference): boolean {
+  const { python: py, engine: ts, oracle: o, cause } = d;
+  if (!CERTIFIED_BLOBS_CAUSES.has(cause)) return false;
+  if (o.stderr !== "" || !sameHead(py, ts, o) || ts.stdout !== py.stdout || !eq(ts.rows, py.rows))
+    return false;
+  return ts.stderr === `certified blobs not recorded (${cause}); ${CERTIFIED_BLOBS_REPAIR}\n`;
 }
