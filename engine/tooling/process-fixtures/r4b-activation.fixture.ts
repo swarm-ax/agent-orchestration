@@ -11,14 +11,19 @@ import {
   makeRepoFixture,
 } from "../../src/commands/landing/node-compositor-fixture.test.ts";
 import { testCliEntry } from "../test-cli-entry.ts";
-import { writeLandingShellAdapter, writePythonStubs } from "./landing-shell-stubs.fixture.ts";
+import {
+  parsePyStubCalls,
+  writeLandingShellAdapter,
+  writePythonStubs,
+} from "./landing-shell-stubs.fixture.ts";
 
-export { cleanRow, git };
+export { cleanRow, git, parsePyStubCalls };
 
-const ORCH = join(
+export const ORCH = join(
   resolve(import.meta.dirname, "../../.."),
   "skills/agent-orchestration/scripts/orch.py",
 );
+export const BRIDGE_PY = resolve(import.meta.dirname, "../../bridge.py");
 export const REF = "github.com/org/demo#7";
 const NOW = "2026-12-25T10:00:00+00:00";
 export const TIMEOUT_MS = 60_000;
@@ -110,7 +115,7 @@ function normalizeReceipt(value: unknown): unknown {
   return copy;
 }
 
-function parseLedgerDelta(
+export function parseLedgerDelta(
   path: string,
   seedText: string,
   normalizeTs: boolean,
@@ -329,4 +334,77 @@ export function makeAutoMerge(fx: CaseFx): { base1: string; merged: string } {
   git(fx.repo, ["checkout", "-q", "feat"]);
   git(fx.repo, ["merge", "--no-ff", "-qm", "auto-merge", base1]);
   return { base1, merged: git(fx.repo, ["rev-parse", "HEAD"]) };
+}
+
+export function prepareAutoMergeReview(
+  fx: CaseFx,
+  opts?: { withSpyAttributes?: boolean },
+): {
+  base1: string;
+  merged: string;
+  oldBase: string;
+  oldHead: string;
+  seedRows: Row[];
+} {
+  let [oldBase, oldHead] = [fx.base, fx.head];
+  if (opts?.withSpyAttributes === true) {
+    git(fx.repo, ["checkout", "-q", "main"]);
+    oldBase = commitFile(
+      fx.repo,
+      ".gitattributes",
+      "*.txt filter=spy merge=spydriver\n",
+      "spy gitattributes",
+    );
+    git(fx.repo, ["update-ref", "refs/remotes/origin/main", oldBase]);
+    git(fx.repo, ["checkout", "-qb", "spy-feat", oldBase]);
+    oldHead = commitFile(fx.repo, "feat.txt", "feature change\n", "feat");
+    git(fx.repo, ["checkout", "-q", "main"]);
+    git(fx.repo, ["branch", "-f", "feat", oldHead]);
+  }
+  const { base1, merged } = makeAutoMerge(fx);
+  const impl = (base: string, head: string): Row => ({
+    event: "implementation",
+    repo: "demo",
+    ref: REF,
+    role: "implementer",
+    provider: "pool-a",
+    model: "engine-a",
+    effort: "high",
+    family: "fam-a",
+    base,
+    head,
+    ts: "2026-12-25T09:00:00+00:00",
+  });
+  const baseImpl = impl(oldBase, oldHead);
+  const pre = fx.run(
+    "python",
+    "review-round",
+    [
+      "--ref",
+      REF,
+      "--run-id",
+      "r-pre-merge",
+      "--result",
+      "clean",
+      "--evidence",
+      "unit:ok",
+      "--base",
+      oldBase,
+      "--head",
+      oldHead,
+      "--reviewer",
+      "pool-b:engine-b@high",
+      "--implementer",
+      "engine-a",
+      "--repo-dir",
+      fx.repo,
+    ],
+    { seedRows: [baseImpl], withReceipt: false, withNow: true },
+  );
+  assert.equal(pre.rc, 0, pre.stdout + pre.stderr);
+  const preRow = pre.ledgerDelta.find(
+    (r): r is Row => typeof r === "object" && r !== null && (r as Row).event === "review-round",
+  );
+  assert.ok(preRow !== undefined, "expected seeded review-round row");
+  return { base1, merged, oldBase, oldHead, seedRows: [baseImpl, impl(base1, merged), preRow] };
 }
