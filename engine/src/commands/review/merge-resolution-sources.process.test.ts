@@ -495,3 +495,14 @@ void test("cross-base non-merge regression: pure linear rebase resolution remain
     { rc: 0 },
   );
 });
+
+void test("cross-base missing prior base with current merge restores commits matching Python", () => {
+  const ref = "feat-408";
+  const missingSha = "f".repeat(40);
+  compareCli(
+    "full-missing-prior-base-with-merge",
+    [revRow(ref, "r1", missingSha, fx.h1, FINDING)],
+    roundArgv(ref, fx.b1, fx.m1Fix, ["--resolves", "r1"]),
+    { rc: 1, contains: ["restore", missingSha] },
+  );
+});

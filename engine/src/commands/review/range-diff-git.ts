@@ -146,11 +146,14 @@ function rebasedResolution(
 ): boolean | null | Unavailable {
   const obs = new VersionObservation(git, repoDir, cur[1]);
   obs.loadObjects({ base: old[0], head: old[1] }, { base: cur[0], head: cur[1] });
-  const [r1, r2] = [readLinearSpan(obs, git, old), readLinearSpan(obs, git, cur)];
-  if (r1.kind === "merge" || r2.kind === "merge") return null;
+  const r1 = readLinearSpan(obs, git, old);
   if (r1.kind === "unavailable") return r1.error;
+  if (r1.kind === "merge") return null;
+  if (r1.kind === "invalid") return false;
+  const r2 = readLinearSpan(obs, git, cur);
   if (r2.kind === "unavailable") return r2.error;
-  if (r1.kind === "invalid" || r2.kind === "invalid") return false;
+  if (r2.kind === "merge") return null;
+  if (r2.kind === "invalid") return false;
   if (r1.fact.base === r2.fact.base || r1.count !== r2.count) return false;
   const mb = git(["merge-base", "--all", r1.fact.base, r2.fact.base]);
   const shared = mb.text.trim();
