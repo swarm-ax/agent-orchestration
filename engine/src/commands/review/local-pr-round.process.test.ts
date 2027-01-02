@@ -282,23 +282,31 @@ void test("r2 with --delta-from and --resolves matches Python across both crossi
         ledger: s.ledger,
         now: NOW,
       });
-    assert.equal(runPy(twin, "review-round", r1(twin)).rc, 0);
-    if (r1Engine === "python") assert.equal(runPy(crossed, "review-round", r1(crossed)).rc, 0);
-    else {
+    if (r1Engine === "ts") {
+      // #3391: fresh unverified `pr-1` in a GitHub-backed checkout holds before writing.
       const r1Ts = runTs(crossed, r1(crossed));
       assert.equal(r1Ts.status, "handled");
-      assert.equal(r1Ts.exitCode, 0);
+      assert.equal(r1Ts.exitCode, 3);
+      assert.equal(r1Ts.stderr, "");
+      assert.ok(
+        r1Ts.stdout.startsWith("action: hold review-round;") &&
+          r1Ts.stdout.includes("nothing was written;") &&
+          r1Ts.stdout.includes("orch.py review-round ") &&
+          r1Ts.stdout.includes("github.com/example/demo"),
+        r1Ts.stdout,
+      );
+      assert.equal(readFileSync(crossed.ledger, "utf8"), "");
+      continue;
     }
+    assert.equal(runPy(twin, "review-round", r1(twin)).rc, 0);
+    assert.equal(runPy(crossed, "review-round", r1(crossed)).rc, 0);
     const [r2Py, r2Ts] = [runPy(twin, "review-round", r2(twin)), runTs(crossed, r2(crossed))];
     assert.equal(r2Py.rc, 0, r2Py.stdout);
     assert.equal(r2Ts.status, "handled", JSON.stringify(r2Ts));
     assert.equal(r2Ts.exitCode, 0);
     assert.equal(r2Ts.stdout, r2Py.stdout);
     assert.equal(r2Ts.stderr, r2Py.stderr);
-    assert.deepEqual(
-      readRows(crossed.ledger, r1Engine === "ts"),
-      readRows(twin.ledger, r1Engine === "ts"),
-    );
+    assert.deepEqual(readRows(crossed.ledger, false), readRows(twin.ledger, false));
     const [lcCrossed, lcTwin] = [
       runPy(crossed, "land-check", lc(crossed)),
       runPy(twin, "land-check", lc(twin)),
