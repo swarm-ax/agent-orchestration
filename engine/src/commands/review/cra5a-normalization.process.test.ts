@@ -64,6 +64,17 @@ function setup(t: TestContext) {
       assert.equal(result.status, "defer", JSON.stringify({ py, result }));
       assert.equal(readFileSync(tsLedger, "utf8"), seed);
       if (!allowGit) assert.deepEqual(gitCalls(), calls);
+    } else if (
+      py.rc === 0 &&
+      mode === self &&
+      (ref === "PR-1" || ref === "0042") &&
+      result.status === "handled"
+    ) {
+      // #3391: unverified short refs hold before writing rather than recording an unverified row.
+      assert.equal(result.exitCode, 3);
+      assert.equal(result.stderr, "");
+      assert.ok(result.stdout.includes("names no verified repository"), result.stdout);
+      assert.equal(readFileSync(tsLedger, "utf8"), seed);
     } else {
       assert.equal(result.status, "handled", JSON.stringify(result));
       assert.equal(result.exitCode, py.rc);
@@ -230,6 +241,18 @@ for (const repo of ["widget", "canon", " widget ", "dir/widget", "widget/"]) {
 
 void test("shadow keeps the raw short number", (t) => {
   const { compare } = setup(t);
+  const capRow = {
+    event: "review-round",
+    repo: "widget",
+    run_id: "p1",
+    ref: "a#b#0042",
+    result: "clean",
+  };
+  const cap = compare([capRow], "0042", ["--cap"], false);
+  assert.ok(
+    cap.stdout.includes("advisory: 0042 (cap) current=distinct shadow=unresolved"),
+    cap.stdout,
+  );
   const row = { event: "self-review", repo: "widget", run_id: "p1", ref: "a#b#0042" };
   const py = compare([row], "0042", self, false);
   assert.ok(py.stdout.includes("shadow=") || py.rc === 3, py.stdout);

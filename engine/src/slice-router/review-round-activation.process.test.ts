@@ -166,7 +166,7 @@ void test("dispatchSliceB runs review-round natively under ts and respects pytho
   const argv = [
     "--self",
     "--ref",
-    "PR-10",
+    "item-10",
     "--run-id",
     "s1",
     "--repo-dir",
@@ -197,7 +197,7 @@ void test("dispatchSliceB runs review-round natively under ts and respects pytho
   const handled = dispatchSliceB("review-round", argv, makeCtx());
   assert.equal(handled.status, "handled", JSON.stringify(handled));
   assert.equal(handled.exitCode, 0);
-  assert.ok(handled.stdout.includes("self-review: 1/2 for PR-10"), handled.stdout);
+  assert.ok(handled.stdout.includes("self-review: 1/2 for item-10"), handled.stdout);
   assert.equal(readRows(sb.ledger).length, 1);
 });
 
@@ -221,7 +221,7 @@ await test("runNodePorted handles review-round natively under ts and falls back 
       "review-round",
       "--self",
       "--ref",
-      "PR-11",
+      "item-11",
       "--run-id",
       "s1",
       "--repo-dir",
@@ -245,11 +245,11 @@ await test("runNodePorted handles review-round natively under ts and falls back 
   );
   assert.equal(rc, 0, stderr);
   assert.equal(followCalls, 0, "native TS handler must not call followRound");
-  assert.ok(stdout.includes("self-review: 1/2 for PR-11"), stdout);
+  assert.ok(stdout.includes("self-review: 1/2 for item-11"), stdout);
   assert.equal(readRows(sb.ledger).length, 1);
 
   const deferredRc = await runNodePorted(
-    ["review-round", "--brief", "--ref", "app#11", "--repo-dir", repo.dir, "--ledger", sb.ledger],
+    ["review-round", "--brief", "--ref", "item/11", "--repo-dir", repo.dir, "--ledger", sb.ledger],
     {
       env: sb.env,
       cwd: repo.dir,
@@ -468,7 +468,7 @@ await test("review-round exhausts its 30 s budget without Python or ledger write
         "review-round",
         "--self",
         "--ref",
-        "PR-12",
+        "item-12",
         "--run-id",
         "s1",
         "--ledger",

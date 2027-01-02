@@ -88,7 +88,16 @@ function both(argv: readonly string[]) {
 }
 
 const range = ["--base", fx.base, "--head", fx.head, "--now", "2026-12-30T10:00:00Z"];
-const round = ["review-round", "--ref", "PR-1", "--run-id", "r1", "--repo-dir", fx.repo, ...range];
+const round = [
+  "review-round",
+  "--ref",
+  "github.com/org/demo#1",
+  "--run-id",
+  "r1",
+  "--repo-dir",
+  fx.repo,
+  ...range,
+];
 const setting = ["--reviewer", "claude:claude-opus-5-5@high"];
 setting.push("--implementer", "codex:gpt-6-3-astra@high", "--evidence", "diff-ok");
 const land = ["land-check", "--ref", "PR-1", "--risk", "low", "--repo", fx.repo, ...range];

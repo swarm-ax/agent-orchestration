@@ -180,7 +180,7 @@ for (const spec of [
     args: (s: ReturnType<typeof setupRepo>) => [
       "review-round",
       "--ref",
-      "PR-1",
+      "github.com/org/demo#1",
       "--run-id",
       "run-1",
       "--base",
@@ -197,7 +197,7 @@ for (const spec of [
     expected: (s: ReturnType<typeof setupRepo>) =>
       [
         `warning: head already in target main of origin; run git -C ${s.repo} fetch origin && git -C ${s.repo} remote set-head origin --auto, or rerun with --adapter github`,
-        "round: 1/3 for PR-1",
+        "round: 1/3 for github.com/org/demo#1",
         `evidence: ${s.sha}..${s.sha} (full)`,
         WARN,
         "action: fix the findings and re-review the delta",
