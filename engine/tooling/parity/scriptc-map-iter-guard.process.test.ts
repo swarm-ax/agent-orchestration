@@ -2,14 +2,15 @@
 // allows the safe ones, fails closed on IR it cannot read, and the safe rewrites print Node's values
 // in --optimization release and speed builds. Delete with the guard once #5798 is fixed upstream.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { superviseCommand } from "../../src/lifecycle-supervisor.ts";
 import { emitIr, guardNativeIr, MAP_ITER_ACTION, mapIterLoops } from "./scriptc-map-iter-guard.ts";
 
 const engine = fileURLToPath(new URL("../..", import.meta.url));
@@ -231,30 +232,7 @@ esac
   });
 });
 
-const NATIVE_ENTRIES = [
-  "src/native.ts",
-  "tooling/projection-parity.ts",
-  "src/index-store/entry.ts",
-  "src/idempotency-sqlite.ts",
-];
-
-await test("native-build.ts guards every native entry with guardNativeIr", () => {
-  const source = readFileSync(join(engine, "tooling", "native-build.ts"), "utf8");
-  const nativeMatch = /^const nativeEntry = "([^"]+)";$/mu.exec(source);
-  const extraMatch = /^const extraEntries = \[([\s\S]*?)\];$/mu.exec(source);
-  assert.ok(nativeMatch?.[1] !== undefined, "missing nativeEntry in tooling/native-build.ts");
-  assert.ok(extraMatch?.[1] !== undefined, "missing extraEntries in tooling/native-build.ts");
-  const extras = [...extraMatch[1].replaceAll(/\/\/.*$/gmu, "").matchAll(/"([^"]+)"/gu)].map(
-    (match) => match[1],
-  );
-  const guarded = [nativeMatch[1], ...extras];
-  for (const entry of NATIVE_ENTRIES) {
-    assert.ok(guarded.includes(entry), `native-build.ts must guard ${entry}`);
-  }
-  assert.match(source, /guardNativeIr\(\[nativeEntry, \.\.\.extraEntries\], env, state\)/u);
-  assert.match(source, /^\s*await guard;$/mu);
-});
-
+// Live native-build.ts guardNativeIr wiring is tested in tooling/native-build.process.test.ts.
 await test("guardNativeIr passes multiple clean entries", async (t) => {
   const { dir, env } = scratch(t);
   const cleanA = program(dir, ALLOW.slice(0, 2));
@@ -314,37 +292,56 @@ function report(minItems: number, decay: number): string[] {
 console.log(JSON.stringify({ sums: sums(2), report: report(1, 1.5) }));
 `;
 
-function runAsync(
+async function runAsync(
   command: string,
   args: string[],
   options: { env?: NodeJS.ProcessEnv; timeout: number },
 ): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { env: options.env, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, options.timeout);
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      stderr += chunk;
-    });
-    child
-      .once("error", (error) => {
-        clearTimeout(timer);
-        reject(error);
-      })
-      .once("close", (status) => {
-        clearTimeout(timer);
-        if (timedOut) reject(new Error(`${command} timed out after ${options.timeout}ms`));
-        else resolve({ status, stdout, stderr });
-      });
+  const proc = superviseCommand(command, args, {
+    ...(options.env !== undefined && { env: options.env }),
+    stdio: ["ignore", "pipe", "pipe"],
   });
+  let stdout = "";
+  let stderr = "";
+  const state = { timedOut: false };
+  proc.child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  proc.child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const drained = Promise.all(
+    [proc.child.stdout, proc.child.stderr].map((stream) =>
+      stream === null
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            stream.once("close", resolve).once("error", resolve);
+          }),
+    ),
+  );
+  const timer = setTimeout(() => {
+    state.timedOut = true;
+    proc.cancel("SIGTERM");
+  }, options.timeout);
+  const result = await proc.done.finally(() => clearTimeout(timer));
+  if (result.error !== null) {
+    proc.child.stdout?.destroy();
+    proc.child.stderr?.destroy();
+    throw new Error(result.error);
+  }
+  let grace: NodeJS.Timeout | undefined;
+  await Promise.race([
+    drained,
+    new Promise<void>((resolve) => {
+      grace = setTimeout(() => {
+        proc.child.stdout?.destroy();
+        proc.child.stderr?.destroy();
+        resolve();
+      }, 200);
+    }),
+  ]).finally(() => clearTimeout(grace));
+  if (state.timedOut) throw new Error(`${command} timed out after ${options.timeout}ms`);
+  return { status: result.code, stdout, stderr };
 }
 
 await test("the safe rewrites of both scriptc#5798 repros print Node's values in release and speed builds", async (t) => {
