@@ -7,8 +7,18 @@ import { runKey } from "../shared/run-id.ts";
 import { capRefKey } from "./review-rows.ts";
 import type { classifySubject } from "./subject-identity.ts";
 
-type Subject = ReturnType<typeof classifySubject>;
-type Item = Subject["rows"][number];
+type Full = ReturnType<typeof classifySubject>;
+type Keys =
+  | "row"
+  | "position"
+  | "digest"
+  | "relation"
+  | "reason"
+  | "prefix"
+  | "linked"
+  | "linkedOnly";
+type Item = Pick<Full["rows"][number], Keys>;
+type Subject = Pick<Full, "raw" | "project" | "aliases"> & { readonly rows: readonly Item[] };
 type CountMode = "patch" | "review";
 type Options = {
   roundCounting?: CountMode;
@@ -240,8 +250,8 @@ type PossibleSpend = {
   conflictingDigests: ReadonlySet<string>;
 };
 
-/** Project spend from one acquired snapshot. Proven digests still require review qualification. */
-export function possibleReviewSpend(subject: Subject, options: Options = {}): PossibleSpend {
+/** Project spend from pre-classified rows without implicit record-layout narrowing. */
+export function possibleReviewSpendRows(subject: Subject, options: Options = {}): PossibleSpend {
   const {
     roundCounting = "patch",
     spendLimit = 2,
@@ -283,4 +293,22 @@ export function possibleReviewSpend(subject: Subject, options: Options = {}): Po
     unresolvedSlotDigests,
     conflictingDigests: conflicts,
   };
+}
+
+/** Project spend from one acquired snapshot. Proven digests still require review qualification. */
+export function possibleReviewSpend(subject: Full, options: Options = {}): PossibleSpend {
+  const rows: Item[] = subject.rows.map((r) => ({
+    row: r.row,
+    position: r.position,
+    digest: r.digest,
+    relation: r.relation,
+    reason: r.reason,
+    prefix: r.prefix,
+    linked: r.linked,
+    linkedOnly: r.linkedOnly,
+  }));
+  return possibleReviewSpendRows(
+    { raw: subject.raw, project: subject.project, aliases: subject.aliases, rows },
+    options,
+  );
 }
