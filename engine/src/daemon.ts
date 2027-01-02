@@ -312,30 +312,32 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
   }
 }
 
-function statAt(path: string, root: boolean) {
+type Source = { id: string; directory: boolean; ctimeMs: number };
+
+// chmod moves only ctime, and Python adds __pycache__ to a folder, so the id holds neither. A root
+// may be a link to what is watched; its children are compared as links.
+function sourceAt(path: string, root: boolean): Source | undefined {
   const link = lstatSync(path, { throwIfNoEntry: false });
-  return root && link?.isSymbolicLink() === true ? statSync(path, { throwIfNoEntry: false }) : link;
+  const stat =
+    root && link?.isSymbolicLink() === true ? statSync(path, { throwIfNoEntry: false }) : link;
+  if (stat === undefined) return undefined;
+  const directory = stat.isDirectory();
+  const id = directory ? String(stat.ino) : `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+  return { id, directory, ctimeMs: stat.ctimeMs };
 }
 
-function changedDuringStartup(path: string, root = true): string | undefined {
-  const stat = statAt(path, root);
-  if (stat === undefined) return undefined;
-  const dir = stat.isDirectory();
-  if (stat.ctimeMs >= performance.timeOrigin) {
-    // mkdir can timestamp the parent later than the child. Still scan every source below.
-    const cache =
-      path === scriptsRoot && dir
-        ? lstatSync(path + "/__pycache__", { throwIfNoEntry: false })
-        : undefined;
-    if (cache?.isDirectory() !== true || cache.birthtimeMs < performance.timeOrigin) return path;
+function readSources(roots: string[]): Map<string, Source> {
+  const found = new Map<string, Source>();
+  function visit(path: string, root: boolean) {
+    const source = sourceAt(path, root);
+    if (source === undefined) return;
+    found.set(path, source);
+    if (source.directory)
+      for (const name of readdirSync(path))
+        if (name !== "__pycache__") visit(path + "/" + name, false);
   }
-  if (!dir) return undefined;
-  for (const name of readdirSync(path)) {
-    if (name === "__pycache__") continue;
-    const changed = changedDuringStartup(path + "/" + name, false);
-    if (changed !== undefined) return changed;
-  }
-  return undefined;
+  for (const path of roots) visit(path, true);
+  return found;
 }
 
 function watchFailure(path: string, error: unknown) {
@@ -347,35 +349,24 @@ function watchFailure(path: string, error: unknown) {
   return new Error(`${JSON.stringify(path)}: ${reason}`, { cause: error });
 }
 
-// A downloaded bundle has no engine sources or bridge.py: its engine root is the installed skill.
-const present = (paths: string[]): string[] => paths.filter((path) => existsSync(path));
-
-function watchSources(signal: AbortSignal, stop: () => void, paths: string[], startup = true) {
-  const snapshots = new Map<string, string>();
-  function snapshot(path: string, root = true) {
-    const stat = statAt(path, root);
-    if (stat === undefined) return;
-    snapshots.set(path, `${stat.ino}:${stat.size}:${stat.mtimeMs}`);
-    if (stat.isDirectory())
-      for (const name of readdirSync(path))
-        if (name !== "__pycache__") snapshot(path + "/" + name, false);
-  }
-  for (const path of paths) snapshot(path);
-  function changed(path: string) {
-    if (signal.aborted) return;
-    console.error(`Source changed at ${JSON.stringify(path)}; action: restart daemon --foreground`);
-    stop();
-  }
+// `before` is read before the code that uses these sources loads, so an edit meanwhile still counts.
+function watchSources(
+  signal: AbortSignal,
+  stop: () => void,
+  changed: (path: string) => void,
+  paths: string[],
+  before = readSources(paths),
+) {
   const opened: ReturnType<typeof watch>[] = [];
-  for (const path of paths) {
+  // A downloaded bundle has no bridge.py.
+  for (const path of paths.filter((root) => existsSync(root))) {
     try {
       const directory = statSync(path).isDirectory();
       const watcher = watch(path, { recursive: directory }, (_, file) => {
         if (file !== null && file.split("/").includes("__pycache__")) return;
         const target = file === null || !directory ? path : path + "/" + file;
-        const stat = lstatSync(target, { throwIfNoEntry: false });
-        const current = stat === undefined ? undefined : `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
-        if (file === null || current !== snapshots.get(target)) changed(target);
+        const current = sourceAt(target, target === path)?.id;
+        if (file === null || current !== before.get(target)?.id) changed(target);
       });
       opened.push(watcher);
       watcher.on("error", (error) => {
@@ -390,14 +381,11 @@ function watchSources(signal: AbortSignal, stop: () => void, paths: string[], st
   }
   for (const watcher of opened)
     signal.addEventListener("abort", () => watcher.close(), { once: true });
-  if (!startup) return;
-  for (const path of paths) {
-    const source = changedDuringStartup(path);
-    if (source !== undefined) {
-      changed(source);
-      break;
-    }
-  }
+  const after = readSources(paths);
+  const edited = [...before.keys(), ...after.keys()].find(
+    (path) => before.get(path)?.id !== after.get(path)?.id,
+  );
+  if (edited !== undefined) changed(edited);
 }
 
 type ListenArgs = {
@@ -425,6 +413,7 @@ async function listen(args: ListenArgs): Promise<number> {
     recorded === undefined
       ? backend === "python" || config.durable
       : interpreterAt(recorded.path)?.id === recorded.id;
+  const pythonPaths = [scriptsRoot, engineRoot + "/bridge.py"];
   const options = {
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
@@ -435,7 +424,7 @@ async function listen(args: ListenArgs): Promise<number> {
     onSpawnPython: () => {
       if (!canUsePython()) throw new Error("python3 changed");
       if (pythonState.scriptsId !== undefined) return;
-      watchSources(sources.signal, stop, present([scriptsRoot, engineRoot + "/bridge.py"]), false);
+      watchSources(sources.signal, stop, reportChange, pythonPaths);
       pythonState.scriptsId = directoryId(scriptsRoot);
     },
   };
@@ -483,29 +472,22 @@ async function listen(args: ListenArgs): Promise<number> {
       );
     stop();
   };
-  const captured = captureBundle(engineRoot);
+  const captured = captureBundle(engineRoot, engineVersion);
   if (captured !== undefined && "stale" in captured) {
     reportChange(captured.stale);
     return 0;
   }
   const bundle = captured;
   const engineDirectory = directoryId(engineRoot);
-  const staleFile = (file: string, id: string): boolean => {
-    try {
-      return fileIdentity(file) !== id;
-    } catch (error) {
-      if (isEloop(error)) throw error;
-      return true;
-    }
-  };
   function currentEngine(): boolean {
     try {
       if (bundle !== undefined) {
-        const bad = staleFile(bundle.entryPath, bundle.entryId)
-          ? bundle.entryPath
-          : bundle.skillId !== undefined && staleFile(bundle.skillPath, bundle.skillId)
-            ? bundle.skillPath
-            : undefined;
+        const bad =
+          fileIdentity(bundle.entryPath) !== bundle.entryId
+            ? bundle.entryPath
+            : fileIdentity(bundle.skillPath) !== bundle.skillId
+              ? bundle.skillPath
+              : undefined;
         const nextSkill = bad ?? checkSkillCycle();
         if (bad !== undefined || nextSkill !== bundle.skillPath) {
           reportChange(nextSkill);
@@ -528,18 +510,24 @@ async function listen(args: ListenArgs): Promise<number> {
     stop();
     return false;
   }
+  const engineSources = engineRoot + "/src";
+  const paths = [
+    ...(bundle === undefined ? [engineSources] : []),
+    ...(backend === "python" ? pythonPaths : []),
+  ];
+  const before = readSources(paths);
+  // The engine modules load before that snapshot, where only ctime shows a back-dated edit.
+  const early = [...before].find(
+    ([path, source]) => path.startsWith(engineSources) && source.ctimeMs >= performance.timeOrigin,
+  );
   try {
     const dispatcher = await workerProcess(stop, config, backend, recorded?.path);
     try {
       const pyBacked = dispatcher.child !== undefined;
-      const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
-      if (bundle !== undefined) {
-        const touched = watchBundle(sources.signal, stop, bundle, currentEngine, watchFailure);
-        if (pyPaths.length > 0) watchSources(sources.signal, stop, present(pyPaths), false);
-        if (touched !== undefined) reportChange(touched);
-      } else {
-        watchSources(sources.signal, stop, present([engineRoot + "/src", ...pyPaths]));
-      }
+      if (bundle !== undefined)
+        watchBundle(sources.signal, stop, bundle, currentEngine, watchFailure);
+      watchSources(sources.signal, stop, reportChange, paths, before);
+      if (early !== undefined) reportChange(early[0]);
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
       const python = () => (canUsePython() ? (recorded?.path ?? "python3") : undefined);
       const run = { ...args, python, currentEngine, bundled: bundle !== undefined };

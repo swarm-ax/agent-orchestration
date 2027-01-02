@@ -1,11 +1,12 @@
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
-import { realpathSync, statSync, watch } from "node:fs";
+import { readFileSync, realpathSync, statSync, watch } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { bridgeArgs } from "./bridge-script.ts";
 import { lineReader } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
+import { buildId, checkoutIdentity } from "./daemon-identity.ts";
 import { isCheckoutRoot, selfEntry } from "./self-entry.ts";
 import { skillFile } from "./skill-dir.ts";
 export { daemonBackend, permitsLine } from "./rpc-backend.ts";
@@ -30,15 +31,18 @@ const eloopError = (path: string, cause: unknown): NodeJS.ErrnoException =>
     { code: "ELOOP", path },
   );
 
-/** Canonical path + dev/ino/size/mtimeNs identity without ctime (chmod-invariant). */
-export function fileIdentity(path: string): string {
+/**
+ * Canonical path + dev/ino/size/mtimeNs identity without ctime (chmod-invariant), or undefined for
+ * an unreadable path. A link cycle throws.
+ */
+export function fileIdentity(path: string): string | undefined {
   try {
     const real = realpathSync(path);
     const stat = statSync(real, { bigint: true });
     return `${real}\0${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
   } catch (error) {
     if (isEloop(error)) throw eloopError(path, error);
-    throw error;
+    return undefined;
   }
 }
 
@@ -55,28 +59,35 @@ export function checkSkillCycle(): string {
   return skillFile("SKILL.md");
 }
 
-function tryId(path: string): string | undefined {
-  try {
-    return fileIdentity(path);
-  } catch (error) {
-    if (isEloop(error)) throw error;
-    return undefined;
-  }
-}
+const realOf = (id: string): string => id.slice(0, id.indexOf("\0"));
+const touched = (id: string | undefined): boolean =>
+  id !== undefined && Number(id.slice(id.lastIndexOf(":") + 1)) / 1e6 >= performance.timeOrigin;
 
-export function captureBundle(engineRoot: string): BundleState | { stale: string } | undefined {
+/** Takes each identity first, then checks that the file still holds what this process loaded. */
+export function captureBundle(
+  engineRoot: string,
+  engineVersion: string,
+): BundleState | { stale: string } | undefined {
   if (isCheckoutRoot(engineRoot)) return undefined;
   const skillPath = checkSkillCycle();
   const loaded = selfEntry();
   const loadedReal = realpathSync(loaded);
   const invoked = process.argv[1];
   const entryPath = invoked !== undefined && invoked !== "" ? resolve(invoked) : loaded;
-  const entryId = tryId(entryPath);
-  if (entryId === undefined || entryId.slice(0, entryId.indexOf("\0")) !== loadedReal)
+  const entryId = fileIdentity(entryPath);
+  if (
+    entryId === undefined ||
+    realOf(entryId) !== loadedReal ||
+    touched(entryId) ||
+    !readFileSync(loadedReal).includes(buildId())
+  )
     return { stale: entryPath };
-  const skillId = tryId(skillPath);
+  const skillId = fileIdentity(skillPath);
+  const now = checkoutIdentity(engineRoot, false, true);
+  if (touched(skillId) || now.engine_root !== engineRoot || now.engine_version !== engineVersion)
+    return { stale: skillPath };
   const tracked = [entryPath, loadedReal];
-  if (skillId !== undefined) tracked.push(skillPath, skillId.slice(0, skillId.indexOf("\0")));
+  if (skillId !== undefined) tracked.push(skillPath, realOf(skillId));
   return {
     entryPath,
     entryId,
@@ -92,7 +103,7 @@ export function watchBundle(
   bundle: BundleState,
   currentEngine: () => boolean,
   onFailure: (path: string, error: unknown) => Error,
-): string | undefined {
+): void {
   const opened: ReturnType<typeof watch>[] = [];
   for (const dir of bundle.watchDirs)
     try {
@@ -111,12 +122,6 @@ export function watchBundle(
       throw onFailure(dir, error);
     }
   signal.addEventListener("abort", () => opened.forEach((w) => w.close()), { once: true });
-  const paths =
-    bundle.skillId === undefined ? [bundle.entryPath] : [bundle.entryPath, bundle.skillPath];
-  return paths.find((path) => {
-    const stat = statSync(path, { throwIfNoEntry: false });
-    return stat === undefined || stat.mtimeMs >= performance.timeOrigin;
-  });
 }
 
 export async function workerProcess(

@@ -16,7 +16,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { fileIdentity } from "./daemon-worker.ts";
+import { fileIdentity as identityOf } from "./daemon-worker.ts";
+
+const fileIdentity = (path: string): string => identityOf(path) ?? "unreadable";
 
 await test("fileIdentity tracks canonical path, content, and inode while ignoring chmod", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ao-id-")));
@@ -43,6 +45,22 @@ await test("fileIdentity tracks canonical path, content, and inode while ignorin
   appendFileSync(file, "!");
   assert.notEqual(fileIdentity(file), afterReplace);
   assert.ok(lstatSync(file).isFile());
+});
+
+await test("each fileIdentity field detects a change that leaves the others equal", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ao-field-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "plain.txt");
+  const at = (content: string, seconds: number) => {
+    writeFileSync(file, content);
+    utimesSync(file, seconds, seconds);
+    return fileIdentity(file);
+  };
+  const initial = at("abcd", 1);
+  assert.notEqual(at("dcba", 2), initial, "equal length, other mtime");
+  assert.notEqual(at("abcde", 1), initial, "other length, equal mtime");
+  const { dev, ino } = lstatSync(file, { bigint: true });
+  assert.ok(fileIdentity(file).startsWith(`${file}\0${dev}:${ino}:`), "device and inode");
 });
 
 await test("fileIdentity follows 4+ symlink hops and detects intermediate rotation", (t) => {

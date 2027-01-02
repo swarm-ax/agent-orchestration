@@ -1,8 +1,6 @@
 // Bundled daemon freshness gate (Layer 1 currentEngine + Layer 2 immediate-parent watch) tests.
 // Covers closed 12-case table: Cases 3, 4 (R2), 5 (R3), 6 (R4), 7 (R6), 8 (ELOOP/R7), 10, 11.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import {
   appendFileSync,
   existsSync,
@@ -23,60 +21,15 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import {
+  bootDaemon,
+  healthReq,
+  rotate,
+  sendRaw,
+  sleep,
+  stopQuietly,
+} from "./installed-bundle-daemon.fixture.ts";
 import { install, run } from "./installed-bundle.fixture.ts";
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const healthReq = (id = 1, handshake?: Record<string, unknown>) =>
-  JSON.stringify({ jsonrpc: "2.0", id, method: "daemon.health", ...handshake }) + "\n";
-const rotate = (link: string, target: string) => {
-  symlinkSync(target, link + ".next");
-  renameSync(link + ".next", link);
-};
-
-async function bootDaemon(
-  cmd: string,
-  args: string[],
-  env: NodeJS.ProcessEnv,
-  expectListening = true,
-) {
-  const child = spawn(cmd, args, { env, cwd: env.HOME });
-  let output = "";
-  let errors = "";
-  child.stdout.on("data", (text) => (output += String(text)));
-  child.stderr.on("data", (text) => (errors += String(text)));
-  const closed = once(child, "close", { signal: AbortSignal.timeout(15_000) });
-  if (expectListening) {
-    for (let tries = 0; !output.includes("listening "); tries += 1) {
-      assert.ok(tries < 300 && child.exitCode === null, "not started: " + output + errors);
-      await sleep(50);
-    }
-  }
-  return { child, closed, output: () => output, errors: () => errors };
-}
-
-async function stopQuietly(child: ReturnType<typeof spawn>) {
-  if (child.exitCode === null) {
-    child.kill("SIGTERM");
-    await once(child, "close");
-  }
-}
-
-function sendRaw(socketFile: string, payload: string): Promise<string> {
-  return new Promise((resolve) => {
-    const conn = createConnection(socketFile);
-    let data = "";
-    conn.on("data", (chunk) => {
-      data += String(chunk);
-      if (data.includes("\n")) {
-        conn.end();
-        resolve(data);
-      }
-    });
-    conn.on("error", () => resolve(data));
-    conn.on("close", () => resolve(data));
-    conn.write(payload);
-  });
-}
 
 function makeBundleCopies(base: string, bundleBytes: Buffer) {
   const a = join(base, "a");
