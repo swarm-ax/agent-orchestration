@@ -111,6 +111,14 @@ const sameFn = (a?: h.Admission) => (a ? (r: rev.Row, ok: boolean) => a.isSame(r
 export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   const hc = { a: t.a, root: t.root, repo: t.repo, env: o.env, conf: o.conflictConfined };
   const io = st.capIo(t, o.cwd, o.env, o.admission);
+  // Snapshot preparation is speculative. Only the validated attempt can report history.
+  const [adm, same] = [o.admission, sameFn(o.admission)];
+  const shadowLines: string[] = [];
+  const reportHistory = () => shadowLines.splice(0).forEach((l) => t.out.print(l));
+  const shadowMatch =
+    adm &&
+    ((r: rev.Row, ok: boolean, rd: string) =>
+      adm.shadowMatch(r, ok, rd, (l) => void shadowLines.push(l)));
   const correction = createCorrectionPorts({
     a: t.a,
     root: t.root,
@@ -121,11 +129,8 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     assets: t.assets,
     env: o.env,
     cwd: o.cwd,
+    shadowMatch,
   });
-  // Snapshot preparation is speculative. Only the validated attempt can report history.
-  const [adm, same] = [o.admission, sameFn(o.admission)];
-  const shadowLines: string[] = [];
-  const reportHistory = () => shadowLines.splice(0).forEach((l) => t.out.print(l));
   let pin: ReturnType<typeof st.pinRange> | undefined;
   let patch: { value: string | undefined } | undefined;
   const checks: Pick<rev.DecideHooks, "patchHold" | "pinRange"> = {
@@ -153,7 +158,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
             return answer;
           };
         } catch (error) {
-          if (!(error instanceof rev.PyValueError)) throw error;
+          if (error instanceof h.Defer || h.deferralReason(error) !== undefined) throw error;
           return () => {
             reportHistory();
             throw error;
@@ -176,11 +181,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     },
     refreshScope: () => undefined,
     history: () => {
-      const m =
-        adm &&
-        ((r: rev.Row, ok: boolean, rd: string) =>
-          adm.shadowMatch(r, ok, rd, (l) => void shadowLines.push(l)));
-      const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al, m);
+      const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al, shadowMatch);
       precheckDecide(t, seen, o, io.al, checks);
       return seen;
     },
@@ -206,9 +207,19 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   };
 }
 
+function precheckHistory(hc: st.HoldCtx, inp: RI, o: Opts): rev.CapHistory | undefined {
+  try {
+    return st.nodeCapHistory(inp.path, hc.repo, inp.record.ref, inp.aliases, sameFn(o.admission));
+  } catch (error) {
+    if (error instanceof rev.PyValueError) return undefined;
+    throw error;
+  }
+}
+
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
-  const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases, sameFn(o.admission));
+  const seen = precheckHistory(hc, inp, o);
+  if (seen === undefined) return;
   const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
   const prev = idx < 0 ? undefined : seen.rounds[idx];
   if (prev === undefined) {

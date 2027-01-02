@@ -10,7 +10,7 @@ import {
   type ViewPorts,
 } from "./record-view.ts";
 import { reportInputs, type ReportInputs } from "./report-inputs.ts";
-import { Defer } from "./report-text.ts";
+import { Defer, deferralReason } from "./report-text.ts";
 import { appendedReview, type ReviewWrite } from "./review-append.ts";
 import { reviewTurn, type Turn, type TurnHooks } from "./turn.ts";
 import { pyEquals } from "./values.ts";
@@ -280,15 +280,21 @@ export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTu
     repoTransfers: ports.repoTransfers,
     legacyItemRefs: ports.legacyItemRefs,
   };
-  const result = withReviewSnapshot(input.path, ports, target, (lines, current) => {
-    ports.preflight?.(lines, current);
-    const entries = deferBeforeLock(ports)();
-    const view = reviewView(input.record, input.aliases, ports, entries, new Set(names));
-    if (view.kind === "invalid") return unchanged(invalid(view.message));
-    return input.record.event === "review-round"
-      ? reviewRound(input, view, ports)
-      : selfReview(input, view, ports);
-  });
+  let result: RecordedTurn;
+  try {
+    result = withReviewSnapshot(input.path, ports, target, (lines, current) => {
+      ports.preflight?.(lines, current);
+      const entries = deferBeforeLock(ports)();
+      const view = reviewView(input.record, input.aliases, ports, entries, new Set(names));
+      if (view.kind === "invalid") return unchanged(invalid(view.message));
+      return input.record.event === "review-round"
+        ? reviewRound(input, view, ports)
+        : selfReview(input, view, ports);
+    });
+  } catch (error) {
+    if (deferralReason(error) === undefined) ports.accepted?.();
+    throw error;
+  }
   ports.accepted?.();
   return result;
 }

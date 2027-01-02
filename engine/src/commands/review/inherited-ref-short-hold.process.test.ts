@@ -210,7 +210,7 @@ const fullArgv = (side: Side, args: readonly string[]) => [
 function runPy(side: Side, argv: readonly string[]) {
   const res = spawnSync("python3", ["-IB", ORCH, "review-round", ...argv], {
     cwd: side.work,
-    env: side.env,
+    env: { ...side.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
   });
   return { rc: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
