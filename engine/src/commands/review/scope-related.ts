@@ -23,7 +23,7 @@ import {
 import { effectiveHarness } from "../../reviewer-selection/provider-view.ts";
 import { isDict, PyFloat, PyInt, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
 import { aliasRepo, pythonRegex, repoAliases, repoKey, strip, type Git } from "./round-adapters.ts";
-import { createForeignScope, hasControlField, noLinkedIssues } from "./scope-foreign.ts";
+import { createForeignScope, noLinkedIssues } from "./scope-foreign.ts";
 import { localEvidence, type LocalEvidence } from "./scope-local.ts";
 import { cleanRef, POS_INT, reviewGit, type ResolvedScopeRef } from "./scope-ref.ts";
 
@@ -107,7 +107,7 @@ function safeUnrelatedOther(
   raw: string,
   row: ScopeTarget,
 ): boolean {
-  if (hasParentLink(plain) || hasControlField(plain) || !noLinkedIssues(plain)) return false;
+  if (hasParentLink(plain) || !noLinkedIssues(plain)) return false;
   const repo = plain.repo;
   if (repo !== undefined && repo !== null && typeof repo !== "string") return false;
   const label = plain.ref;
@@ -122,7 +122,7 @@ function safeUnrelatedOther(
 function safeScopeOther(plain: Record<string, unknown>, raw: string, row: ScopeTarget): boolean {
   const label = plain.ref;
   if (!safeShortLabel(label) || strip(label) === "" || label.toLowerCase() === "item") return false;
-  if (label.endsWith("#") || hasParentLink(plain) || hasControlField(plain)) return false;
+  if (label.endsWith("#") || hasParentLink(plain)) return false;
   if (!noLinkedIssues(plain)) return false;
   if (typeof plain.repo !== "string" || strip(plain.repo) === "") return false;
   return !collidesWithTarget(label, plain.ref_identity, raw, row);
