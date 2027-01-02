@@ -1,0 +1,341 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  isCertifiedBlobsWarningException,
+  type CertifiedBlobsWarningDifference,
+  type JsonRow,
+} from "./r4a-exceptions.ts";
+
+const BASE = "a".repeat(40);
+const HEAD = "b".repeat(40);
+
+void test("D-certified-blobs-warning accepts all 11 closed causes and rejects QUIET, unknown, altered, stdout, byte/order, and ineligible diffs", () => {
+  const repair =
+    "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
+  const line = (cause: string) => `certified blobs not recorded (${cause}); ${repair}\n`;
+  const row: JsonRow = {
+    event: "review-round",
+    repo: "orchard",
+    ref: "github.com/acme/orchard#7",
+    run_id: "r1",
+    result: "clean",
+    dirty: false,
+    base: BASE,
+    head: HEAD,
+  };
+  const reorderedRow: JsonRow = {
+    head: HEAD,
+    base: BASE,
+    dirty: false,
+    result: "clean",
+    run_id: "r1",
+    ref: "github.com/acme/orchard#7",
+    repo: "orchard",
+    event: "review-round",
+  };
+  const rawRow = JSON.stringify(row);
+  const reorderedRawRow = JSON.stringify(reorderedRow);
+  const writes = ["ledger.jsonl", "ledger.jsonl.gates.json"];
+  const files = { "ledger.jsonl": `${rawRow}\n`, "ledger.jsonl.gates.json": '{"k":{"v":1}}' };
+  const stdout = "round: 1/3\naction: review complete\n";
+  const mk = (
+    cause: string,
+    over: Partial<CertifiedBlobsWarningDifference> = {},
+  ): CertifiedBlobsWarningDifference => ({
+    python: { exit: 0, stdout, stderr: "", rows: [row], rawRows: [rawRow], writes, files },
+    engine: {
+      exit: 0,
+      stdout,
+      stderr: line(cause),
+      rows: [row],
+      rawRows: [rawRow],
+      writes,
+      files,
+    },
+    oracle: { exit: 0, stdout, stderr: "", rawRows: [rawRow], writes, files },
+    cause,
+    certification: { replayed: false },
+    ...over,
+  });
+  const allowed = [
+    "the git range failed",
+    "the round's reviews could not be read",
+    "the state store cannot be opened",
+    "the state store write failed",
+    "the state store has a newer or unknown schema",
+    "the state store is locked",
+    "the state store predates the lineage tables",
+    "the state store failed",
+    "the clock failed",
+    "a changed path is not UTF-8",
+    "lineage is off",
+  ] as const;
+  for (const cause of allowed)
+    assert.equal(isCertifiedBlobsWarningException(mk(cause)), true, cause);
+
+  const ok = mk("the git range failed");
+  const idRow: JsonRow = { ...row, implementer: "claude-opus-5-5", model: "gpt-6-2-sol" };
+  const idRaw = Buffer.from(JSON.stringify(idRow), "utf8");
+  const idFiles = { "ledger.jsonl": `${JSON.stringify(idRow)}\n` };
+  assert.equal(
+    isCertifiedBlobsWarningException({
+      python: {
+        exit: 0,
+        stdout,
+        stderr: "",
+        rows: [idRow],
+        rawRows: [idRaw],
+        rawStdout: Buffer.from(stdout, "utf8"),
+        rawStderr: Buffer.alloc(0),
+        writes: ["ledger.jsonl"],
+        rawFiles: { "ledger.jsonl": Buffer.from(idFiles["ledger.jsonl"], "utf8") },
+      },
+      engine: {
+        exit: 0,
+        stdout,
+        stderr: line("the git range failed"),
+        rows: [idRow],
+        rawRows: [idRaw],
+        rawStdout: Buffer.from(stdout, "utf8"),
+        rawStderr: Buffer.from(line("the git range failed"), "utf8"),
+        writes: ["ledger.jsonl"],
+        rawFiles: { "ledger.jsonl": Buffer.from(idFiles["ledger.jsonl"], "utf8") },
+      },
+      oracle: {
+        exit: 0,
+        stdout,
+        stderr: "",
+        rawRows: [idRaw],
+        rawStdout: Buffer.from(stdout, "utf8"),
+        rawStderr: Buffer.alloc(0),
+        writes: ["ledger.jsonl"],
+        rawFiles: { "ledger.jsonl": Buffer.from(idFiles["ledger.jsonl"], "utf8") },
+      },
+      cause: "the git range failed",
+      certification: {
+        replayed: false,
+        independence: { authors: new Set<string>(), verifies: () => true },
+      },
+    }),
+    true,
+    "judged independence with raw Uint8Array bytes",
+  );
+
+  const quietAndBogus = [
+    "AO_NO_DAEMON=1 turns lineage off",
+    "AO_ENGINE=python turns lineage off",
+    "no state store is configured",
+    "",
+    "the state store read failed",
+    "unknown cause",
+    "/tmp/leak.db",
+  ];
+  for (const cause of quietAndBogus)
+    assert.equal(isCertifiedBlobsWarningException(mk(cause)), false, `reject cause: ${cause}`);
+
+  const withRow = (
+    r: JsonRow,
+    certification: CertifiedBlobsWarningDifference["certification"] = { replayed: false },
+  ): CertifiedBlobsWarningDifference => {
+    const raw = JSON.stringify(r);
+    const f = { ...files, "ledger.jsonl": `${raw}\n` };
+    return {
+      ...ok,
+      python: { ...ok.python, rows: [r], rawRows: [raw], files: f },
+      engine: { ...ok.engine, rows: [r], rawRows: [raw], files: f },
+      oracle: { ...ok.oracle, rawRows: [raw], files: f },
+      certification,
+    };
+  };
+  const priorFinding: JsonRow = {
+    event: "review-round",
+    repo: "orchard",
+    ref: "github.com/acme/orchard#7",
+    run_id: "r0",
+    result: "findings",
+    finding_classes: { security: 1 },
+    dirty: false,
+    base: BASE,
+    head: HEAD,
+  };
+  const extraRow: JsonRow = { event: "note", repo: "orchard", ref: "github.com/acme/orchard#7" };
+  const bad: readonly (readonly [string, CertifiedBlobsWarningDifference])[] = [
+    ["mismatched cause", { ...ok, engine: { ...ok.engine, stderr: line("the clock failed") } }],
+    [
+      "altered repair text",
+      {
+        ...ok,
+        engine: { ...ok.engine, stderr: line("the git range failed").replace("clean ", "") },
+      },
+    ],
+    [
+      "missing newline",
+      { ...ok, engine: { ...ok.engine, stderr: line("the git range failed").slice(0, -1) } },
+    ],
+    [
+      "duplicate warning",
+      { ...ok, engine: { ...ok.engine, stderr: line("the git range failed").repeat(2) } },
+    ],
+    [
+      "stdout instead of stderr",
+      {
+        ...ok,
+        engine: { ...ok.engine, stderr: "", stdout: stdout + line("the git range failed") },
+      },
+    ],
+    ["exit mismatch", { ...ok, engine: { ...ok.engine, exit: 1 } }],
+    ["row count mismatch", { ...ok, engine: { ...ok.engine, rows: [], rawRows: [] } }],
+    [
+      "result mismatch",
+      {
+        ...ok,
+        engine: {
+          ...ok.engine,
+          rows: [{ ...row, result: "findings" }],
+          rawRows: [JSON.stringify({ ...row, result: "findings" })],
+        },
+      },
+    ],
+    ["extra write", { ...ok, engine: { ...ok.engine, writes: [...writes, "extra.json"] } }],
+    [
+      "mutated file bytes",
+      { ...ok, engine: { ...ok.engine, files: { ...files, "ledger.jsonl.gates.json": "{}" } } },
+    ],
+    ["forge call", { ...ok, engine: { ...ok.engine, forge: "gh pr view" } }],
+    ["altered oracle stdout", { ...ok, python: { ...ok.python, stdout: "altered\n" } }],
+    [
+      "non-empty oracle stderr",
+      {
+        ...ok,
+        python: { ...ok.python, stderr: "warn\n" },
+        oracle: { ...ok.oracle, stderr: "warn\n" },
+      },
+    ],
+    ["F1 reordered row keys", { ...ok, engine: { ...ok.engine, rows: [reorderedRow] } }],
+    [
+      "F1 reordered rawRows keys",
+      { ...ok, engine: { ...ok.engine, rows: [reorderedRow], rawRows: [reorderedRawRow] } },
+    ],
+    [
+      "F1 rawRows whitespace diff",
+      { ...ok, engine: { ...ok.engine, rawRows: [rawRow.replace(":", ": ")] } },
+    ],
+    [
+      "F1 rawRows Uint8Array diff",
+      { ...ok, engine: { ...ok.engine, rawRows: [Buffer.from(reorderedRawRow, "utf8")] } },
+    ],
+    [
+      "F1 reordered writes",
+      { ...ok, engine: { ...ok.engine, writes: ["ledger.jsonl.gates.json", "ledger.jsonl"] } },
+    ],
+    [
+      "F1 reordered JSON keys in files",
+      {
+        ...ok,
+        engine: { ...ok.engine, files: { ...files, "ledger.jsonl": `${reorderedRawRow}\n` } },
+      },
+    ],
+    [
+      "F1 rawStdout byte mismatch",
+      {
+        ...ok,
+        python: { ...ok.python, rawStdout: Buffer.from(stdout, "utf8") },
+        oracle: { ...ok.oracle, rawStdout: Buffer.from(stdout, "utf8") },
+        engine: { ...ok.engine, rawStdout: Buffer.from(stdout + " ", "utf8") },
+      },
+    ],
+    [
+      "F1 rawStderr byte mismatch",
+      {
+        ...ok,
+        python: { ...ok.python, rawStderr: Buffer.alloc(0) },
+        oracle: { ...ok.oracle, rawStderr: Buffer.alloc(0) },
+        engine: { ...ok.engine, rawStderr: Buffer.from("wrong\n", "utf8") },
+      },
+    ],
+    [
+      "F1 asymmetric rawStderr presence",
+      {
+        ...ok,
+        python: { ...ok.python, rawStderr: Buffer.alloc(0) },
+        oracle: { ...ok.oracle, rawStderr: Buffer.alloc(0) },
+      },
+    ],
+    [
+      "F2 empty rows",
+      {
+        ...ok,
+        python: { ...ok.python, rows: [], rawRows: [] },
+        engine: { ...ok.engine, rows: [], rawRows: [] },
+        oracle: { ...ok.oracle, rawRows: [] },
+      },
+    ],
+    [
+      "F2 extra non-round row alongside round",
+      {
+        ...ok,
+        python: {
+          ...ok.python,
+          rows: [row, extraRow],
+          rawRows: [rawRow, JSON.stringify(extraRow)],
+        },
+        engine: {
+          ...ok.engine,
+          rows: [row, extraRow],
+          rawRows: [rawRow, JSON.stringify(extraRow)],
+        },
+        oracle: { ...ok.oracle, rawRows: [rawRow, JSON.stringify(extraRow)] },
+      },
+    ],
+    ["F2 replayed round", { ...ok, certification: { replayed: true } }],
+    ["F2 non-review-round event", withRow({ ...row, event: "self-review" })],
+    ["F2 findings result", withRow({ ...row, result: "findings" })],
+    ["F2 nonblocking findings on clean", withRow({ ...row, finding_classes: { "follow-up": 1 } })],
+    ["F2 cap_decision", withRow({ ...row, cap_decision: "land" })],
+    ["F2 unexecuted field", withRow({ ...row, unexecuted: false })],
+    ["F2 dirty=true", withRow({ ...row, dirty: true })],
+    [
+      "F2 dirty missing",
+      withRow({
+        event: "review-round",
+        repo: "orchard",
+        ref: "github.com/acme/orchard#7",
+        run_id: "r1",
+        result: "clean",
+        base: BASE,
+        head: HEAD,
+      }),
+    ],
+    ["F2 short head SHA", withRow({ ...row, head: "deadbeef" })],
+    ["F2 empty base", withRow({ ...row, base: "" })],
+    [
+      "F2 open findings from earlier round",
+      withRow(row, { replayed: false, priorRows: [priorFinding] }),
+    ],
+    ["F2 unjudged independence (no catalog)", withRow(idRow)],
+    [
+      "F2 disqualified/author run",
+      withRow(idRow, {
+        replayed: false,
+        independence: { authors: new Set(["r1"]), verifies: () => true },
+      }),
+    ],
+    ["F2 non-string repo", withRow({ ...row, repo: 42 })],
+    [
+      "F2 non-zero exit on all sides",
+      {
+        ...ok,
+        python: { ...ok.python, exit: 1 },
+        engine: { ...ok.engine, exit: 1 },
+        oracle: { ...ok.oracle, exit: 1 },
+      },
+    ],
+    [
+      "F2 incomplete coverage (unbacked delta_from)",
+      withRow({ ...row, delta_from: "c".repeat(40) }),
+    ],
+  ];
+  for (const [label, item] of bad)
+    assert.equal(isCertifiedBlobsWarningException(item), false, label);
+});

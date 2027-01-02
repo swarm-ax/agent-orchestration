@@ -50,7 +50,7 @@
       "ref": "#617",
       "commands": ["review-round"],
       "difference": "When native review-round fails best-effort certified-blob recording on a clean round (lineage-round.ts:32-75,256-293), it prints one fixed-format warning on stderr (`certified blobs not recorded (<cause>); the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them`) for the closed set of 11 causes only, never for the 3 QUIET intentional-off reasons (`AO_NO_DAEMON=1 turns lineage off`, `AO_ENGINE=python turns lineage off`, `no state store is configured`). Exit code, stdout, ledger rows, and file/forge effects match Python byte-for-byte.",
-      "rule": "r4a-exceptions.ts (isCertifiedBlobsWarningException) requires exact oracle match on exit/stdout/rows/writes/files/forge, empty oracle stderr, and one exact stderr line matching one of the 11 closed causes and exact REPAIR text; rejects QUIET reasons, empty/unknown causes, altered text, duplicates, stdout placement, or any exit/row/effect divergence."
+      "rule": "r4a-exceptions.ts (isCertifiedBlobsWarningException) requires byte-for-byte oracle match on exit/stdout/rawRows/writes order/files/rawFiles/forge, empty oracle stderr, one exact stderr line matching one of the 11 closed causes and exact REPAIR text, and strict certification eligibility via lineage-round.ts (`uncertified === undefined`); rejects QUIET reasons, empty/unknown causes, altered text, duplicates, stdout placement, reordered JSON keys or writes, ineligible rounds, or any exit/row/effect divergence."
     }
   ]
 }

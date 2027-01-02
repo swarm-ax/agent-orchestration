@@ -7,7 +7,6 @@ import { LINEAGE_ACTIONS } from "../../src/state-store/entry.ts";
 import {
   CERTIFIED_BLOBS_WARNING_ID,
   FINDING_PATHS_ID,
-  isCertifiedBlobsWarningException,
   isFindingPathsException,
   isLineageStderrException,
   isRefShadowTelemetryException,
@@ -15,7 +14,6 @@ import {
   LINEAGE_STDERR_ID,
   REF_SHADOW_TELEMETRY_ID,
   REVIEW_ROUND_SHORT_REF_ID,
-  type CertifiedBlobsWarningDifference,
   type FindingPathsDifference,
   type JsonRow,
   type LineageStderrDifference,
@@ -593,77 +591,4 @@ void test("D-617-lineage-stderr binds exact conditions, rejects duplicates, spur
     { ...base, engine: { ...base.engine, rows: [] } },
   ];
   for (const bad of badLineage) assert.equal(isLineageStderrException(bad), false);
-});
-
-void test("D-certified-blobs-warning accepts all 11 closed causes and rejects QUIET, unknown, altered, stdout, and rc/row diffs", () => {
-  const repair =
-    "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
-  const line = (cause: string) => `certified blobs not recorded (${cause}); ${repair}\n`;
-  const row: JsonRow = {
-    event: "review-round",
-    repo: "orchard",
-    ref: "github.com/acme/orchard#7",
-    result: "clean",
-  };
-  const writes = ["ledger.jsonl"];
-  const stdout = "round: 1/3\naction: review complete\n";
-  const mk = (
-    cause: string,
-    over: Partial<CertifiedBlobsWarningDifference> = {},
-  ): CertifiedBlobsWarningDifference => ({
-    python: { exit: 0, stdout, stderr: "", rows: [row], writes },
-    engine: { exit: 0, stdout, stderr: line(cause), rows: [row], writes },
-    oracle: { exit: 0, stdout, stderr: "", writes },
-    cause,
-    ...over,
-  });
-  const allowed = [
-    "the git range failed",
-    "the round's reviews could not be read",
-    "the state store cannot be opened",
-    "the state store write failed",
-    "the state store has a newer or unknown schema",
-    "the state store is locked",
-    "the state store predates the lineage tables",
-    "the state store failed",
-    "the clock failed",
-    "a changed path is not UTF-8",
-    "lineage is off",
-  ] as const;
-  for (const cause of allowed)
-    assert.equal(isCertifiedBlobsWarningException(mk(cause)), true, cause);
-
-  const ok = mk("the git range failed");
-  const quietAndBogus = [
-    "AO_NO_DAEMON=1 turns lineage off",
-    "AO_ENGINE=python turns lineage off",
-    "no state store is configured",
-    "",
-    "the state store read failed",
-    "unknown cause",
-    "/tmp/leak.db",
-  ];
-  for (const cause of quietAndBogus)
-    assert.equal(isCertifiedBlobsWarningException(mk(cause)), false, `reject cause: ${cause}`);
-
-  const bad: readonly CertifiedBlobsWarningDifference[] = [
-    { ...ok, engine: { ...ok.engine, stderr: line("the clock failed") } },
-    { ...ok, engine: { ...ok.engine, stderr: line("the git range failed").replace("clean ", "") } },
-    { ...ok, engine: { ...ok.engine, stderr: line("the git range failed").slice(0, -1) } },
-    { ...ok, engine: { ...ok.engine, stderr: line("the git range failed").repeat(2) } },
-    { ...ok, engine: { ...ok.engine, stderr: "", stdout: stdout + line("the git range failed") } },
-    { ...ok, engine: { ...ok.engine, exit: 1 } },
-    { ...ok, engine: { ...ok.engine, rows: [] } },
-    { ...ok, engine: { ...ok.engine, rows: [{ ...row, result: "findings" }] } },
-    { ...ok, engine: { ...ok.engine, writes: ["ledger.jsonl", "ledger.jsonl.gates.json"] } },
-    { ...ok, engine: { ...ok.engine, files: { "ledger.jsonl.gates.json": "{}" } } },
-    { ...ok, engine: { ...ok.engine, forge: "gh pr view" } },
-    { ...ok, python: { ...ok.python, stdout: "altered\n" } },
-    {
-      ...ok,
-      python: { ...ok.python, stderr: "warn\n" },
-      oracle: { ...ok.oracle, stderr: "warn\n" },
-    },
-  ];
-  for (const item of bad) assert.equal(isCertifiedBlobsWarningException(item), false);
 });
