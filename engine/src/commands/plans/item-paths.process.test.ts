@@ -4,6 +4,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -62,25 +63,13 @@ type FollowUpBox = {
 
 function makeBox(): FollowUpBox {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "item-paths-3747-")));
-  const home = join(dir, "home");
-  const work = join(dir, "work");
+  const [home, work] = [join(dir, "home"), join(dir, "work")];
   const stateDir = join(work, "state");
-  const plansDir = join(stateDir, "plans");
-  const codexHome = join(dir, "codex");
-  const claudeDir = join(dir, "claude");
-  mkdirSync(plansDir, { recursive: true });
-  mkdirSync(home, { recursive: true });
-  mkdirSync(codexHome, { recursive: true });
-  mkdirSync(claudeDir, { recursive: true });
+  for (const d of [join(stateDir, "plans"), home, join(dir, "codex"), join(dir, "claude")])
+    mkdirSync(d, { recursive: true });
   const stateAssets = join(stateDir, "assets.yaml");
   writeFileSync(stateAssets, ASSETS);
-  const cleanup = () => {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup failures
-    }
-  };
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
   return { dir, home, work, stateAssets, cleanup };
 }
 
@@ -165,6 +154,26 @@ function parseFollowUpArgs(stdout: string): string[] {
 
 const parseFollowUpTarget = (stdout: string): string => parseFollowUpArgs(stdout)[0] ?? "";
 
+function snapshotOthers(dir: string, origReal: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (cur: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const full = join(cur, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (e.isFile() && !e.name.includes(".lock") && full !== origReal)
+        out[full] = readFileSync(full, "utf8");
+    }
+  };
+  walk(dir);
+  return out;
+}
+
 function assertMatchesAndFollowUp(
   name: string,
   setup: (box: FollowUpBox) => string,
@@ -177,6 +186,8 @@ function assertMatchesAndFollowUp(
     try {
       const pyArg = setup(pyBox);
       const tsArg = setup(tsBox);
+      writeFileSync(join(pyBox.home, "rival.md"), PLAN);
+      writeFileSync(join(tsBox.home, "rival.md"), PLAN);
       const initialArgs = (arg: string) => [arg, "a", "--state", "in progress", ...NOW];
 
       const py1 = runPy(pyBox, initialArgs(pyArg));
@@ -198,7 +209,11 @@ function assertMatchesAndFollowUp(
       if (typeof expectedTarget === "string") assert.equal(tsTarget, expectedTarget);
       else if (expectedTarget instanceof RegExp) assert.match(tsTarget, expectedTarget);
 
-      // Execute the EXACT printed CLI command in the SAME isolated HOME under AO_ALLOW_PYTHON=0.
+      // Snapshot every other file before executing the exact printed follow-up command.
+      const pyPlan = realpathSync(join(pyBox.work, pyArg));
+      const tsPlan = realpathSync(join(tsBox.work, tsArg));
+      const pyBefore = snapshotOthers(pyBox.dir, pyPlan);
+      const tsBefore = snapshotOthers(tsBox.dir, tsPlan);
       const py2 = runPy(pyBox, [...pyFollow, ...NOW]);
       const ts2 = runTsCli(tsBox, [...tsFollow, ...NOW]);
       assert.equal(
@@ -209,13 +224,13 @@ function assertMatchesAndFollowUp(
       assert.equal(py2.rc, 0, `Python follow-up failed: ${py2.stdout}\n${py2.stderr}`);
       assert.equal(ts2.stdout, py2.stdout, "follow-up stdout mismatch");
       assert.equal(ts2.stderr, py2.stderr, "follow-up stderr mismatch");
-      const pyPlan = realpathSync(join(pyBox.work, pyArg));
-      const tsPlan = realpathSync(join(tsBox.work, tsArg));
       assert.ok(
         readFileSync(pyPlan, "utf8").includes("t-9"),
         "Python thread missing in original plan",
       );
       assert.ok(readFileSync(tsPlan, "utf8").includes("t-9"), "TS thread missing in original plan");
+      assert.deepEqual(snapshotOthers(pyBox.dir, pyPlan), pyBefore, "Python modified a rival file");
+      assert.deepEqual(snapshotOthers(tsBox.dir, tsPlan), tsBefore, "TS modified a rival file");
     } finally {
       beforeCleanup?.(pyBox);
       beforeCleanup?.(tsBox);
@@ -229,6 +244,7 @@ assertMatchesAndFollowUp(
   "R2: root garden.md.md prints garden.md.md (never garden.md) and executes follow-up",
   (box) => {
     writeFileSync(join(box.work, "garden.md.md"), PLAN);
+    writeFileSync(join(box.work, "garden.md"), PLAN);
     return "garden.md.md";
   },
   "./garden.md.md",
@@ -369,12 +385,10 @@ assertMatchesAndFollowUp(
 );
 
 void test("negative control: genuinely missing plan returns rc 1 matching Python", () => {
-  const pyBox = makeBox();
-  const tsBox = makeBox();
+  const [pyBox, tsBox] = [makeBox(), makeBox()];
   try {
     const args = ["missing.md", "a", "--state", "done", ...NOW];
-    const py = runPy(pyBox, args);
-    const ts = runTs(tsBox, args);
+    const [py, ts] = [runPy(pyBox, args), runTs(tsBox, args)];
     assert.equal(ts.status, "handled");
     assert.equal(ts.exitCode, 1);
     assert.equal(py.rc, 1);
@@ -390,8 +404,7 @@ void test("negative control: directory target defers cleanly without crashing", 
   try {
     mkdirSync(join(tsBox.work, "adir"), { recursive: true });
     const ts = runTs(tsBox, ["adir", "a", "--state", "done", ...NOW]);
-    assert.equal(ts.status, "defer");
-    assert.ok(ts.reason.includes("plain file"));
+    assert.ok(ts.status === "defer" && ts.reason.includes("plain file"));
     assert.equal(readFileSync(tsBox.stateAssets, "utf8"), ASSETS);
   } finally {
     tsBox.cleanup();
@@ -561,5 +574,19 @@ syncBuiltinESMExports();`;
     assert.ok(readFileSync(join(tsBox.work, "p.md"), "utf8").includes("done"));
   } finally {
     tsBox.cleanup();
+  }
+});
+
+void test("F2 negative check: mutating a rival plan fails snapshotOthers check", () => {
+  const box = makeBox();
+  try {
+    const orig = realpathSync(join(box.work, "state", "plans"));
+    const rival = join(box.home, "rival.md");
+    writeFileSync(rival, PLAN);
+    const before = snapshotOthers(box.dir, orig);
+    writeFileSync(rival, `${PLAN}\nt-9`);
+    assert.throws(() => assert.deepEqual(snapshotOthers(box.dir, orig), before));
+  } finally {
+    box.cleanup();
   }
 });
