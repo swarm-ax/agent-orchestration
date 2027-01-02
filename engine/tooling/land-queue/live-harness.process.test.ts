@@ -206,7 +206,10 @@ export function liveFixture(t: TestContext): LiveFixture {
         return Promise.resolve(structuredClone(find(number)));
       },
       findDispatchedRun: () => Promise.resolve([...runs.keys()][0]),
-      cancelRun: (id) => attempt(() => act("cancel", `cancel ${id}`)),
+      cancelRun: async (id) => {
+        await attempt(() => act("cancel", `cancel ${id}`));
+        return "cancelled" as const;
+      },
       rerunFailedJobs: (id) => attempt(() => act("rerun", `rerun ${id}`)),
       retarget: (number, base) =>
         attempt(() => {

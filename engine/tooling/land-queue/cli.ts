@@ -29,13 +29,14 @@ export type CliDeps = Omit<WatchedWaitDeps, "github"> & {
     | "setBody"
     | "addLabel"
     | "removeLabel"
-    | "findDispatchedRun"
+    | "findActiveBatchRuns"
     | "wakeWorkflow"
     | "cancelRun"
     | "checkRunsRest"
     | "workflowRunRest"
     | "workflowRunsRest"
     | "runJobsRest"
+    | "runJobsCompleteRest"
     | "mergedPullsSinceRest"
   >;
   overlapDir?: string;
@@ -74,9 +75,15 @@ const requeues = ({ number, headSha }: RestPull, wal?: QueueWal | null) =>
 async function wake(
   { github, repo, out }: CliDeps,
   needed = () => Promise.resolve(true),
+  ignoreRunIds?: ReadonlySet<number>,
 ): Promise<number> {
   try {
-    if ((await needed()) && (await github.wakeWorkflow(WORKFLOW, defaultBranch)) === "dispatched")
+    const options =
+      ignoreRunIds !== undefined && ignoreRunIds.size > 0 ? { ignoreRunIds } : undefined;
+    if (
+      (await needed()) &&
+      (await github.wakeWorkflow(WORKFLOW, defaultBranch, options)) === "dispatched"
+    )
       out(`dispatched: ${WORKFLOW} ref=${defaultBranch}`);
     return 0;
   } catch (error) {

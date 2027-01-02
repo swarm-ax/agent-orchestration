@@ -3,7 +3,8 @@ import { setTimeout } from "node:timers/promises";
 
 import { redact } from "./git-ops.ts";
 import { restReads, type RestWindow } from "./rest-reads.ts";
-import { DEFAULT_CONFIG as CONFIG, isBackoffWakeTitle, type PullSnapshot } from "./types.ts";
+import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
+import { workflowActions } from "./workflow-actions.ts";
 export const ghToken = (): string => {
   const run = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { timeout: 5_000 });
   return run.status === 0 ? String(run.stdout) : "";
@@ -48,7 +49,6 @@ export type OverlapPull = Pick<
   labels: Page<{ name: string }>;
   files: Page<{ path: string; changeType: string }> | null;
 };
-const UNSTARTED = ["queued", "pending", "waiting", "requested"];
 const PAGE = "pageInfo{hasNextPage endCursor}";
 const THREADS = `reviewThreads(first:100){${PAGE} nodes{isResolved}}`;
 const FIELDS = `number title body state isDraft isFork:isCrossRepository headSha:headRefOid
@@ -217,8 +217,6 @@ function build(options: Options) {
     type Found = { pullRequest: Pick<Node, "reviewThreads"> };
     return (await query<Found>(text, { number })).pullRequest.reviewThreads;
   }
-  const workflowPath = (file: string, leaf: string) =>
-    `${api}/actions/workflows/${encodeURIComponent(file)}/${leaf}`;
   async function search<T>(path: string, match: (row: T) => boolean, cap: number) {
     for (let page = 1; page <= cap; page++) {
       type Body = T[] | { workflow_runs: T[] };
@@ -228,39 +226,6 @@ function build(options: Options) {
       if (found !== undefined || rows.length < 100) return found;
     }
     throw new Error(`GitHub GET ${path} exceeded ${cap} pages`);
-  }
-  type Match = { batchId?: string; headSha?: string; sinceMs?: number; dispatchedAtMs?: number };
-  // `confirm` rejects to stop the dispatch; no dispatch is sent after `deadline`.
-  type Dispatch = Match & { deadline?: number; confirm?: () => Promise<void> };
-  type Run = Record<"created_at" | "head_sha", string> &
-    Partial<Record<"display_title" | "name", string>> & { id: number };
-  async function findDispatchedRun(file: string, ref: string, match: Match) {
-    const { batchId, headSha, sinceMs = now() - 300_000 } = match;
-    const since = Math.floor(sinceMs / 1000) * 1000;
-    const created = `>=${new Date(since).toISOString()}`;
-    const filters = new URLSearchParams({ event: "workflow_dispatch", branch: ref, created });
-    const named = (title: string) => title.split(/[^\w.-]+/u).filter(Boolean);
-    const matches = (run: Run) =>
-      Date.parse(run.created_at) >= since &&
-      (batchId === undefined
-        ? run.head_sha === headSha
-        : named(run.display_title ?? run.name ?? "").includes(batchId));
-    return (await search(workflowPath(file, `runs?${filters}&`), matches, 5))?.id;
-  }
-  async function wakeWorkflow(file: string, ref: string): Promise<"waiting" | "dispatched"> {
-    const path = `${workflowPath(file, "runs")}?branch=${encodeURIComponent(ref)}&per_page=20`;
-    const { workflow_runs } = await request<{
-      workflow_runs: { status: string; display_title?: string }[];
-    }>("GET", path);
-    if (
-      workflow_runs.some(
-        ({ status, display_title }) =>
-          UNSTARTED.includes(status) && !isBackoffWakeTitle(display_title),
-      )
-    )
-      return "waiting";
-    await request("POST", workflowPath(file, "dispatches"), { ref });
-    return "dispatched";
   }
   const optional = <T>(path: string): Promise<T | undefined> =>
     request<T>("GET", path).catch((error: unknown) => {
@@ -288,32 +253,15 @@ function build(options: Options) {
         getPage: (path) => requestPage("GET", path, undefined, true, window),
         threads,
       }),
-    findDispatchedRun,
-    wakeWorkflow,
-    async dispatchWorkflow(file: string, ref: string, match: Dispatch, inputs: object) {
-      const { deadline = Infinity, confirm, dispatchedAtMs = -Infinity } = match;
-      const existing = await findDispatchedRun(file, ref, match);
-      if (existing !== undefined || now() - dispatchedAtMs < 300_000) return existing;
-      await confirm?.();
-      if (now() >= deadline) throw new Error(`${file} was not dispatched before its deadline`);
-      await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
-      return existing;
-    },
-    rerunFailedJobs: (id: number) => request("POST", `${api}/actions/runs/${id}/rerun-failed-jobs`),
-    workflowRunRest: async (id: number) => {
-      const run = await optional<Record<string, unknown>>(`${api}/actions/runs/${id}`);
-      if (run === undefined) return undefined;
-      if (typeof run["status"] !== "string" || run["status"] === "")
-        throw new Error("GitHub returned malformed workflow run; action: retry the command");
-      const conclusion = typeof run["conclusion"] === "string" ? run["conclusion"] : null;
-      return {
-        id: typeof run["id"] === "number" ? run["id"] : id,
-        status: run["status"],
-        conclusion,
-      };
-    },
-    cancelRun: (id: number) =>
-      request("POST", `${api}/actions/runs/${id}/cancel`).catch(tolerate(409)),
+    ...workflowActions({
+      api,
+      now,
+      request,
+      getPage: (path) => requestPage("GET", path, undefined, true),
+      optional,
+      search,
+      isConflict: (error) => error instanceof GitHubError && error.status === 409,
+    }),
     async pull(number: number): Promise<PullSnapshot> {
       const text = inRepo("$number:Int!", `pullRequest(number:$number){${FIELDS}}`);
       return snapshot((await query<{ pullRequest: Node }>(text, { number })).pullRequest);

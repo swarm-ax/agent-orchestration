@@ -34,26 +34,18 @@ function cliFor(f: ReturnType<typeof liveFixture>) {
       wakes.push(`${file}:${ref}`);
       return Promise.resolve("dispatched" as const);
     },
-    runJobsRest: () =>
-      Promise.resolve([
-        {
-          id: 1,
-          name: "plan",
-          status: "completed",
-          conclusion: "success",
-          startedAt: null,
-          completedAt: null,
-        },
-        {
-          id: 2,
-          name: "typescript / ts-bridge",
-          status: "in_progress",
-          conclusion: null,
-          startedAt: null,
-          completedAt: null,
-        },
-      ]),
-    findDispatchedRun: (file, ref, match) => f.deps.github.findDispatchedRun(file, ref, match),
+    runJobsCompleteRest: () =>
+      Promise.resolve({
+        complete: true,
+        jobs: [
+          { id: 1, name: "plan", status: "completed", conclusion: "success" },
+          { id: 2, name: "typescript / ts-bridge", status: "in_progress", conclusion: null },
+        ],
+      }),
+    findActiveBatchRuns: async (file, ref, match) => {
+      const id = await f.deps.github.findDispatchedRun(file, ref, match);
+      return { runs: id === undefined ? [] : [{ id, status: "in_progress" }], complete: true };
+    },
     workflowRunRest: async (id) => {
       const run = await f.deps.actions.run(id);
       return run === undefined
@@ -62,7 +54,7 @@ function cliFor(f: ReturnType<typeof liveFixture>) {
     },
     cancelRun: async (id) => {
       cancelledRuns.push(id);
-      await f.deps.github.cancelRun(id);
+      return f.deps.github.cancelRun(id);
     },
   };
   return {

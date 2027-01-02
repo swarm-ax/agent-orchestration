@@ -125,11 +125,12 @@ export function queue({
     setBody: done,
     addLabel: done,
     removeLabel: done,
-    findDispatchedRun: actions.findDispatchedRun,
-    wakeWorkflow: actions.wakeWorkflow,
+    findActiveBatchRuns: (file, ref, match) => actions.findActiveBatchRuns(file, ref, match),
+    wakeWorkflow: (file, ref, options) => actions.wakeWorkflow(file, ref, options),
     workflowRunRest: (id) => actions.workflowRunRest(id),
     runJobsRest: (id, everyAttempt) => actions.runJobsRest(id, everyAttempt),
-    cancelRun: actions.cancelRun,
+    runJobsCompleteRest: (id) => actions.runJobsCompleteRest(id),
+    cancelRun: (id) => actions.cancelRun(id),
   };
   const readState = () => wal ?? null;
   const deps = {
