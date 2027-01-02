@@ -185,9 +185,9 @@ void test("lists admitted pulls left out by the batch cap", (t) => {
   const result = plan([...normals, urgent]);
   assert.deepEqual(
     result.entries.map((entry) => entry.number),
-    [10, 1, 2, 3, 4, 5, 6, 7],
+    [10],
   );
-  assert.deepEqual(result.overCap, [8]);
+  assert.deepEqual(result.overCap, [1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
 void test("backfills slots freed by a base conflict up to the batch cap", (t) => {

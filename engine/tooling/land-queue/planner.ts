@@ -29,8 +29,10 @@ function orderUnits(admitted: readonly T.AdmittedPull[], config: T.QueueConfig) 
   units.sort(
     (a, b) => Number(b.urgent) - Number(a.urgent) || a.since - b.since || a.number - b.number,
   );
-  const limit = units.some((unit) => unit.urgent) ? urgentMaxBatch : maxBatch;
-  return { units, limit };
+  const hasUrgent = units.some((unit) => unit.urgent);
+  const selected = hasUrgent ? units.filter((unit) => unit.urgent) : units;
+  const limit = hasUrgent ? urgentMaxBatch : maxBatch;
+  return { units: selected, limit };
 }
 
 export function selectBatch(
