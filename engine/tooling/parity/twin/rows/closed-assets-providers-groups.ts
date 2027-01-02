@@ -119,6 +119,7 @@ export const cases = [
   ...routeVariants(
     select("root.providers editor placeholder", "providers: {}"),
     "restricted-fallback",
+    { exit: 1, reason: "providers is not a list" },
   ),
   select("root.providers nonempty map", "providers: {id: codex}", {
     exit: 1,
