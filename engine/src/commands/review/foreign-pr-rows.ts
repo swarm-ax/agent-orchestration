@@ -138,8 +138,10 @@ function validDisjointPr(
     !isFields(proof)
   )
     return false;
-  const cEp = normEndpoint(auth, path);
-  if (cEp === undefined || !validPrProof(proof, `${auth}/${path}`, item)) return false;
+  const rawRepo = `${auth}/${path}`;
+  if (auth.includes("/") || path.endsWith(".git") || repository(rawRepo) !== rawRepo) return false;
+  const cEp = rawRepo;
+  if (!validPrProof(proof, cEp, item)) return false;
   const cFetch = normEndpointText(nonEmpty(proof, "fetch"));
   if (fetched.has(cEp) || (cFetch !== undefined && fetched.has(cFetch)) || reqEp === cEp)
     return false;
