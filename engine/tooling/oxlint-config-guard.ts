@@ -73,6 +73,16 @@ const SCOPED_LOCAL_OVERRIDE_RULES = new Set([
   "parity/no-unguarded-write",
   "swarmready/no-internal-barrels",
 ]);
+const SCOPED_PRESET_OVERRIDE_RULES = new Set([
+  "swarmready/no-file-handoff-by-existence",
+  "swarmready/no-fixed-listen-ports",
+  "swarmready/no-long-fixed-sleeps",
+  "swarmready/no-real-time-sleeps",
+  "swarmready/no-short-runtime-timeouts",
+  "swarmready/no-skipped-node-tests",
+  "swarmready/no-unit-child-processes",
+  "swarmready/no-wall-clock-assertions",
+]);
 
 const layers = loadConfigLayers(join(engineDir, ".oxlintrc.json"));
 const presetLayers = layers.slice(0, -1);
@@ -97,16 +107,17 @@ for (const override of localLayer?.overrides ?? []) {
     if (isRuleEnabled(entry)) localOverrideActive.add(rule);
   }
 }
-const testTimingActive = new Set<string>();
+const testTimingRoot = new Map<string, boolean>();
+const testTimingOverrides = new Set<string>();
 const testTimingConfig = join(engineDir, "tooling/test-timing/oxlint.json");
 if (existsSync(testTimingConfig)) {
   for (const layer of loadConfigLayers(testTimingConfig)) {
     for (const [rule, entry] of Object.entries(layer.rules ?? {})) {
-      if (isRuleEnabled(entry)) testTimingActive.add(rule);
+      testTimingRoot.set(rule, isRuleEnabled(entry));
     }
     for (const override of layer.overrides ?? []) {
       for (const [rule, entry] of Object.entries(override.rules ?? {})) {
-        if (isRuleEnabled(entry)) testTimingActive.add(rule);
+        if (isRuleEnabled(entry)) testTimingOverrides.add(rule);
       }
     }
   }
@@ -123,11 +134,18 @@ const protectedRules =
         (rule): rule is string => typeof rule === "string",
       )
     : [];
+if (protectedRules.length === 0)
+  throw new Error(
+    'engine/.oxlintrc.json: set rules["swarmready/no-policy-suppression"] with a nonempty rules list.',
+  );
 const missingRules = protectedRules.filter(
   (rule) =>
     rootRules.get(rule) !== true &&
-    !presetOverrideActive.has(rule) &&
-    !testTimingActive.has(rule) &&
+    !(SCOPED_PRESET_OVERRIDE_RULES.has(rule) && presetOverrideActive.has(rule)) &&
+    !(
+      rule.startsWith("test-timing/") &&
+      (testTimingRoot.get(rule) === true || testTimingOverrides.has(rule))
+    ) &&
     !(SCOPED_LOCAL_OVERRIDE_RULES.has(rule) && localOverrideActive.has(rule)),
 );
 if (missingRules.length > 0)

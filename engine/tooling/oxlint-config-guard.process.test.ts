@@ -241,6 +241,63 @@ void test("guard rejects narrowing global rules into overrides and allows preset
   assert.equal(run(root, guard).status, 0);
 });
 
+void test("guard rejects narrowing global rules via preset overrides or test-timing config", (t) => {
+  const { root } = fixture(t);
+  const base = git(root, "rev-parse", "HEAD");
+  const oxlint = join(engine, "node_modules/.bin/oxlint");
+
+  writeFileSync(
+    join(root, "engine/preset-override.json"),
+    JSON.stringify({
+      extends: ["./node_modules/@swarm-ax/swarmready/presets/node-cli.json"],
+      overrides: [
+        {
+          files: ["**/*.test.ts"],
+          rules: { "import/no-commonjs": "error", "import/no-cycle": "error" },
+        },
+      ],
+    }),
+  );
+  const fromPresetOverride = JSON.parse(
+    readFileSync(join(root, "engine/.oxlintrc.json"), "utf8"),
+  ) as Config & { extends?: string[] };
+  fromPresetOverride.extends = ["./preset-override.json"];
+  delete fromPresetOverride.rules["import/no-commonjs"];
+  delete fromPresetOverride.rules["import/no-cycle"];
+  writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(fromPresetOverride));
+  commit(root);
+  const printedPreset = JSON.parse(
+    runBin(root, oxlint, "--print-config", "src/main.ts").stdout,
+  ) as { rules?: Record<string, unknown> };
+  assert.equal(printedPreset.rules?.["import/no-commonjs"], undefined);
+  assert.equal(printedPreset.rules?.["import/no-cycle"], undefined);
+  const guardPreset = run(root, guard);
+  assert.equal(guardPreset.status, 1, guardPreset.stderr);
+  assert.ok(guardPreset.stderr.includes("import/no-commonjs"), guardPreset.stderr);
+  assert.ok(guardPreset.stderr.includes("import/no-cycle"), guardPreset.stderr);
+
+  git(root, "reset", "--hard", "-q", base);
+  rmSync(join(root, "engine/preset-override.json"), { force: true });
+  rmSync(join(root, "engine/tooling"), { force: true });
+  mkdirSync(join(root, "engine/tooling/test-timing"), { recursive: true });
+  for (const file of ["regex-rule.ts", "prototype-rule.ts"])
+    symlinkSync(join(engine, "tooling", file), join(root, "engine/tooling", file));
+  const timing = JSON.parse(
+    readFileSync(join(engine, "tooling/test-timing/oxlint.json"), "utf8"),
+  ) as { rules: Record<string, unknown> };
+  timing.rules["import/no-cycle"] = "error";
+  writeFileSync(join(root, "engine/tooling/test-timing/oxlint.json"), JSON.stringify(timing));
+  const fromTiming = JSON.parse(
+    readFileSync(join(root, "engine/.oxlintrc.json"), "utf8"),
+  ) as Config;
+  delete fromTiming.rules["import/no-cycle"];
+  writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(fromTiming));
+  commit(root);
+  const guardTiming = run(root, guard);
+  assert.equal(guardTiming.status, 1, guardTiming.stderr);
+  assert.ok(guardTiming.stderr.includes("import/no-cycle"), guardTiming.stderr);
+});
+
 void test("guard rejects disabled type options and unapproved nested configs", (t) => {
   const { root, config } = fixture(t);
   const path = join(root, "engine/.oxlintrc.json");
