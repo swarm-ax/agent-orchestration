@@ -161,6 +161,7 @@ export async function prefixedSelectHold(
   | { status: "error"; message: string }
   | undefined
 > {
+  if (options.prefixedSelect === undefined) return undefined;
   const split = splitSelectPrefix(original);
   if (split === undefined || split.prefix.length === 0 || !mayHoldShortRef(split.subArgv))
     return undefined;
@@ -180,19 +181,15 @@ export async function prefixedSelectHold(
     assets = loaded.assets;
   }
   const route = routeContext(assets, env, options);
-  const { holdPrefixedSelect } = await import("./slice-a.ts");
-  let prefixedDiscovery: () => "supply" | "held" | "passthrough" = () => "passthrough";
-  if (options.allowPython !== false) {
-    const { selectDiscoveryOutcome } = await import("./bridge-discovery.ts");
-    prefixedDiscovery = () =>
-      selectDiscoveryOutcome(original, { env: base, cwd, read: options.read });
-  }
-  const result = holdPrefixedSelect(
-    split.prefix,
-    split.subArgv,
-    { route, cwd, ...(fallbackAssets === undefined ? {} : { assetsPath: fallbackAssets }) },
-    prefixedDiscovery,
-  );
+  const result = await options.prefixedSelect({
+    original,
+    prefix: split.prefix,
+    argv: split.subArgv,
+    ctx: { route, cwd, ...(fallbackAssets === undefined ? {} : { assetsPath: fallbackAssets }) },
+    env: base,
+    read: options.read,
+    allowPython: options.allowPython !== false,
+  });
   if (result === undefined) return undefined;
   return result.status === "defer"
     ? { status: "defer", argv: ["select", ...split.subArgv], reason: result.reason }

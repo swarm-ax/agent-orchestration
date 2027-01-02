@@ -69,6 +69,17 @@ type BridgeHook = (
   ctx: Pick<WireOptions, "stdout" | "stderr"> & { env: Env; cwd: string; read: ReadBytes },
 ) => BridgeArgvResult;
 
+/** Evaluates the #3391 short-ref hold for a prefixed `select` call without pulling Slice A into `wire.ts`. */
+export type PrefixedSelect = (call: {
+  original: readonly string[];
+  prefix: readonly string[];
+  argv: readonly string[];
+  ctx: { route: RouteContext; cwd: string; assetsPath?: string };
+  env: Env;
+  read?: ReadBytes | undefined;
+  allowPython: boolean;
+}) => Promise<Dispatched | undefined> | Dispatched | undefined;
+
 export interface WireOptions extends Hosting, RuntimeOptions {
   /** Loads the handlers when TypeScript can answer; `argv` follows the command. */
   load: (command?: string, argv?: readonly string[]) => Promise<Dispatch>;
@@ -89,6 +100,7 @@ export interface WireOptions extends Hosting, RuntimeOptions {
   /** Release exclusions: commands whose native build has a compiler gap. Defaults to `NODE_SLICES`. */
   nodeSlices?: readonly string[];
   beforeRun?: BridgeHook;
+  prefixedSelect?: PrefixedSelect;
   selectCapture?: RouteContext["selectCapture"];
 }
 
