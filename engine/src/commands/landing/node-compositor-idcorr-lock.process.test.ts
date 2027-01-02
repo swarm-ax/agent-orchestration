@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
+import { Defer } from "../review/report-text.ts";
 import { runWithoutPython } from "../shared/standalone.ts";
-import { landCheckCmd } from "./entry-p9b.ts";
+import { landCheckCmd, nodeCompositorPorts } from "./entry-p9b.ts";
 import {
   cleanRow,
   github,
@@ -174,4 +175,33 @@ void test("D-3800-receipt-write-lock is declared beside D-3823-correction-text",
   assert.ok(lock.difference.includes("ledger.jsonl.write.lock.sqlite"), lock.difference);
   const corr = parsed.gate_exceptions.find((entry) => entry.id === "D-3823-correction-text");
   assert.deepEqual(corr?.commands, ["land-check"]);
+});
+
+void test("direct landingInputs without withSnapshot still defers on identity-correction", (t) => {
+  const s = setup(t, "exec");
+  s.writeLedger(
+    JSON.stringify({ event: "identity-correction", repo: "demo", ref: TARGET }) + "\n" + s.clean,
+  );
+  const out: string[] = [];
+  const ports = nodeCompositorPorts({
+    cwd: s.fx.repo,
+    env: s.env,
+    out: (line) => void out.push(line),
+  });
+  assert.throws(
+    () =>
+      ports.landingInputs({
+        repo: s.fx.repo,
+        ledger: s.ledger,
+        assets: s.fx.assets,
+        ref: TARGET,
+        target: TARGET,
+        risk: "low",
+        adapter: s.args[s.args.indexOf("--adapter") + 1],
+        write_receipt: s.receipt,
+      }),
+    (error: unknown) => error instanceof Defer && error.message === "identity-correction",
+  );
+  assert.equal(s.callCount(), "");
+  assert.equal(existsSync(s.receipt), false);
 });
