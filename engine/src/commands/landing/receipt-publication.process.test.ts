@@ -9,6 +9,7 @@ import fs, {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -417,3 +418,24 @@ void test("a check writes nothing, the deadline is checked before replacement, a
   assert.equal(fx.saved(), "new");
   assert.deepEqual(readdirSync(fx.out), ["receipt"]);
 });
+
+const CHANGED = "landing inputs changed before writing the landing receipt";
+for (const file of ["AGENTS.md", ".agents/orchestration.md", "forge.json"])
+  void test(`final check compares ${file} by content`, (t) => {
+    const fx = makeRepoFixture("- Repo-name: demo\n");
+    t.after(() => {
+      rmSync(fx.dir, { recursive: true, force: true });
+    });
+    mkdirSync(join(fx.repo, ".agents"), { recursive: true });
+    const path = join(fx.repo, file);
+    const inputs = file === "forge.json" ? [path] : [];
+    writeFileSync(path, "original");
+    const verify = watchInputs(fx.repo, inputs, process.env, true);
+    verify();
+    utimesSync(path, 1, 1);
+    verify(true);
+    writeFileSync(path, "modified");
+    assert.throws(() => verify(true), { message: CHANGED });
+    rmSync(path);
+    assert.throws(() => verify(true), { message: CHANGED });
+  });

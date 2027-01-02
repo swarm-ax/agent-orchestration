@@ -61,8 +61,10 @@ function landingView(text: string): string | undefined {
     if (assets !== null && !(assets instanceof Map)) return undefined;
     const policy: YamlMap = new Map();
     if (assets !== null) {
-      for (const [key, value] of assets)
+      for (const key of assets.keys()) {
+        const value = assets.get(key) ?? null;
         if (key !== "updated" && key !== "followups" && value !== null) policy.set(key, value);
+      }
       numbers.set(policy, numbers.get(assets) ?? new Map<string, string>());
     }
     return canonical(policy, numbers);

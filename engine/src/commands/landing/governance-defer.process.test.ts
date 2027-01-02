@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,7 +9,6 @@ import { checkedReviews } from "./entry-p8.ts";
 import { UndecidedRequiredChecks } from "./forge/errors.ts";
 import { attempts } from "./forge/once-loop.ts";
 import { governanceSnapshot, watchInputs } from "./governance.ts";
-import { fixture as planFixture } from "./plan-publication-fixture.test.ts";
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "governance-defer-"));
@@ -72,20 +71,3 @@ void test("a ledger deferral after a lock wait holds instead of replaying in Pyt
   );
   assert.ok(slept);
 });
-
-for (const file of ["AGENTS.md", ".agents/orchestration.md", "forge.json"])
-  void test(`final check compares ${file} by content`, (t) => {
-    const fx = planFixture(t);
-    mkdirSync(join(fx.repo, ".agents"), { recursive: true });
-    const path = join(fx.repo, file);
-    const inputs = file === "forge.json" ? [path] : [];
-    writeFileSync(path, "original");
-    const verify = watchInputs(fx.repo, inputs, fx.env, true);
-    verify();
-    utimesSync(path, 1, 1);
-    verify(true);
-    writeFileSync(path, "modified");
-    assert.throws(() => verify(true), /landing inputs changed/);
-    rmSync(path);
-    assert.throws(() => verify(true), /landing inputs changed/);
-  });
