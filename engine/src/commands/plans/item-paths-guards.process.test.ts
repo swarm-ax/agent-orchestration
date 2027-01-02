@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -117,6 +118,20 @@ void test("F2 negative checks: rival, garden.lock.md, binary byte, and symlinks 
     const beforeDelete = snapshotOthers(box.dir, orig);
     unlinkSync(sym);
     assert.throws(() => assert.deepEqual(snapshotOthers(box.dir, orig), beforeDelete), "delete");
+    // Unreadable subdirectory must throw EACCES instead of silently skipping
+    const locked = join(box.work, "locked");
+    mkdirSync(locked, { recursive: true });
+    writeFileSync(join(locked, "hidden.md"), PLAN);
+    symlinkSync("hidden.md", join(locked, "hidden-link.md"));
+    chmodSync(locked, 0);
+    try {
+      assert.throws(
+        () => snapshotOthers(box.dir, orig),
+        (err: NodeJS.ErrnoException) => err.code === "EACCES",
+      );
+    } finally {
+      chmodSync(locked, 0o755);
+    }
   } finally {
     box.cleanup();
   }

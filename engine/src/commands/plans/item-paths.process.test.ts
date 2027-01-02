@@ -159,6 +159,7 @@ function assertMatchesAndFollowUp(
   setup: (box: FollowUpBox) => string,
   expectedTarget?: string | RegExp,
   beforeCleanup?: (box: FollowUpBox) => void,
+  skipDirs?: (box: FollowUpBox) => ReadonlySet<string>,
 ): void {
   void test(name, () => {
     const pyBox = makeBox();
@@ -192,8 +193,9 @@ function assertMatchesAndFollowUp(
       // Snapshot every other file before executing the exact printed follow-up command.
       const pyPlan = realpathSync(join(pyBox.work, pyArg));
       const tsPlan = realpathSync(join(tsBox.work, tsArg));
-      const pyBefore = snapshotOthers(pyBox.dir, pyPlan);
-      const tsBefore = snapshotOthers(tsBox.dir, tsPlan);
+      const [pySkip, tsSkip] = [skipDirs?.(pyBox), skipDirs?.(tsBox)];
+      const pyBefore = snapshotOthers(pyBox.dir, pyPlan, pySkip);
+      const tsBefore = snapshotOthers(tsBox.dir, tsPlan, tsSkip);
       const py2 = runPy(pyBox, [...pyFollow, ...NOW]);
       const ts2 = runTsCli(tsBox, [...tsFollow, ...NOW]);
       assert.equal(
@@ -209,8 +211,16 @@ function assertMatchesAndFollowUp(
         "Python thread missing in original plan",
       );
       assert.ok(readFileSync(tsPlan, "utf8").includes("t-9"), "TS thread missing in original plan");
-      assert.deepEqual(snapshotOthers(pyBox.dir, pyPlan), pyBefore, "Python modified a rival file");
-      assert.deepEqual(snapshotOthers(tsBox.dir, tsPlan), tsBefore, "TS modified a rival file");
+      assert.deepEqual(
+        snapshotOthers(pyBox.dir, pyPlan, pySkip),
+        pyBefore,
+        "Python modified a rival file",
+      );
+      assert.deepEqual(
+        snapshotOthers(tsBox.dir, tsPlan, tsSkip),
+        tsBefore,
+        "TS modified a rival file",
+      );
     } finally {
       beforeCleanup?.(pyBox);
       beforeCleanup?.(tsBox);
@@ -317,6 +327,7 @@ assertMatchesAndFollowUp(
       // ignore if absent
     }
   },
+  (box) => new Set([join(box.work, "noaccess")]),
 );
 
 assertMatchesAndFollowUp(
