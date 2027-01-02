@@ -62,6 +62,7 @@ const cases: Case[] = [
     files: { "p.md": base, "p.md.dispatch.json": "{}" },
   }),
   close("settled and unrelated dispatch receipts", [], {
+    retiredThreadKeys: [`launch-${"0".repeat(32)}`],
     files: {
       "p.md": base,
       "p.md.dispatch.json": JSON.stringify({
@@ -88,6 +89,7 @@ const cases: Case[] = [
     },
   }),
   close("multiple unsettled dispatch receipts sorted", [], {
+    retiredThreadKeys: [`launch-${"5".repeat(32)}`],
     files: {
       "p.md": base,
       "p.md.dispatch.json": JSON.stringify({

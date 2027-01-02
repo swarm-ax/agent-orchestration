@@ -39,6 +39,8 @@ export type Case = {
   setup?: (work: string, home: string) => void;
   path?: string;
   defers?: boolean;
+  /** Keys in `p.md.dispatch.json` that TS intentionally retires beyond frozen Python (`#3475`). */
+  retiredThreadKeys?: readonly string[];
 };
 type Tree = Record<string, string>;
 const content = (path: string): string => {
@@ -148,7 +150,34 @@ export function compare(spec: Case, variant: Variant = {}): void {
     const [left, right] = [tree(mine.work), tree(theirs.work)];
     const norm = (found: Tree): Tree =>
       Object.fromEntries(Object.entries(found).map(([key, text]) => [key, same(text, mine)]));
-    assert.deepEqual(norm(left), norm(right));
+    const [leftNorm, rightNorm] = [norm(left), norm(right)];
+    const [leftDispatch, rightDispatch] = [
+      leftNorm["p.md.dispatch.json"],
+      rightNorm["p.md.dispatch.json"],
+    ];
+    if (
+      spec.retiredThreadKeys !== undefined &&
+      leftDispatch !== undefined &&
+      rightDispatch !== undefined
+    ) {
+      const prefix = "file 600 ";
+      const actualBook = JSON.parse(leftDispatch.slice(prefix.length)) as Record<
+        string,
+        Record<string, unknown>
+      >;
+      const oracleBook = JSON.parse(rightDispatch.slice(prefix.length)) as Record<
+        string,
+        Record<string, unknown>
+      >;
+      for (const k of spec.retiredThreadKeys) {
+        assert.equal(actualBook[k]?.retired, "item closed");
+        assert.equal(oracleBook[k]?.retired, undefined);
+        oracleBook[k] = { ...oracleBook[k], retired: "item closed" };
+      }
+      assert.deepEqual(actualBook, oracleBook);
+      leftNorm["p.md.dispatch.json"] = rightDispatch;
+    }
+    assert.deepEqual(leftNorm, rightNorm);
     assert.deepEqual(tree(mine.home), tree(theirs.home));
   } finally {
     process.umask(before);

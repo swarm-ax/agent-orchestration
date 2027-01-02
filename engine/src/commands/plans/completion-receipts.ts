@@ -117,7 +117,7 @@ export function save(
 
 const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** Retire unsettled launch/complete dispatch receipts for `items`, matching `_retire_item_dispatches`. */
+/** Retire launch/complete dispatch receipts for `items`; only threadless ones count as pending. */
 export function retireDispatches(
   path: string,
   items: ReadonlySet<string>,
@@ -125,14 +125,17 @@ export function retireDispatches(
   const book = receipts(path);
   const unsettled = new Set<string>();
   let count = 0;
+  let dirty = false;
   for (const record of Object.values(book)) {
-    if (items.has(record.item) && record.thread === undefined && record.retired === undefined) {
+    if (!items.has(record.item) || record.retired !== undefined) continue;
+    record.retired = "item closed";
+    dirty = true;
+    if (record.thread === undefined) {
       unsettled.add(record.item);
       count++;
-      record.retired = "item closed";
     }
   }
-  if (unsettled.size === 0) return { pending: [], count };
+  if (!dirty) return { pending: [], count };
   return {
     pending: [...unsettled].sort(byCodePoint),
     count,
