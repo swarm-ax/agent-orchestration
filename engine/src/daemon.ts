@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, lstatSync, readdirSync, unlinkSync, watch } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  statSync,
+  unlinkSync,
+  watch,
+} from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { Readable } from "node:stream";
 
@@ -30,7 +38,16 @@ import {
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
 import { interpreter, interpreterAt, interpreterId } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
-import { daemonBackend, permitsLine, workerProcess } from "./daemon-worker.ts";
+import {
+  captureBundle,
+  checkSkillCycle,
+  daemonBackend,
+  fileIdentity,
+  isEloop,
+  permitsLine,
+  watchBundle,
+  workerProcess,
+} from "./daemon-worker.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
@@ -213,9 +230,12 @@ async function serve(
   const closed = new AbortController();
   socket.once("close", () => closed.abort());
   for await (const line of df.lines(readable(socket), df.maxRequest)) {
+    if (!currentEngine()) {
+      socket.destroy();
+      return;
+    }
     const request = frame(line);
     if (context === undefined || request.method === "daemon.hello") {
-      if (!currentEngine()) return;
       if (
         !matchesCaller(request, pythonState.python, pins || pythonState.scriptsId !== undefined)
       ) {
@@ -292,26 +312,34 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
   }
 }
 
-function changedDuringStartup(path: string): string | undefined {
-  const stat = lstatSync(path);
+function statAt(path: string, root: boolean) {
+  const link = lstatSync(path, { throwIfNoEntry: false });
+  return root && link?.isSymbolicLink() === true ? statSync(path, { throwIfNoEntry: false }) : link;
+}
+
+function changedDuringStartup(path: string, root = true): string | undefined {
+  const stat = statAt(path, root);
+  if (stat === undefined) return undefined;
+  const dir = stat.isDirectory();
   if (stat.ctimeMs >= performance.timeOrigin) {
     // mkdir can timestamp the parent later than the child. Still scan every source below.
     const cache =
-      path === scriptsRoot && stat.isDirectory()
+      path === scriptsRoot && dir
         ? lstatSync(path + "/__pycache__", { throwIfNoEntry: false })
         : undefined;
     if (cache?.isDirectory() !== true || cache.birthtimeMs < performance.timeOrigin) return path;
   }
-  if (!stat.isDirectory()) return undefined;
+  if (!dir) return undefined;
   for (const name of readdirSync(path)) {
     if (name === "__pycache__") continue;
-    const changed = changedDuringStartup(path + "/" + name);
+    const changed = changedDuringStartup(path + "/" + name, false);
     if (changed !== undefined) return changed;
   }
   return undefined;
 }
 
 function watchFailure(path: string, error: unknown) {
+  if (error instanceof Error && error.message.includes("action:")) return error;
   const reason =
     error instanceof Error && "code" in error && error.code === "ENOSPC"
       ? "Source watch limit reached; action: raise fs.inotify.max_user_watches or set preferences.daemon.mode to off"
@@ -324,12 +352,13 @@ const present = (paths: string[]): string[] => paths.filter((path) => existsSync
 
 function watchSources(signal: AbortSignal, stop: () => void, paths: string[], startup = true) {
   const snapshots = new Map<string, string>();
-  function snapshot(path: string) {
-    const stat = lstatSync(path, { throwIfNoEntry: false });
+  function snapshot(path: string, root = true) {
+    const stat = statAt(path, root);
     if (stat === undefined) return;
     snapshots.set(path, `${stat.ino}:${stat.size}:${stat.mtimeMs}`);
     if (stat.isDirectory())
-      for (const name of readdirSync(path)) if (name !== "__pycache__") snapshot(path + "/" + name);
+      for (const name of readdirSync(path))
+        if (name !== "__pycache__") snapshot(path + "/" + name, false);
   }
   for (const path of paths) snapshot(path);
   function changed(path: string) {
@@ -340,9 +369,10 @@ function watchSources(signal: AbortSignal, stop: () => void, paths: string[], st
   const opened: ReturnType<typeof watch>[] = [];
   for (const path of paths) {
     try {
-      const watcher = watch(path, { recursive: !path.endsWith("/bridge.py") }, (_, file) => {
+      const directory = statSync(path).isDirectory();
+      const watcher = watch(path, { recursive: directory }, (_, file) => {
         if (file !== null && file.split("/").includes("__pycache__")) return;
-        const target = file === null || path.endsWith("/bridge.py") ? path : path + "/" + file;
+        const target = file === null || !directory ? path : path + "/" + file;
         const stat = lstatSync(target, { throwIfNoEntry: false });
         const current = stat === undefined ? undefined : `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
         if (file === null || current !== snapshots.get(target)) changed(target);
@@ -446,15 +476,73 @@ async function listen(args: ListenArgs): Promise<number> {
   process.on("SIGHUP", stop);
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
+  const reportChange = (source: string) => {
+    if (!sources.signal.aborted)
+      console.error(
+        `Source changed at ${JSON.stringify(source)}; action: restart daemon --foreground`,
+      );
+    stop();
+  };
+  const captured = captureBundle(engineRoot);
+  if (captured !== undefined && "stale" in captured) {
+    reportChange(captured.stale);
+    return 0;
+  }
+  const bundle = captured;
+  const engineDirectory = directoryId(engineRoot);
+  const staleFile = (file: string, id: string): boolean => {
+    try {
+      return fileIdentity(file) !== id;
+    } catch (error) {
+      if (isEloop(error)) throw error;
+      return true;
+    }
+  };
+  function currentEngine(): boolean {
+    try {
+      if (bundle !== undefined) {
+        const bad = staleFile(bundle.entryPath, bundle.entryId)
+          ? bundle.entryPath
+          : bundle.skillId !== undefined && staleFile(bundle.skillPath, bundle.skillId)
+            ? bundle.skillPath
+            : undefined;
+        const nextSkill = bad ?? checkSkillCycle();
+        if (bad !== undefined || nextSkill !== bundle.skillPath) {
+          reportChange(nextSkill);
+          return false;
+        }
+      }
+      if (
+        directoryId(engineRoot) === engineDirectory &&
+        directoryId(scriptsPath) === scriptsId &&
+        (pythonState.scriptsId === undefined || directoryId(scriptsRoot) === pythonState.scriptsId)
+      )
+        return true;
+    } catch (error) {
+      if (isEloop(error) && !sources.signal.aborted) {
+        status = 1;
+        process.exitCode = 1;
+        console.error((error as Error).message);
+      }
+    }
+    stop();
+    return false;
+  }
   try {
     const dispatcher = await workerProcess(stop, config, backend, recorded?.path);
     try {
       const pyBacked = dispatcher.child !== undefined;
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
-      watchSources(sources.signal, stop, present([engineRoot + "/src", ...pyPaths]));
+      if (bundle !== undefined) {
+        const touched = watchBundle(sources.signal, stop, bundle, currentEngine, watchFailure);
+        if (pyPaths.length > 0) watchSources(sources.signal, stop, present(pyPaths), false);
+        if (touched !== undefined) reportChange(touched);
+      } else {
+        watchSources(sources.signal, stop, present([engineRoot + "/src", ...pyPaths]));
+      }
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
       const python = () => (canUsePython() ? (recorded?.path ?? "python3") : undefined);
-      const run = { ...args, python };
+      const run = { ...args, python, currentEngine, bundled: bundle !== undefined };
       await runServer(server, dispatcher, lanePool, fast, clients, stop, sources.signal, run);
     } finally {
       dispatcher.close();
@@ -484,9 +572,13 @@ async function runServer(
   clients: Map<number, () => void>,
   stop: () => void,
   signal: AbortSignal,
-  args: ListenArgs & { python: () => string | undefined },
+  args: ListenArgs & {
+    python: () => string | undefined;
+    currentEngine: () => boolean;
+    bundled: boolean;
+  },
 ) {
-  const { path, idle, runtime, port, pythonState, python: launch } = args;
+  const { path, idle, runtime, port, pythonState, python: launch, currentEngine, bundled } = args;
   let pending = 0;
   let accepted = 0;
   const timer = setTimeout(() => {
@@ -520,30 +612,6 @@ async function runServer(
       if (--pending === 0) timer.refresh();
     }
   }
-  let engineCheckedAt = -Infinity;
-  let engineDirty = false;
-  const engineCheckTtlMs = 250;
-  // Not `engineId`: a downloaded bundle names itself by its build stamp, not by a directory.
-  const engineDirectory = directoryId(engineRoot);
-  function currentEngine(cached = false) {
-    if (cached && !engineDirty && performance.now() - engineCheckedAt < engineCheckTtlMs)
-      return true;
-    try {
-      if (directoryId(engineRoot) === engineDirectory && directoryId(scriptsPath) === scriptsId)
-        if (
-          pythonState.scriptsId === undefined ||
-          directoryId(scriptsRoot) === pythonState.scriptsId
-        ) {
-          engineDirty = false;
-          engineCheckedAt = performance.now();
-          return true;
-        }
-    } catch {
-      // A missing checkout is stale too.
-    }
-    stop();
-    return false;
-  }
   const respond = responder(path, dispatcher, lanePool, timer, args, dispatch);
   server.on("connection", (socket) => {
     const id = accepted++;
@@ -566,31 +634,13 @@ async function runServer(
     const closed = closing(server);
     if (port !== undefined) {
       const { startHttp } = await import("./daemon-http.ts");
-      if (!signal.aborted) {
-        const watched = [engineRoot, scriptsPath];
-        const watchers: ReturnType<typeof watch>[] = [];
-        for (const dir of watched) {
-          try {
-            const w = watch(dir, { recursive: false }, () => {
-              engineDirty = true;
-            });
-            w.on("error", () => {
-              engineDirty = true;
-            });
-            watchers.push(w);
-          } catch {
-            engineDirty = true;
-          }
-        }
-        signal.addEventListener(
-          "abort",
-          () => {
-            for (const w of watchers) w.close();
-          },
-          { once: true },
-        );
+      if (!signal.aborted)
         await startHttp(port, path, runtime, signal, currentEngine, respond, args.events, launch);
-      }
+    }
+    if (bundled && (signal.aborted || !currentEngine())) {
+      stop();
+      await closed;
+      return;
     }
     console.log("listening", path);
     if (signal.aborted) stop();
