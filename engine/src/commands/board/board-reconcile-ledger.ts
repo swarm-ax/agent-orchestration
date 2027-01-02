@@ -94,8 +94,11 @@ export function missingLedgerIssues(
   states: ReadonlyMap<string, ForgeState>,
 ): string[] {
   const missing: string[] = [];
-  for (const repo of [...wanted.keys()].sort())
-    for (const n of [...(wanted.get(repo) ?? [])].sort((a, b) => a - b))
+  for (const repo of [...wanted.keys()].sort()) {
+    const nums = wanted.get(repo);
+    if (nums === undefined) continue;
+    for (const n of [...nums].sort((a, b) => a - b))
       if (!states.has(`${repo}#${n}`)) missing.push(`${repo}#${n}`);
+  }
   return missing.length === 0 ? [] : ["forge reconciliation incomplete for " + missing.join(", ")];
 }
