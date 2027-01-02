@@ -47,7 +47,7 @@ const webUrl = rx(
 const routeSeg = rx(`/${ROUTES_RE}/`, "i");
 const flatRoute = rx(`-${ROUTES_RE}-[0-9]+`, "i");
 const flatEnd = rx(
-  `-${ROUTES_RE}-([0-9]+)(?:-(?:files|commits(?:-[a-fA-F0-9]+)?|changes|diffs|checks|overview|conversation))?\\Z`,
+  `-(${ROUTES_RE})-([0-9]+)(?:-(?:files|commits(?:-[a-fA-F0-9]+)?|changes|diffs|checks|overview|conversation))?\\Z`,
   "i",
 );
 const leadingZero = rx(String.raw`^(?:pr[-_ #]+|#)?0[0-9]*\Z`, "i");

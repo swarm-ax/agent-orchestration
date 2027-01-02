@@ -143,6 +143,42 @@ void test("TC-6..TC-9 & F1/F2: validateLegacyOwners and validatedOwners vs both 
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https://github.com/org/demo/pull/7?tab=files#top"}\n',
         live: "accept",
       },
+      // F8: flattened route refs keep route in capture group 1 and item number in group 2.
+      {
+        name: "f8-flat-pull",
+        raw: {
+          "github.com/org/demo#7": { repo: "demo", ref: "https:-github.com-org-demo-pull-7" },
+        },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https:-github.com-org-demo-pull-7"}\n',
+        live: "defer",
+      },
+      {
+        name: "f8-flat-pull-files",
+        raw: {
+          "github.com/org/demo#7": { repo: "demo", ref: "https:-github.com-org-demo-pull-7-files" },
+        },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https:-github.com-org-demo-pull-7-files"}\n',
+        live: "defer",
+      },
+      {
+        name: "f8-flat-mr",
+        raw: {
+          "forge.example/Org/Repo#7": {
+            repo: "demo",
+            ref: "https:-forge.example-Org-Repo-merge_requests-7",
+          },
+        },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "forge.example/Org/Repo#7": {repo: demo, ref: "https:-forge.example-Org-Repo-merge_requests-7"}\n',
+        live: "defer",
+      },
+      {
+        name: "f8-flat-pull-mismatch",
+        raw: {
+          "github.com/org/demo#7": { repo: "demo", ref: "https:-github.com-org-demo-pull-8" },
+        },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https:-github.com-org-demo-pull-8"}\n',
+        live: "defer",
+      },
       // Oracle disagreement cases keep deferring in live `validatedOwners`
       {
         name: "issues-gh",
