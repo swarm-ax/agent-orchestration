@@ -258,7 +258,9 @@ function splitUnbatched(
     return !urgentActive || (item !== undefined && eligible.has(item));
   };
   const keys = [...byNumber.keys()];
-  const deferredByUrgent = urgentActive ? keys.filter((n) => !isEligible(n)) : [];
+  const deferredByUrgent = urgentActive
+    ? keys.filter((n) => !skipped.has(n) && !isEligible(n))
+    : [];
   const overCap = keys.filter((n) => !tried.has(n) && !skipped.has(n) && isEligible(n));
   return { deferredByUrgent, overCap };
 }
