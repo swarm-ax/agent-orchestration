@@ -403,13 +403,22 @@ void test("Case 6: unverified row in Repo B and row with missing repo do not unl
     "#42",
   );
   // 6b: foreign Repo B slug and rows with missing / non-string `repo` never unlock `startedShort` / `reviewShortRefHold`.
-  for (const [label, seedRow] of [
+  for (const [label, seedRow, deferReason] of [
     [
       "foreign Repo B slug",
       { ...baseForeign, repo: "other-proj", ref: REF, ref_identity: unvId("acme-widget") },
+      "cross-project ref requires Python admission",
     ],
-    ["missing repo field", { ...baseForeign, ref: REF, ref_identity: unvId("acme-widget") }],
-    ["non-string repo (null)", { ...baseForeign, repo: null, ref: "#42", ref_identity: unvId("") }],
+    [
+      "missing repo field",
+      { ...baseForeign, ref: REF, ref_identity: unvId("acme-widget") },
+      "local ref collision",
+    ],
+    [
+      "non-string repo (null)",
+      { ...baseForeign, repo: null, ref: "#42", ref_identity: unvId("") },
+      "mixed review ref spellings",
+    ],
   ] as const) {
     withFixture(
       () => [seedRow],
@@ -438,11 +447,12 @@ void test("Case 6: unverified row in Repo B and row with missing repo do not unl
           ledgerArg: side.ledger,
         });
         assert.equal(hold, expectedHoldBody(REF, argv, [CANON]), `${label}: exact D-3391 hold`);
+        // On main, `admitRound` defers these cross-project / missing-repo rows before `reviewShortRefHold`; assert exact defer + zero writes.
         const ts = runReviewRoundCommand(argv, {
           cwd: side.work,
           env: { ...side.env, AO_ALLOW_PYTHON: "0" },
         });
-        assert.notEqual(ts.status === "handled" ? ts.exitCode : -1, 0, label);
+        assert.deepEqual(ts, { status: "defer", reason: deferReason }, label);
         assert.equal(readFileSync(side.ledger, "utf8"), seedText, `${label}: zero ledger writes`);
         assert.deepEqual(readdirSync(ledgerDir).sort(), beforeFiles, `${label}: zero extra files`);
       },
