@@ -4,9 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { AppendFailed } from "../ledger/store.ts";
 import type { Entry } from "../review/entry.ts";
 import { Defer } from "../review/report-text.ts";
+import { ReviewsLockTimeoutError } from "../review/reviews-lock.ts";
+import * as f from "./forge/entry.ts";
 import { directSession } from "./receipt-session.ts";
+import { LandingTimeout } from "./stop.ts";
 
 const unused = () => assert.fail("unexpected call");
 const noop = () => undefined;
@@ -238,7 +242,7 @@ void test("directSession holds on Defer after publication starts, but rethrows b
     makePorts("/ledger.jsonl"),
   );
   assert.ok(session);
-  // Before publication starts, Defer propagates untouched.
+  // Before publication starts, Defer and ReviewsLockTimeoutError propagate untouched.
   assert.throws(
     () =>
       session.settle(
@@ -249,4 +253,89 @@ void test("directSession holds on Defer after publication starts, but rethrows b
       ),
     Defer,
   );
+  assert.throws(
+    () =>
+      session.settle(
+        { hold: unused, reset: unused, onTimeout: undefined, retry: () => "cmd" },
+        () => {
+          throw new ReviewsLockTimeoutError("/ledger.jsonl.reviews.lock.sqlite", 50);
+        },
+      ),
+    ReviewsLockTimeoutError,
+  );
+});
+
+void test("directSession settles lock timeouts, value/OS/append/timeout errors after publication starts", () => {
+  const cases: readonly (readonly [string, () => unknown, string, boolean, boolean])[] = [
+    [
+      "busy lock",
+      () => new ReviewsLockTimeoutError("/ledger.jsonl.reviews.lock.sqlite", 50),
+      "review-ledger",
+      true,
+      false,
+    ],
+    [
+      "expired deadline lock",
+      () => new ReviewsLockTimeoutError("/ledger.jsonl.reviews.lock.sqlite", 50, true),
+      "checks-pending",
+      true,
+      false,
+    ],
+    ["py timeout", () => new f.PyTimeoutError("timeout"), "checks-pending", false, true],
+    ["landing timeout", () => new LandingTimeout("timeout"), "checks-pending", false, true],
+    ["py value error", () => new f.PyValueError("inputs changed"), "receipt-or-forge", false, true],
+    [
+      "pending checks",
+      () => new f.PendingRequiredChecks("checks pending"),
+      "checks-pending",
+      false,
+      true,
+    ],
+    ["py os error", () => new f.PyOSError("io"), "review-ledger", false, false],
+    [
+      "unusable lock",
+      () => new f.LandingLockUnusable("bad lock"),
+      "receipt-unwritable",
+      false,
+      false,
+    ],
+    ["append failed", () => new AppendFailed("write failed"), "review-ledger", false, false],
+  ];
+  for (const [label, makeError, expectedReason, expectTimeout, expectRec] of cases) {
+    const session = directSession(
+      { write_receipt: "r" },
+      "/ledger.jsonl",
+      makePorts("/ledger.jsonl", {
+        locks: {
+          publish: () => {
+            throw makeError();
+          },
+        },
+      }),
+    );
+    assert.ok(session);
+    session.pin(noop);
+    let timedOut = false;
+    const holds: { reason: string; action: string; rec: boolean | undefined }[] = [];
+    const rc = session.settle(
+      {
+        hold: (reason, action, rec) => {
+          holds.push({ reason, action, rec });
+          return 3;
+        },
+        reset: noop,
+        onTimeout: () => void (timedOut = true),
+        retry: () => "orch.py land-check",
+      },
+      () => {
+        session.publish("/receipt", "{}\n", noop);
+        return 0;
+      },
+    );
+    assert.equal(rc, 3, label);
+    assert.equal(timedOut, expectTimeout, label);
+    assert.equal(holds.length, 1, label);
+    assert.equal(holds[0]?.reason, expectedReason, label);
+    assert.equal(holds[0]?.rec ?? true, expectRec, label);
+  }
 });

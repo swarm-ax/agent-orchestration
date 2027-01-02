@@ -451,3 +451,72 @@ PATH="\${PATH#*:}" exec git "$@"
     assert.ok(result.status === "handled" && result.exitCode === code, JSON.stringify(result));
     assert.equal(fx.receiptText() === STALE, code === 3);
   });
+
+void test("direct path: ledger rotation with innocuous or policy changes during merged-result", async (t) => {
+  const cases: readonly (readonly [string, (f: DirectFx) => string, number])[] = [
+    ["~/.gitconfig created", (f) => `echo '[user]' > '${f.env["HOME"]}/.gitconfig'`, 0],
+    [
+      "~/.config/git/config created",
+      (f) =>
+        `mkdir -p '${f.env["HOME"]}/.config/git' && echo '[user]' > '${f.env["HOME"]}/.config/git/config'`,
+      0,
+    ],
+    ["assets followups", (f) => `printf 'followups:\\n  - text: later\\n' >> '${f.assets}'`, 0],
+    ["assets comment", (f) => `echo '# note' >> '${f.assets}'`, 0],
+    ["assets updated", (f) => `echo 'updated: 2027-01-02' >> '${f.assets}'`, 0],
+    ["forge-state touch", (f) => `touch '${f.forgeState}'`, 0],
+    ["assets policy edit", (f) => `echo 'new_policy: true' >> '${f.assets}'`, 3],
+    ["forge-state content edit", (f) => `echo ' ' >> '${f.forgeState}'`, 3],
+  ];
+  for (const [label, extra, expected] of cases)
+    await t.test(label, () => {
+      const scratch = makeDirectFixture(t, { mode: "forge-state" });
+      const hook = join(scratch.dir, "combo-mr.sh");
+      const fx = makeDirectFixture(t, {
+        mode: "forge-state",
+        advance: true,
+        mergedCheck: JSON.stringify(["sh", hook]),
+      });
+      const calls = join(fx.dir, "calls-mr");
+      const rotate = `mv '${fx.ledger}' '${fx.ledger}${ARCHIVE}' && printf '%s\\n' '${JSON.stringify(fx.review)}' > '${fx.ledger}'`;
+      writeFileSync(hook, `#!/bin/sh\nset -e\necho mr >> '${calls}'\n${rotate}\n${extra(fx)}\n`, {
+        mode: 0o755,
+      });
+      fx.reset();
+      const res = fx.native();
+      assert.ok(res.status === "handled" && res.exitCode === expected, JSON.stringify(res));
+      assert.equal(fx.receiptText() === STALE, expected === 3);
+      assert.equal(readFileSync(calls, "utf8").trim().split("\n").length, 1);
+    });
+});
+
+void test("direct path: lock-budget exhaustion during publication holds with exit 3", async (t) => {
+  for (const kind of ["reviews", "writer"] as const)
+    await t.test(`${kind} lock held during publication`, () => {
+      const fx = makeDirectFixture(t, { mode: "forge-state" });
+      fx.reset();
+      const lockFile = kind === "reviews" ? fx.lock : fx.writerLock;
+      let held: ReturnType<typeof tryLockDb>;
+      const { openSync } = fs;
+      const staged = t.mock.method(fs, "openSync", (...a: Parameters<typeof openSync>) => {
+        if (String(a[0]).startsWith(join(fx.out, ".orch-")) && a[1] === "wx" && !held) {
+          writeFileSync(lockFile, "", { mode: 0o600, flag: "a" });
+          held = tryLockDb(lockFile);
+          assert.ok(held, `failed to acquire ${lockFile}`);
+        }
+        return openSync(...a);
+      });
+      syncBuiltinESMExports();
+      let res: ReturnType<DirectFx["native"]>;
+      try {
+        res = fx.native({ env: { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" } });
+      } finally {
+        staged.mock.restore();
+        syncBuiltinESMExports();
+        held?.release();
+      }
+      assert.ok(res.status === "handled" && res.exitCode === 3, JSON.stringify(res));
+      assert.ok(res.stdout.includes("the lock stayed busy"), res.stdout);
+      assert.equal(fx.receiptText(), STALE);
+    });
+});
