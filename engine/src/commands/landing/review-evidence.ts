@@ -31,13 +31,16 @@ const mkHold = (stop: ld.LandingStop, lines: string[], gateInputs: Obj, ig?: Fin
     ? { kind: "hold", stop, lines, gateInputs }
     : { kind: "hold", stop, lines, gateInputs, ignoredLinked: ig };
 
+export { LandingError } from "./entry.ts";
 export class LandingAdviceError extends ld.LandingError {
   readonly steps: readonly string[];
   readonly lines: readonly string[];
-  constructor(message: string, steps: readonly string[] = [], lines: readonly string[] = []) {
+  readonly replan: boolean;
+  constructor(message: string, steps: Strs = [], lines: Strs = [], replan = false) {
     super(message);
     this.steps = steps;
     this.lines = lines;
+    this.replan = replan;
   }
 }
 type ProjKeys = "unresolvedItems" | "sameItems" | "hasCapDecision";
@@ -111,7 +114,8 @@ function handleError(err: unknown, i: Input, gi: Obj, lines: string[]): HoldRes 
   const [cap, steps] = [i.capRecovery, err instanceof LandingAdviceError ? err.steps : []];
   const hasCap = cap !== null && cap !== "";
   const adv = i.a.plan === true || preference(i.policy.assets, "review.chain_plan") === "advisory";
-  if (!hasCap && adv) i.ports.findings.reviewAdvisory?.(err.message, steps);
+  const replan = err instanceof LandingAdviceError && err.replan;
+  if (!hasCap && adv) i.ports.findings.reviewAdvisory?.(err.message, steps, replan);
   const rec = !hasCap && steps.length > 0 ? steps.join(" && ") : undefined;
   const msg = ld.HOLD + (hasCap ? cap : err.message);
   const stop = ld.hold("review-evidence", msg, !isUnrecorded(i, hasCap));

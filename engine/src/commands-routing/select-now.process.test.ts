@@ -269,7 +269,91 @@ defers(
   [...REVIEWER, "--paths", ...paths],
   "override target needs Python",
 );
-defers("a glob in --paths", {}, [...REVIEWER, "--paths", "src/*"], "flag value needs argparse");
+const pathParityCases: readonly (readonly [string, readonly string[]])[] = [
+  ["dot-leading workflow", [".github/workflows/native-engine.yml"]],
+  ["dot-leading skill", [".agents/skills/x/SKILL.md"]],
+  ["dot-leading file", [".gitignore"]],
+  ["dot-test ts", [".test.ts"]],
+  ["dot-test bare", [".test"]],
+  ["trailing slash", ["engine/src/"]],
+  ["trailing dot segment", ["foo/bar/."]],
+  ["single char", ["a"]],
+  ["single dot", ["."]],
+  ["internal double dot py", ["a..py"]],
+  ["dot-leading name py", [".a.py"]],
+  ["parent segment", ["foo/../bar"]],
+  ["absolute path", ["/abs/a.ts"]],
+  ["double slash", ["//double/a.ts"]],
+  ["triple slash", ["///triple/a.ts"]],
+  ["brackets", ["src/app/[id]/page.tsx"]],
+  ["parens", ["src/(group)/a.ts"]],
+  ["at scope", ["packages/@scope/a.ts"]],
+  ["plus sign", ["src/a+b.ts"]],
+  ["space", ["src/my file.ts"]],
+  ["equals sign", ["src/a=b.ts"]],
+  ["comma", ["src/a,b.ts"]],
+  ["colon", ["src/a:b.ts"]],
+  ["backslash", ["src\\a.ts"]],
+  ["glob star", ["src/*"]],
+  ["glob double star", ["src/**"]],
+  ["glob ext", ["*.py"]],
+  ["glob question", ["a?b.ts"]],
+  ["tab", ["src/a.ts\tb.ts"]],
+  ["newline", ["src/a.ts\nb.ts"]],
+  ["url value", ["https://example.com/a"]],
+  ["utf8", ["café.ts"]],
+  ["tests dir", ["foo/tests/bar.ts"]],
+];
+for (const [label, given] of pathParityCases)
+  same(`--paths ${label}`, {}, [...REVIEWER, "--now", NOW, "--repo=orchard", "--paths", ...given], {
+    rows: 1,
+  });
+same("--paths missing at end", {}, [...REVIEWER, "--paths"], {
+  exit: 2,
+  says: "argument --paths: expected at least one argument",
+});
+same(
+  "--paths stops at --now",
+  {},
+  [...REVIEWER, "--repo=orchard", "--paths", "src/a.ts", "--now", NOW],
+  { rows: 1 },
+);
+same(
+  "--paths stops at --bogus",
+  {},
+  [...REVIEWER, "--now", NOW, "--paths", "src/a.ts", "--bogus"],
+  {
+    exit: 2,
+    says: "unrecognized arguments: --bogus",
+  },
+);
+for (const [label, given] of [
+  ["attached empty", ["--paths="]],
+  ["empty arg", ["--paths", ""]],
+  ["whitespace arg", ["--paths", "   "]],
+  ["second empty arg", ["--paths", "src/a.ts", ""]],
+  ["second whitespace arg", ["--paths", "src/a.ts", "   "]],
+  ["attached leading dash", ["--paths=-foo"]],
+  ["before --catalog", ["--paths", "--catalog"]],
+  ["before --plans-dir", ["--paths", "--plans-dir"]],
+  ["before unknown flag", ["--paths", "--unknown-flag"]],
+  ["missing with url", ["--paths", "https://example.com/a", "--paths"]],
+  ["trailing dot after name", ["--paths", "a.b."]],
+  ["dot-leading trailing dot", ["--paths", ".a."]],
+  ["trailing dot test", ["--paths", "archivo.test."]],
+  ["double dot", ["--paths", ".."]],
+  ["leading double dot py", ["--paths", "..py"]],
+  ["leading triple dot py", ["--paths", "...py"]],
+  ["leading double dot test", ["--paths", "..test"]],
+  ["dir leading double dot py", ["--paths", "src/..py"]],
+  ["dir leading triple dot py", ["--paths", "src/...py"]],
+  ["dir leading double dot test", ["--paths", "src/..test"]],
+  ["star then -1", ["--paths", "*", "-1"]],
+  ["star then -", ["--paths", "*", "-"]],
+  ["star then -space here", ["--paths", "*", "-space here"]],
+  ["path then -1 before --now", ["--paths", "src/a.ts", "-1", "--now", NOW]],
+] as const)
+  defers(`--paths ${label}`, {}, [...REVIEWER, ...given], "flag value needs argparse");
 same("a value after --paths=", {}, [...REVIEWER, "--paths=src/a.ts", "src/b.ts"], {
   exit: 2,
   says: "unrecognized arguments: src/b.ts",

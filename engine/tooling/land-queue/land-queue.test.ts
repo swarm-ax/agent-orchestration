@@ -125,7 +125,58 @@ void test("orders urgent stacks first, then FIFO, keeping base before child", ()
   assert.deepEqual(order([pull(3, { queuedAt: 1 }), pull(2, { queuedAt: 1 }), pull(1)]), [1, 2, 3]);
   assert.deepEqual(order([pull(1), pull(2, { ...on(3), queuedAt: 0 }), pull(3)]), [3, 2, 1]);
   const urgent = [pull(1), pull(2), pull(3), pull(4, { ...on(3), labels: ["Land-Urgent"] })];
-  assert.deepEqual(order(urgent), [3, 4, 1, 2]);
+  assert.deepEqual(order(urgent), [3, 4]);
+});
+
+void test("isolates urgent units into urgent-only batches", () => {
+  const urgent = { labels: ["land-urgent"] };
+  // 1 urgent PR + 7 normal PRs (urgentMaxBatch = 8) -> only the 1 urgent PR
+  const oneUrgent = [...Array.from({ length: 7 }, (_, index) => pull(index + 1)), pull(10, urgent)];
+  assert.deepEqual(order(oneUrgent), [10]);
+
+  // 2 urgent PRs + 5 normal PRs -> only the 2 urgent PRs in age/number order
+  const twoUrgent = [
+    ...Array.from({ length: 5 }, (_, index) => pull(index + 1)),
+    pull(20, { ...urgent, queuedAt: 2 }),
+    pull(10, { ...urgent, queuedAt: 1 }),
+  ];
+  assert.deepEqual(order(twoUrgent), [10, 20]);
+  const twoUrgentSameAge = [
+    ...Array.from({ length: 5 }, (_, index) => pull(index + 1)),
+    pull(20, { ...urgent, queuedAt: 2 }),
+    pull(10, { ...urgent, queuedAt: 2 }),
+  ];
+  assert.deepEqual(order(twoUrgentSameAge), [10, 20]);
+
+  // More urgent PRs than urgentMaxBatch -> capped at urgentMaxBatch, still urgent-only
+  const overUrgentCap = [
+    pull(1),
+    ...Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch + 3 }, (_, index) =>
+      pull(10 + index, urgent),
+    ),
+  ];
+  assert.deepEqual(
+    order(overUrgentCap),
+    Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch }, (_, index) => 10 + index),
+  );
+
+  // Urgent child stacked on a normal parent + unrelated normal PR -> [normalParent, urgentChild]
+  const stacked = [pull(1), pull(2), pull(3, { ...on(2), ...urgent })];
+  assert.deepEqual(order(stacked), [2, 3]);
+
+  // Zero urgent PRs -> existing normal batching behavior up to maxBatch unchanged
+  const normalOnly = Array.from({ length: DEFAULT_CONFIG.maxBatch + 2 }, (_, index) =>
+    pull(index + 1),
+  );
+  assert.deepEqual(
+    order(normalOnly),
+    Array.from({ length: DEFAULT_CONFIG.maxBatch }, (_, index) => index + 1),
+  );
+
+  // F2: normal descendants and normal siblings are excluded from urgent batches
+  assert.deepEqual(order([pull(5, urgent), pull(6, on(5)), pull(8, on(6))]), [5]);
+  assert.deepEqual(order([pull(1), pull(2, { ...on(1), ...urgent }), pull(3, on(1))]), [1, 2]);
+  assert.deepEqual(order([pull(1), pull(2, on(1)), pull(3, { ...on(2), ...urgent })]), [1, 2, 3]);
 });
 
 void test("caps batches without splitting a stack unless it exceeds the cap", () => {
@@ -439,9 +490,21 @@ void test("keeps a fitting stack whole when only its base is urgent", () => {
     pull(11, on(10)),
     ...Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch - 1 }, (_, i) => pull(12 + i, urgent)),
   ];
+  assert.deepEqual(order(pulls), [
+    10,
+    ...Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch - 1 }, (_, i) => 12 + i),
+  ]);
+  // Bisect/subset probe replans disable urgent isolation so requested mixed subsets stay intact.
+  const admitted = admit(pulls).admitted;
+  const full = selectBatch(admitted, DEFAULT_CONFIG, { isolateUrgent: false });
   assert.deepEqual(
-    order(pulls),
+    full.map((item) => item.pull.number),
     Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch }, (_, i) => 10 + i),
+  );
+  const mixed = admit([pull(7, { ...urgent, queuedAt: 1 }), pull(1, { queuedAt: 2 })]).admitted;
+  assert.deepEqual(
+    selectBatch(mixed, DEFAULT_CONFIG, { isolateUrgent: false }).map((item) => item.pull.number),
+    [7, 1],
   );
 });
 

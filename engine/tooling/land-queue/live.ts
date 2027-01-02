@@ -192,7 +192,7 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
     blocked.has(pull.number) ? { ...pull, labels: [] } : pull,
   );
   const pulls = await withPrCheckDecisions(unblocked, github, deps.now, probing);
-  const batch = steps.planUnjudged(repo, baseSha, pulls, [], deps.sealEnabled);
+  const batch = steps.planUnjudged(repo, baseSha, pulls, [], deps.sealEnabled, !probing);
   batch.ejected = batch.ejected.filter(({ number }) => !blocked.has(number));
   for (const { number, reason, defer } of decisions)
     (defer ? batch.waiting : batch.ejected).push({ number, reason });
@@ -280,7 +280,7 @@ async function reBisectOnMain(cycle: Cycle, wal: ActiveWal, numbers: number[], d
   if (admitted.length === 0) return false;
   const heads = admitted.map(({ pull }) => pull.headSha);
   const baseSha = fetchBaseAndHeads(repo, REMOTE, MAIN, heads);
-  const { entries, mergeTipSha } = steps.planUnjudged(repo, baseSha, pulls, []);
+  const { entries, mergeTipSha } = steps.planUnjudged(repo, baseSha, pulls, [], false, false);
   if (entries.length === 1) {
     log.push(`bisect: probe ${mergeTipSha} isolates ${list(entries)} on ${baseSha}`);
     const next = Math.min(depth + 1, CONFIG.maxBisectDepth);

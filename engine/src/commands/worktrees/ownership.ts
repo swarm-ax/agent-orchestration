@@ -1,4 +1,4 @@
-import { basename, resolve } from "node:path";
+import { basename, isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 // Keep the exporter runner out of the forge entry's import graph to preserve blocking stdin.
@@ -70,17 +70,121 @@ function sessionLocators(
   return locators(row, id, clear ? "clear" : "active", repo, missingPath);
 }
 
-function sessionClaims(snapshot: Row, repo: string) {
+function ownershipRowKey(row: Row): string {
+  return JSON.stringify({
+    state: row.state,
+    run: row.run,
+    settled: row.settled,
+    resumable: row.resumable,
+    retry: row.retry,
+    pendingBackgroundTasks: Array.isArray(row.pendingBackgroundTasks)
+      ? row.pendingBackgroundTasks.length
+      : row.pendingBackgroundTasks,
+    kind: row.kind,
+    child_thread_id: row.child_thread_id,
+    checkout: row.checkout,
+    path: row.path,
+    admin_dir: row.admin_dir,
+    branch: row.branch,
+    pr: row.pr,
+  });
+}
+
+type SessionSnapshot = {
+  claims: Claim[];
+  ids: Set<string>;
+  rows: Map<string, string>;
+  children: Map<string, string>;
+  parents: Map<string, string[]>;
+  locators: Map<string, string[]>;
+  byLocator: Map<string, string[]>;
+};
+
+const scalar = (value: unknown): string =>
+  typeof value === "string" || typeof value === "number" ? String(value) : "";
+
+function rowLocatorKeys(row: Row, claims: readonly Claim[]): string[] {
+  const keys = new Set<string>();
+  if (text(row.path) && isAbsolute(row.path)) keys.add(`path:${resolve(row.path)}`);
+  if (text(row.admin_dir) && isAbsolute(row.admin_dir)) keys.add(`admin:${resolve(row.admin_dir)}`);
+  if (text(row.branch)) {
+    const branch = row.branch.startsWith("refs/heads/") ? row.branch : `refs/heads/${row.branch}`;
+    keys.add(`branch:${branch}`);
+  }
+  if (typeof row.pr === "object" && row.pr !== null && !Array.isArray(row.pr)) {
+    const pr = row.pr as Row;
+    keys.add(
+      `pr:${scalar(pr.forge).toLowerCase()}\0${scalar(pr.repo).toLowerCase()}\0${scalar(pr.id)}\0${scalar(pr.head_sha).toLowerCase()}`,
+    );
+  }
+  for (const claim of claims) {
+    if ("path" in claim) keys.add(`path:${claim.path}`);
+    else if ("admin_dir" in claim) keys.add(`admin:${claim.admin_dir}`);
+    else if ("branch" in claim) keys.add(`branch:${claim.branch}`);
+    else
+      keys.add(
+        `pr:${claim.pr.forge.toLowerCase()}\0${claim.pr.repo.toLowerCase()}\0${String(claim.pr.id)}\0${claim.pr.head_sha.toLowerCase()}`,
+      );
+  }
+  return [...keys];
+}
+
+function pushMapList(map: Map<string, string[]>, key: string, value: string): void {
+  const list = map.get(key);
+  if (list === undefined) map.set(key, [value]);
+  else list.push(value);
+}
+
+function relevantThreads(
+  seeds: readonly string[],
+  before: SessionSnapshot,
+  after: SessionSnapshot,
+): Set<string> {
+  const relevant = new Set<string>(seeds);
+  const queue = [...seeds];
+  const push = (id: string | undefined) => {
+    if (id !== undefined && !relevant.has(id)) {
+      relevant.add(id);
+      queue.push(id);
+    }
+  };
+  const pushShared = (id: string, snapshot: SessionSnapshot) => {
+    for (const loc of snapshot.locators.get(id) ?? []) {
+      for (const peer of before.byLocator.get(loc) ?? []) push(peer);
+      for (const peer of after.byLocator.get(loc) ?? []) push(peer);
+    }
+  };
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i] ?? "";
+    push(before.children.get(id));
+    push(after.children.get(id));
+    for (const parent of before.parents.get(id) ?? []) push(parent);
+    for (const parent of after.parents.get(id) ?? []) push(parent);
+    pushShared(id, before);
+    pushShared(id, after);
+  }
+  return relevant;
+}
+
+function sessionClaims(snapshot: Row, repo: string): SessionSnapshot {
   if (snapshot.complete !== true || !Array.isArray(snapshot.sessions))
     throw new Error(
       `incomplete sessions export; if the exporter's own lookup timed out, raise it in ${sessionsCommandEnv} (SwarmReady: --lookup-timeout-ms 60000)`,
     );
   const seen = new Set<string>();
+  const children = new Map<string, string>();
+  const parents = new Map<string, string[]>();
+  const locatorsById = new Map<string, string[]>();
+  const byLocator = new Map<string, string[]>();
   const rows = snapshot.sessions.map((entry: unknown) => {
     const row = object(entry);
     const { id, state } = row;
     if (!text(id) || !text(state) || seen.has(id)) throw new Error("invalid session");
     seen.add(id);
+    if (typeof row.child_thread_id === "string" && row.child_thread_id !== "") {
+      children.set(id, row.child_thread_id);
+      pushMapList(parents, row.child_thread_id, id);
+    }
     return { row, id, state };
   });
   const claims = rows.flatMap(({ row, id, state }) => {
@@ -92,12 +196,22 @@ function sessionClaims(snapshot: Row, repo: string) {
       (!text(child) || child === id || !seen.has(child))
     )
       throw new Error("unresolved running subagent");
-    return sessionLocators(row, id, state, running, repo);
+    const rowClaims = sessionLocators(row, id, state, running, repo);
+    const keys = rowLocatorKeys(row, rowClaims);
+    if (keys.length > 0) {
+      locatorsById.set(id, keys);
+      for (const key of keys) pushMapList(byLocator, key, id);
+    }
+    return rowClaims;
   });
   return {
     claims,
     ids: seen,
-    rows: new Map(rows.map(({ id, row }) => [id, JSON.stringify(row)])),
+    rows: new Map(rows.map(({ id, row }) => [id, ownershipRowKey(row)])),
+    children,
+    parents,
+    locators: locatorsById,
+    byLocator,
   };
 }
 const passed = [
@@ -294,10 +408,13 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
       }
       return next;
     };
-    const changed = (after: ReturnType<typeof reread>) =>
-      [...(before?.ids ?? new Set<string>())].some(
-        (id) => before?.rows.get(id) !== after.rows.get(id),
-      );
+    const changed = (after: SessionSnapshot) => {
+      if (before === undefined) return false;
+      for (const id of relevantThreads(threads, before, after)) {
+        if (before.ids.has(id) && before.rows.get(id) !== after.rows.get(id)) return true;
+      }
+      return false;
+    };
     live = reread(threads);
     if (changed(live)) {
       // Threads move on a busy host, so take the pair of exports once more.

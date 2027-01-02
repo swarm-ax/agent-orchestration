@@ -218,11 +218,12 @@ void test("a write while a stored success is checked aborts before it lands", ()
       },
     };
     const gate = gateCall(command, argv, caller, () => assert.fail("a replay runs nothing"));
-    assert.ok(gate !== undefined, command);
-    assert.deepEqual(gate.revalidate(stored, undefined), stored, command);
+    const check = gate?.revalidate;
+    assert.ok(check !== undefined, command);
+    assert.deepEqual(check(stored, undefined), stored, command);
     writes = true;
     const message = "a stored result is checked without writing";
-    assert.throws(() => gate.revalidate(stored, undefined), { message }, command);
+    assert.throws(() => check(stored, undefined), { message }, command);
     assert.equal(existsSync(late), false, command);
   }
 });

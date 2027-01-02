@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
 import { tree } from "../../slice-router/host-shape/tree.ts";
 
 const scripts = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
@@ -28,7 +29,7 @@ const env = {
   GIT_COMMITTER_EMAIL: "f@example.invalid",
 };
 const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-git("init", "-q", "-b", "main", "--template=");
+initHermeticGit(cwd, { args: ["-b", "main"], env });
 git("commit", "-q", "--allow-empty", "-m", "base");
 writeFileSync(join(cwd, "tracked.txt"), "committed\n");
 git("add", "tracked.txt");

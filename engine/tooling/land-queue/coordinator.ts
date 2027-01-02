@@ -89,6 +89,7 @@ function planUnjudged(
   pulls: PullSnapshot[],
   judged: string[],
   sealEnabled = false,
+  isolateUrgent = true,
 ) {
   const { admitted } = admit(pulls);
   const byNumber = new Map(admitted.map((item) => [item.pull.number, item]));
@@ -99,7 +100,7 @@ function planUnjudged(
   for (;;) {
     const kept = new Set(fresh.flatMap(lineage));
     const wanted = pulls.filter(({ number }) => kept.has(number) || !byNumber.has(number));
-    const batch = planBatch({ repo, baseSha, pulls: wanted, sealEnabled });
+    const batch = planBatch({ repo, baseSha, pulls: wanted, sealEnabled, isolateUrgent });
     const merged = new Set(batch.entries.map((entry) => entry.number));
     const failed = new Map(batch.conflicts.map((conflict) => [conflict.number, conflict]));
     const stuck =
@@ -114,12 +115,13 @@ function planUnjudged(
   }
 }
 function explain(batch: ReturnType<typeof planBatch>, queued: ReadonlySet<number>): string[] {
-  const { conflicts, overCap } = batch;
+  const { conflicts, overCap, deferredByUrgent } = batch;
   const refused = [...batch.waiting, ...batch.ejected].filter(({ number }) => queued.has(number));
   return [
     ...batch.notes,
     ...refused.map(({ number, reason }) => `- #${number} not admitted: ${reason}`),
     ...conflicts.map((c) => `- #${c.number} ${c.action}: ${c.reason} ${JSON.stringify(c.files)}`),
+    ...deferredByUrgent.map((number) => `- #${number} waiting for urgent batch`),
     ...overCap.map((number) => `- #${number} is over the batch cap`),
   ];
 }
@@ -145,7 +147,7 @@ export async function planShadowCycle(deps: Deps, input: Input): Promise<Plan> {
   const open = new Map(pulls.map((pull) => [judgedKey(baseSha, pull), pull.baseRef]));
   const shadowJudged = (wal?.shadowJudged ?? []).filter((key) => open.has(key));
   const skip = prNumbers.length === 0 ? shadowJudged : [];
-  const batch = planUnjudged(repo, baseSha, pulls, skip, deps.sealEnabled);
+  const batch = planUnjudged(repo, baseSha, pulls, skip, deps.sealEnabled, prNumbers.length === 0);
   const { entries, mergeTipSha } = batch;
   lines.push(...explain(batch, queued));
   const probed =

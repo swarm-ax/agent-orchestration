@@ -13,6 +13,8 @@ const { reviewsLockPath } = await import("../commands/landing/forge/state-files.
 const { runPorted } = await import("./wire.ts");
 const LOCK_DB = new URL("../commands/shared/lock-db.ts", import.meta.url).href;
 const HELD_MS = 400;
+const WAIT_FLOOR_MS = 100;
+const CLOCK_SLACK_MS = 50;
 const ARGV = ["select", "--role", "reviewer"];
 
 /** Another process holding the reviews lock of `ledger`; it lets go `ms` after it says so. */
@@ -46,13 +48,18 @@ await test("a handled call records the time it waited for a held reviews lock", 
   await box(async (ledger, env) => {
     const held = await holder(ledger, HELD_MS);
     const meter = new LockMeter();
+    const started = Date.now();
     underReviewsLock(ledger, undefined, () => true, meter);
-    recordCall(env, ARGV, Date.now() - HELD_MS, { exit: 0 }, meter);
+    recordCall(env, ARGV, Math.min(started, Date.now() - HELD_MS), { exit: 0 }, meter);
     await held.closed;
     const [row] = rows(env);
-    assert.ok((row?.lock_wait_ms ?? 0) >= HELD_MS / 2, JSON.stringify(row));
-    assert.ok((row?.ms ?? 0) >= HELD_MS, "ms stays the wall clock");
-    assert.equal(Object.hasOwn(row ?? {}, "attempts"), false);
+    assert.ok(row !== undefined);
+    const waited = row.lock_wait_ms;
+    assert.ok(typeof waited === "number", JSON.stringify(row));
+    assert.ok(waited >= WAIT_FLOOR_MS, JSON.stringify(row));
+    assert.ok(waited <= row.ms + CLOCK_SLACK_MS, JSON.stringify(row));
+    assert.ok(row.ms >= HELD_MS, "ms stays the wall clock");
+    assert.equal(Object.hasOwn(row, "attempts"), false);
   });
 });
 
@@ -62,12 +69,20 @@ await test("a deferred call records its tries and the wait of a lock it gave up 
     try {
       const meter = new LockMeter();
       meter.attempts = 2;
+      const started = Date.now();
       assert.throws(() => underReviewsLock(ledger, boundedLock(0.2), () => true, meter));
-      recordCall(env, ARGV, Date.now(), { defer: "the reviews lock stayed busy" }, meter);
+      recordCall(env, ARGV, started, { defer: "the reviews lock stayed busy" }, meter);
       const [row] = rows(env);
-      assert.equal(row?.defer, "the reviews lock stayed busy");
+      assert.ok(row !== undefined);
+      assert.equal(row.defer, "the reviews lock stayed busy");
       assert.equal(row.attempts, 2);
-      assert.ok((row.lock_wait_ms ?? 0) >= 150, JSON.stringify(row));
+      // nodeLocks backs off 5, 10, 20, 40, then 50 ms (±25%, max step 62.5 ms).
+      // boundedLock(0.2) throws before sleeping the step that crosses 200 ms, so the
+      // actual wait can legally be as low as 200 - 62.5 = 137.5 ms (observed 147 ms in CI).
+      const waited = row.lock_wait_ms;
+      assert.ok(typeof waited === "number", JSON.stringify(row));
+      assert.ok(waited >= WAIT_FLOOR_MS, JSON.stringify(row));
+      assert.ok(waited <= row.ms + CLOCK_SLACK_MS, JSON.stringify(row));
     } finally {
       held.child.kill();
       await held.closed;
