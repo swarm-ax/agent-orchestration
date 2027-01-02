@@ -11,18 +11,13 @@ import { rawClaim } from "./round-claim.ts";
 
 const NUM = ad.pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const SLUG = ad.pythonRegex(String.raw`^[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)?\Z`);
+const LOCAL_PR = ad.pythonRegex(String.raw`^pr-[1-9][0-9]*\Z`, "i");
+const CLEANED_URL = ad.pythonRegex(String.raw`^https?:-[A-Za-z0-9._#:-]+\Z`, "i");
 const PR_RT = ["pull", "pulls", "pull-requests", "merge_requests"];
 const PROVEN_REPO_SOURCES = new Set(["fetch", "live"]);
 const BLOCKING_RES = new Set(["findings", "blocking", "blocked", "fail", "failed", "redesign"]);
-const EXACT_READERS = new Set([
-  "review-round",
-  "self-review",
-  "cap",
-  "finding_total",
-  "rounds",
-  "attempt",
-  "peers",
-]);
+const EXACT_READERS = new Set(["review-round", "cap"]);
+const LITERAL_OR_BLOCKING = new Set(["finding_total", "rounds", "attempt", "self-review"]);
 const HOLD_FLAGS = ["pin", "pinned", "disputed_authorship", "author_conflict"];
 
 export type MixedRes = "same" | "distinct" | "unresolved";
@@ -177,9 +172,10 @@ function isUnproven(
 }
 
 function isUnprovenLocalPr(e: MixedForgeEntry, it: string): boolean {
+  const lid = e.decoded?.[0] === "claim" ? e.decoded[2] : undefined;
+  if (lid === undefined || e.rv !== lid || !LOCAL_PR.test(lid) || lid.slice(3) !== it) return false;
   const { authority: au, path: pa, item, kind: kd, route: rt, witnesses: ws } = e.source.derivation;
   return (
-    e.decoded?.[0] === "claim" &&
     [au, pa, item, kd].every((f) => !f.ok && f.code === "unverified") &&
     !kd.ok &&
     kd.safeHint === "pr" &&
@@ -192,6 +188,7 @@ function isUnprovenLocalPr(e: MixedForgeEntry, it: string): boolean {
 function isMalformedFlattened(e: MixedForgeEntry, it: string): boolean {
   const { authority: au, path: pa, item, kind: kd, route: rt, witnesses: ws } = e.source.derivation;
   const f = e.row.get("ref_identity");
+  if (typeof e.rv !== "string" || !CLEANED_URL.test(e.rv)) return false;
   if (e.decoded !== undefined && e.decoded[0] !== "legacy") return false;
   if (f !== undefined && (!ad.isDict(f) || (f.get("claim") ?? "") !== "")) return false;
   return (
@@ -199,7 +196,7 @@ function isMalformedFlattened(e: MixedForgeEntry, it: string): boolean {
     !kd.ok &&
     kd.safeHint === undefined &&
     rt.ok &&
-    PR_RT.includes(rt.value.toLowerCase()) &&
+    rt.value === "pull" &&
     ws.every((w) => w.source.shape === "legacy.flattened" && w.value === it)
   );
 }
@@ -250,10 +247,11 @@ export function allowRow(
   if (res === "same") return same.has(ne(r.get("ref")) ?? "");
   if (res !== "unresolved") return false;
   if (rd === "peers" || rd === "author") return true;
-  if (rd === "moved") return exactRef !== undefined && ne(r.get("ref")) === exactRef;
+  const lit = exactRef !== undefined && ne(r.get("ref")) === exactRef;
+  if (rd === "moved") return lit;
   if (exactRef !== undefined && EXACT_READERS.has(rd)) return true;
-  if (rd !== "finding_total" && rd !== "rounds" && rd !== "attempt" && rd !== "self-review")
-    return false;
+  if (!LITERAL_OR_BLOCKING.has(rd)) return false;
+  if (lit) return true;
   const [rv, fd] = [r.get("result"), r.get("findings")];
   return (
     r.get("blocking") === true ||

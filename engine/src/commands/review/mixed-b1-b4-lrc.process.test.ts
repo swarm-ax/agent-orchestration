@@ -4,9 +4,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 
 import { makeBox, makeRepo, NOW, pinUuid, runPython } from "./cra5a-fixtures.process.test.ts";
+import { allowRow } from "./mixed-github-hyphen.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
+import { asPyRow } from "./round-scope.ts";
 
-type Mode = "round" | "cap" | "self";
+type Mode = "round" | "cap" | "self" | "land";
 type Obj = Record<string, unknown>;
 type CaseOpts = {
   remote: string;
@@ -80,7 +82,7 @@ const stripKeys = (jsonl: string) =>
 const modeArgs = (mode: Mode, base: string, head: string, runId: string) => {
   if (mode === "cap") return ["--cap"];
   if (mode === "self") return ["--self", "--run-id", "s2"];
-  return [
+  const full = [
     "--run-id",
     runId,
     "--result",
@@ -92,6 +94,7 @@ const modeArgs = (mode: Mode, base: string, head: string, runId: string) => {
     "--evidence",
     "ev",
   ];
+  return mode === "land" ? [...full, "--land", "--risk", "low"] : full;
 };
 
 function runDiff(t: TestContext, opts: CaseOpts) {
@@ -228,27 +231,46 @@ void test("B3: pr-N non-review select-floor matches Python; review-round and A1 
     assert.equal(rc, 0, out);
     if (m === "round") assert.ok(out.includes("round: 1/3"), out);
   });
-  // Strictly scoped to m===0: pr-N review-round (m=1) must still defer with 0 writes.
+  // Strictly scoped to canonical `pr-N` with matching `local_id` and `m===0`:
+  // pr-N review-round (m=1), `pr_42`, and mismatched `local_id` must all defer with 0 writes.
   expectDefer(
     t,
     gh([roundRow("pr-42", { ref_identity: id })], "github.com/acme/widget#42", ["round"]),
+  );
+  expectDefer(
+    t,
+    gh(
+      [row("select-floor", "pr_42", { ref_identity: localPrId("widget", "pr_42") })],
+      "github.com/acme/widget#42",
+      ["round"],
+    ),
+  );
+  expectDefer(
+    t,
+    gh(
+      [row("select-floor", "pr_42", { ref_identity: localPrId("widget", "pr-42") })],
+      "github.com/acme/widget#42",
+      ["round"],
+    ),
   );
   // Group A1: localPr request `pr-42` + exact_subject legacy review-round stays deferred.
   expectDefer(t, gh([roundRow("pr-42")], "pr-42", ["round"]));
 });
 
-void test("B4: malformed cleaned-URL implementation matches Python; authority+path cohort contradiction defers", (t) => {
+void test("B4: malformed cleaned-URL implementation matches Python; non-URL and authority+path cohort contradiction defer", (t) => {
   const reqRef = "github.com/acme/widget#42";
   const flatUnv = unvId("", "");
   for (const seed of [
-    [implRow("https-github.com-acme-widget-pull-42")],
-    [implRow("https-github.com-acme-widget-pull-42", { ref_identity: flatUnv })],
+    [implRow("https:-github.com-acme-widget-pull-42")],
+    [implRow("https:-github.com-acme-widget-pull-42", { ref_identity: flatUnv })],
   ]) {
     expectParity(t, gh(seed, reqRef, ["round", "self"]), (m, out, rc) => {
       assert.equal(rc, 0, out);
       if (m === "round") assert.ok(out.includes("round: 1/3"), out);
     });
   }
+  // Non-URL flattened spelling must defer with 0 writes.
+  expectDefer(t, gh([implRow("topic-pull-42")], reqRef, ["round"]));
   // Mandatory negative control: malformed URL row with non-null authority && path must defer with 0 writes.
   const badAuthPath = row("implementation", "https://github.com/acme/widget/issues/42", {
     base: "<BASE>",
@@ -263,11 +285,34 @@ void test("LRC bridge: exact-subject proven GH PR review-round matches Python (r
   const reqRef = "github.com-acme-widget#42";
   const exactRev = roundRow(reqRef, { ref_identity: id });
   // Below limit: exact-subject row admitted through allowRow (counts as round 1, new round is 2/3).
-  expectParity(t, gh([exactRev], reqRef, ["round", "self", "cap"]), (m, out, rc) => {
-    assert.equal(rc, m === "cap" ? 3 : 0, out);
+  expectParity(t, gh([exactRev], reqRef, ["round", "self", "cap", "land"]), (m, out, rc) => {
+    assert.equal(rc, m === "cap" || m === "land" ? 3 : 0, out);
     if (m === "round") assert.ok(out.includes("round: 2/3"), out);
     if (m === "cap") assert.ok(out.includes("review cap has not been reached (1/3)"), out);
+    if (m === "land") assert.ok(out.includes("held:adapter-required"), out);
   });
+  // LRC-1: normalized-only match (`acme/widget#42` vs clean `acme-widget#42`) must NOT be counted
+  // for `rounds`/`finding_total`/`attempt`/`self-review`/`moved` (matches orch_identity_admission.py:114-127).
+  const cleanNorm = roundRow("acme-widget#42", { result: "clean", ref_identity: id });
+  const pyCleanNorm = asPyRow(cleanNorm);
+  for (const rd of ["rounds", "finding_total", "attempt", "self-review", "moved"]) {
+    assert.equal(allowRow("unresolved", new Set(), pyCleanNorm, rd, "acme/widget#42"), false, rd);
+    assert.equal(allowRow("unresolved", new Set(), pyCleanNorm, rd, "acme-widget#42"), true, rd);
+  }
+  for (const rd of ["review-round", "cap"])
+    assert.equal(allowRow("unresolved", new Set(), pyCleanNorm, rd, "acme/widget#42"), true, rd);
+  expectParity(
+    t,
+    {
+      remote: "https://github.com/other/repo.git",
+      seed: [cleanNorm],
+      reqRef: "acme/widget#42",
+      modes: ["round", "self"],
+    },
+    (_m, out, rc) => {
+      assert.equal(rc, 0, out);
+    },
+  );
   // At limit (possible_spend >= spend_limit) with non-exact unresolved row -> hold rc=3, 0 writes.
   const withNonExact = [
     exactRev,
