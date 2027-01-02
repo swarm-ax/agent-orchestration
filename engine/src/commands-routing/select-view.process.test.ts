@@ -99,15 +99,21 @@ ranked.push({
   assets: assets(pool("first", "aliases: [alt, ALT]")),
   python: "dispatch first/claude-opus-5-5",
 });
+ranked.push({
+  name: "unoffered ambiguous alias matches Python",
+  args: ["--available", "first:claude-opus-5-5", "--complexity", "standard", "--risk", "low"],
+  assets: assets(pool("first", "aliases: [alt]"), pool("second", "aliases: [alt]")),
+  python: "dispatch first/claude-opus-5-5",
+});
+ranked.push({
+  name: "unoffered colliding alias matches Python",
+  args: ["--available", "first:claude-opus-5-5", "--complexity", "standard", "--risk", "low"],
+  assets: assets(pool("first", "aliases: [second]"), pool("second")),
+  python: "dispatch first/claude-opus-5-5",
+});
 const invalid = [
   ["harnesses", config + "harnesses: {}\n", "per-harness settings"],
   ["scoped", assets(pool("first", "aliases: {test: [alt]}")), "assets shape"],
-  [
-    "ambiguous",
-    assets(pool("first", "aliases: [alt]"), pool("second", "aliases: [alt]")),
-    "assets shape",
-  ],
-  ["collision", assets(pool("first", "aliases: [second]"), pool("second")), "assets shape"],
   ["invalid", assets(pool("first", "aliases: [bad@alias]")), "assets shape"],
 ] as const;
 await compare(

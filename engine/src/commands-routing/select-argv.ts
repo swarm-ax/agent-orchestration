@@ -2,6 +2,7 @@
 // whose choices and errors `argv.ts` models.
 import { flagStamp } from "../commands/ledger/clock.ts";
 import { parseArgsWith, type ArgsSpec } from "../commands/shared/argv.ts";
+import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { text, type Spec } from "./argv.ts";
 import { stampNow } from "./defer-gate-digest.ts";
@@ -16,7 +17,34 @@ const OWN: ArgsSpec = {
   repeat: ["--paths"],
 };
 
-const plainPath = pythonRegex(String.raw`^[a-zA-Z0-9_][a-zA-Z0-9_./-]*[a-zA-Z0-9_]\Z`);
+const NEG_NUM_RE = pythonRegex(String.raw`^-\.?\d`);
+const SPACE_RE = pythonRegex(String.raw`\s`);
+
+/** True when Python 3.12 and 3.14 disagree on `PurePosixPath.stem`/`.suffix` (or base differs). */
+function ambiguousBasename(raw: string): boolean {
+  const name =
+    raw
+      .replaceAll("\\", "/")
+      .split("/")
+      .filter((part) => part !== "" && part !== ".")
+      .at(-1) ?? "";
+  const dot = name.lastIndexOf(".");
+  return (
+    (name.length > 1 && name.endsWith(".")) ||
+    (dot > 0 && name.slice(0, dot).replaceAll(".", "") === "")
+  );
+}
+
+/** True when argparse treats a leading-`-` token as a value rather than an option. */
+const argparseValue = (token: string): boolean =>
+  token === "-" || NEG_NUM_RE.test(token) || SPACE_RE.test(token);
+
+/**
+ * Any non-blank path without NUL whose basename agrees across Python 3.12 and 3.14;
+ * argparse accepts it and `taskShape` never persists raw path strings.
+ */
+const plainPath = (path: string): boolean =>
+  strip(path) !== "" && !path.includes("\0") && !ambiguousBasename(path);
 
 const PARENT = pythonRegex(String.raw`(?:^|/)\.\./`);
 
@@ -29,7 +57,7 @@ const plainLedger = (path: string): boolean =>
 const RULES = {
   token: () => {},
   value: (value: string, name: string): boolean =>
-    name === "--paths" ? plainPath.test(value) : name !== "--ledger" || plainLedger(value),
+    name === "--paths" ? plainPath(value) : name !== "--ledger" || plainLedger(value),
 };
 
 export type SelectArgs = {
@@ -48,6 +76,12 @@ function clockOf(given: string): RoutingClock {
   const stamp = flagStamp(given);
   const { ms, offsetMinutes } = stampNow(stamp);
   return { ms, offsetMinutes, stamp };
+}
+
+function stopAtValue(name: string, stopped: string | undefined): string | undefined {
+  if (name === "--paths" && stopped !== undefined && argparseValue(stopped))
+    deferNow("flag value needs argparse");
+  return stopped;
 }
 
 /**
@@ -81,7 +115,8 @@ export function splitSelectArgs(args: readonly string[], spec: Spec): SelectArgs
     const first = at + 1;
     const end = name === "--paths" ? args.length : Math.min(first + 1, args.length);
     while (at + 1 < end && !(args[at + 1] ?? "").startsWith("-")) own.push(`${name}=${args[++at]}`);
-    if (at + 1 === first) missing = { name, next: args[first] };
+    const stopped = stopAtValue(name, args[at + 1]);
+    if (at + 1 === first) missing = { name, next: stopped };
   }
   const { flags, repeated } = parseArgsWith(RULES, OWN, own);
   return {

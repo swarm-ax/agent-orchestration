@@ -49,9 +49,10 @@ void test("orch worktrees --path lists and retires one checkout through swarmrea
   assert.deepEqual([retire.status, retire.stdout], [0, "retired '/w/a b'\naction: ok\n"]);
   const preview = orch(host, ["--path", host.tree]);
   assert.equal(preview.status, 0, preview.stderr);
-  const [applied, refreshed, listed] = host.calls();
+  const calls = host.calls();
+  assert.equal(calls.length, 2);
+  const [applied, listed] = calls;
   assert.ok(applied?.includes(`--path ${host.tree} --apply`) === true, applied);
-  assert.ok(refreshed?.startsWith("worktree retire ") === true, refreshed);
   const command = process.platform === "darwin" ? "inventory" : "retire";
   assert.ok(listed?.startsWith(`worktree ${command} `) === true, listed);
   assert.ok(listed.includes(`--path ${host.tree}`));
@@ -192,7 +193,7 @@ void test("ownership, preview and retirement share the verified binary and ident
     t,
     `case "$2" in
       contract)
-        echo '{"schema":1,"ok":true,"data":{"ownership":{"schema":1,"closedRoot":true,"unclaimed":["unknown","clear"]}}}'
+        echo '{"schema":1,"ok":true,"data":{"ownership":{"schema":1,"closedRoot":true,"checkoutPin":true,"unclaimed":["unknown","clear"]}}}'
         ;;
       sessions)
         exec "$NODE_TEST" "$EXPORT_TEST" "$@"

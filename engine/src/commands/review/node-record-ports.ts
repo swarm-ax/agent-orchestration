@@ -185,7 +185,7 @@ export function nodeRecordPorts(
 ): Reconciling {
   const { a, repoDir: dir, repo, assets, env, cwd, print, retry } = o;
   const { path, aliases } = inp;
-  const git = io.checkoutGit({ cwd: dir, env });
+  const [slot, git] = [o.admission?.unresolvedSlot, io.checkoutGit({ cwd: dir, env })];
   const [batchGit, files] = [inputGit(dir, env), io.forge.nodeStateFiles(cwd)];
   const historyLines: string[] = [];
   let seen = new Set<string>([repo]);
@@ -382,7 +382,7 @@ export function nodeRecordPorts(
     adjudicationHistory: () => ad.readAdjudicationRows(inp.path),
     shadowMatch: match,
     turn,
-    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd, match),
+    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd, match, slot),
     tail,
     redesignRounds: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases, match).rounds,
     decorate: (row) =>

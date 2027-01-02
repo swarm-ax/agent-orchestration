@@ -275,7 +275,7 @@ void test("rows 3 and 8 equivalence and clean defers for agy homes", (t) => {
   }
 });
 
-void test("row 4 unreadable tier settings: targeted dispatchSliceC and CLI match Python; capabilities defers", (t) => {
+void test("row 4 unreadable tier settings: targeted, untargeted, and capabilities CLI match Python", (t) => {
   const isRoot = process.geteuid?.() === 0;
   const states: readonly [string, boolean, (f: Fixture) => void][] = [
     ["config.toml mode 000", true, (f) => fs.chmodSync(join(f.root, "empty-codex/config.toml"), 0)],
@@ -315,18 +315,10 @@ void test("row 4 unreadable tier settings: targeted dispatchSliceC and CLI match
     assert.equal(slice.stdout.includes("restore "), false);
     if (label === "config.toml mode 000" || label === "account home mode 000")
       compareEquivalence(setup, ["--assets", "a.yaml"], 0, "deferCwdVeto");
-    assertCleanBaseDefer(
-      setup,
-      P_CAP,
-      label.startsWith("config.toml")
-        ? "fast-tier config needs Python"
-        : "fast-tier config access needs Python",
-      0,
-      veto ? "full" : "sliceOnly",
-    );
+    compareEquivalence(setup, P_CAP, 0, veto ? "default" : "noVeto");
   }
   if (!isRoot) {
-    assertCleanBaseDefer(
+    compareEquivalence(
       () => {
         const f = fixture(t, {
           "work/a.yaml": CLAUDE,
@@ -336,9 +328,8 @@ void test("row 4 unreadable tier settings: targeted dispatchSliceC and CLI match
         return f;
       },
       P_CAP,
-      "fast-tier config needs Python",
       0,
-      "sliceOnly",
+      "noVeto",
     );
   }
 });

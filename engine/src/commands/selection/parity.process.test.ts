@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import {
   runClassify,
@@ -868,8 +869,7 @@ for (const spec of cases) {
       if (spec.assets !== undefined) writeFileSync(assets, spec.assets);
       lay(home, spec.home ?? {});
       lay(work, spec.files ?? {});
-      if (spec.name.includes("subdirectory"))
-        assert.equal(spawnSync("git", ["init", "-q"], { cwd: work }).status, 0);
+      if (spec.name.includes("subdirectory")) initHermeticGit(work);
       for (const [path, target] of Object.entries(spec.homeLinks ?? {})) {
         mkdirSync(dirname(join(home, path)), { recursive: true });
         symlinkSync(target, join(home, path));

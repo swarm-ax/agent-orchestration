@@ -118,7 +118,8 @@ function snapshot(dir: string) {
   const raw = tree(dir);
   const out: Record<string, string> = {};
   for (const name of Object.keys(raw).sort()) {
-    if (name.endsWith("/.forge-states.json.lock.sqlite")) continue;
+    // Python also takes the forge lock on cache hits that need no write.
+    if (name === ".forge-states.json.lock.sqlite") continue;
     out[name] = comparableFile(name, raw[name] ?? "", { start: 0, end: 0, input: "" });
   }
   return out;
@@ -261,28 +262,28 @@ void test("item sync incomplete reconciliation, ranges, and refusals parity", (t
   assertParity(["sync", "demo", "--now", NOW], { plan: closed }, t);
 });
 
+void test("item sync replaces a corrupt forge cache and accepts compact UTC offsets like Python", (t) => {
+  const args = ["sync", "demo", "--now", NOW];
+  assertParity(
+    args,
+    { plan: DEFAULT_PLAN, cache: "{not json", ghReply: { "org/app": { "1": "CLOSED" } } },
+    t,
+  );
+  assertParity(
+    args,
+    {
+      plan: DEFAULT_PLAN,
+      cache: JSON.stringify({
+        "org/app": { "1": { state: "open", ts: "2026-12-28T12:00:00+0000" } },
+      }),
+    },
+    t,
+  );
+});
+
 void test("item sync defers cleanly before any write or lock on unsupported inputs", (t) => {
   const cases: Array<{ name: string; args: string[]; fixture: Fixture }> = [
     { name: "unsupported flag", args: ["sync", "demo", "--json"], fixture: { plan: DEFAULT_PLAN } },
-    {
-      name: "corrupt forge cache",
-      args: ["sync", "demo", "--now", NOW],
-      fixture: {
-        plan: DEFAULT_PLAN,
-        cache: "{not json",
-        ghReply: { "org/app": { "1": "CLOSED" } },
-      },
-    },
-    {
-      name: "ambiguous cache timestamp",
-      args: ["sync", "demo", "--now", NOW],
-      fixture: {
-        plan: DEFAULT_PLAN,
-        cache: JSON.stringify({
-          "org/app": { "1": { state: "open", ts: "2026-12-28T12:00:00+0000" } },
-        }),
-      },
-    },
     {
       name: "observer cache enabled",
       args: ["sync", "demo", "--now", NOW],

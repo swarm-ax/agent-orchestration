@@ -6,7 +6,7 @@ import type { Rung } from "./inputs.ts";
 import { EFFORTS, type quota, type Row } from "./rank.ts";
 import { stageOf } from "./reviewer-identity.ts";
 import type { SelectHost } from "./select-host.ts";
-import { deferNow } from "./types.ts";
+import { deferNow, type GivenPlace } from "./types.ts";
 
 export type Escalation = {
   role: string;
@@ -14,6 +14,8 @@ export type Escalation = {
   ref: string;
   read: string;
   printed: string;
+  /** The ref as typed, which an advisory names. */
+  advised: string;
   cause: string;
   complexity: string;
   risk: string;
@@ -24,6 +26,7 @@ export type Escalation = {
   approved: boolean;
   toRaw: string;
   to: Rung | undefined;
+  given?: GivenPlace;
 };
 
 /** The host, with its pools as Python resolves aliases and lays the live cooldowns on them. */

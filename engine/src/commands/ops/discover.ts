@@ -184,6 +184,8 @@ export type SelectCapture = {
   attempt?: { prepared: PreparedDiscovery | undefined };
   /** Keep argparse's original input and bypass discovery and deferral records. */
   argvRejected?: true;
+  /** Discovery bridge already admitted offers for this call; skip re-reading the cache. */
+  bridged?: true;
 };
 
 export function prepareDiscovery(

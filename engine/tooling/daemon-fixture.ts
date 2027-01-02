@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import process from "node:process";
 import type { Readable } from "node:stream";
 import type { TestContext } from "node:test";
@@ -48,7 +48,8 @@ export function isolate(
     port?: string,
   ) => ChildProcessByStdio<null, Readable, Readable> & { errors: string };
 } {
-  const dir = mkdtempSync(socketTempPrefix("ao-test-"));
+  // A daemon names physical paths, also when TMPDIR is a link.
+  const dir = realpathSync(mkdtempSync(socketTempPrefix("ao-test-")));
   const env = process.env;
   process.env = {
     ...env,

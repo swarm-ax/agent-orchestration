@@ -7,6 +7,7 @@ import type * as p9a from "./entry-p9a.ts";
 import type * as ld from "./entry.ts";
 import type * as f from "./forge/entry.ts";
 import type { PlanSession } from "./plan-session.ts";
+import type { DirectSession } from "./receipt-session.ts";
 export type { Catalog };
 type Row = rev.Row;
 type Emit = (l: string) => void;
@@ -73,6 +74,7 @@ export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledger
 };
 export type PolSlice = { ledgerPath: string; lp: ld.LandingPolicy; parsed: JO };
 export type RC = {
+  mergeHistory?: { active: boolean };
   o: p9a.NodeLandingEnv;
   a: Ns;
   pre: PreSlice;
@@ -84,6 +86,7 @@ export type RC = {
   entries?: readonly rev.Entry[];
   planRef?: string | undefined;
   plan?: PlanSession | undefined;
+  direct?: DirectSession | undefined;
   chainTracker?: p9a.RevalidatedChainTracker;
 };
 
@@ -93,4 +96,10 @@ export { localPlan, withoutPython } from "../shared/standalone.ts";
 export { benignOwn, localScopeClaim } from "./standalone-rows.ts";
 export { deferredFields } from "./review-fields.ts";
 export { planSession, type PlanSession } from "./plan-session.ts";
+export { clearDecisionKeys, receiptSessions, type DirectSession } from "./receipt-session.ts";
 export { watchRef } from "./plan-target-ref.ts";
+export {
+  approvedLinkedIssueRecheck,
+  evidenceLinkedIssueGuard,
+  resolveLinkedIssueRecovery,
+} from "./linked-issue-check.ts";

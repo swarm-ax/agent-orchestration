@@ -41,7 +41,7 @@ export type KeyedRun = (command: string, args: readonly string[], caller: Caller
 export type KeyedGate = {
   ns: Record<string, unknown>;
   run: (ledger: string) => Completion | undefined;
-  revalidate: Revalidate;
+  revalidate?: Revalidate | undefined;
   admit?: (() => boolean) | undefined;
 };
 /** What needs the directory that holds the store: a first run, or also the check of a stored result. */
@@ -122,8 +122,11 @@ function syncsAlone(
 
 /** A stored queue operation is checked at the forge and writes nothing beside the store. A first one
  * is Python's anyway, and `operator-turn` also names an operation. */
-const besideOf = (command: string, ns: KeyedArgs["ns"]) =>
-  (ns.operation ?? ns.clear_followup ?? null) === null ? BESIDE[command] : undefined;
+const besideOf = (command: string, ns: KeyedArgs["ns"]) => {
+  if (command === "scope")
+    return (ns.ref ?? ns.author ?? ns.author_role ?? null) === null ? undefined : "run";
+  return (ns.operation ?? ns.clear_followup ?? null) === null ? BESIDE[command] : undefined;
+};
 
 const runSliceC: KeyedRun = (command, args, { cwd, env }) =>
   dispatchSliceC(command, args, {

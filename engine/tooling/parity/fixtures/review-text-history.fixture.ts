@@ -17,6 +17,7 @@ import { after } from "node:test";
 
 import { refIdentity } from "../../../src/commands/ledger/attempt.ts";
 import type { Row } from "../../../src/commands/review/entry.ts";
+import { hermeticGitEnv, initHermeticGit } from "../../git-hermetic.fixture.ts";
 
 export const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 export const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
@@ -81,7 +82,7 @@ export function makeRepo(
   const cwd = join(TEMP, name);
   mkdirSync(cwd, { recursive: true });
   const git = (...args: string[]) => {
-    const res = spawnGit("git", args, { cwd, env: COMMIT_ENV, encoding: "utf8" });
+    const res = spawnGit("git", args, { cwd, env: hermeticGitEnv(COMMIT_ENV), encoding: "utf8" });
     assert.equal(res.status, 0, res.stderr);
     return res.stdout.trim();
   };
@@ -92,7 +93,7 @@ export function makeRepo(
     git("commit", "-m", msg);
     return git("rev-parse", "HEAD");
   };
-  git("init", "-b", "main");
+  initHermeticGit(cwd, { args: ["-b", "main"], env: COMMIT_ENV });
   const extra = reviewOptions === undefined ? "" : `- Review-options: ${reviewOptions}\n`;
   writeFileSync(join(cwd, "AGENTS.md"), `## Orchestration\n- Repo-name: demo\n${extra}`);
   writeFileSync(join(cwd, "app.ts"), "export const v = 1;\n");

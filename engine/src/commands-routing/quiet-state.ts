@@ -49,12 +49,12 @@ export function hasEscalationHost(env: RoutingEnv): boolean {
   requirePlainPath(env);
   try {
     const home = dirname(resolve(env.cwd, env.assetsPath));
+    if (lstatSync(home, { throwIfNoEntry: false }) === undefined) return false;
     return (
-      lstatSync(resolve(env.cwd, env.assetsPath), { throwIfNoEntry: false }) !== undefined &&
-      (hasLedger(home) ||
-        ["plans", "catalog.local.yaml"].some(
-          (name) => lstatSync(join(home, name), { throwIfNoEntry: false }) !== undefined,
-        ))
+      hasLedger(home) ||
+      ["plans", "catalog.local.yaml"].some(
+        (name) => lstatSync(join(home, name), { throwIfNoEntry: false }) !== undefined,
+      )
     );
   } catch {
     return deferNow("state Python cannot read");

@@ -10,6 +10,7 @@ import { DEFAULT_CONFIG as CONFIG, type FailureDecision } from "./types.ts";
 
 export { formatFailureSummary } from "./classify.ts";
 const SUITES = [...CONFIG.requiredSuites, ...CONFIG.optionalSuites];
+const LEGACY_REQUIRED_SUITES = CONFIG.requiredSuites.filter((suite) => suite !== "typescript-unit");
 
 export type Verdict = {
   decision: FailureDecision;
@@ -50,13 +51,14 @@ function formatBlamedJob(job: Job, index: number): string {
 export async function judge(
   { actions, now }: Pick<Deps, "actions" | "now">,
   wal: Pick<ActiveWal, "infraRetries" | "pulls">,
-  { runId, results, bisectDepth, failedSuite }: Input,
+  { runId, results, bisectDepth, failedSuite, requiredSuites }: Input,
 ): Promise<Verdict> {
   const { preflight = "skipped", "preflight-base": base = "skipped", ...suites } = results;
   const blocked = preflight === "failure" || preflight === "cancelled";
+  const required = requiredSuites ?? CONFIG.requiredSuites;
   const green =
     !blocked &&
-    CONFIG.requiredSuites.every((suite) => suites[suite] === "success") &&
+    required.every((suite) => suites[suite] === "success") &&
     CONFIG.optionalSuites.every((suite) =>
       [undefined, "success", "skipped"].includes(suites[suite]),
     );
@@ -74,7 +76,7 @@ export async function judge(
     ? classifyFailure({
         ...observation,
         steps: observeJobs(suites, jobs),
-        ...(failedSuite === undefined ? {} : { requiredSuites: [failedSuite] }),
+        requiredSuites: failedSuite === undefined ? required : [failedSuite],
       })
     : classifyFailure({
         ...observation,
@@ -175,7 +177,8 @@ export function parseResults(
   read: (name: string, valid: RegExp, fallback?: string) => string,
   final: boolean,
   optional: readonly string[],
-): Pick<Input, "failedSuite" | "results"> {
+  hasFlag: (name: string) => boolean = () => true,
+): Pick<Input, "failedSuite" | "requiredSuites" | "results"> {
   const failedSuite = read(
     "failed-suite",
     final ? new RegExp(`^(?:${SUITES.join("|")})?$`, "u") : /^$/u,
@@ -183,14 +186,20 @@ export function parseResults(
   const full = failedSuite === "";
   const req = final && full ? /^(?:success|failure|cancelled|skipped)$/u : /^$/u;
   const opt = full ? /^(?:success|failure|cancelled|skipped)?$/u : /^$/u;
+  const legacy = final && full && !hasFlag("typescript-unit");
+  const required = legacy ? LEGACY_REQUIRED_SUITES : CONFIG.requiredSuites;
   const entries = [
-    ...CONFIG.requiredSuites.map((suite) => [suite, read(suite, req)]),
+    ...required.map((suite) => [suite, read(suite, req)]),
     ...optional.map((suite) => [suite, read(suite, opt)]).filter(([, v]) => v !== ""),
   ];
   const results = full
     ? (Object.fromEntries(entries) as Results)
     : ({ [failedSuite]: "failure" } as Results);
-  return { ...(full ? {} : { failedSuite }), results };
+  return {
+    ...(full ? {} : { failedSuite }),
+    ...(legacy ? { requiredSuites: LEGACY_REQUIRED_SUITES } : {}),
+    results,
+  };
 }
 
 async function queuedMembers(github: Deps["github"], wal: ActiveWal): Promise<boolean[]> {

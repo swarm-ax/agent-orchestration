@@ -173,7 +173,7 @@ function dispatchCheckedPlan(
   env: DispatchEnv,
   options: briefs.BriefOptions,
 ): DispatchResult {
-  const { spec, specAbs, target } = ready;
+  const { spec, specAbs, target, parent } = ready;
   requireSupportedSpec(spec, options);
   const assets = staticLaunchAssets(env.assetsPath, env);
   if (assets === undefined) deferNow("probe runs before launch resolution");
@@ -196,6 +196,19 @@ function dispatchCheckedPlan(
       deferNow("execution mode model refusal needs Python");
     if (options.out !== undefined)
       deferNow("explicit output cleanup after model selection needs Python");
+    if (r.kind === "no-dispatchable-model" || r.kind === "no-offers") {
+      return roles.finishLaunchRefusal(
+        { ...r, kind: r.kind },
+        spec,
+        specAbs,
+        target,
+        repoDir,
+        assets,
+        policy.fields,
+        env,
+        options,
+      );
+    }
     return roles.formatResolveFailure(r, specAbs, cliHarness, spec.harness);
   }
   const { fields } = policy;
@@ -208,7 +221,7 @@ function dispatchCheckedPlan(
         );
   const rotationLimit = () => launchRotationLimit(assets);
   const built = buildPayload(
-    { spec, r, assets, fields, slug, repoDir, env, options, specAbs, rotationLimit },
+    { spec, r, assets, fields, slug, parent, repoDir, env, options, specAbs, rotationLimit },
     planPath,
     target,
   );

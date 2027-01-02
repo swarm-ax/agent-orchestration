@@ -218,7 +218,8 @@ function plainRow({ command, argv = [] }: BatchStep): boolean {
 
 /**
  * The first step whose answer an earlier write of the batch could change, or whose own write is not
- * a plain row. Rows can follow each other, and `severity` reads nothing that they write.
+ * a plain row. Rows can follow each other, and `severity` reads nothing that they write. A
+ * `snapshot` may end a batch without a row: its one write comes last, so nothing can defer after it.
  */
 function findUnsteadyStep(steps: readonly BatchStep[]): BatchStep | undefined {
   let wrote = false;
@@ -228,8 +229,9 @@ function findUnsteadyStep(steps: readonly BatchStep[]): BatchStep | undefined {
     if (typeof item.action !== "function") return false;
     const row = plainRow(item);
     const reads = wrote ? command === "severity" : !mutation || readOnly.has(command);
+    const ends = command === "snapshot" && !wrote && item === steps.at(-1);
     wrote ||= row;
-    return !row && !reads;
+    return !row && !reads && !ends;
   });
 }
 

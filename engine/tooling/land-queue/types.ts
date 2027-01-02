@@ -17,7 +17,12 @@ export const DEFAULT_CONFIG = {
   holdLabels: ["hold", "parked", "on-hold", "do-not-merge"] as readonly string[],
   landLabel: "land",
   urgentLabel: "land-urgent",
-  requiredSuites: ["validate", "typescript", "native-engine"] as readonly string[],
+  requiredSuites: [
+    "validate",
+    "typescript-unit",
+    "typescript",
+    "native-engine",
+  ] as readonly string[],
   // Judged like a required suite when it runs; a skipped one blocks nothing.
   optionalSuites: ["engine-build"] as readonly string[],
 };
@@ -48,6 +53,7 @@ export type PlannedBatch = Verdicts &
     conflicts: ConflictAction[];
     notes: string[];
     overCap: number[];
+    deferredByUrgent: number[];
   };
 
 export type StepObservation = Partial<Record<"oom" | "infrastructure", boolean>> &

@@ -97,12 +97,13 @@ const WOKEN = [
 void test("enqueue accepts green PR checks without a note", async () => {
   const f = forge();
   assert.equal(await f.run(), 0);
-  assert.deepEqual(f.lines, [
+  assert.deepEqual(f.lines.slice(0, -1), [
     ENQUEUED,
     "dispatched: land-queue.yml ref=main",
     WAIT,
     "overlap: no overlaps for #5",
   ]);
+  assert.match(f.lines.at(-1) ?? "", /^stale-main: unavailable \(/u);
   assert.deepEqual(f.writes, WOKEN);
   // Read once before land-check and once again before publishing.
   const read = `commits/${HEAD}/check-runs?per_page=100&page=1`;
@@ -118,13 +119,14 @@ void test("enqueue accepts unfinished or missing checks with a note", async () =
   const failed = check(1, "validate", { conclusion: "failure" });
   const f = forge({ checks: [failed, rerun, check(2, "typescript", { status: "queued" })] });
   assert.equal(await f.run(), 0);
-  assert.deepEqual(f.lines, [
+  assert.deepEqual(f.lines.slice(0, -1), [
     ENQUEUED,
     "note: #5 required PR checks pending (validate=in_progress, typescript=queued, Native engine (ubuntu-22.04)=missing); queue will wait for green checks",
     "dispatched: land-queue.yml ref=main",
     WAIT,
     "overlap: no overlaps for #5",
   ]);
+  assert.match(f.lines.at(-1) ?? "", /^stale-main: unavailable \(/u);
   assert.deepEqual(f.writes, WOKEN);
 });
 

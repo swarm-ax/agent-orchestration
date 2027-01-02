@@ -40,6 +40,8 @@ const ARGS = [
   "size=1,uncertainty=1,deps=0,consequences=1,verification=1,coordination=0",
 ];
 const FOREIGN = { event: "review-round", repo: "grove", ref: "#7", round: 1, result: "clean" };
+const HANDBACK = { event: "handback-receipt", repo: "grove", ref: "#7", result: "ok" };
+const TELEMETRY = { event: "quota-sample", repo: "grove", ref: "#7", ts: "2026-01-01T00:00:00Z" };
 const STORE = "unstable or unsupported Git object store";
 const OTHER = "other rows name the pull request";
 const MISSING = { ...FOREIGN, head: "f".repeat(40) };
@@ -85,6 +87,9 @@ type Case = {
   implementation?: true;
   packCount?: number;
   count?: number;
+  countRow?: Record<string, unknown>;
+  extraRows?: Record<string, unknown>[];
+  expectAdvisory?: boolean;
   present?: "base" | "head";
   mutation?: "unshallow" | "loose" | "pack";
   override?: string;
@@ -225,9 +230,12 @@ function objectFixture(
   if (spec.present)
     rows.push({ event: "implementation", repo: "grove", ref: "#7", [spec.present]: head });
   if (spec.count === 32) rows.push({ ...FOREIGN, head: "1".padStart(40, "0") });
-  if (spec.count !== undefined)
+  if (spec.count !== undefined) {
+    const template = spec.countRow ?? FOREIGN;
     for (let i = 1; i <= spec.count; i++)
-      rows.push({ ...FOREIGN, head: String(i).padStart(40, "0") });
+      rows.push({ ...template, head: String(i).padStart(40, "0") });
+  }
+  if (spec.extraRows !== undefined) rows.push(...spec.extraRows);
   const arriving = git(side, "rev-parse", "HEAD");
   if (spec.mutation === "loose" || spec.mutation === "pack") {
     rows.push({ ...FOREIGN, head: arriving });
@@ -321,7 +329,11 @@ async function compare(spec: Case): Promise<void> {
     );
     assert.match(
       result.stdout,
-      pythonRegex(spec.row === undefined ? "action:" : "advisory:.*shadow=unresolved"),
+      pythonRegex(
+        spec.expectAdvisory === false || spec.row === undefined
+          ? "action:"
+          : "advisory:.*shadow=unresolved",
+      ),
     );
     assert.notEqual(after, native.initial);
   } finally {
@@ -420,7 +432,25 @@ const cases: Case[] = [
     defer: "partial or unreadable Git configuration",
   })),
   { name: "32 distinct misses and 64 pack entries", count: 32, packCount: 64, row: FOREIGN },
-  { name: "33 distinct misses", count: 33, row: FOREIGN, defer: "too many missing Git objects" },
+  { name: "200 distinct misses", count: 200, row: FOREIGN },
+  { name: "1024 distinct misses", count: 1024, row: FOREIGN },
+  {
+    name: "1024 missing handback OIDs",
+    count: 1024,
+    countRow: HANDBACK,
+    row: HANDBACK,
+    expectAdvisory: false,
+  },
+  {
+    name: "2 queried missing OIDs and 1024 skipped telemetry rows",
+    count: 1024,
+    countRow: TELEMETRY,
+    extraRows: [
+      { ...FOREIGN, head: "a1".padStart(40, "0") },
+      { ...FOREIGN, head: "a2".padStart(40, "0") },
+    ],
+    row: FOREIGN,
+  },
   { name: "65 pack entries", packCount: 65, row: MISSING, defer: STORE },
   ...(["base", "head"] as const).map((present) => ({
     name: `present ${present}`,

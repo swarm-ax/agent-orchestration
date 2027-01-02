@@ -1,4 +1,4 @@
-import { strip, type YamlMap } from "../core/yaml.ts";
+import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { capacityNote } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
@@ -151,6 +151,13 @@ export function bestEffort(
 
 type Offer = { pool: YamlMap; group: YamlMap | undefined; state: string };
 
+function groupLabel(rawName: YamlValue | undefined): string {
+  if (Array.isArray(rawName) || rawName instanceof Map) deferNow("a group name that needs Python");
+  const name = models.truthy(rawName) ? rawName : "group";
+  if (typeof name !== "string") deferNow("a group name that needs Python");
+  return name;
+}
+
 export function quota(
   context: Context,
   pair: string,
@@ -173,11 +180,13 @@ export function quota(
   if (status === "exhausted") return note("provider exhausted");
   const group = models.modelGroup(pool, mid, found);
   if (group === undefined) return { pool, group: undefined, state: status };
-  const name = group.get("name") as string;
   const state = models.scopeState(group, context.now);
-  if (state.expired)
-    note(`previous exhaustion in group ${name} expired -> treating as ${state.status}`);
-  if (state.status === "exhausted") return note(`group ${name} exhausted`);
+  if (state.expired || state.status === "exhausted") {
+    const name = groupLabel(group.get("name"));
+    if (state.expired)
+      note(`previous exhaustion in group ${name} expired -> treating as ${state.status}`);
+    if (state.status === "exhausted") return note(`group ${name} exhausted`);
+  }
   const lock = models.modelLock(group, mid, found, context.now);
   if (lock?.expired === true) note("previous individual exhaustion expired -> treating as ok");
   else if (lock?.until !== undefined) {

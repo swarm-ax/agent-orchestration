@@ -27,6 +27,21 @@ export function directMerge(rows: Rows, r: Row, head: string): boolean {
     last.base === r.base
   );
 }
+/** Python ignores a review by the author: a delta of their own merge leaves the merge to verify. */
+export function ownMerge(git: Git, rows: Rows, head: string): boolean {
+  const [first = {}, own = {}] = rows;
+  if (!directMerge(rows, first, head) || !rev.truthy(own._implementer_run)) return false;
+  const line = git(["rev-list", "--first-parent", "--parents", String(first.head) + ".." + head]);
+  return (line.text.trimEnd().split("\n").at(-1) ?? "").split(" ").length > 2;
+}
+export function hasMerge(git: Git, rows: Rows, head: string): boolean {
+  return rows.some((r) => {
+    if (r.head === head || directMerge(rows, r, head)) return false;
+    const m = git(["rev-list", "--merges", "-1", String(r.head) + ".." + head]);
+    if (m.code !== 0) defer("merge chain");
+    return !!m.text.trim();
+  });
+}
 /** `_delta_diff_status`: whether the delta is empty. Git compares two known commits or defers. */
 export function emptyDelta(git: Git, from: string, head: string): boolean {
   const status = diffStatus(git, from, head);
@@ -39,12 +54,12 @@ function rewritten(git: Git, from: string, head: string): boolean {
   return line.code !== 0 || !line.text.trimEnd().endsWith(" " + from);
 }
 /** The Git of the range matcher before the lock. A history with a rewritten fix often defers later,
- * so it defers here rather than replay first. */
-export function matcherGit(git: Git, rows: Rows): Git {
-  if (!rows.some((row) => row._rewritten === true)) return git;
+ * so it defers here rather than replay first. So does a history with base merges (`merges`). */
+export function matcherGit(git: Git, rows: Rows, merges = false): Git {
+  if (!merges && !rows.some((row) => row._rewritten === true)) return git;
   return (args, input) =>
     args[0] === "merge-tree" || args.includes("--remerge-diff")
-      ? defer("replay of a rewritten delta")
+      ? defer(merges ? "merge chain" : "replay of a rewritten delta")
       : git(args, input);
 }
 /** `_filter_delta_resolutions`: a delta resolves a blocking finding only when Git shows the fix. */

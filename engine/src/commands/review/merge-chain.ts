@@ -5,7 +5,7 @@
 import { isAbsolute } from "node:path";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
-import { isolatedMergeTree } from "../../core/git-checkout.ts";
+import { isolatedMergeTree, type Exec } from "../../core/git-checkout.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import type { LandArgs } from "../landing/command.ts";
@@ -163,7 +163,7 @@ function requireMergeChainGit(git: Git, sha: string): void {
 }
 
 /** `_verify_merge_tree` (`orch_merge_review.py`): isolated `* merge=text` merge-tree proof. */
-export function verifyMergeTree(git: Git, dir: string, sha: string, env?: Env): void {
+export function verifyMergeTree(git: Git, dir: string, sha: string, env?: Env, exec?: Exec): void {
   const rev = git(["rev-parse", `${sha}^1`, `${sha}^2`, `${sha}^{tree}`]);
   const obj = git(["rev-parse", "--path-format=absolute", "--git-path", "objects"]);
   const [ids, objects] = [pySplit(rev.text), obj.text.replace(TRAILING_NL, "")];
@@ -172,7 +172,7 @@ export function verifyMergeTree(git: Git, dir: string, sha: string, env?: Env): 
     fail(`cannot resolve the parents, tree or object store for merge ${sha} in ${dir}`);
   const [first = "", second = "", recorded = ""] = ids;
   const fmt = recorded.length === 64 ? "sha256" : "sha1";
-  const res = isolatedMergeTree(objects, fmt, first, second, env);
+  const res = isolatedMergeTree(objects, fmt, first, second, env, exec);
   if (!res.ok) fail(`cannot prepare an isolated merge-tree check for merge ${sha} in ${dir}`);
   if (res.code === 1)
     fail(`merge-tree found conflicts between ${first} and ${second} for merge ${sha}`);
@@ -187,7 +187,7 @@ export function verifyMergeTree(git: Git, dir: string, sha: string, env?: Env): 
 }
 
 /** `_remerge_empty` (`orch_merge_review.py`): true iff remerge-diff is empty and merge-tree matches. */
-export function remergeEmpty(git: Git, dir: string, sha: string, env?: Env): boolean {
+export function remergeEmpty(git: Git, dir: string, sha: string, env?: Env, exec?: Exec): boolean {
   const cmd = ["git", "--no-replace-objects", "show", ...REMERGE_FLAGS, sha, "--"];
   const res = git(["show", ...REMERGE_FLAGS, ...SHOW_EXTRA, sha, "--"]);
   let [rc, diff] = [res.code, ""];
@@ -203,7 +203,7 @@ export function remergeEmpty(git: Git, dir: string, sha: string, env?: Env): boo
     fail(`cannot verify merge ${sha} in ${dir}; restore its Git objects and rerun ${shlex(cmd)}`);
   }
   if (diff !== "") return false;
-  verifyMergeTree(git, dir, sha, env);
+  verifyMergeTree(git, dir, sha, env, exec);
   return true;
 }
 

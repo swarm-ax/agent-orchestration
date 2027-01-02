@@ -35,6 +35,16 @@ export const repeatedFlags = (
   catalog: context?.actionCatalog,
 });
 
+/** What a review cap command repeats, which also names the ledger. */
+export const capFlags = (
+  { context, given }: { context?: SelectContext; given?: GivenPlace },
+  ledger: string | undefined,
+): ReturnType<typeof repeatedFlags> & { ledger: string | undefined } => {
+  const { current_harness, assets, catalog } = repeatedFlags(context);
+  if (given === undefined) return { current_harness, assets, catalog, ledger };
+  return { current_harness, assets: given.assets, catalog: given.catalog, ledger: given.ledger };
+};
+
 /** A recording whose ranking inputs Python opens only once it holds the reviews lock. */
 export type LockedInputs = {
   held: boolean;
@@ -76,6 +86,25 @@ export type RoutingEnv = {
   clock?: RoutingClock | undefined;
   /** The command's one lock-wait budget; `lockWaitMs` is readable after the call. */
   lockBudget?: ReviewsLockBudget | undefined;
+};
+
+/** What the commands an escalation prints repeat: its `--repo` directory and its paths, as typed. */
+export type GivenPlace = {
+  checkout: string | undefined;
+  assets: string | undefined;
+  catalog: string | undefined;
+  ledger: string | undefined;
+};
+
+/** Where an escalation runs, and the repository name it was given. */
+export type EscalationPlace = {
+  env: RoutingEnv;
+  repo: string;
+  /** Whether each `--repo` value still names a directory, or still does not. */
+  unchanged: () => boolean;
+  given: GivenPlace;
+  /** `--repo` names a directory in another user's home. */
+  foreign?: true;
 };
 
 /** The ledger of a call whose assets are in `folder`. */

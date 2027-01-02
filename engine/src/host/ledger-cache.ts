@@ -131,9 +131,9 @@ const mkAcc = (): Acc => ({
 });
 const statStamp = (s: fs.BigIntStats): string =>
   `${s.size}:${s.dev}:${s.ino}:${s.mtimeNs}:${s.ctimeNs}`;
-const hasNegZero = (v: unknown): boolean =>
-  Object.is(v, -0) ||
-  (Array.isArray(v) ? v.some(hasNegZero) : isObj(v) && Object.values(v).some(hasNegZero));
+export const hasLossyNumber = (v: unknown): boolean =>
+  (typeof v === "number" && (Object.is(v, -0) || !Number.isFinite(v))) ||
+  (Array.isArray(v) ? v.some(hasLossyNumber) : isObj(v) && Object.values(v).some(hasLossyNumber));
 
 const defaultNowNs = (): bigint => BigInt(Date.now()) * 1_000_000n;
 const isRacyNs = (mtimeNs: bigint, ctimeNs: bigint, nowNs: bigint): boolean =>
@@ -245,6 +245,21 @@ function buildArchiveKey(fd: number, before: fs.BigIntStats): ArchiveKey {
   };
 }
 
+const hasNegZero = (v: unknown): boolean =>
+  Object.is(v, -0) ||
+  (Array.isArray(v) ? v.some(hasNegZero) : isObj(v) && Object.values(v).some(hasNegZero));
+
+/** Ours alone to traverse or write, with no group/other access and no symlink indirection. */
+function isPrivateCacheDir(dir: string): boolean {
+  try {
+    const info = fs.lstatSync(dir);
+    const euid = process.geteuid?.() ?? info.uid;
+    return info.isDirectory() && info.uid === euid && (info.mode & 0o077) === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Ours alone to write, so no other user chose what it says. */
 const privateFile = (info: fs.Stats): boolean =>
   info.uid === (process.geteuid?.() ?? info.uid) && (info.mode & 0o022) === 0;
@@ -253,6 +268,7 @@ const privateFile = (info: fs.Stats): boolean =>
 const fitsCache = (bytes: number): boolean => bytes <= MAX_CACHE_BYTES;
 
 function readCacheJson(cacheFile: string): Row | undefined {
+  if (!isPrivateCacheDir(dirname(cacheFile))) return undefined;
   let fd: number | undefined;
   try {
     fd = fs.openSync(cacheFile, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
@@ -359,7 +375,7 @@ function processLine(block: Buffer, from: number, to: number, f: FilterSets, acc
   }
 }
 
-function scanArchiveLines(
+export function scanArchiveLines(
   fd: number,
   onLine: (block: Buffer, from: number, to: number) => void,
 ): void {
@@ -598,8 +614,10 @@ function ensureCacheDir(env: Env): string | undefined {
   const dir = ledgerCacheDir(env);
   if (dir === undefined) return undefined;
   try {
+    if (fs.lstatSync(dir, { throwIfNoEntry: false }) !== undefined)
+      return isPrivateCacheDir(dir) ? dir : undefined;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    return dir;
+    return isPrivateCacheDir(dir) ? dir : undefined;
   } catch {
     return undefined;
   }

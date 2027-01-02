@@ -65,6 +65,45 @@ export function reset(box: Box, prepare: Prepare): void {
   prepare(box);
 }
 
+export const GIT_FIXTURE_ENV: NodeJS.ProcessEnv = {
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "maintenance.auto",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "gc.auto",
+  GIT_CONFIG_VALUE_1: "0",
+};
+
+export const withCheckout: Prepare = ({ cwd, env }) => {
+  const gitEnv = { ...env, ...GIT_FIXTURE_ENV };
+  const git = (...args: string[]) => {
+    const flags = [
+      "-c",
+      "maintenance.auto=false",
+      "-c",
+      "gc.auto=0",
+      "-c",
+      "user.name=f",
+      "-c",
+      "user.email=f@example.invalid",
+    ];
+    const done = spawnSync("git", ["-C", cwd, ...flags, ...args], {
+      env: gitEnv,
+      encoding: "utf8",
+    });
+    assert.equal(done.status, 0, done.stderr);
+  };
+  git("init", "-q", "-b", "main", "--template=");
+  git("config", "maintenance.auto", "false");
+  git("config", "gc.auto", "0");
+  for (const text of ["a", "b"]) {
+    fs.writeFileSync(join(cwd, "f.txt"), text);
+    git("add", "f.txt");
+    git("commit", "-qm", text);
+  }
+};
+
 const randomId = pythonRegex("[0-9a-f]{32}", "g");
 
 export const clock = pythonRegex('"ts":"[^"]*"', "g");

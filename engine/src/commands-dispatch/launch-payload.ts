@@ -366,13 +366,16 @@ function isLaunchPayloadText(text: string): boolean {
   }
 }
 
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const readUtf8Strict = (fd: number): string => strictUtf8.decode(readFileSync(fd));
+
 /** @public Shared with upcoming LN-5 compiled launch and tests. */
 export function isLaunchPayloadFile(path: string): boolean {
   let fd: number | undefined;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     if (!fstatSync(fd).isFile()) return false;
-    return isLaunchPayloadText(readFileSync(fd, "utf8"));
+    return isLaunchPayloadText(readUtf8Strict(fd));
   } catch {
     return false;
   } finally {
@@ -407,7 +410,7 @@ export function cleanupLaunchPayload(path: string, display: string = path): stri
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const st = fstatSync(fd);
-    if (!st.isFile() || !isLaunchPayloadText(readFileSync(fd, "utf8"))) return [];
+    if (!st.isFile() || !isLaunchPayloadText(readUtf8Strict(fd))) return [];
     const cur = lstatSync(path);
     if (cur.isSymbolicLink() || cur.dev !== st.dev || cur.ino !== st.ino) return [];
     if (removeMarkedFile(path)) return [`note: removed stale payload ${display}`];

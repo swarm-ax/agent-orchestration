@@ -12,7 +12,12 @@ import {
 import { classifyFailure } from "./classify.ts";
 import { judge } from "./judge.ts";
 
-const GREEN = { validate: "success", typescript: "success", "native-engine": "success" } as const;
+const GREEN = {
+  validate: "success",
+  "typescript-unit": "success",
+  typescript: "success",
+  "native-engine": "success",
+} as const;
 const BROKEN = { ...GREEN, typescript: "failure" } as const;
 const OOM = "Process completed with exit code 137.";
 const job = (name: string, over: Partial<Job> = {}): Job => ({

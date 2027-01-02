@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
 import type { Exec, ExecRequest } from "../../core/entry.ts";
 import { tree } from "../../slice-router/host-shape/tree.ts";
 import { runScopeCommand, type ScopeCommandResult } from "./scope-cli.ts";
@@ -29,7 +30,7 @@ function makeRepo(name: string, policy?: string): { dir: string; base: string; h
   };
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
-  git("init", "-q", "-b", "main", "--template=");
+  initHermeticGit(dir, { args: ["-b", "main"], env });
   writeFileSync(join(dir, "base.txt"), "hello\n");
   if (policy !== undefined) {
     mkdirSync(join(dir, ".agents"), { recursive: true });

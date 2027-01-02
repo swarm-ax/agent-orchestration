@@ -20,9 +20,12 @@ import {
   finish,
   guarded,
   handled,
-  type RoutingEnv,
+  type EscalationPlace,
   type RoutingResult,
 } from "./types.ts";
+
+/** How the hold of an item whose identity Python does not admit starts. */
+const IDENTITY_HOLD = "hold review; inspect identity";
 
 const withNotes = (notes: readonly string[], result: RoutingResult): RoutingResult =>
   result.kind === "defer" || notes.length === 0
@@ -36,10 +39,10 @@ const withNotes = (notes: readonly string[], result: RoutingResult): RoutingResu
 
 export function runHostedEscalation(
   flags: Flags,
-  caller: RoutingEnv,
+  place: EscalationPlace,
   argv: readonly string[],
 ): RoutingResult {
-  const { pairs, loaded, env } = escalationInputs(flags, caller);
+  const { pairs, loaded, env } = escalationInputs(flags, place);
   if (loaded.pendingDefer !== undefined) deferNow(loaded.pendingDefer);
   const settle = (answer: RoutingResult, lines: readonly string[]): never => {
     if (!loaded.journal.verify()) deferNow("escalation inputs changed");
@@ -52,9 +55,10 @@ export function runHostedEscalation(
   const checked = escalationRoute(flags, pairs, loaded.catalog, loaded.resolve);
   if (checked.refusal !== undefined) return settle(checked.refusal, []);
   const route = checked.route;
-  const call = inputs(flags, route.rung);
-  const held = heldItem({ ...call, ref: call.read, repo: text(flags, "--repo-name") }, loaded, env);
-  requireProvenClaim(held);
+  if (place.foreign) deferNow("--repo in another user's home");
+  const call = { ...inputs(flags, route.rung), given: place.given };
+  const held = heldItem({ ...call, ref: call.read, repo: place.repo }, loaded, env);
+  requireProvenClaim(held, loaded, place.given.checkout);
   const { repo } = held;
   if (repo === "") deferNow("escalation repository");
   const policy = escalationPolicy(loaded.assets, call.role);
@@ -65,14 +69,18 @@ export function runHostedEscalation(
   const typed =
     ref?.changed === true ? { ...held, item: { ...held.item, identity: ref.identity } } : held;
   requireTypedLabel(host, typed, call);
-  const hold = escalationReviewHold(host, env, typed, call);
+  const review = escalationReviewHold(host, env, typed, call);
+  const { hold } = review;
   const at = { ...typed, item: labelledItem(typed.item, call.ref) };
+  // Python admits the identity for every role, before it reads the approved target.
+  if (hold?.startsWith(IDENTITY_HOLD) === true) return settle(handled(3, [action(hold)]), cooling);
   const approved = call.approved
     ? approvedStep(host, call, route, pairs, (answer) => settle(answer, cooling))
     : undefined;
+  const early = [...cooling, ...review.advisories];
   if (hold !== undefined && call.role !== "orchestrator")
-    return settle(handled(3, [action(hold)]), cooling);
-  const notes = [...cooling, ...ignoredRoleFlags(flags, call.role)];
+    return settle(handled(3, [action(hold)]), early);
+  const notes = [...early, ...ignoredRoleFlags(flags, call.role)];
   // A rung search that ends the call still owes the history's advisory.
   let owed: string[] = [];
   const answer = guarded(() => {
@@ -85,7 +93,7 @@ export function runHostedEscalation(
     if (past.done >= policy.cap)
       return withNotes(
         past.lines,
-        capAnswer(host, env, at, call, policy.cap, hold, escalationCapOptions(flags, env)),
+        capAnswer(host, env, at, call, policy.cap, review, escalationCapOptions(flags, env)),
       );
     owed = past.lines;
     const { to, score, pool, cross = "" } = approved ?? effortStep(host, call, route, pairs, env);
@@ -111,6 +119,7 @@ export function runHostedEscalation(
         runId: flags.has("--run-id") ? text(flags, "--run-id") : "auto",
         identity: ref?.identity ?? at.item.identity,
         flags,
+        review,
         ...(call.approved ? { approved: true } : {}),
       },
       host,

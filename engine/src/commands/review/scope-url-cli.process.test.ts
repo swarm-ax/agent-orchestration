@@ -49,7 +49,9 @@ function makeRepo(name: string, remote: string): Repo {
   mkdirSync(dir);
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: dir, env: baseEnv, encoding: "utf8" }).trim();
-  git("init", "-q", "-b", "main", "--template=");
+  git("-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "-b", "main", "--template=");
+  git("config", "--local", "maintenance.auto", "false");
+  git("config", "--local", "gc.auto", "0");
   git("commit", "-q", "--allow-empty", "-m", "base");
   const base = git("rev-parse", "HEAD");
   git("commit", "-q", "--allow-empty", "-m", "head");
@@ -479,7 +481,7 @@ void test("plan-overlap, cross-spelling, unverified repeat, and truncated route-
   assert.equal(runDirect(issuesRepo.dir, issuesArgs).status, "handled");
   assert.deepEqual(runDirect(issuesRepo.dir, issuesArgs), idDefer);
 
-  const crossLedger = makeLedger([
+  const crossSeed = [
     implRow("github.com/acme/widget#42", {
       version: 1,
       authority: "github.com",
@@ -488,8 +490,17 @@ void test("plan-overlap, cross-spelling, unverified repeat, and truncated route-
       item_id: "42",
       proof: { fetch: "github.com/acme/widget" },
     }),
+  ];
+  const pyCrossLedger = makeLedger(crossSeed);
+  const [pyCross] = runPythonBatch([
+    { cwd: gh.dir, args: receiptArgs(gh, ["--ref", PR_URL], pyCrossLedger) },
   ]);
-  assert.deepEqual(runDirect(gh.dir, receiptArgs(gh, ["--ref", PR_URL], crossLedger)), idDefer);
+  assert.ok(pyCross !== undefined);
+  const crossLedger = makeLedger(crossSeed);
+  assert.deepEqual(runDirect(gh.dir, receiptArgs(gh, ["--ref", PR_URL], crossLedger)), {
+    status: "handled",
+    ...pyCross,
+  });
 
   const unvLedger = makeLedger([
     implRow("https:-github.com-acme-other-pull-42", {

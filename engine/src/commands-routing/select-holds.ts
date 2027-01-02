@@ -19,7 +19,14 @@ import {
   numberedHold,
 } from "./select-numbered.ts";
 import * as subject from "./select-subject.ts";
-import { deferNow, repeatedFlags, type RoutingEnv, type SelectContext } from "./types.ts";
+import {
+  deferNow,
+  capFlags,
+  type GivenPlace,
+  repeatedFlags,
+  type RoutingEnv,
+  type SelectContext,
+} from "./types.ts";
 
 export type HeldCall = {
   context?: SelectContext;
@@ -29,6 +36,10 @@ export type HeldCall = {
   ref: string;
   repo?: string;
   repoDir?: string;
+  /** Set for an escalation, which already runs in its checkout. Only printed commands read it. */
+  given?: GivenPlace;
+  /** The spelling an advisory names, when it is not `ref`. */
+  advised?: string;
   trackedImplementer?: true;
   /** Count adjudicated rounds here; without it they defer to Python. */
   adjudicated?: true;
@@ -37,6 +48,8 @@ export type HeldCall = {
 export type SelectHold = {
   /** The action line; Python prints the advisories, this, and nothing else. */
   hold?: string | undefined;
+  /** The ref of the last round the item's cap counts. */
+  recorded?: string | undefined;
   /** Printed first: before the report contract, and also before `hold`. */
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
@@ -164,6 +177,7 @@ function capHold(
     current_harness,
     assets,
     catalog,
+    ledger,
     correction,
     history,
     trackedImplementer,
@@ -171,6 +185,7 @@ function capHold(
     current_harness: string;
     assets: string | undefined;
     catalog: string | undefined;
+    ledger: string | undefined;
     ref: string;
     repo: string;
     own: boolean;
@@ -185,7 +200,7 @@ function capHold(
   requireCapRows(caps, range, ref);
   const options = policyOptions(host, env, own);
   const decision = recordedCap(caps);
-  const actionArgs = { ref, current_harness, assets, catalog, ledger: env.ledgerPath };
+  const actionArgs = { ref, current_harness, assets, catalog, ledger };
   if (decision !== undefined && decision.get("decision") !== "final-review")
     return savedCapAction(actionArgs, decision, repo, checkout);
   const budget = budgetRows(rounds, ref);
@@ -208,8 +223,16 @@ function requireSayableRounds(own: boolean, kind: unknown, other: boolean): void
   if (own && kind === "unverified") deferNow("an unverified number's own rounds print an advisory");
 }
 
-function requireUnmarked(rounds: number): void {
-  if (rounds > 0) deferNow("an unverified number's own rounds mark the row");
+/** Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify. An escalation
+ * marks its own rows. */
+function requireUnmarked(rounds: Scan["rounds"], external: unknown, escalating: boolean): void {
+  if (rounds.length > 0 && external === "unverified" && !escalating)
+    deferNow("an unverified number's own rounds mark the row");
+}
+
+function lastRef(rounds: Scan["rounds"]): string | undefined {
+  const ref = rounds.at(-1)?.get("ref");
+  return typeof ref === "string" ? ref : undefined;
 }
 
 /** What a hold reads of the call before any ledger row: it only defers. */
@@ -223,6 +246,10 @@ export type HeldItem = {
   /** Python reads the repository policy only for its own repository or a named checkout. */
   own: boolean;
 };
+
+/** Whether the call was given the checkout it reads. */
+const inCheckout = (call: HeldCall): boolean =>
+  (call.repoDir ?? "") !== "" || call.given?.checkout !== undefined;
 
 export function heldItem(
   call: HeldCall,
@@ -246,13 +273,21 @@ export function heldItem(
     host.journal,
   );
   host.journal.addCheck(ancestors.unchanged);
-  const item = subject.itemOf(ref, repo, host.assets, where, env, ancestors.evidence);
+  const item = subject.itemOf(
+    ref,
+    repo,
+    host.assets,
+    where,
+    env,
+    ancestors.evidence,
+    call.given?.checkout !== undefined,
+  );
   const local = item.number === undefined && item.claimItem === undefined;
   const label = local ? ref : undefined;
   requireNoPause(host.plansDir, ref, item.number, label, call.checkedPlan, host.journal);
   tip = local ? undefined : subject.transferTip(where);
   const implicitRepo = (call.repo ?? "") === "";
-  const own = inside || implicitRepo || repo === named("");
+  const own = inCheckout(call) || implicitRepo || repo === named("");
   // A cap can verify the snapshot even when the checkout watch blocked writes.
   if (checkoutUnwatched && item.identity.kind !== "pr") {
     if (implicitRepo) host.journal.addCheck(() => named("") === repo);
@@ -296,8 +331,9 @@ function numberedHeld(
   const hold = numberedHold(numbered, host, env, {
     args: { ref, ...repeatedFlags(call.context) },
     repo,
-    repoDir: call.repoDir ?? "",
-    ledger: join(dirname(host.plansDir), "ledger.jsonl"),
+    repoDir: call.given?.checkout ?? call.repoDir ?? "",
+    ledger: call.given?.ledger ?? join(dirname(host.plansDir), "ledger.jsonl"),
+    identityOnly: call.given !== undefined,
   });
   return {
     hold,
@@ -317,7 +353,6 @@ function held(
   correction: SelectCorrection | undefined,
 ): SelectHold {
   const { ref } = call;
-  const inside = (call.repoDir ?? "") !== "";
   const { root, repo, item, own } = at;
   subject.requireClaimHistory(item, host.rows, call.rangeFinal);
   subject.deferPlanChain(host.rows, at.tip, at.ancestors.within);
@@ -349,7 +384,7 @@ function held(
     round,
   );
   const advisories = round
-    ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`]
+    ? [`advisory: ${call.advised ?? ref} (cap) current=distinct shadow=unresolved`]
     : [...aliases];
   const marks = legacyMarks(legacy, caps, rounds, round, advisories, ref);
   const scope = {
@@ -357,21 +392,21 @@ function held(
     repo,
     own,
     range: hasRange ? { final: call.rangeFinal === true, head: call.rangeHead } : undefined,
-    ...repeatedFlags(call.context),
-    checkout: inside ? root : undefined,
+    ...capFlags(call, env.ledgerPath),
+    checkout: inCheckout(call) ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,
     trackedImplementer: call.trackedImplementer === true,
   };
   const hold = capHold(rounds, caps, host, { ...env, repoRoot: root }, scope);
-  // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
-  if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);
+  if (hold === undefined) requireUnmarked(rounds, external, call.given !== undefined);
   const roundRuns = rounds
     .map((e) => e.get("run_id"))
     .filter((id): id is string => typeof id === "string" && id !== "");
   const linkedIssues = itemLinkedIssues([...host.rows, ...host.unranked], item);
   return {
     hold,
+    recorded: lastRef(rounds),
     advisories,
     shadowed: round ? true : undefined,
     ...marks,
@@ -389,7 +424,11 @@ export function selectHold(
   correction?: SelectCorrection,
 ): SelectHold {
   try {
-    return held(call, host, env, at ?? heldItem(call, host, env), correction);
+    const item = at ?? heldItem(call, host, env);
+    item.ancestors.setObjectCandidates(() =>
+      subject.candidateObjectOids([...host.rows, ...host.unranked], item.item, item.repo),
+    );
+    return held(call, host, env, item, correction);
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "the holds need Python");
   }
