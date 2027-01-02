@@ -14,8 +14,8 @@ import {
   width,
 } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
-import { absPath } from "../shared/paths.ts";
-import { realPathOf } from "../shared/sandbox.ts";
+import { absPath, expandUser, pyJoin } from "../shared/paths.ts";
+import { realPathLoose } from "../shared/sandbox.ts";
 import type { Parsed } from "./args.ts";
 import type { Rows } from "./input.ts";
 import { isMap, own } from "./listing.ts";
@@ -40,15 +40,18 @@ export function recoveryOptions(env: ScopeEnv, parsed: Parsed): RecoveryOptions 
   let assets: string | undefined;
   let itemAssets: string | undefined;
   if (typeof rawAssets === "string") {
+    const rawExpanded = expandUser(rawAssets, home);
     const expanded = absPath(rawAssets, env.cwd, home);
-    if (expanded === undefined) return deferNow("assets path needs Python");
+    if (rawExpanded === undefined || expanded === undefined)
+      return deferNow("assets path needs Python");
     assets = expanded;
     const defRaw = filled(vars.AGENT_ORCHESTRATION_ASSETS)
       ? vars.AGENT_ORCHESTRATION_ASSETS
       : "~/.config/agent-orchestration/assets.yaml";
-    const defAssets = absPath(defRaw, env.cwd, home);
-    if (defAssets === undefined) return deferNow("assets path needs Python");
-    if (realPathOf(expanded) !== realPathOf(defAssets)) itemAssets = expanded;
+    const defExpanded = expandUser(defRaw, home);
+    if (defExpanded === undefined) return deferNow("assets path needs Python");
+    if (realPathLoose(pyJoin(env.cwd, rawExpanded)) !== realPathLoose(pyJoin(env.cwd, defExpanded)))
+      itemAssets = expanded;
   }
   let repo: string | undefined;
   if (typeof rawRepo === "string") {

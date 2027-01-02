@@ -2,7 +2,7 @@
 // `--assets` (including default-equivalent, relative, tilde, quoted/spaced, long wrapped,
 // and non-ASCII paths) and `--repo`, matching `orch_tick.py` and `orch_plans.py` byte-for-byte.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -137,7 +137,7 @@ await test("non-default --assets is emitted on exhaust, select, handoff, record 
     );
     const out = runParity(
       box,
-      ["--assets", customAssets, "--snapshot", "s.json", "--now", DAY],
+      ["--assets", customAssets, "--full", "--snapshot", "s.json", "--now", DAY],
       state,
     );
     assert.ok(
@@ -263,7 +263,7 @@ await test("no-thread, finished-unreported, not open, and self-assigned emit --a
     const repoBox = { ...box, work: repoDir };
     const out = runParity(
       repoBox,
-      ["--assets", customAssets, "--repo", repoDir, "--snapshot", snap, "--now", DAY],
+      ["--assets", customAssets, "--repo", repoDir, "--full", "--snapshot", snap, "--now", DAY],
       state,
       box.defaultAssets,
       (stdout) =>
@@ -302,7 +302,7 @@ await test("quota/failed with --assets and --repo emits --repo on item only, not
     );
     const out = runParity(
       box,
-      ["--assets", customAssets, "--repo", repoDir, "--snapshot", "s.json", "--now", DAY],
+      ["--assets", customAssets, "--repo", repoDir, "--full", "--snapshot", "s.json", "--now", DAY],
       state,
     );
     assert.ok(
@@ -388,6 +388,123 @@ await test("non-ASCII --assets and --repo paths defer conservatively before taki
     );
     assert.equal(natRepo.status, "defer");
     assert.equal(natRepo.reason, "recovery text needs Python");
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("F1: dangling symlink at default assets path matches Python (including cancelled under AO_ALLOW_PYTHON=0)", () => {
+  const box = makeBox();
+  try {
+    const missing = join(box.dir, "missing.yaml");
+    symlinkSync(missing, box.defaultAssets);
+    const customAssets = join(box.dir, "custom", "assets.yaml");
+    const state = seedAssets(
+      customAssets,
+      { p: plan("owner-1", [row("a-1", "t-1"), row("a-2", "t-2")]) },
+      [thread("t-1", "failed"), thread("t-2", "cancelled")],
+      box.work,
+    );
+    box.env.AO_ALLOW_PYTHON = "0";
+    const out = runParity(
+      box,
+      ["--assets", customAssets, "--full", "--snapshot", "s.json", "--now", DAY],
+      state,
+      box.defaultAssets,
+    );
+    assert.ok(out.includes(`--only a-1 --assets ${customAssets}`));
+    assert.ok(out.includes(`cancelled for p/a-2`));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("F2: symlink before '..' in AGENT_ORCHESTRATION_ASSETS matches Python os.path.realpath", () => {
+  const box = makeBox();
+  try {
+    const configDir = join(box.dir, "config");
+    const nestedDir = join(configDir, "nested");
+    mkdirSync(nestedDir, { recursive: true });
+    const linkDir = join(box.dir, "link");
+    symlinkSync(nestedDir, linkDir);
+    const configAssets = join(configDir, "assets.yaml");
+    const rootAssets = join(box.dir, "assets.yaml");
+    const stateConfig = seedAssets(
+      configAssets,
+      { p: plan("owner-1", [row("a-1", "t-1")]) },
+      [thread("t-1", "failed")],
+      box.work,
+    );
+    const stateRoot = seedAssets(
+      rootAssets,
+      { p: plan("owner-1", [row("a-1", "t-1")]) },
+      [thread("t-1", "failed")],
+      box.work,
+    );
+    box.env.AGENT_ORCHESTRATION_ASSETS = `${linkDir}/../assets.yaml`;
+
+    // `link/../assets.yaml` resolves to `config/assets.yaml`, so item commands omit `--assets`.
+    const sameOut = runParity(
+      box,
+      ["--assets", configAssets, "--full", "--snapshot", "s.json", "--now", DAY],
+      stateConfig,
+      box.defaultAssets,
+    );
+    assert.ok(!sameOut.includes(`--only a-1 --assets`));
+
+    // `box.dir/assets.yaml` is a distinct file, so item commands must emit `--assets`.
+    const diffOut = runParity(
+      box,
+      ["--assets", rootAssets, "--full", "--snapshot", "s.json", "--now", DAY],
+      stateRoot,
+      box.defaultAssets,
+    );
+    assert.ok(diffOut.includes(`--only a-1 --assets ${rootAssets}`));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("F3: recoveryOptions is resolved once before the claim lock is taken", async () => {
+  const box = makeBox();
+  try {
+    const customAssets = join(box.dir, "custom", "assets.yaml");
+    const state = seedAssets(
+      customAssets,
+      { p: plan("owner-1", [row("a-1", "t-1")]) },
+      [thread("t-1", "failed")],
+      box.work,
+    );
+    const lockPath = state + ".lock.sqlite";
+    const swapper = [
+      "import os, sys, time",
+      `sys.path.insert(0, ${JSON.stringify(join(root, "skills/agent-orchestration/scripts"))})`,
+      "import orch_ledger",
+      "with orch_ledger._sqlite_lock(sys.argv[1]):",
+      "    print('held', flush=True)",
+      "    time.sleep(0.5)",
+      "    if os.path.lexists(sys.argv[2]): os.unlink(sys.argv[2])",
+      "    os.symlink(sys.argv[3], sys.argv[2])",
+      "    time.sleep(0.3)",
+    ].join("\n");
+    const child = spawn(
+      "python3",
+      ["-B", "-c", swapper, lockPath, box.defaultAssets, customAssets],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    try {
+      await new Promise((done) => child.stdout.once("data", done));
+      const nat = runTick(
+        ["--assets", customAssets, "--full", "--snapshot", "s.json", "--now", DAY],
+        { cwd: box.work, assetsPath: box.defaultAssets, home: box.home, env: box.env },
+      );
+      assert.equal(nat.status, "handled", JSON.stringify(nat));
+      assert.equal(nat.exitCode, 0);
+      // Pre-lock defaultAssets did not point to customAssets, so item commands keep `--assets`.
+      assert.ok(nat.stdout.includes(`--only a-1 --assets ${customAssets}`));
+    } finally {
+      child.kill();
+    }
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }

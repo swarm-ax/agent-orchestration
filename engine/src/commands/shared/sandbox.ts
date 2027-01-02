@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, realpathSync, statSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { deferNow } from "./result.ts";
@@ -74,4 +74,74 @@ export function realPathOf(path: string): string {
   } catch {
     return deferNow("path cannot be resolved");
   }
+}
+
+function linkTargetOrNone(next: string): string | undefined {
+  let isLink = false;
+  try {
+    isLink = lstatSync(next).isSymbolicLink();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") return deferNow("path cannot be resolved");
+  }
+  if (!isLink) return undefined;
+  try {
+    return readlinkSync(next);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    return deferNow("path cannot be resolved");
+  }
+}
+
+function joinRealPath(
+  base: string,
+  rest: string,
+  seen: Map<string, string | null>,
+): [string, boolean] {
+  let path = base;
+  let remaining = rest;
+  if (remaining.startsWith("/")) {
+    path = "/";
+    remaining = remaining.slice(1);
+  }
+  while (remaining !== "") {
+    const slash = remaining.indexOf("/");
+    const name = slash < 0 ? remaining : remaining.slice(0, slash);
+    remaining = slash < 0 ? "" : remaining.slice(slash + 1);
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      path = path === "/" ? "/" : dirname(path);
+      continue;
+    }
+    const next = path === "/" ? "/" + name : path + "/" + name;
+    const target = linkTargetOrNone(next);
+    if (target === undefined) {
+      path = next;
+      continue;
+    }
+    if (seen.has(next)) {
+      const cached = seen.get(next);
+      if (cached !== null && cached !== undefined) {
+        path = cached;
+        continue;
+      }
+      return [next, false];
+    }
+    seen.set(next, null);
+    const [resolved, ok] = joinRealPath(path, target, seen);
+    if (!ok) return [remaining === "" ? resolved : resolved + "/" + remaining, false];
+    seen.set(next, resolved);
+    path = resolved;
+  }
+  return [path, true];
+}
+
+/**
+ * Python `os.path.realpath(path, strict=False)` for POSIX paths: resolves symlinks
+ * component-by-component before collapsing `..` and tolerates missing targets / dangling links.
+ */
+export function realPathLoose(path: string): string {
+  const [resolved] = joinRealPath("/", path, new Map());
+  return resolved;
 }

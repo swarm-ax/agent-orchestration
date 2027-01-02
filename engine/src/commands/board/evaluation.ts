@@ -105,6 +105,8 @@ export function report(
   const lines: string[] = [];
   let advisory: string | undefined;
   let changes: ReturnType<typeof readTierChanges> | undefined;
+  let recOpts: ReturnType<typeof recoveryOptions> | undefined;
+  const getRecoveryOptions = () => (recOpts ??= recoveryOptions(env, parsed));
   when.claim = (claimed) => {
     const found = evaluate({
       now: when.stamp,
@@ -125,12 +127,12 @@ export function report(
     const counts = [...kinds]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([kind, count]) => `${count} ${kind}`);
-    const recOpts = found.selected.length > 0 ? recoveryOptions(env, parsed) : {};
+    const opts = found.selected.length > 0 ? getRecoveryOptions() : {};
     while (lines.length > 0) lines.pop();
     lines.push(
       "conversations: " + (counts.length > 0 ? counts.join(", ") : "no in-progress items"),
       ...notes.map((note) => "note: " + note),
-      ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day, full, mine, recOpts),
+      ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day, full, mine, opts),
       ...health.lines,
       ...(advisory === undefined ? [] : ["note: " + advisory]),
       ...(changes === undefined ? [] : tierLines(changes, found.decisions.join("; "), full)),
@@ -157,11 +159,7 @@ export function report(
     mine === undefined
       ? first.alerts
       : first.alerts.filter((alert) => alert.owning_thread === mine);
-  requireRecoverable(
-    scopedAlerts,
-    pdir,
-    scopedAlerts.length > 0 ? recoveryOptions(env, parsed) : {},
-  );
+  requireRecoverable(scopedAlerts, pdir, scopedAlerts.length > 0 ? getRecoveryOptions() : {});
   beforeTierActions?.(scopedAlerts.some((alert) => alert.classification === "stalled"));
   changes = readTierChanges(env, host, first.active);
   advisory = worktreeSummary(env, host);
