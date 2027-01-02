@@ -225,7 +225,7 @@ void test("recording the same numbered review again preserves the original evide
   assert.equal(py.rc, 0, py.stdout);
   assert.deepEqual(readFileSync(tsLedger), prior);
   const ts = await native(["review-round", ...args], cwd, env);
-  deferred(ts, tsLedger, prior.toString());
+  sameAsPython(ts, py, tsLedger, prior.toString());
 });
 
 void test("legacy local findings defer before a non-checkout write", async () => {
@@ -440,9 +440,17 @@ void test("repeated PR claims need shadow metadata even without an advisory", as
       ref_identity: id,
       result: "findings",
     }) + "\n";
+  const reset = () => {
+    writeFileSync(tsLedger, seed);
+    rmSync(`${tsLedger}.gates.json`, { force: true });
+  };
   for (const cap of [false, true]) {
-    if (!cap) writeFileSync(assets, "preferences: {review: {max_rounds: 3}}\n");
-    else writeFileSync(assets, "preferences: {review: {max_rounds: 1, on_cap: final-review}}\n");
+    writeFileSync(
+      assets,
+      cap
+        ? "preferences: {review: {max_rounds: 1, on_cap: final-review}}\n"
+        : "preferences: {review: {max_rounds: 3}}\n",
+    );
     const flags = cap
       ? ["--cap"]
       : ["--run-id", "next", "--result", "findings", "--evidence", "tests:passed"];
@@ -461,17 +469,16 @@ void test("repeated PR claims need shadow metadata even without an advisory", as
       "--now",
       NOW,
     ];
-    writeFileSync(tsLedger, seed);
+    reset();
     const py = runPython(cwd, args, env);
     assert.equal(py.rc, 0, py.stdout);
     assert.ok(!py.stdout.includes("shadow=unresolved"), py.stdout);
     const written = readFileSync(tsLedger, "utf8").slice(seed.length);
     assert.ok(written.includes('"ref_shadow"'), written);
     assert.ok(written.includes(cap ? "review-cap" : "review-round"), written);
-    writeFileSync(tsLedger, seed);
+    reset();
     const ts = await native(["review-round", ...args], cwd, env);
-    if (cap) sameAsPython(ts, py, tsLedger, seed + written);
-    else deferred(ts, tsLedger, seed);
+    sameAsPython(ts, py, tsLedger, seed + written);
   }
 });
 
