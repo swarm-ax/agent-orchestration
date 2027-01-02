@@ -10,7 +10,6 @@ import { conflictDefer, deferNow } from "./types.ts";
 // commits touching objects/<2-hex>, while still capping lstat work at commit time.
 const MAX_MISSING_OBJECTS = 1024;
 const MAX_BATCH_OIDS = 4096;
-const OBJECT_TYPES = new Set(["commit", "tree", "blob", "tag"]);
 
 const missing = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) === undefined;
 
@@ -134,8 +133,9 @@ export function objectProbe(
   const lookup = (requested: string, extras: readonly string[]): boolean => {
     const unique = collectBatch(requested, extras);
     const input = Buffer.from(unique.join("\n") + "\n");
-    const found = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);
-    if (found.code !== 0 || !found.stdout.endsWith("\n")) deferNow("Git object lookup failed");
+    const found = git(["cat-file", "--batch-check=%(objectname)"], input);
+    if (found.code !== 0 || found.stderr !== "" || !found.stdout.endsWith("\n"))
+      deferNow("Git object lookup failed");
     const lines = found.stdout.slice(0, -1).split("\n");
     if (lines.length !== unique.length) deferNow("Git object lookup failed");
     let requestedPresent = false;
@@ -147,8 +147,7 @@ export function objectProbe(
         if (i !== 0 && batchMissing.size < MAX_BATCH_OIDS) batchMissing.add(oid);
         continue;
       }
-      if (!line.startsWith(`${oid} `) || !OBJECT_TYPES.has(line.slice(oid.length + 1)))
-        deferNow("Git object lookup failed");
+      if (line !== oid) deferNow("Git object lookup failed");
       // Never infer packed presence from an absent loose file: a concurrent git prune
       // between batch-check and lstat looks identical to a packed object. Verify via cat-file -e.
       if (!isLooseAbsent(loosePath(oid))) batchPresentLoose.add(oid);

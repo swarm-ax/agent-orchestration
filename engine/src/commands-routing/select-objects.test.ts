@@ -16,7 +16,7 @@ const oidFor = (i: number): string => i.toString(16).padStart(40, "0");
 function makeFixture(opts?: {
   types?: ReadonlyMap<string, string>;
   objectFormat?: { code: number; stdout: string };
-  respond?: (oids: string[]) => { code: number; stdout: string };
+  respond?: (oids: string[]) => { code: number; stdout: string; stderr?: string };
 }): { root: string; objects: string; git: Git; calls: string[][] } {
   const root = mkdtempSync(join(tmpdir(), "select-objects-"));
   const objects = join(root, "objects");
@@ -43,18 +43,20 @@ function makeFixture(opts?: {
         stdoutBytes: Buffer.from(stdout),
       };
     }
-    if (args[0] === "cat-file" && args[1] === "--batch-check=%(objectname) %(objecttype)") {
+    if (args[0] === "cat-file" && args[1] === "--batch-check=%(objectname)") {
       assert.ok(input !== undefined, "expected stdin for batch-check");
       const oids = Buffer.from(input).toString("utf8").trimEnd().split("\n");
       calls.push(oids);
       const reply = opts?.respond?.(oids) ?? {
         code: 0,
-        stdout: oids.map((oid) => `${oid} ${opts?.types?.get(oid) ?? "missing"}\n`).join(""),
+        stdout: oids
+          .map((oid) => (opts?.types?.has(oid) === true ? `${oid}\n` : `${oid} missing\n`))
+          .join(""),
       };
       return {
         code: reply.code,
         stdout: reply.stdout,
-        stderr: "",
+        stderr: reply.stderr ?? "",
         text: reply.stdout,
         stdoutBytes: Buffer.from(reply.stdout),
       };
@@ -229,11 +231,19 @@ await test("batch caps at MAX_BATCH_OIDS and looks up overflow OIDs on demand", 
 
 for (const [label, respond] of [
   ["non-zero exit", () => ({ code: 128, stdout: "" })],
+  [
+    "non-empty stderr",
+    (oids: string[]) => ({
+      code: 0,
+      stdout: `${oids[0]} missing\n`,
+      stderr: "error: packfile does not match index\n",
+    }),
+  ],
   ["missing trailing newline", (oids: string[]) => ({ code: 0, stdout: `${oids[0]} missing` })],
   ["wrong line count", () => ({ code: 0, stdout: "\n" })],
   ["ambiguous output", (oids: string[]) => ({ code: 0, stdout: `${oids[0]} ambiguous\n` })],
   ["unexpected oid", () => ({ code: 0, stdout: `${oidFor(99)} missing\n` })],
-  ["unknown object type", (oids: string[]) => ({ code: 0, stdout: `${oids[0]} symlink\n` })],
+  ["unexpected trailing output", (oids: string[]) => ({ code: 0, stdout: `${oids[0]} symlink\n` })],
 ] as const) {
   await test(`batch-check defers on ${label}`, () => {
     const { root, git } = makeFixture({ respond });
@@ -385,11 +395,11 @@ await test("F8: speculative loose present hit is revalidated when queried, and p
       const stdout = objects + "\n";
       return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };
     }
-    if (args[0] === "cat-file" && args[1] === "--batch-check=%(objectname) %(objecttype)") {
+    if (args[0] === "cat-file" && args[1] === "--batch-check=%(objectname)") {
       assert.ok(input !== undefined);
       const oids = Buffer.from(input).toString("utf8").trimEnd().split("\n");
       batchCalls.push(oids);
-      const stdout = oids.map((oid) => `${oid} ${types.get(oid) ?? "missing"}\n`).join("");
+      const stdout = oids.map((oid) => (types.has(oid) ? `${oid}\n` : `${oid} missing\n`)).join("");
       return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };
     }
     if (args[0] === "cat-file" && args[1] === "-e") {
@@ -467,11 +477,11 @@ await test("F8: object pruned between batch-check and lstat is not inferred as p
         const stdout = objects + "\n";
         return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };
       }
-      if (args[0] === "cat-file" && args[1] === "--batch-check=%(objectname) %(objecttype)") {
+      if (args[0] === "cat-file" && args[1] === "--batch-check=%(objectname)") {
         assert.ok(input !== undefined);
         const oids = Buffer.from(input).toString("utf8").trimEnd().split("\n");
         batchCalls.push(oids);
-        const stdout = oids.map((oid) => `${oid} blob\n`).join("");
+        const stdout = oids.map((oid) => `${oid}\n`).join("");
         // Simulate git prune --expire=now removing oidPruned between batch-check and recordPresent's lstat.
         unlinkSync(join(objects, oidPruned.slice(0, 2), oidPruned.slice(2)));
         return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };

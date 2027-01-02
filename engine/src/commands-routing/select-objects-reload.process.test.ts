@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -217,3 +219,54 @@ for (const kind of ["pack", "alternates"] as const) {
     }
   });
 }
+
+await test("damaged pack object header keeps cat-file -e present behavior and defers selection to Python", async () => {
+  const root = mkdtempSync(join(tmpdir(), "select-damaged-pack-"));
+  try {
+    const f = baseFixture(root);
+    // Create a second commit in its own pack so HEAD remains healthy.
+    const g = (args: string[], input?: string) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=T", "-c", "user.email=t@e", "-c", "gc.auto=0", ...args],
+        { cwd: f.work, env: f.env, input, encoding: "utf8" },
+      ).trim();
+    const foreign = g(["commit-tree", "HEAD^{tree}", "-m", "foreign-packed"]);
+    g(["pack-objects", "-q", ".git/objects/pack/foreign"], foreign + "\n");
+    g(["prune-packed"]);
+    const packDir = join(f.objects, "pack");
+    const foreignPack = readdirSync(packDir).find(
+      (n) => n.startsWith("foreign-") && n.endsWith(".pack"),
+    );
+    assert.ok(foreignPack !== undefined);
+    const packPath = join(packDir, foreignPack);
+    chmodSync(packPath, 0o644);
+    const bytes = Buffer.from(readFileSync(packPath));
+    // Corrupt the first object header byte (type 0 = OBJ_BAD).
+    // Git's `cat-file -e` still exits 0, whereas `cat-file --batch-check=%(objectname) %(objecttype)`
+    // prints `<oid> missing`!
+    bytes[12] = 0x00;
+    writeFileSync(packPath, bytes);
+    assert.equal(
+      execFileSync("git", ["cat-file", "-e", foreign], { cwd: f.work, env: f.env }).length,
+      0,
+    );
+    await stablePack(packDir);
+
+    const rows = [
+      { ...FOREIGN, head: "1".padStart(40, "0") },
+      { ...FOREIGN, head: foreign },
+    ];
+    writeFileSync(f.ledger, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    resetWrite();
+    const res = runSelect(ARGS, {
+      cwd: f.work,
+      repoRoot: f.work,
+      assetsPath: f.assetsPath,
+      env: f.env,
+    });
+    assert.equal(res.kind, "defer");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

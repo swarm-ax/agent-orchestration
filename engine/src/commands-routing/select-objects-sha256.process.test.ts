@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -130,11 +139,7 @@ await test("F8: git prune --expire=now between batch-check and lstat does not in
       let pruned = false;
       const git: Parameters<typeof objectProbe>[0] = (args, input) => {
         const res = rawGit(args, input);
-        if (
-          !pruned &&
-          args[0] === "cat-file" &&
-          args[1] === "--batch-check=%(objectname) %(objecttype)"
-        ) {
+        if (!pruned && args[0] === "cat-file" && args[1] === "--batch-check=%(objectname)") {
           pruned = true;
           assert.equal(rawGit(["prune", "--expire=now"]).code, 0);
         }
@@ -196,6 +201,50 @@ await test("F8: git prune-packed between batch and query still returns true via 
     );
     assert.equal(probe(oidC), true);
     assert.equal(journal.verify(), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+await test("truncated pack file with stderr error defers instead of caching missing OID", async () => {
+  const root = mkdtempSync(join(tmpdir(), "select-truncated-pack-"));
+  try {
+    const git: Parameters<typeof objectProbe>[0] = (args, input) => {
+      const r = spawnSync("git", args, { cwd: root, input, encoding: null });
+      const stdoutBytes = Buffer.from(r.stdout);
+      const stdout = stdoutBytes.toString("utf8");
+      return {
+        code: r.status ?? -1,
+        stdout,
+        stderr: Buffer.from(r.stderr).toString("utf8"),
+        text: stdout,
+        stdoutBytes,
+      };
+    };
+    assert.equal(git(["init"]).code, 0);
+    writeFileSync(join(root, "p.txt"), "packed-to-truncate\n");
+    const packed = git(["hash-object", "-w", "p.txt"]).stdout.trim();
+    const packDir = join(root, ".git", "objects", "pack");
+    mkdirSync(packDir, { recursive: true });
+    assert.equal(
+      git(["pack-objects", "-q", ".git/objects/pack/trunc"], Buffer.from(packed + "\n")).code,
+      0,
+    );
+    assert.equal(git(["prune-packed"]).code, 0);
+    const truncPack = readdirSync(packDir).find(
+      (n) => n.startsWith("trunc-") && n.endsWith(".pack"),
+    );
+    assert.ok(truncPack !== undefined);
+    const packPath = join(packDir, truncPack);
+    chmodSync(packPath, 0o644);
+    truncateSync(packPath, 0);
+    await stablePack(packDir);
+
+    const journal = new ReadJournal();
+    const probe = objectProbe(git, {}, journal, () => ["1".padStart(40, "0"), packed]);
+    assert.throws(() => probe("1".padStart(40, "0")), {
+      message: "Git object lookup failed",
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
