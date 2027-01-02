@@ -222,6 +222,7 @@ async function inject(
   fixtures: readonly string[],
   pressure = "high",
   group: "process" | "unit" = "process",
+  concurrency = "4",
 ) {
   const cwd = mkdtempSync(join(scratchRoot(), "ao-recovery-"));
   writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
@@ -247,7 +248,7 @@ async function inject(
       env: {
         ...process.env,
         NODE_TEST_CONTEXT: undefined,
-        AO_ENGINE_TEST_CONCURRENCY: "4",
+        AO_ENGINE_TEST_CONCURRENCY: concurrency,
         AO_VERIFY_SLOT: "0",
         TEST_PRESSURE: pressure,
         GITHUB_STEP_SUMMARY: summary,
@@ -268,6 +269,11 @@ async function inject(
   });
   t.after(() => {
     child.kill("SIGKILL");
+    const pidFile = join(cwd, "sibling.pid");
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0 && stillAlive(pid)) process.kill(pid, "SIGKILL");
+    }
     rmSync(cwd, { recursive: true, force: true });
   });
   const status = await closed;
@@ -276,6 +282,99 @@ async function inject(
 
 void test("process recovery and signal handling", { concurrency: 4 }, async (suite) => {
   await Promise.all([
+    suite.test(
+      "functional failure stops early without launching remaining files and preserves output",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const result = await inject(
+          t,
+          [
+            'import assert from "node:assert/strict"; import { test } from "node:test"; test("boom", () => assert.fail("boom-marker"));\n',
+            'import { writeFileSync } from "node:fs"; import { test } from "node:test"; test("b", () => writeFileSync("b.ran", "1"));\n',
+            'import { writeFileSync } from "node:fs"; import { test } from "node:test"; test("c", () => writeFileSync("c.ran", "1"));\n',
+          ],
+          "high",
+          "process",
+          "1",
+        );
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(result.stderr, /test file failed: fixture-0\.process\.test\.ts \(1\)/u);
+        assert.match(result.stderr, /test recovery: functional/u);
+        assert.match(result.stdout + result.stderr, /boom-marker/u);
+        assert.doesNotMatch(result.stderr, /test file failed: fixture-[12]\.process\.test\.ts/u);
+        assert.equal(existsSync(join(result.cwd, "b.ran")), false);
+        assert.equal(existsSync(join(result.cwd, "c.ran")), false);
+      },
+    ),
+    suite.test(
+      "crashed exit code 2 stops early without launching remaining files",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const result = await inject(
+          t,
+          [
+            "process.exit(2);\n",
+            'import { writeFileSync } from "node:fs"; import { test } from "node:test"; test("b", () => writeFileSync("b.ran", "1"));\n',
+          ],
+          "high",
+          "process",
+          "1",
+        );
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(result.stderr, /test file failed: fixture-0\.process\.test\.ts \(1\)/u);
+        assert.match(result.stderr, /test recovery: functional \(process-exit-crashed\)/u);
+        assert.doesNotMatch(result.stderr, /test file failed: fixture-1\.process\.test\.ts/u);
+        assert.equal(existsSync(join(result.cwd, "b.ran")), false);
+      },
+    ),
+    suite.test(
+      "functional failure aborts in-flight sibling cleanly without misreporting it",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const result = await inject(
+          t,
+          [
+            'import assert from "node:assert/strict"; import { existsSync } from "node:fs"; import { test } from "node:test"; test("fail", async () => { while (!existsSync("sibling.pid")) await new Promise((r) => setTimeout(r, 20)); assert.fail("abort-sibling-marker"); });\n',
+            'import { writeFileSync } from "node:fs"; import { test } from "node:test"; test("sibling", async () => { writeFileSync("sibling.pid", String(process.pid)); await new Promise((r) => setTimeout(r, 15_000)); });\n',
+            'import { writeFileSync } from "node:fs"; import { test } from "node:test"; test("c", () => writeFileSync("c.ran", "1"));\n',
+          ],
+          "high",
+          "process",
+          "2",
+        );
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(result.stderr, /test file failed: fixture-0\.process\.test\.ts \(1\)/u);
+        assert.match(result.stdout + result.stderr, /abort-sibling-marker/u);
+        assert.doesNotMatch(result.stderr, /test file failed: fixture-[12]\.process\.test\.ts/u);
+        assert.equal(existsSync(join(result.cwd, "c.ran")), false);
+        const siblingPid = Number(readFileSync(join(result.cwd, "sibling.pid"), "utf8").trim());
+        while (stillAlive(siblingPid)) await delay(20);
+        assert.equal(stillAlive(siblingPid), false);
+      },
+    ),
+    suite.test(
+      "contention timeout drains remaining files and still recovers in isolation",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const result = await inject(
+          t,
+          [
+            timeoutFixture,
+            'import { writeFileSync } from "node:fs"; import { test } from "node:test"; test("b", () => writeFileSync("b.ran", "1"));\n',
+          ],
+          "high",
+          "process",
+          "1",
+        );
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.equal(existsSync(join(result.cwd, "b.ran")), true);
+        assert.match(result.stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
+        assert.match(
+          result.stdout,
+          /SWARMREADY_INTERMITTENT_TEST fixture-0\.process\.test\.ts::slow operation/u,
+        );
+      },
+    ),
     suite.test(
       "a deadlock under measured pressure fails both deadlines and kills both process groups",
       // Both attempts start a runtime and a grandchild, which takes long on a loaded host.

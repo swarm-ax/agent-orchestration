@@ -231,10 +231,16 @@ export class TestFiles {
     capture: boolean,
     collectSummary = false,
     isolate = true,
+    stopOnResult?: (result: FileResult) => string | undefined,
   ): Promise<FileResult[]> {
     const results: FileResult[] = [];
     const runFile = async (file: string) => {
-      results.push(await this.#runFile(file, logDuration, capture, collectSummary, isolate));
+      const result = await this.#runFile(file, logDuration, capture, collectSummary, isolate);
+      results.push(result);
+      if (!this.#stopping) {
+        const reason = stopOnResult?.(result);
+        if (reason !== undefined) this.stop(1, reason);
+      }
     };
     const files = paths.values();
     const worker = async () => {
