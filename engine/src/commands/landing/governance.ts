@@ -284,6 +284,12 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
   };
 }
 
+/** Defer before any live forge read when the ledger holds an `identity-correction` row. */
+export function deferIdentityCorrection(entries: readonly Entry[] | undefined): void {
+  if (entries?.some(([, row]) => row.get("event") === "identity-correction") === true)
+    defer("identity-correction");
+}
+
 export function watchInputs(
   root: string,
   inputs: string[],

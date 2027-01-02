@@ -191,7 +191,7 @@ const plain = (text: string) =>
     .filter((line) => !line.startsWith("advisory: "))
     .join("\n");
 
-for (const [group, cells] of Object.entries({ labels, spellings, tips, stored, corrected }))
+for (const [group, cells] of Object.entries({ labels, spellings, tips, stored }))
   for (const [cell, answer, hosts, given] of cells)
     for (const host of hosts)
       void test(`alias axes ${group} ${cell}: ${given.source} ${host}`, (t) => {
@@ -208,33 +208,31 @@ for (const [group, cells] of Object.entries({ labels, spellings, tips, stored, c
         assert.equal(native.calls, python.calls);
       });
 
-// Python does not answer these two with an alias. Main does, and this port does not read them yet.
+// A ledger with an `identity-correction` row defers before any live adapter call (Control #163).
 const kept: [cell: string, rows: Given["rows"]][] = [
   ["a review moved to the checkout's project", (k) => rehomed(k)],
   ["a moved repository and a moved review", (k) => [moved(k), ...rehomed(k)]],
 ];
-for (const [cell, rows] of kept)
-  for (const source of [live, saved])
-    void test(`alias axes corrected ${cell} keeps main's alias: ${source.source}`, (t) => {
-      const { native } = answers(t, { ...source, host: "github", rows });
-      assert.ok(native.reply.status === "handled");
-      assert.ok(native.reply.stdout.includes(says.alias), native.reply.stdout);
-      assert.equal(native.reply.exitCode, 3);
-      assert.equal(native.wrote, true);
-    });
-
-const defers: [cell: string, reason: string, call: Call][] = [
-  ["a corrected row", "plan transfer ledger identity", { ...named, host: "github", rows: rehomed }],
-  ["a corrected row", "store-or-ref", { ...absent, host: "forge", rows: rehomed }],
-  [
-    "two stored names of a short ref",
-    "store-or-ref",
-    { ...absent, host: "github", assets, ref: path, rows: two },
-  ],
+const earlyDefers: [cell: string, call: Call][] = [
+  ...corrected.flatMap(([cell, , hosts, given]): [string, Call][] =>
+    hosts.map((host) => [`corrected ${cell}`, { ...given, host }]),
+  ),
+  ...kept.flatMap(([cell, rows]): [string, Call][] =>
+    [live, saved].map((source) => [`corrected ${cell}`, { ...source, host: "github", rows }]),
+  ),
+  ["a corrected row (--plan-ref)", { ...named, host: "github", rows: rehomed }],
+  ["a corrected row (absent)", { ...absent, host: "forge", rows: rehomed }],
 ];
-for (const [cell, reason, call] of defers)
-  void test(`alias axes ${cell} keeps main's defer: ${call.source} ${call.host}`, (t) => {
+for (const [cell, call] of earlyDefers)
+  void test(`alias axes ${cell} defers before live adapter: ${call.source} ${call.host}`, (t) => {
     const { native } = answers(t, call);
-    assert.deepEqual(native.reply, { status: "defer", reason });
+    assert.deepEqual(native.reply, { status: "defer", reason: "identity-correction" });
     assert.equal(native.wrote, false);
+    assert.equal(native.calls, "");
   });
+
+void test("alias axes two stored names of a short ref keeps main's defer: absent github", (t) => {
+  const { native } = answers(t, { ...absent, host: "github", assets, ref: path, rows: two });
+  assert.deepEqual(native.reply, { status: "defer", reason: "store-or-ref" });
+  assert.equal(native.wrote, false);
+});

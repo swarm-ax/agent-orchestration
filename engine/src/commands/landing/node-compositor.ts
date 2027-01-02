@@ -198,6 +198,7 @@ export function nodeCompositorPorts(
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
       if (argStop !== undefined) return nr.stopHold<NodeGate>(a, gate, argStop, "preflight", emit);
       repoDir = dirOf(a);
+      if (!nr.withoutPython()) nr.deferIdentityCorrection((snap.ensureLoaded(), snap.entries()));
       const captured: { value: f.LandingPreflight | null } = { value: null };
       const closing = opts.closing ?? nf.receiptClosing(env, lp, repoDir);
       const onPrepared = (pf: f.LandingPreflight) => void (captured.value = pf);
