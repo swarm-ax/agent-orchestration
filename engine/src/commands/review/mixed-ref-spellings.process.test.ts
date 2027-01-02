@@ -338,10 +338,24 @@ void test("Shape 2: non-GitHub case folding matches orch_gate_identity_kind.py:2
     },
     expectMerged,
   );
+  const fgTilde = "https://forge.example/~alice/widget.git";
+  const fgTildeId = fgId("forge.example", "~alice/widget", "42");
+  expectParity(
+    t,
+    {
+      remote: fgTilde,
+      seed: [roundRow("alice-widget#42", { ref_identity: fgTildeId })],
+      reqRef: "forge.example/~alice/widget#42",
+      modes: RC,
+    },
+    expectMerged,
+  );
   const foldDefers: readonly [string, string, string, string][] = [
     [fgCase, "Acme/Widget", "forge.example-acme-widget#42", "forge.example/Acme/Widget#42"],
     [FG, "acme/widget", "FORGE.EXAMPLE-acme-widget#42", "forge.example/acme/widget#42"],
     [FG, "acme/widget", "forge.example-acme-widget#42", "FORGE.EXAMPLE/acme/widget#42"],
+    [FG, "acme/widget", "forge.example/acme/widget#42", "forge.example-acme-widget#42"],
+    [fgTilde, "~alice/widget", "widget#42", "forge.example/~alice/widget#42"],
   ];
   for (const [remote, path, seedRef, reqRef] of foldDefers) {
     expectDefer(
@@ -366,22 +380,6 @@ void test("Shape 2: non-GitHub case folding matches orch_gate_identity_kind.py:2
       modes: RC,
     },
     MIXED,
-  );
-  expectDefer(
-    t,
-    {
-      remote: FG,
-      maxRounds: 1,
-      seed: [
-        roundRow("forge.example/acme/widget#42", {
-          ref_identity: fgId("forge.example", "acme/widget", "42"),
-        }),
-      ],
-      reqRef: "forge.example-acme-widget#42",
-      modes: RC,
-    },
-    MIXED,
-    pyRc3,
   );
 });
 

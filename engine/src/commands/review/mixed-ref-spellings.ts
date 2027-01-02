@@ -2,15 +2,21 @@
 // Mirrors Python `orch_gate_identity_kind.py:214-244` (`_normalize_spelling_host`,
 // `_matches_shorthand_spellings`, `_has_hash_provenance`) and `classify_row`/`classify_pair`
 // for `KindClass.SHORTHAND`. Every ambiguous, truncated, legacy, or unverified row stays deferred.
-import { cleanRef } from "../../projection/clean-ref.ts";
 import type { Decoded, SourceRow } from "../shared/identity-sources.ts";
 import * as ad from "./round-adapters.ts";
 import { rawClaim } from "./round-claim.ts";
 
 const NUM = ad.pythonRegex(String.raw`^[1-9][0-9]*\Z`);
+const CLEAN = ad.pythonRegex(String.raw`[^A-Za-z0-9._#:-]+`, "g");
+const DASH = ad.pythonRegex(String.raw`^-+|-+\Z`, "g");
 const PATH_PREFIX = ad.pythonRegex(String.raw`^(?:[/~]|[A-Za-z]:[/\\]|\.)`);
 const PROVEN_REPO_SOURCES = new Set(["fetch", "live"]);
 const FORBIDDEN_SHAPES = ["web", "flattened", "candidate", "transport", "pr", "short", "local"];
+
+/** Matches Python `_clean_spelling` (orch_gate_identity_kind.py:10,187-188), without basename. */
+function cleanSpelling(value: string): string {
+  return ad.strip(value).replaceAll(CLEAN, "-").replaceAll(DASH, "").slice(0, 64) || "item";
+}
 
 export type MixedForgeEntry = {
   readonly rv: string | undefined;
@@ -51,8 +57,8 @@ function matchesShorthandSpellings(
   const exact = new Set(bases.map((b) => foldSpelling(authority, b)));
   const allowed = new Set(exact);
   for (const base of bases) {
-    const proj = cleanRef(base) ?? "item";
-    if (Array.from(proj).length < 64) allowed.add(foldSpelling(authority, proj));
+    const proj = cleanSpelling(base);
+    if (proj.length < 64) allowed.add(foldSpelling(authority, proj));
   }
   if (stored) return spellings.every((v) => allowed.has(foldSpelling(authority, v)));
   return (
@@ -95,8 +101,7 @@ function isHashRequestForItem(trimmed: string, item: string): boolean {
   if (trimmed.includes("://") || PATH_PREFIX.test(trimmed)) return false;
   const cl = rawClaim(trimmed);
   if (cl === undefined || cl[1] !== null || cl[2] !== item || !cl[0].includes("/")) return false;
-  const cleaned = cleanRef(trimmed);
-  if (cleaned === null || Array.from(cleaned).length >= 64) return false;
+  if (cleanSpelling(trimmed).length >= 64) return false;
   const slash = cl[0].indexOf("/");
   const [host, rest] = [cl[0].slice(0, slash), cl[0].slice(slash + 1)];
   const qualified =
