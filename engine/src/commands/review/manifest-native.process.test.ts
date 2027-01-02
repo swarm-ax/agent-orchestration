@@ -8,6 +8,7 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -297,6 +298,79 @@ function assertFullBinaryRowParity(
   assert.deepEqual(native.rows, py.rows, `${tag}: native vs python complete written rows`);
 }
 
+function listTree(dir: string, prefix = ""): string[] {
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  const out: string[] = [];
+  for (const entry of entries) {
+    const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    out.push(entry.isDirectory() ? `${rel}/` : rel);
+    if (entry.isDirectory()) out.push(...listTree(join(dir, entry.name), rel));
+  }
+  return out;
+}
+
+function assertEscapeNoWrites(
+  root: string,
+  tag: string,
+  file: string,
+  lead: readonly string[],
+  fixture: Fixture,
+  stubDir: string,
+): void {
+  const home = join(root, `escape-${tag}`);
+  const state = join(home, ".config", "agent-orchestration");
+  mkdirSync(state, { recursive: true });
+  const ledger = join(state, "ledger.jsonl");
+  writeFileSync(ledger, "");
+  const beforeFiles = listTree(home);
+
+  const res = spawnSync(
+    file,
+    [...lead, "--escape-check", fixture.cwd, fixture.base, fixture.head, ledger],
+    {
+      cwd: fixture.cwd,
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+      env: {
+        PATH: `${stubDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+        HOME: home,
+        TMPDIR: home,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_OPTIONAL_LOCKS: "0",
+        LC_ALL: "C.UTF-8",
+      },
+    },
+  );
+  assert.ifError(res.error);
+  assert.equal(res.status, 0, `${tag} escape probe failed (${res.status}): ${res.stderr}`);
+  assert.equal(res.stderr, "", `${tag}: unexpected stderr`);
+  assert.deepEqual(JSON.parse(res.stdout), {
+    fromManifestErr: {},
+    fromOsErr: {},
+    escapedName: "TypeError",
+    escapedMessage: "unexpected manifest failure",
+    lockCalled: false,
+    writeCalled: false,
+    writeGuard: null,
+  });
+  assert.equal(readFileSync(ledger, "utf8"), "", `${tag}: ledger.jsonl must remain 0 bytes`);
+  assert.deepEqual(
+    listTree(home),
+    beforeFiles,
+    `${tag}: no lock file, receipt, or state file may be created on escape`,
+  );
+}
+
+void test("narrowed catch in attachManifest lets unexpected errors escape before lock or write (Node)", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orch-manifest-escape-node-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const stubDir = makePythonStubDir(root);
+  const fixtures = makeDirtyFixtures(root);
+  assertEscapeNoWrites(root, "node", process.execPath, [probeEntry], fixtures.workingTree, stubDir);
+});
+
 void test("scriptc-compiled attachManifest writes the exact same candidate_manifest_sha256 row as Node and Python", (t) => {
   // capability: clang is not on PATH, so scriptc cannot build the native probe here
   if (!CLANG) return t.skip("clang is not on PATH, so scriptc cannot build the native probe here");
@@ -307,6 +381,7 @@ void test("scriptc-compiled attachManifest writes the exact same candidate_manif
   assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
   const stubDir = makePythonStubDir(root);
   const fixtures = makeDirtyFixtures(root);
+  assertEscapeNoWrites(root, "native", binary, [], fixtures.workingTree, stubDir);
   const noPythonEnv: NodeJS.ProcessEnv = {
     PATH: `${stubDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     AO_ENGINE: "ts",
@@ -359,4 +434,43 @@ void test("native-safe: compiled orch binary writes the exact same candidate_man
   const fixtures = makeDirtyFixtures(root);
   assertFullBinaryRowParity(root, "bin-wt", nativeBin, fixtures.workingTree, stubDir);
   assertFullBinaryRowParity(root, "bin-idx", nativeBin, fixtures.indexless, stubDir);
+
+  // Expected ManifestError (assume-unchanged) still cleanly omits candidate_manifest_sha256 on all three engines.
+  git(fixtures.workingTree.cwd, "update-index", "--assume-unchanged", "keep.txt");
+  try {
+    const noPythonEnv: NodeJS.ProcessEnv = {
+      PATH: `${stubDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      AO_ENGINE: "ts",
+      AO_ALLOW_PYTHON: "0",
+    };
+    const py = runReviewRound(
+      root,
+      "bin-au-py",
+      "python3",
+      ["-I", pythonCli, "review-round"],
+      fixtures.workingTree,
+      { AO_ENGINE: "python", AO_ALLOW_PYTHON: "1" },
+    );
+    const node = runReviewRound(
+      root,
+      "bin-au-node",
+      process.execPath,
+      [cliEntry, "review-round"],
+      fixtures.workingTree,
+      noPythonEnv,
+    );
+    const native = runReviewRound(
+      root,
+      "bin-au-native",
+      nativeBin,
+      ["review-round"],
+      fixtures.workingTree,
+      noPythonEnv,
+    );
+    assert.equal(Object.hasOwn(native.row, "candidate_manifest_sha256"), false);
+    assert.deepEqual(native.rows, node.rows, "bin-au: native vs node complete written rows");
+    assert.deepEqual(native.rows, py.rows, "bin-au: native vs python complete written rows");
+  } finally {
+    git(fixtures.workingTree.cwd, "update-index", "--no-assume-unchanged", "keep.txt");
+  }
 });

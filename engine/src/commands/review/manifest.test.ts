@@ -6,6 +6,9 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -15,6 +18,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { scratchRoot } from "../../../tooling/scratch-root.ts";
+import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import {
   attachManifest,
   committedEntries,
@@ -24,14 +28,16 @@ import {
   ignoredPaths,
   manifestDigest,
   ManifestError,
+  nodeTailHooks,
   rangeManifest,
+  recordReview,
+  reviewWriter,
   validDigest,
   workingTreeEntries,
   workingTreeManifest,
   type CheckIgnoreRunner,
   type ManifestEntry,
-} from "./manifest.ts";
-import { nodeTailHooks } from "./turn-hooks.ts";
+} from "./entry.ts";
 
 const sha256 = (data: string | Buffer): Buffer => createHash("sha256").update(data).digest();
 
@@ -334,5 +340,144 @@ void test("scanUntrackedHazards rejects untracked nested fifo and nested .git bu
     mkdirSync(join(repo, "ignored_dir"));
     mkfifo(join(repo, "ignored_dir", "nested.fifo"));
     assert.equal(validDigest(workingTreeManifest(repo, base)), true);
+  });
+});
+
+void test("attachManifest catches ManifestError and OS errors but lets TypeError escape recordReview before lock or write", () => {
+  withRepo((repo, base) => {
+    writeFileSync(join(repo, "keep.txt"), "committed-edit\n");
+    git(repo, "commit", "-q", "-am", "second");
+    const head = git(repo, "rev-parse", "HEAD");
+    const row = { dirty: true, base, head, result: "clean" };
+
+    assert.deepEqual(
+      attachManifest(repo, row, process.env, () => {
+        throw new ManifestError("simulated manifest error");
+      }),
+      {},
+    );
+    assert.deepEqual(
+      attachManifest(repo, row, process.env, () => {
+        const err = new Error("simulated ENOENT") as NodeJS.ErrnoException;
+        err.code = "ENOENT";
+        throw err;
+      }),
+      {},
+    );
+
+    const stateDir = mkdtempSync(join(scratchRoot(), "ao-manifest-escape-"));
+    try {
+      const ledgerPath = join(stateDir, "ledger.jsonl");
+      writeFileSync(ledgerPath, "");
+      let lockCalled = false;
+      let beforeWriteCalled = false;
+      resetWrite();
+      assert.throws(
+        () =>
+          recordReview(
+            {
+              path: ledgerPath,
+              record: { event: "review-round", run_id: "r1", repo: "x", ref: "PR-7", ...row },
+              now: "2026-12-26T10:00:00",
+              selfLimit: 2,
+              aliases: new Map(),
+              options: { max_rounds: 3, on_cap: "final-review", post_cap_fix_review: "never" },
+              adjudicate: false,
+              coordinates: { base, head },
+              repoDir: repo,
+              beforeWrite: () => {
+                beforeWriteCalled = true;
+              },
+            },
+            {
+              env: { AO_HOST_ID: "fixture" },
+              locks: {
+                lock: (_lockPath, work) => {
+                  lockCalled = true;
+                  return work();
+                },
+              },
+              realpath: (p) => realpathSync(p),
+              makedirs: (dir) => {
+                mkdirSync(dir, { recursive: true });
+              },
+              refresh: () => undefined,
+              write: reviewWriter(
+                ledgerPath,
+                { map: new Map(), text: "" },
+                {
+                  env: { AO_HOST_ID: "fixture" },
+                  skillVersion: "1.0.0",
+                  durable: false,
+                },
+              ),
+              checkoutIdentity: () => ["x"],
+              refRows: () => [],
+              entries: () => [],
+              shadowMatch: (_row, admitted) => admitted,
+              redesignRounds: () => [],
+              decorate: (entry) => entry,
+              admit: () => undefined,
+              turn: {
+                retry: () => "",
+                checkoutHead: () => head,
+                historyContext: () => ({}),
+                implementerRuns: () => new Set(),
+                fullCoverage: () => false,
+                shadowMatch: (_row, admitted) => admitted,
+                mergeRequest: () => [base, head],
+                bindCandidate: () => ({}),
+                sameTarget: () => true,
+              },
+              cap: {
+                retry: () => "",
+                patch: {
+                  retry: () => "",
+                  patchId: () => ({ diff: "nonempty" }),
+                  observe: () => ({ source: "checkout", supplied: base }),
+                  compare: () => ({ kind: "patch-changed" }),
+                },
+                roundPolicy: () => ({}),
+                capCommand: () => "",
+                capAction: () => "",
+                replayCycle: () => "",
+                validateCycle: () => undefined,
+                acceptVerdict: () => ({}),
+                checkCapRebase: () => ({}),
+                selectedReview: () => true,
+                updatedRangeAction: () => "",
+                capRuns: () => new Set(),
+                hygieneDelta: () => false,
+                history: () => ({ rounds: [], decision: {}, final: {}, snapshots: [] }),
+                correctionPolicy: (options) => options,
+                unresolvedSlot: () => false,
+                prCoordinates: () => undefined,
+              },
+              tail: {
+                adjudications: () => [],
+                evidence: () => undefined,
+                manifest: (effective) =>
+                  attachManifest(repo, effective, process.env, () => {
+                    throw new TypeError("unexpected manifest failure");
+                  }),
+                ci: () => ({ failed: [], fixes: [] }),
+              },
+            },
+          ),
+        { name: "TypeError", message: "unexpected manifest failure" },
+      );
+      assert.equal(lockCalled, false, "reviews lock must not be acquired before attachManifest");
+      assert.equal(beforeWriteCalled, false, "beforeWrite/stdout commit must not run on escape");
+      assert.equal(writeGuard(["review-round"]), undefined, "writeGuard must remain clean");
+      assert.equal(readFileSync(ledgerPath, "utf8"), "", "ledger.jsonl must remain 0 bytes");
+      assert.deepEqual(
+        readdirSync(stateDir),
+        ["ledger.jsonl"],
+        "no lock file or receipt may remain in stateDir",
+      );
+    } finally {
+      resetWrite();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
   });
 });
