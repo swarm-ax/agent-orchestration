@@ -747,7 +747,8 @@ await test("R1: editing a child of a symlinked scripts/ directory stops a Python
     "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
   );
   const scriptsLink = dir + "/skills/agent-orchestration/scripts";
-  const realScripts = dir + "/real-scripts";
+  mkdirSync(dir + "/external");
+  const realScripts = dir + "/external/real-scripts";
   renameSync(scriptsLink, realScripts);
   symlinkSync(realScripts, scriptsLink);
   const child = start(null);
@@ -787,7 +788,8 @@ for line in sys.stdin.buffer:
 `,
   );
   const scriptsLink = dir + "/skills/agent-orchestration/scripts";
-  const realScripts = dir + "/real-scripts";
+  mkdirSync(dir + "/external");
+  const realScripts = dir + "/external/real-scripts";
   renameSync(scriptsLink, realScripts);
   symlinkSync(realScripts, scriptsLink);
   const child = startWithBackend(t, dir, "ts");
@@ -807,4 +809,130 @@ for line in sys.stdin.buffer:
   await closed;
   assert.ok(child.errors.includes("Source changed at " + JSON.stringify(target)), child.errors);
   assert.equal(child.exitCode, 0);
+});
+
+await test("R1-r2: symlinked scripts/ detects nested edits, survives ./.. and dangling links, and rejects cycles", async (t) => {
+  const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
+  );
+  const scriptsLink = dir + "/skills/agent-orchestration/scripts";
+  mkdirSync(dir + "/external");
+  const realScripts = dir + "/external/real-scripts";
+  renameSync(scriptsLink, realScripts);
+  symlinkSync(realScripts, scriptsLink);
+  mkdirSync(realScripts + "/nested");
+  writeFileSync(realScripts + "/nested/helper.py", "# helper\n");
+  symlinkSync(".", realScripts + "/self-link");
+  symlinkSync("..", realScripts + "/parent-link");
+  symlinkSync("does-not-exist.py", realScripts + "/dangling-link");
+  const child = start(null);
+  const banner = String(
+    (await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) }))[0],
+  );
+  assert.ok(banner.startsWith("listening "), banner);
+  const nestedTarget = scriptsLink + "/nested/helper.py";
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+  appendFileSync(nestedTarget, "\n");
+  await closed;
+  assert.ok(
+    child.errors.includes("Source changed at " + JSON.stringify(nestedTarget)),
+    child.errors,
+  );
+  assert.equal(child.exitCode, 0);
+
+  // Self-cycle inside scripts/ fails startup with an actionable ELOOP naming the cycle path.
+  const loopPath = realScripts + "/cycle-link";
+  symlinkSync("cycle-link", loopPath);
+  const cycleRun = spawnSync(
+    process.execPath,
+    [dir + "/engine/src/cli.ts", "daemon", "--foreground"],
+    {
+      env: { ...process.env, AO_DAEMON_BACKEND: "python" },
+      encoding: "utf8",
+      timeout: 15_000,
+    },
+  );
+  assert.equal(cycleRun.status, 1, cycleRun.stderr);
+  assert.ok(
+    cycleRun.stderr.includes("Symlink cycle at ") &&
+      cycleRun.stderr.includes("cycle-link") &&
+      cycleRun.stderr.includes("action:"),
+    cycleRun.stderr,
+  );
+});
+
+await test("R1-r2: rotating an intermediate symlink to scripts/ stops a Python daemon", async (t) => {
+  const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
+  );
+  const scriptsLink = dir + "/skills/agent-orchestration/scripts";
+  mkdirSync(dir + "/rel");
+  const scriptsA = dir + "/rel/scripts-a";
+  const scriptsB = dir + "/rel/scripts-b";
+  renameSync(scriptsLink, scriptsA);
+  cpSync(scriptsA, scriptsB, { recursive: true });
+  const curScripts = dir + "/rel/current-scripts";
+  symlinkSync(scriptsA, curScripts);
+  symlinkSync(curScripts, scriptsLink);
+  const child = start(null);
+  const banner = String(
+    (await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) }))[0],
+  );
+  assert.ok(banner.startsWith("listening "), banner);
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+  symlinkSync(scriptsB, curScripts + ".next");
+  renameSync(curScripts + ".next", curScripts);
+  await closed;
+  assert.equal(child.exitCode, 0, child.errors);
+  assert.ok(
+    child.errors.includes("Source changed at " + JSON.stringify(scriptsLink)),
+    child.errors,
+  );
+  assert.equal(existsSync(scriptsA + "/orch.py"), true);
+});
+
+await test("R2-r2: nameless fs.watch event (file === null) stops the daemon", async (t) => {
+  const { dir, start } = isolate(t);
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
+  );
+  const trigger = dir + "/emit-null";
+  writeFileSync(
+    dir + "/watch-null.cjs",
+    `const fs = require("node:fs");
+const orig = fs.watch;
+fs.watch = function (file, opts, listener) {
+  const cb = typeof opts === "function" ? opts : listener;
+  const watcher = orig.call(this, file, opts, listener);
+  if (String(file).endsWith("/engine/src") && typeof cb === "function") {
+    const timer = setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(trigger)})) {
+        clearInterval(timer);
+        cb("rename", null);
+      }
+    }, 25);
+    timer.unref();
+  }
+  return watcher;
+};
+`,
+  );
+  process.env.NODE_OPTIONS = "--require=" + dir + "/watch-null.cjs";
+  const child = start(null);
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+  writeFileSync(trigger, "go");
+  await closed;
+  assert.equal(child.exitCode, 0, child.errors);
+  assert.ok(
+    child.errors.includes("Source changed at " + JSON.stringify(dir + "/engine/src")),
+    child.errors,
+  );
 });

@@ -38,7 +38,14 @@ import {
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
 import { interpreter, interpreterAt, interpreterId } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
-import { daemonBackend, permitsLine, sourceWatchPaths, workerProcess } from "./daemon-worker.ts";
+import {
+  daemonBackend,
+  permitsLine,
+  resolveChain,
+  sourceWatchPaths,
+  stamp,
+  workerProcess,
+} from "./daemon-worker.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
@@ -299,44 +306,55 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
   }
 }
 
-function stamp(path: string): string | undefined {
-  const link = lstatSync(path, { throwIfNoEntry: false });
-  if (link === undefined) return undefined;
-  const head = `${link.ino}:${link.size}:${link.mtimeMs}`;
-  if (!link.isSymbolicLink()) return head;
-  const target = statSync(path, { throwIfNoEntry: false });
-  return target === undefined
-    ? head + "|missing"
-    : `${head}|${target.ino}:${target.size}:${target.mtimeMs}`;
+function touchedSinceStart(
+  path: string,
+  link: { ctimeMs: number },
+  stat: { ctimeMs: number; isDirectory: () => boolean } | undefined,
+  hops: readonly { readonly linkPath: string }[],
+): boolean {
+  const hopChanged = hops.some((hop) => {
+    const info = lstatSync(hop.linkPath, { throwIfNoEntry: false });
+    return info !== undefined && info.ctimeMs >= performance.timeOrigin;
+  });
+  if (
+    link.ctimeMs < performance.timeOrigin &&
+    (stat === undefined || stat.ctimeMs < performance.timeOrigin) &&
+    !hopChanged
+  )
+    return false;
+  // mkdir can timestamp the parent later than the child. Still scan every source below.
+  const cache =
+    path === scriptsRoot && stat?.isDirectory() === true
+      ? lstatSync(path + "/__pycache__", { throwIfNoEntry: false })
+      : undefined;
+  return cache?.isDirectory() !== true || cache.birthtimeMs < performance.timeOrigin;
 }
 
-function changedDuringStartup(path: string, seen = new Set<string>()): string | undefined {
+function changedDuringStartup(
+  path: string,
+  root = true,
+  seen = new Set<string>(),
+): string | undefined {
   const link = lstatSync(path);
-  const stat = link.isSymbolicLink() ? statSync(path, { throwIfNoEntry: false }) : link;
-  if (
-    link.ctimeMs >= performance.timeOrigin ||
-    (stat !== undefined && stat.ctimeMs >= performance.timeOrigin)
-  ) {
-    // mkdir can timestamp the parent later than the child. Still scan every source below.
-    const cache =
-      path === scriptsRoot && stat?.isDirectory() === true
-        ? lstatSync(path + "/__pycache__", { throwIfNoEntry: false })
-        : undefined;
-    if (cache?.isDirectory() !== true || cache.birthtimeMs < performance.timeOrigin) return path;
+  const chain = root || link.isSymbolicLink() ? resolveChain(path) : undefined;
+  const stat = chain === undefined ? link : statSync(chain.resolved, { throwIfNoEntry: false });
+  if (stat?.isDirectory() === true) {
+    const key = `${stat.dev}:${stat.ino}`;
+    if (seen.has(key)) return undefined;
+    seen.add(key);
   }
+  if (touchedSinceStart(path, link, stat, chain?.hops ?? [])) return path;
   if (stat?.isDirectory() !== true) return undefined;
-  const key = `${stat.dev}:${stat.ino}`;
-  if (seen.has(key)) return undefined;
-  seen.add(key);
   for (const name of readdirSync(path)) {
     if (name === "__pycache__") continue;
-    const changed = changedDuringStartup(path + "/" + name, seen);
+    const changed = changedDuringStartup(path + "/" + name, false, seen);
     if (changed !== undefined) return changed;
   }
   return undefined;
 }
 
 function watchFailure(path: string, error: unknown) {
+  if (error instanceof Error && error.message.includes("action:")) return error;
   const reason =
     error instanceof Error && "code" in error && error.code === "ENOSPC"
       ? "Source watch limit reached; action: raise fs.inotify.max_user_watches or set preferences.daemon.mode to off"
@@ -345,7 +363,17 @@ function watchFailure(path: string, error: unknown) {
 }
 
 // A downloaded bundle has no engine sources or bridge.py: its engine root is the installed skill.
-const present = (paths: string[]): string[] => paths.filter((path) => existsSync(path));
+function present(paths: string[]): string[] {
+  return paths.filter((path) => {
+    if (existsSync(path)) return true;
+    try {
+      statSync(path);
+      return true;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ELOOP";
+    }
+  });
+}
 
 function openWatch(
   opened: ReturnType<typeof watch>[],
@@ -364,51 +392,85 @@ function openWatch(
   });
 }
 
+function watchParentHops(
+  opened: ReturnType<typeof watch>[],
+  parentEntries: Map<string, Map<string, string[]>>,
+  signal: AbortSignal,
+  stop: () => void,
+  check: (path: string, file: string | null, fullChain: boolean) => void,
+) {
+  for (const [parent, byName] of parentEntries) {
+    try {
+      openWatch(opened, parent, false, signal, stop, (file) => {
+        if (file !== null) {
+          const roots = byName.get(file);
+          if (roots !== undefined) for (const rootPath of roots) check(rootPath, file, true);
+          return;
+        }
+        for (const roots of byName.values())
+          for (const rootPath of roots) check(rootPath, null, true);
+      });
+    } catch (error) {
+      for (const watcher of opened) watcher.close();
+      throw watchFailure(parent, error);
+    }
+  }
+}
+
 function watchSources(signal: AbortSignal, stop: () => void, paths: string[], startup = true) {
   const snapshots = new Map<string, string>();
   const seen = new Set<string>();
-  function snapshot(path: string) {
-    const entry = stamp(path);
+  function snapshot(path: string, root: boolean) {
+    const link = lstatSync(path, { throwIfNoEntry: false });
+    if (link === undefined) return;
+    const chain = root || link.isSymbolicLink() ? resolveChain(path) : undefined;
+    const entry = stamp(path, root);
     if (entry === undefined) return;
     snapshots.set(path, entry);
-    const stat = statSync(path, { throwIfNoEntry: false });
+    const stat = chain === undefined ? link : statSync(chain.resolved, { throwIfNoEntry: false });
     if (stat?.isDirectory() !== true) return;
     const key = `${stat.dev}:${stat.ino}`;
     if (seen.has(key)) return;
     seen.add(key);
-    for (const name of readdirSync(path)) if (name !== "__pycache__") snapshot(path + "/" + name);
+    for (const name of readdirSync(path))
+      if (name !== "__pycache__") snapshot(path + "/" + name, false);
   }
-  for (const path of paths) snapshot(path);
+  for (const path of paths) snapshot(path, true);
   function changed(path: string) {
     if (signal.aborted) return;
     console.error(`Source changed at ${JSON.stringify(path)}; action: restart daemon --foreground`);
     stop();
   }
-  const check = (path: string, file: string | null) => {
-    if (file === null || stamp(path) !== snapshots.get(path)) changed(path);
+  const check = (path: string, file: string | null, fullChain: boolean) => {
+    if (file === null || stamp(path, fullChain) !== snapshots.get(path)) changed(path);
   };
   const opened: ReturnType<typeof watch>[] = [];
+  const parentEntries = new Map<string, Map<string, string[]>>();
   for (const path of paths) {
     try {
-      const link = lstatSync(path);
-      const directory = statSync(path).isDirectory();
+      const chain = resolveChain(path);
+      const directory = statSync(chain.resolved).isDirectory();
       openWatch(opened, path, directory, signal, stop, (file) => {
         if (file !== null && file.split("/").includes("__pycache__")) return;
-        check(file === null || !directory ? path : path + "/" + file, file);
+        const isChild = file !== null && directory;
+        check(isChild ? path + "/" + file : path, file, !isChild);
       });
-      if (link.isSymbolicLink()) {
-        const slash = path.lastIndexOf("/");
-        const parent = slash > 0 ? path.slice(0, slash) : "/";
-        const name = path.slice(slash + 1);
-        openWatch(opened, parent, false, signal, stop, (file) => {
-          if (file === null || file === name) check(path, file);
-        });
+      for (const hop of chain.hops) {
+        let byName = parentEntries.get(hop.parent);
+        if (byName === undefined) {
+          byName = new Map();
+          parentEntries.set(hop.parent, byName);
+        }
+        const roots = byName.get(hop.name) ?? [];
+        if (!roots.includes(path)) roots.push(path);
+        byName.set(hop.name, roots);
       }
     } catch (error) {
       for (const watcher of opened) watcher.close();
       throw watchFailure(path, error);
     }
   }
+  watchParentHops(opened, parentEntries, signal, stop, check);
   for (const watcher of opened)
     signal.addEventListener("abort", () => watcher.close(), { once: true });
   if (!startup) return;
