@@ -274,9 +274,8 @@ export function nodeCompositorPorts(
       const res = ld.landingPolicy({ ...li, ...inputs, loaded, projectConflict: history.conflict });
       if ("rc" in res) {
         if (history.report(res, o.out)) return res.rc;
-        if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
-          rh.defer("plan transfer ledger identity");
         if (res.lastReason === "repo-identity") {
+          if (ld.named(a, "plan_ref")) rh.defer("plan transfer ledger identity");
           const conflict = nf.foreignHistory(
             a,
             { repoDir, ledgerPath, assets, policy },
