@@ -358,6 +358,16 @@ export const cases = [
     { exit: 1, reason: "assets text form" },
   ),
   select(
+    "provider.groups exhausted empty map name",
+    pool("groups", "[{name: {}, models: [gpt-6-2-sol], status: exhausted}]"),
+    { exit: 1, reason: "a group name that needs Python" },
+  ),
+  select(
+    "provider.groups exhausted empty list name",
+    pool("groups", "[{name: [], models: [gpt-6-2-sol], status: exhausted}]"),
+    { exit: 1, reason: "a group name that needs Python" },
+  ),
+  select(
     "provider.groups exhausted map name",
     pool("groups", "[{name: {x: [1]}, models: [gpt-6-2-sol], status: exhausted}]"),
     { exit: 1, reason: "a group name that needs Python" },

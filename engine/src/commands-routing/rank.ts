@@ -174,9 +174,11 @@ export function quota(
   const group = models.modelGroup(pool, mid, found);
   if (group === undefined) return { pool, group: undefined, state: status };
   const rawName = group.get("name");
-  const name = models.truthy(rawName) ? rawName : "group";
   const state = models.scopeState(group, context.now);
   if (state.expired || state.status === "exhausted") {
+    if (Array.isArray(rawName) || rawName instanceof Map)
+      deferNow("a group name that needs Python");
+    const name = models.truthy(rawName) ? rawName : "group";
     if (typeof name !== "string") deferNow("a group name that needs Python");
     if (state.expired)
       note(`previous exhaustion in group ${name} expired -> treating as ${state.status}`);
