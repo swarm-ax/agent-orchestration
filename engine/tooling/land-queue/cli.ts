@@ -159,6 +159,14 @@ async function enqueue(
     return 1;
   }
   if ((await eligible(deps, first, landBody(first.body, head), label)) === undefined) return 1;
+  const { checkUniqueMergeBase } = await import("./merge-base-check.ts");
+  const mb = checkUniqueMergeBase(options["repo-dir"] ?? ".", first, deps.env);
+  if (mb.status === "skipped") {
+    console.error(`warning: #${n} merge-base pre-check skipped (${mb.reason})`);
+  } else if (mb.status === "refused") {
+    for (const line of mb.lines) out(line);
+    return 1;
+  }
   const wal = readState?.();
   const gate = gateOrRetry(() => reviewGate(deps.repo, first, options, deps.runCheck), retry);
   // land-check can wait many minutes for the review ledger: decide again on what is there now.
