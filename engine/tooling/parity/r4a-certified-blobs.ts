@@ -1,13 +1,13 @@
-import { isDeepStrictEqual as eq } from "node:util";
+import { isDeepStrictEqual as eq, types } from "node:util";
 
-import type { CoverageOptions } from "../../src/commands/review/coverage.ts";
 import { uncertified } from "../../src/commands/review/lineage-round.ts";
 import {
   numberedRounds,
   reviewOutcome,
   type ReviewOptions,
 } from "../../src/commands/review/outcome.ts";
-import type { Independence } from "../../src/commands/review/resolutions.ts";
+import { REVIEW_BLOCKING_CLASSES } from "../../src/commands/review/report.ts";
+import { sameRun, type Independence } from "../../src/commands/review/resolutions.ts";
 
 export const CERTIFIED_BLOBS_WARNING_ID = "D-certified-blobs-warning";
 
@@ -32,7 +32,6 @@ type CertificationContext = {
   readonly replayed: boolean;
   readonly priorRows?: readonly JsonRow[];
   readonly options?: ReviewOptions;
-  readonly coverage?: CoverageOptions;
   readonly independence?: Independence;
 };
 export type CertifiedBlobsWarningDifference = {
@@ -55,6 +54,11 @@ const DEFAULT_REVIEW_OPTIONS: ReviewOptions = {
   stop_on_regression: true,
   after_cap_blocking: [],
 };
+const ORACLE_REQ = ["exit", "stdout", "stderr", "writes", "rawRows"];
+const SNAP_REQ = [...ORACLE_REQ, "rows"];
+const SIDE_OPT = ["files", "forge", "rawStdout", "rawStderr", "rawFiles"];
+const BLOCKING_CLASSES = new Set<string>(REVIEW_BLOCKING_CLASSES);
+const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true });
 
 export function isPlainObj(v: unknown): v is JsonRow {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
@@ -62,17 +66,120 @@ export function isPlainObj(v: unknown): v is JsonRow {
   return proto === Object.prototype || proto === null;
 }
 
-export const isArray = (v: unknown): v is readonly unknown[] => Array.isArray(v);
+export const isWellFormed = (v: unknown): v is string => typeof v === "string" && v.isWellFormed();
 
-export const isStringArray = (v: unknown): v is readonly string[] =>
-  isArray(v) && v.every((item) => typeof item === "string");
+export function isDenseArray<T>(v: unknown, itemOk: (x: unknown) => x is T): v is readonly T[] {
+  if (!Array.isArray(v)) return false;
+  for (let i = 0; i < v.length; i++) if (!Object.hasOwn(v, i) || !itemOk(v[i])) return false;
+  return true;
+}
 
-const isRawBytes = (v: unknown): v is RawBytes => typeof v === "string" || v instanceof Uint8Array;
+export const isStringArray = (v: unknown): v is readonly string[] => isDenseArray(v, isWellFormed);
+
+const isBytes = (v: unknown): v is Uint8Array => types.isUint8Array(v);
+const isRawBytes = (v: unknown): v is RawBytes => isWellFormed(v) || isBytes(v);
+const isBlockingClass = (v: unknown): v is string => isWellFormed(v) && BLOCKING_CLASSES.has(v);
+
+function onlyKeys(o: JsonRow, req: readonly string[], opt: readonly string[]): boolean {
+  if (Object.getOwnPropertySymbols(o).length > 0) return false;
+  for (const k of req) if (!Object.hasOwn(o, k)) return false;
+  for (const k of Object.keys(o)) if (!req.includes(k) && !opt.includes(k)) return false;
+  return true;
+}
+
+function validMap(v: unknown, valOk: (x: unknown) => boolean): boolean {
+  if (!isPlainObj(v) || Object.getOwnPropertySymbols(v).length > 0) return false;
+  for (const k of Object.keys(v)) if (!isWellFormed(k) || !valOk(v[k])) return false;
+  return true;
+}
+
+const validSideOpt = (v: JsonRow): boolean =>
+  (v.files === undefined || validMap(v.files, isWellFormed)) &&
+  (v.rawFiles === undefined || validMap(v.rawFiles, isRawBytes)) &&
+  (v.forge === undefined || isWellFormed(v.forge)) &&
+  (v.rawStdout === undefined || isBytes(v.rawStdout)) &&
+  (v.rawStderr === undefined || isBytes(v.rawStderr));
+
+function validSide(v: unknown, withRows: boolean): boolean {
+  if (!isPlainObj(v) || !onlyKeys(v, withRows ? SNAP_REQ : ORACLE_REQ, SIDE_OPT)) return false;
+  return (
+    typeof v.exit === "number" &&
+    Number.isInteger(v.exit) &&
+    isWellFormed(v.stdout) &&
+    isWellFormed(v.stderr) &&
+    isStringArray(v.writes) &&
+    isDenseArray(v.rawRows, isRawBytes) &&
+    (!withRows || isDenseArray(v.rows, isPlainObj)) &&
+    validSideOpt(v)
+  );
+}
+
+function validReviewOptions(v: unknown): v is ReviewOptions {
+  const req = ["max_rounds", "stop_on_regression", "after_cap_blocking"];
+  const opt = ["block_followups_before_cap", "round_counting", "block_other_in_delta"];
+  if (!isPlainObj(v) || !onlyKeys(v, req, opt)) return false;
+  return (
+    typeof v.max_rounds === "number" &&
+    Number.isInteger(v.max_rounds) &&
+    v.max_rounds >= 1 &&
+    v.max_rounds <= 2 ** 31 - 1 &&
+    typeof v.stop_on_regression === "boolean" &&
+    isDenseArray(v.after_cap_blocking, isBlockingClass) &&
+    new Set(v.after_cap_blocking).size === v.after_cap_blocking.length &&
+    (v.block_followups_before_cap === undefined ||
+      typeof v.block_followups_before_cap === "boolean") &&
+    (v.round_counting === undefined ||
+      v.round_counting === "patch" ||
+      v.round_counting === "review") &&
+    (v.block_other_in_delta === undefined || typeof v.block_other_in_delta === "boolean")
+  );
+}
+
+function validIndependence(v: unknown): v is Independence | undefined {
+  if (v === undefined) return true;
+  if (
+    !isPlainObj(v) ||
+    !onlyKeys(v, ["authors", "verifies"], []) ||
+    !types.isSet(v.authors) ||
+    typeof v.verifies !== "function"
+  )
+    return false;
+  for (const author of v.authors) if (!isWellFormed(author)) return false;
+  return true;
+}
+
+function validCert(v: unknown): v is CertificationContext {
+  if (
+    !isPlainObj(v) ||
+    !onlyKeys(v, ["replayed"], ["priorRows", "options", "independence"]) ||
+    typeof v.replayed !== "boolean"
+  )
+    return false;
+  if (v.priorRows !== undefined && !isDenseArray(v.priorRows, isPlainObj)) return false;
+  if (v.options !== undefined && !validReviewOptions(v.options)) return false;
+  return validIndependence(v.independence);
+}
+
+function validCertifiedDiff(d: unknown): d is CertifiedBlobsWarningDifference {
+  return (
+    isPlainObj(d) &&
+    onlyKeys(d, ["python", "engine", "oracle", "cause", "certification"], []) &&
+    isWellFormed(d.cause) &&
+    CERTIFIED_BLOBS_CAUSES.has(d.cause) &&
+    validSide(d.python, true) &&
+    validSide(d.engine, true) &&
+    validSide(d.oracle, false) &&
+    validCert(d.certification)
+  );
+}
+
 const toBuf = (v: RawBytes): Buffer =>
   typeof v === "string"
     ? Buffer.from(v, "utf8")
     : Buffer.from(v.buffer, v.byteOffset, v.byteLength);
-const sameBytes = (a: RawBytes, b: RawBytes): boolean => toBuf(a).equals(toBuf(b));
+
+const sameBytes = (a: RawBytes, b: RawBytes): boolean =>
+  typeof a === "string" && typeof b === "string" ? a === b : toBuf(a).equals(toBuf(b));
 
 function sameOptFileMap(
   a: JsonRow,
@@ -86,6 +193,8 @@ function sameOptFileMap(
   const [av, bv] = [a[key], b[key]];
   if (av === undefined && bv === undefined) return true;
   if (!isPlainObj(av) || !isPlainObj(bv)) return false;
+  if (Object.getOwnPropertySymbols(av).length > 0 || Object.getOwnPropertySymbols(bv).length > 0)
+    return false;
   const [ak, bk] = [Object.keys(av).sort(), Object.keys(bv).sort()];
   if (!eq(ak, bk)) return false;
   for (const k of ak) {
@@ -93,7 +202,7 @@ function sameOptFileMap(
     const [x, y] = [av[k], bv[k]];
     if (rawValues) {
       if (!isRawBytes(x) || !isRawBytes(y) || !sameBytes(x, y)) return false;
-    } else if (typeof x !== "string" || x !== y) {
+    } else if (!isWellFormed(x) || x !== y) {
       return false;
     }
   }
@@ -109,25 +218,18 @@ export function sameOptForge(a: JsonRow, b: JsonRow): boolean {
   if (!ha) return true;
   const [av, bv] = [a.forge, b.forge];
   if (av === undefined && bv === undefined) return true;
-  return typeof av === "string" && av === bv;
+  return isWellFormed(av) && av === bv;
 }
 
-function exactCertifiedEffects(a: JsonRow, b: JsonRow): boolean {
-  return (
-    isStringArray(a.writes) &&
-    isStringArray(b.writes) &&
-    eq(a.writes, b.writes) &&
-    sameOptFiles(a, b) &&
-    sameOptFileMap(a, b, "rawFiles", true) &&
-    sameOptForge(a, b)
-  );
-}
+const exactCertifiedEffects = (a: JsonRow, b: JsonRow): boolean =>
+  eq(a.writes, b.writes) &&
+  sameOptFiles(a, b) &&
+  sameOptFileMap(a, b, "rawFiles", true) &&
+  sameOptForge(a, b);
 
 function rawMatchesRow(raw: RawBytes, row: JsonRow): boolean {
-  const buf = toBuf(raw);
-  const text = buf.toString("utf8");
-  if (!Buffer.from(text, "utf8").equals(buf)) return false;
   try {
+    const text = typeof raw === "string" ? raw : UTF8_STRICT.decode(raw);
     const parsed: unknown = JSON.parse(text);
     return isPlainObj(parsed) && eq(parsed, row) && JSON.stringify(parsed) === JSON.stringify(row);
   } catch {
@@ -140,33 +242,23 @@ function exactCertifiedRows(
   ts: CertifiedSnapshot,
   o: CertifiedOracleReply,
 ): boolean {
-  const pyRows: unknown = py.rows;
-  const tsRows: unknown = ts.rows;
-  const pyRaw: unknown = py.rawRows;
-  const tsRaw: unknown = ts.rawRows;
-  const oRaw: unknown = o.rawRows;
+  const len = py.rows.length;
   if (
-    !isArray(pyRows) ||
-    !isArray(tsRows) ||
-    !isArray(pyRaw) ||
-    !isArray(tsRaw) ||
-    !isArray(oRaw) ||
-    pyRows.length !== tsRows.length ||
-    pyRaw.length !== pyRows.length ||
-    tsRaw.length !== tsRows.length ||
-    oRaw.length !== pyRows.length
+    ts.rows.length !== len ||
+    py.rawRows.length !== len ||
+    ts.rawRows.length !== len ||
+    o.rawRows.length !== len
   )
     return false;
-  for (let i = 0; i < pyRows.length; i++) {
-    const [pr, tr, praw, traw, oraw] = [pyRows[i], tsRows[i], pyRaw[i], tsRaw[i], oRaw[i]];
-    if (
-      !isPlainObj(pr) ||
-      !isPlainObj(tr) ||
-      !isRawBytes(praw) ||
-      !isRawBytes(traw) ||
-      !isRawBytes(oraw)
-    )
-      return false;
+  for (let i = 0; i < len; i++) {
+    const [pr, tr, praw, traw, oraw] = [
+      py.rows[i],
+      ts.rows[i],
+      py.rawRows[i],
+      ts.rawRows[i],
+      o.rawRows[i],
+    ];
+    if (!pr || !tr || praw === undefined || traw === undefined || oraw === undefined) return false;
     if (
       !sameBytes(praw, traw) ||
       !sameBytes(praw, oraw) ||
@@ -190,43 +282,23 @@ function sameOptStream(
   if (!ha) return true;
   const [av, bv] = [a[key], b[key]];
   if (av === undefined && bv === undefined) return true;
-  return (
-    av instanceof Uint8Array &&
-    bv instanceof Uint8Array &&
-    sameBytes(av, aText) &&
-    sameBytes(bv, bText)
-  );
+  return isBytes(av) && isBytes(bv) && sameBytes(av, aText) && sameBytes(bv, bText);
 }
 
-function validOptionalObj(obj: JsonRow, key: string): boolean {
-  if (!Object.hasOwn(obj, key) || obj[key] === undefined) return true;
-  return isPlainObj(obj[key]);
-}
-
-function validIndependence(v: unknown): v is Independence | undefined {
-  if (v === undefined) return true;
-  return isPlainObj(v) && v.authors instanceof Set && typeof v.verifies === "function";
-}
-
-function admitsCertification(rows: readonly JsonRow[], cert: unknown): boolean {
-  if (!isPlainObj(cert) || typeof cert.replayed !== "boolean") return false;
-  if (!validOptionalObj(cert, "options") || !validOptionalObj(cert, "coverage")) return false;
-  if (Object.hasOwn(cert, "priorRows") && cert.priorRows !== undefined) {
-    if (!isArray(cert.priorRows) || !cert.priorRows.every(isPlainObj)) return false;
-  }
-  if (!validIndependence(cert.independence)) return false;
+function admitsCertification(rows: readonly JsonRow[], cert: CertificationContext): boolean {
+  if (cert.replayed) return false;
   const round = rows[0];
   if (
     rows.length !== 1 ||
-    !isPlainObj(round) ||
+    round === undefined ||
     round.event !== "review-round" ||
-    typeof round.repo !== "string" ||
-    typeof round.ref !== "string"
+    !isWellFormed(round.repo) ||
+    !isWellFormed(round.ref)
   )
     return false;
-  const options =
-    cert.options === undefined ? DEFAULT_REVIEW_OPTIONS : (cert.options as ReviewOptions);
-  const prior = cert.priorRows === undefined ? [] : (cert.priorRows as readonly JsonRow[]);
+  const prior = cert.priorRows ?? [];
+  for (const prev of prior) if (sameRun(prev.run_id, round.run_id)) return false;
+  const options = cert.options ?? DEFAULT_REVIEW_OPTIONS;
   const all = [...prior, round];
   const indexed = all.map((r, i) => [i, r] as const);
   try {
@@ -240,10 +312,9 @@ function admitsCertification(rows: readonly JsonRow[], cert: unknown): boolean {
           prRef: round.ref,
           row: round,
           outcome,
-          replayed: cert.replayed,
+          replayed: false,
           rows: indexed,
           options,
-          ...(cert.coverage === undefined ? {} : { coverage: cert.coverage as CoverageOptions }),
         },
         cert.independence,
       ) === undefined
@@ -253,42 +324,35 @@ function admitsCertification(rows: readonly JsonRow[], cert: unknown): boolean {
   }
 }
 
-function exactCertifiedStreams(
-  py: CertifiedSnapshot,
-  ts: CertifiedSnapshot,
-  o: CertifiedOracleReply,
-  wantStderr: string,
-): boolean {
-  return (
-    typeof o.stdout === "string" &&
-    typeof o.stderr === "string" &&
-    o.exit === 0 &&
-    o.stderr === "" &&
-    py.stderr === "" &&
-    ts.stderr === wantStderr &&
-    py.exit === o.exit &&
-    ts.exit === py.exit &&
-    py.stdout === o.stdout &&
-    ts.stdout === py.stdout &&
-    sameOptStream(py, o, "rawStdout", py.stdout, o.stdout) &&
-    sameOptStream(ts, o, "rawStdout", ts.stdout, o.stdout) &&
-    sameOptStream(py, o, "rawStderr", py.stderr, o.stderr) &&
-    sameOptStream(ts, o, "rawStderr", wantStderr, o.stderr)
-  );
-}
-
-export function isCertifiedBlobsWarningException(d: CertifiedBlobsWarningDifference): boolean {
-  if (!isPlainObj(d)) return false;
+function checkCertifiedBlobsWarning(d: CertifiedBlobsWarningDifference): boolean {
+  if (!validCertifiedDiff(d)) return false;
   const { python: py, engine: ts, oracle: o, cause, certification } = d;
-  if (!isPlainObj(py) || !isPlainObj(ts) || !isPlainObj(o)) return false;
-  if (typeof cause !== "string" || !CERTIFIED_BLOBS_CAUSES.has(cause)) return false;
   const wantStderr = `certified blobs not recorded (${cause}); ${CERTIFIED_BLOBS_REPAIR}\n`;
   if (
-    !exactCertifiedStreams(py, ts, o, wantStderr) ||
+    o.exit !== 0 ||
+    o.stderr !== "" ||
+    py.stderr !== "" ||
+    ts.stderr !== wantStderr ||
+    py.exit !== 0 ||
+    ts.exit !== 0 ||
+    py.stdout !== o.stdout ||
+    ts.stdout !== o.stdout ||
+    !sameOptStream(py, o, "rawStdout", py.stdout, o.stdout) ||
+    !sameOptStream(ts, o, "rawStdout", ts.stdout, o.stdout) ||
+    !sameOptStream(py, o, "rawStderr", py.stderr, o.stderr) ||
+    !sameOptStream(ts, o, "rawStderr", wantStderr, o.stderr) ||
     !exactCertifiedEffects(py, o) ||
     !exactCertifiedEffects(ts, o) ||
     !exactCertifiedRows(py, ts, o)
   )
     return false;
   return admitsCertification(ts.rows, certification);
+}
+
+export function isCertifiedBlobsWarningException(d: CertifiedBlobsWarningDifference): boolean {
+  try {
+    return checkCertifiedBlobsWarning(d);
+  } catch {
+    return false;
+  }
 }

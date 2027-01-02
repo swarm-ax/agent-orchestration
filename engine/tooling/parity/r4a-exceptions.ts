@@ -7,9 +7,10 @@ import { isDeepStrictEqual as eq } from "node:util";
 import { normalizedAntibodyPath } from "../../src/brief-paths.ts";
 import { LINEAGE_ACTIONS } from "../../src/state-store/entry.ts";
 import {
-  isArray,
+  isDenseArray,
   isPlainObj,
   isStringArray,
+  isWellFormed,
   sameOptFiles,
   sameOptForge,
 } from "./r4a-certified-blobs.ts";
@@ -106,7 +107,14 @@ const sameEffects = (a: Effects, b: Effects): boolean =>
   sameOptFiles(a, b) &&
   sameOptForge(a, b);
 const sameOracle = (r: RunSnapshot, o: OracleReply): boolean =>
-  r.exit === o.exit && r.stdout === o.stdout && r.stderr === o.stderr && sameEffects(r, o);
+  typeof o.exit === "number" &&
+  Number.isInteger(o.exit) &&
+  isWellFormed(o.stdout) &&
+  isWellFormed(o.stderr) &&
+  r.exit === o.exit &&
+  r.stdout === o.stdout &&
+  r.stderr === o.stderr &&
+  sameEffects(r, o);
 const sameHead = (py: RunSnapshot, ts: RunSnapshot, o: OracleReply): boolean =>
   sameOracle(py, o) && sameEffects(ts, o) && ts.exit === py.exit;
 const isUnverified = (v: unknown): boolean =>
@@ -116,16 +124,18 @@ const hasBlocking = (v: unknown): boolean =>
   Object.entries(v).some(
     ([k, c]) => BLOCKING.has(k) && typeof c === "number" && Number.isFinite(c) && c > 0,
   );
-const validPaths = (ps: unknown): boolean =>
-  isArray(ps) &&
-  ps.length > 0 &&
-  ps.length <= 64 &&
-  ps.every((p, i) => {
-    if (typeof p !== "string" || p === "" || normalizedAntibodyPath(p) !== p) return false;
-    if (i === 0) return true;
-    const prev = ps[i - 1];
-    return typeof prev === "string" && prev < p;
-  });
+const validPaths = (ps: unknown): boolean => {
+  if (!isDenseArray(ps, isWellFormed) || ps.length === 0 || ps.length > 64) return false;
+  for (let i = 0; i < ps.length; i++) {
+    const p = ps[i];
+    if (p === undefined || p === "" || normalizedAntibodyPath(p) !== p) return false;
+    if (i > 0) {
+      const prev = ps[i - 1];
+      if (prev === undefined || prev >= p) return false;
+    }
+  }
+  return true;
+};
 const fullOid = (v: unknown): boolean => typeof v === "string" && FULL_OID.test(v);
 const isSuppressible = (m: ShadowMark): boolean =>
   m.current === "same" && m.shadow === "unresolved";
