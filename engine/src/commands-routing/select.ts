@@ -135,12 +135,8 @@ function itemCall(
         ? "auto"
         : undefined,
     paths: resolvedPaths,
-    ...(override === undefined
-      ? {}
-      : {
-          override,
-          ...(flags.has("--surface-rule") ? { surfaceRule: text(flags, "--surface-rule") } : {}),
-        }),
+    ...(flags.has("--surface-rule") ? { surfaceRule: text(flags, "--surface-rule") } : {}),
+    ...(override === undefined ? {} : { override }),
     rubric: flags.has("--rubric") ? text(flags, "--rubric") : undefined,
   };
   const reviews = (role === "" || role === "reviewer") && call.implementer !== "";
@@ -376,6 +372,17 @@ function itemFlag(flags: Flags, env: RoutingEnv): string | undefined {
   return undefined;
 }
 
+/** Tracked item calls with `--surface-rule` (and ignored reviewer `--prefer-family`) route to `selectItem`. */
+function trackedSurfaceItem(flags: Flags): boolean {
+  if (!flags.has("--surface-rule") || flags.has("--override")) return false;
+  if (["--plan", "--phase", "--current", "--repo", "--repo-dir"].some((name) => flags.has(name)))
+    return false;
+  if (!flags.has("--ref") || !flags.has("--run-id") || !flags.has("--rubric")) return false;
+  const reviewer =
+    ["", "reviewer"].includes(text(flags, "--role")) && text(flags, "--implementer") !== "";
+  return !flags.has("--prefer-family") || reviewer;
+}
+
 function evaluateSelection(
   flags: Flags,
   request: SelectRequest,
@@ -408,7 +415,7 @@ function evaluateSelection(
     owner,
   );
   if (query !== undefined) return query;
-  if (!flags.has("--override") && specialImplementer(flags))
+  if (!flags.has("--override") && specialImplementer(flags) && !trackedSurfaceItem(flags))
     return implementerForm(flags, resolved, env, owner);
   // Only the implementer ranking reads `--ui`.
   if (flags.has("--ui") && !uiIgnored(flags)) deferNow("--ui needs Python");
