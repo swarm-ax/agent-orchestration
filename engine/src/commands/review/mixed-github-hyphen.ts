@@ -48,13 +48,12 @@ export type MixedBudget = Record<"holdRoot" | "holdLedger", string> &
     readonly spendLimit: number;
     readonly roundCounting: "patch" | "review";
   };
-export type UnresolvedSummary = {
-  readonly inspectHold: string | undefined;
-};
+export type UnresolvedSummary = { readonly inspectHold: string | undefined };
 export type MixedExtra = {
   readonly q: MixedForgeReq;
   readonly reqId: ad.PyObject | undefined;
   readonly hits: readonly MixedForgeEntry[];
+  readonly aliases: ad.Aliases;
 };
 
 const ne = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
@@ -70,12 +69,10 @@ function badRoute({ derivation: { route: rt, kind: kd } }: SourceRow): boolean {
 function provenForge(r: SourceRow): ForgeCoords | undefined {
   const d = r.derivation;
   if (!complete(d) || badRoute(r) || !d.authority.ok || !d.path.ok || !d.item.ok) return undefined;
-  if (
-    !PROVEN_REPO_SOURCES.has(d.authority.source.shape) ||
-    !PROVEN_REPO_SOURCES.has(d.path.source.shape)
-  )
-    return undefined;
-  return [d.authority.value, d.path.value, d.item.value];
+  const ok = (s: string) => PROVEN_REPO_SOURCES.has(s);
+  return ok(d.authority.source.shape) && ok(d.path.source.shape)
+    ? [d.authority.value, d.path.value, d.item.value]
+    : undefined;
 }
 
 function ghPrItem(r: SourceRow): string | undefined {
@@ -85,8 +82,19 @@ function ghPrItem(r: SourceRow): string | undefined {
   return kd.ok && kd.value === "pr" && NUM.test(c[2]) ? c[2] : undefined;
 }
 
-function hasCohortContradiction(h: MixedForgeEntry, item: string): boolean {
+// Mirrors `orch_gate_identity_kind._cohort_candidate` (:451-466) + `check_cohort_contradictions`.
+function hasCohortContradiction(
+  h: MixedForgeEntry,
+  [auth, path, item]: ForgeCoords,
+  ex: MixedExtra,
+): boolean {
   const d = h.source.derivation;
+  const hp = d.project.ok ? (ex.aliases.get(d.project.value) ?? d.project.value) : undefined;
+  const sameScope =
+    hp === undefined
+      ? d.authority.ok && d.authority.value === auth && d.path.ok && d.path.value === path
+      : hp === ex.q.repo;
+  if (!sameScope || (d.authority.ok && d.authority.value !== auth)) return false;
   if (!(d.item.ok ? d.item.value === item : h.source.keys.includes(`item:${item}`))) return false;
   const fs = [d.project, d.authority, d.path, d.item, d.route, d.kind];
   return (
@@ -106,12 +114,13 @@ export function matchGhShorthand(
   reqSrc: SourceRow,
   reqShort: ForgeCoords | undefined,
   cc: ForgeCoords,
-  hits: readonly MixedForgeEntry[],
+  ex: MixedExtra | undefined,
 ): MixedRes | undefined {
   const rc = provenForge(reqSrc) ?? reqShort;
   if (rc === undefined || rc[2] !== cc[2]) return undefined;
-  if (hits.some((h) => hasCohortContradiction(h, cc[2]))) return undefined;
-  return rc[0] !== "github.com" ? "distinct" : rc[1] === cc[1] ? "same" : undefined;
+  if (rc[0] !== "github.com") return "distinct";
+  if (rc[1] !== cc[1] || ex?.q.repo === undefined) return undefined;
+  return ex.hits.some((h) => hasCohortContradiction(h, cc, ex)) ? undefined : "same";
 }
 
 // Matches `orch_identity_admission.exact_subject` (:27-36) for authority-unproven rows.
@@ -340,7 +349,5 @@ export function summarizeUnresolved(
     uncertain.length > 0 &&
     (sp.possibleSpend >= b.spendLimit || uncertain.some(isHeldRow));
   const cmd = `orch.py correct-identity --repo-dir ${ad.shellQuote(b.holdRoot)} --ledger ${ad.shellQuote(b.holdLedger)} --dry-run`;
-  return {
-    inspectHold: hold ? `hold review; inspect identity with ${cmd}` : undefined,
-  };
+  return { inspectHold: hold ? `hold review; inspect identity with ${cmd}` : undefined };
 }

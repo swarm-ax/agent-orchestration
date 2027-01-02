@@ -156,8 +156,7 @@ function matchShorthand(
 ): MixedRes | undefined {
   const cc = shorthandCoords(e.source);
   if (cc === undefined) return undefined;
-  if (cc[0] === "github.com")
-    return matchGhShorthand(reqSrc, shorthandCoords(reqSrc), cc, extra?.hits ?? []);
+  if (cc[0] === "github.com") return matchGhShorthand(reqSrc, shorthandCoords(reqSrc), cc, extra);
   const rc = reqDec?.[0] === "unknown" ? shorthandCoords(reqSrc) : undefined;
   if (rc === undefined || rc[2] !== cc[2]) return undefined;
   if (rc[0] !== cc[0]) return "distinct";

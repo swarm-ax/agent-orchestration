@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { makeBox, makeRepo, NOW, pinUuid, runPython } from "./cra5a-fixtures.process.test.ts";
+import { matchGhShorthand } from "./mixed-github-hyphen.ts";
 import { Defer } from "./report-text.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 import { admitRound } from "./round-admission.ts";
+import { asPyRow, scopeScanner } from "./round-scope.ts";
 
 type Mode = "round" | "cap" | "self" | "delta" | "resolves";
 type Obj = Record<string, unknown>;
@@ -426,6 +428,47 @@ void test("R1 follow-up: GitHub kind=unknown + proof.fetch vs URL /pull/42 and c
   );
 });
 
+void test("P2: foreign-project and foreign-authority contradictions do not defer proven matches", (t) => {
+  const ref = "github.com/acme/widget#42";
+  const base = roundRow(ref, { ref_identity: ghUnk("acme/widget", "42") });
+  const otherProj = row("friction", "github.com/other/repo#42", {
+    repo: "other-proj",
+    ref_identity: ghUnk("other/repo", "99"),
+  });
+  const ok = (n: number) => (_m: Mode, out: string, rc: number) => {
+    assert.equal(rc, 0, out);
+    assert.ok(out.includes(`round: ${n}/3`), out);
+  };
+  expectParity(t, gh([base, otherProj], ref, ["round"]), ok(2));
+  // Distinct non-GitHub request vs GitHub candidate returns distinct before cohort checks (never merges).
+  const fg = { remote: FG, seed: [base, otherProj], reqRef: "forge.example/acme/widget#42" };
+  expectParity(t, { ...fg, modes: ["round"] }, ok(1));
+  // Same-project foreign-authority contradiction: project filter keeps it, ONLY authority filter drops it.
+  const scan = scopeScanner(ref);
+  for (const r of [
+    row("review-round", ref, { ref_identity: ghId("acme/widget", "42") }),
+    row("friction", "https://gitlab.example/acme/widget/issues/42", {
+      ref_identity: mkId("gitlab.example", "acme/widget", "42", "pr", "pull"),
+    }),
+    row("friction", "https://github.com/acme/widget/issues/42", {
+      ref_identity: ghId("acme/widget", "42", "pull"),
+    }),
+  ])
+    scan.visit(asPyRow(r));
+  const [reqHit, sameProjOtherAuth, sameProjGh] = scan.hits;
+  assert.ok(reqHit && sameProjOtherAuth && sameProjGh);
+  const q = { raw: ref, trimmed: ref, label: ref, repo: "widget" };
+  const check = (h: typeof reqHit) =>
+    matchGhShorthand(reqHit.source, undefined, ["github.com", "acme/widget", "42"], {
+      q,
+      reqId: undefined,
+      hits: [h],
+      aliases: new Map(),
+    });
+  assert.equal(check(sameProjOtherAuth), "same");
+  assert.equal(check(sameProjGh), undefined);
+});
+
 // --- Mandatory negative controls: NEVER merge distinct PRs, zero writes on defer ---
 
 void test("Negative controls: distinct PRs, hyphen-ambiguous slugs, non-GH, 64-char, bad ref_identity", (t) => {
@@ -527,24 +570,10 @@ void test("Negative controls: distinct PRs, hyphen-ambiguous slugs, non-GH, 64-c
   for (const badId of [
     unvId("acme-widget", "99"),
     { version: 2, kind: "unverified", item_kind: "unknown", item_id: "42", claim: "acme-widget" },
-    {
-      version: 1,
-      kind: "pr",
-      authority: "github.com",
-      repo_path: "acme/widget",
-      item_id: "42",
-      proof: {},
-    },
+    { ...ghId("acme/widget", "42"), proof: {} },
   ]) {
-    expectDefer(
-      t,
-      gh(
-        [row("dispatch-check", "acme-widget#42", { ref_identity: badId })],
-        "github.com/acme/widget#42",
-        ["round"],
-      ),
-      MIXED,
-    );
+    const seed = [row("dispatch-check", "acme-widget#42", { ref_identity: badId })];
+    expectDefer(t, gh(seed, "github.com/acme/widget#42", ["round"]), MIXED);
   }
 });
 

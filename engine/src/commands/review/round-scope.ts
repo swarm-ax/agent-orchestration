@@ -303,6 +303,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     return true;
   };
   const foreign = foreignEvidence(q, d, claim !== undefined);
+  const extra = { q, reqId, hits: scan.hits, aliases: d.aliases };
   const evalOne = (e: Entry) => {
     const cc = canonProj(e.proj ?? e.source.project, d.aliases);
     const [cAuth, cPath] = epOf(e.source);
@@ -317,7 +318,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
     const hitSame = own || unv || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
     const hit = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
-    const res = hit ?? mx.matchMixed(reqSrc, e, same, reqDec, { q, reqId, hits: scan.hits });
+    const res = hit ?? mx.matchMixed(reqSrc, e, same, reqDec, extra);
     return res ?? d.defer(deferWhy(q, e.rv, forge));
   };
   for (const e of scan.hits) {
