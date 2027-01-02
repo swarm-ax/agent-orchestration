@@ -69,6 +69,7 @@ export type CaseSetup = {
   claudeCreds?: string;
   claudeUsagePct?: number;
   usageCache?: { fetched_at: number; backoff_until: number; used_percent?: number };
+  usageCacheRaw?: string;
   env?: Record<string, string | undefined>;
   args: readonly string[];
 };
@@ -204,7 +205,11 @@ export function prepareFixture(root: string, cfg: CaseSetup): PreparedFixture {
       mode: 0o600,
     });
   }
-  if (cfg.usageCache !== undefined) {
+  if (cfg.usageCacheRaw !== undefined) {
+    const cacheDir = join(root, "usage-cache");
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(claudeCachePath(cacheDir, claudeDir), cfg.usageCacheRaw, { mode: 0o600 });
+  } else if (cfg.usageCache !== undefined) {
     const cacheDir = join(root, "usage-cache");
     mkdirSync(cacheDir, { recursive: true });
     const used = cfg.usageCache.used_percent;

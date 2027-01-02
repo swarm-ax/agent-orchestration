@@ -307,6 +307,45 @@ void test("cap-catalog-thresholds, cap-env-overrides, and cap-public-sampler mat
   }
 });
 
+void test("cached usage hits preserve JSON window key order byte-for-byte with and without --capabilities", (t) => {
+  const variants: readonly [string, string, string][] = [
+    [
+      "window-first",
+      `{"window":"5h","resets_at":${JSON.stringify(RESET)},"used_percent":12}`,
+      "      - window: 5h\n        resets_at:",
+    ],
+    [
+      "alphabetical",
+      `{"resets_at":${JSON.stringify(RESET)},"used_percent":12,"window":"5h"}`,
+      "      - resets_at:",
+    ],
+    [
+      "status-first",
+      `{"status":"low","window":"5h","resets_at":${JSON.stringify(RESET)},"used_percent":12}`,
+      "      - status: ok\n        window: 5h",
+    ],
+  ];
+  for (const [name, winJson, expectedSnippet] of variants) {
+    const raw = `{"result":{"used_percent":12,"window":"5h","resets_at":${JSON.stringify(RESET)},"windows":[${winJson}]},"fetched_at":${String(NOW_EPOCH - 10)},"backoff_until":0}`;
+    for (const [mode, extra] of [
+      ["cap", ["--capabilities"]],
+      ["live", []],
+    ] as const) {
+      const cfg: CaseSetup = {
+        assets: CLAUDE_POOL,
+        ledger: QUARANTINE_LEDGER,
+        claudeCreds: ".claude",
+        usageCacheRaw: raw,
+        args: [...BASE, ...extra],
+      };
+      assertParity(t, `reordered-cache-${name}-${mode}`, cfg, ["0", "1"]);
+      const check = runCase(t, "node", "0", cfg);
+      assert.deepEqual(check.calls, []);
+      assert.equal(check.assets?.text.includes(expectedSnippet), true, check.assets?.text);
+    }
+  }
+});
+
 void test("cap-idempotency-key still defers with zero side effects (P18 guard preserved)", (t) => {
   for (const runner of runners()) {
     const out = runCase(t, runner, "0", {
