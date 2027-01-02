@@ -4,7 +4,6 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -17,6 +16,7 @@ import test from "node:test";
 
 import { runPlansItem, type PlansEnv } from "./entry.ts";
 import { type Case, NOW, plan, row, runCases } from "./item-harness.process.test.ts";
+import { snapshotOthers } from "./item-paths-snapshot.fixture.ts";
 
 // Differential parity for the spelling of the plan argument of an `item` change (see
 // item-harness.process.test.ts): a hidden segment is a plain name to `realpath`, `.` and `..`
@@ -153,27 +153,6 @@ function parseFollowUpArgs(stdout: string): string[] {
 }
 
 const parseFollowUpTarget = (stdout: string): string => parseFollowUpArgs(stdout)[0] ?? "";
-
-const isLock = (n: string): boolean =>
-  [".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal"].some((s) => n.endsWith(`.lock${s}`));
-function snapshotOthers(dir: string, origReal: string): Record<string, Buffer> {
-  const out: Record<string, Buffer> = {};
-  const walk = (cur: string): void => {
-    let entries;
-    try {
-      entries = readdirSync(cur, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      const full = join(cur, e.name);
-      if (e.isDirectory()) walk(full);
-      else if (e.isFile() && !isLock(e.name) && full !== origReal) out[full] = readFileSync(full);
-    }
-  };
-  walk(dir);
-  return out;
-}
 
 function assertMatchesAndFollowUp(
   name: string,
@@ -575,25 +554,5 @@ syncBuiltinESMExports();`;
     assert.ok(readFileSync(join(tsBox.work, "p.md"), "utf8").includes("done"));
   } finally {
     tsBox.cleanup();
-  }
-});
-
-void test("F2 negative check: mutating rival, garden.lock.md, or binary byte fails snapshotOthers", () => {
-  const box = makeBox();
-  try {
-    const orig = realpathSync(join(box.work, "state", "plans"));
-    const probes: [string, Buffer, Buffer][] = [
-      [join(box.home, "rival.md"), Buffer.from(PLAN), Buffer.from(`${PLAN}\nt-9`)],
-      [join(box.work, "garden.lock.md"), Buffer.from(PLAN), Buffer.from(`${PLAN}\nt-9`)],
-      [join(box.work, "garden.bin"), Buffer.from([0xff]), Buffer.from([0xfe])],
-    ];
-    for (const [p, a, b] of probes) {
-      writeFileSync(p, a);
-      const before = snapshotOthers(box.dir, orig);
-      writeFileSync(p, b);
-      assert.throws(() => assert.deepEqual(snapshotOthers(box.dir, orig), before), p);
-    }
-  } finally {
-    box.cleanup();
   }
 });

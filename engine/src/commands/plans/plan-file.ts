@@ -114,26 +114,19 @@ export function plansDirectory(env: PlansEnv, plansDir?: string): string {
     : resolve(env.cwd, plansDir);
 }
 
-const ABSENT_CODES = new Set(["ENOENT", "ELOOP", "ENOTDIR", "EACCES", "EPERM", "ENAMETOOLONG"]);
+const isOsError = (error: unknown): boolean =>
+  typeof (error as NodeJS.ErrnoException | undefined)?.code === "string";
 
-function isAbsentCode(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code !== undefined && ABSENT_CODES.has(code);
-}
-
-/** Matches Python `os.path.exists` during candidate probing; unexpected errors still throw. */
+/** Matches Python `os.path.exists` during candidate probing; non-OS errors still throw. */
 function pathExists(path: string): boolean {
   try {
     statSync(path);
     return true;
   } catch (error) {
-    if (isAbsentCode(error)) return false;
+    if (isOsError(error)) return false;
     throw error;
   }
 }
-
-const isOsError = (error: unknown): boolean =>
-  typeof (error as NodeJS.ErrnoException | undefined)?.code === "string";
 
 function readSymlinkTarget(path: string): string {
   const raw = readlinkSync(path, { encoding: "buffer" });
