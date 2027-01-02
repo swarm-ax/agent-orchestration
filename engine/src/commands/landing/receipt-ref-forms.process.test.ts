@@ -203,6 +203,16 @@ const matrix: typeof FORMS = [
   ["reftable with stale loose copy", migrate(`git update-ref -d ${REF}`), false],
   ["reftable moved", migrate(`git update-ref ${REF} $T`), false],
   ["reftable unchanged", migrate("true"), true],
+  [
+    "reftable plain deleted",
+    `git refs migrate --ref-format=reftable && git update-ref -d ${REF}`,
+    false,
+  ],
+  [
+    "reftable plain moved",
+    `git refs migrate --ref-format=reftable && git update-ref ${REF} $T`,
+    false,
+  ],
 ];
 
 // The base vetoes changing the raw plan tip to a tag even if Git peels it to A.
@@ -486,4 +496,27 @@ PATH="\${PATH#*:}" exec git "$@"
     assert.ok(result.status === "handled", JSON.stringify(result));
     assert.equal(result.exitCode, py.status, result.stdout);
     assert.equal(readFileSync(receipt, "utf8") !== STALE, pyWrote);
+  });
+
+for (const [name, change] of [
+  ["origin/main moved", `git update-ref ${REF} $T`],
+  ["origin/main deleted", `git update-ref -d ${REF}`],
+] as const)
+  void test(`an initial reftable repository never approves when ${name} after validation`, (t) => {
+    const fx = fixture(t, false);
+    const migration = spawnSync("git", ["refs", "migrate", "-h"], {
+      cwd: fx.root,
+      encoding: "utf8",
+    }).stdout.includes("ref-format");
+    if (!migration) return;
+    fx.reset();
+    fx.apply("git refs migrate --ref-format=reftable");
+    const oracle = fx.python(change);
+    assert.equal(oracle.exitCode, 3, oracle.stdout);
+    assert.ok(!fx.written());
+    fx.reset();
+    fx.apply("git refs migrate --ref-format=reftable");
+    const result = fx.native();
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.ok(!fx.written());
   });
