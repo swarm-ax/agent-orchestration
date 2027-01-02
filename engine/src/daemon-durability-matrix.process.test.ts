@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -381,4 +382,124 @@ await test("G01-G02: persistent UDS socket tracks live durability, corruption, r
   );
   assert.equal(rows(), 4);
   assert.equal(existsSync(dir + "/python-ran"), false);
+});
+
+await test("R1: abbreviated --idempotency-key forms enforce durability barrier and fail-closed", async (t) => {
+  const { dir, settings, ask, boot, rows } = await setup(t, "off");
+  const syncLog = dir + "/py-sync.log";
+  renameSync(dir + "/engine/bridge.py", dir + "/engine/bridge_real.py");
+  writeFileSync(
+    dir + "/engine/bridge.py",
+    `import builtins, os, pathlib, runpy, sys
+log_path = ${JSON.stringify(syncLog)}
+fds = {}
+real_open, real_os_open, real_dup, real_fsync = builtins.open, os.open, os.dup, os.fsync
+def note(line):
+    with real_open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(line + "\\n")
+def fd_path(fd):
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        try:
+            import fcntl
+            return fcntl.fcntl(fd, 50, b"\\0" * 1024).split(b"\\0", 1)[0].decode("utf-8", "replace")
+        except Exception:
+            return fds.get(fd, "")
+def track_os_open(path, *a, **kw):
+    fd = real_os_open(path, *a, **kw)
+    fds[fd] = os.fspath(path)
+    return fd
+def track_open(file, *a, **kw):
+    fh = real_open(file, *a, **kw)
+    if not isinstance(file, int):
+        fds[fh.fileno()] = os.fspath(file)
+    return fh
+def track_dup(fd):
+    dup = real_dup(fd)
+    if fd in fds:
+        fds[dup] = fds[fd]
+    return dup
+def track_fsync(fd):
+    p = fd_path(fd)
+    if p.endswith("/ledger.jsonl"):
+        note("ledger")
+    elif "/.idempotency/" in p:
+        note("receipt:" + os.path.basename(p))
+    elif p.endswith("/.idempotency"):
+        note("dir")
+    return real_fsync(fd)
+os.open, builtins.open, os.dup, os.fsync = track_os_open, track_open, track_dup, track_fsync
+note("durable=" + str("--durable" in sys.argv))
+runpy.run_path(str(pathlib.Path(__file__).with_name("bridge_real.py")), run_name="__main__")
+`,
+  );
+  await boot();
+  settings("on");
+  const abbrevCases: {
+    label: string;
+    req: Record<string, unknown>;
+    oldHello?: boolean;
+    status: number;
+  }[] = [
+    {
+      label: "--idempotency-k=abb",
+      req: call("log", [...friction, "--idempotency-k=abb"]),
+      status: 0,
+    },
+    {
+      label: "--idempotency=abb2",
+      req: call("log", [...friction, "--idempotency=abb2"]),
+      status: 0,
+    },
+    { label: "--id abb3", req: call("log", [...friction, "--id", "abb3"]), status: 0 },
+    {
+      label: "repeated --id=r1 --idempotency-k=r2",
+      req: call("log", [...friction, "--id=r1", "--idempotency-k=r2"]),
+      status: 0,
+    },
+    {
+      label: "old-hello --idempotency-k=old",
+      req: call("log", [...friction, "--idempotency-k=old"]),
+      oldHello: true,
+      status: 0,
+    },
+    {
+      label: "land-check --i=lc1",
+      req: { ...call("land-check", ["--ref", "demo", "--risk", "low", "--i=lc1"]), cwd: dir },
+      status: 3,
+    },
+  ];
+  for (const [idx, c] of abbrevCases.entries()) {
+    writeFileSync(syncLog, "");
+    const reply = await ask(
+      c.req,
+      c.oldHello === true
+        ? connecting(
+            () => undefined,
+            (h) => {
+              delete h.durable;
+            },
+          )
+        : undefined,
+    );
+    assert.equal(reply.result?.status, c.status, `${c.label}: ${JSON.stringify(reply)}`);
+    const synced = readFileSync(syncLog, "utf8");
+    assert.ok(
+      synced.includes("ledger\n") && synced.includes("receipt:") && synced.includes("dir\n"),
+      `${c.label} missing fsync LRD: ${synced}`,
+    );
+    assert.equal(rows(), idx + 1, c.label);
+  }
+  const recsBefore = readdirSync(dir + "/.idempotency").filter((n) => n.endsWith(".json")).length;
+  assert.equal(recsBefore, abbrevCases.length);
+  writeFileSync(dir + "/assets.yaml", "- a\n");
+  const bad = await ask(call("log", [...friction, "--idempotency-k=corrupt"]));
+  assert.equal(bad.error?.code, -32000, JSON.stringify(bad));
+  assert.ok(bad.error.message.includes("Cannot verify durability"), bad.error.message);
+  assert.equal(rows(), abbrevCases.length);
+  assert.equal(
+    readdirSync(dir + "/.idempotency").filter((n) => n.endsWith(".json")).length,
+    recsBefore,
+  );
 });

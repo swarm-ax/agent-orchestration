@@ -439,7 +439,7 @@ async function listen(args: ListenArgs): Promise<number> {
   const recorded = interpreter();
   pythonState.python = interpreterId(recorded);
   const allowPython = () => canUsePython(recorded, backend);
-  const pythonReady = () => allowPython() && hasBridge() && existsSync(scriptsRoot + "/orch.py");
+  const pythonReady = () => allowPython() && hasBridge(scriptsRoot);
   const options = {
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,

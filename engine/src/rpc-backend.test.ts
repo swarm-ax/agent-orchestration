@@ -4,10 +4,41 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { settings } from "./daemon-rpc.ts";
+import { keyed, settings } from "./daemon-rpc.ts";
 import { assets, planLine, readDurability } from "./rpc-backend.ts";
 
 const preference = (value: string) => `preferences:\n  daemon:\n    durability: ${value}\n`;
+
+await test("keyed() recognizes abbreviated --idempotency-key prefixes before --", () => {
+  const req = (argv: string[], method = "mutate") => ({
+    jsonrpc: "2.0",
+    id: 1,
+    method,
+    params: { command: "log", argv },
+  });
+  for (const argv of [
+    ["--i=k"],
+    ["--i", "k"],
+    ["--id=k"],
+    ["--id", "k"],
+    ["--idempotency=k"],
+    ["--idempotency-k=k"],
+    ["--idempotency-key=k"],
+    ["--id=a", "--idempotency-k=b"],
+  ])
+    assert.equal(keyed(req(argv)), true, argv.join(" "));
+  for (const argv of [
+    ["--event", "friction"],
+    ["--note=--idempotency-k=k"],
+    ["--", "--idempotency-key=k"],
+    ["--", "--id=k"],
+    ["--"],
+    ["-i", "k"],
+    ["--if-due"],
+  ])
+    assert.equal(keyed(req(argv)), false, argv.join(" "));
+  assert.equal(keyed(req(["--idempotency-k=k"], "query")), false);
+});
 
 await test("planLine resolves durability from env when callerDurability has no assets path", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "ao-"));

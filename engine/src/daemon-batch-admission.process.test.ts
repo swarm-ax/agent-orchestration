@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import process from "node:process";
 import test from "node:test";
 
@@ -364,27 +372,98 @@ await test("R3: refused and native batches with tabs, spaces, and CRLF keep all 
   assert.equal(existsSync(dir + "/python-ran"), false);
 });
 
-await test("A57-A58: missing bridge.py/orch.py with python3 present refuses split batches before effects", async (t) => {
-  const { dir, ask, boot } = await setup(t, "off");
-  const sub = dir + "/sub";
-  mkdirSync(sub);
-  rmSync(dir + "/engine/bridge.py", { force: true });
-  rmSync(dir + "/skills/agent-orchestration/scripts/orch.py", { force: true });
-  await boot();
+await test("R2/R3: missing or unreadable bridge.py or orch.py individually refuses split batches before effects", async (t) => {
+  const cases: { name: string; rel: string; mode: "rm" | "chmod" }[] = [
+    { name: "missing bridge.py", rel: "/engine/bridge.py", mode: "rm" },
+    { name: "missing orch.py", rel: "/skills/agent-orchestration/scripts/orch.py", mode: "rm" },
+    ...(process.getuid?.() === 0
+      ? []
+      : [
+          { name: "unreadable bridge.py", rel: "/engine/bridge.py", mode: "chmod" as const },
+          {
+            name: "unreadable orch.py",
+            rel: "/skills/agent-orchestration/scripts/orch.py",
+            mode: "chmod" as const,
+          },
+        ]),
+  ];
   const message =
     "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
-  for (const second of [call("probe", []), call("log", ["--nope"])]) {
-    const before = tree(dir);
-    const replies = (await ask(batch([log("nb"), second], [dir, sub]))) as unknown as Reply[];
-    assert.deepEqual(
-      replies.map(({ id, error }) => ({ id, error })),
-      [
-        { id: 7, error: { code: -32000, message } },
-        { id: 8, error: { code: -32000, message } },
-      ],
-    );
-    assert.deepEqual(tree(dir), before);
+  for (const c of cases) {
+    await t.test(c.name, async (st) => {
+      const { dir, ask, boot } = await setup(st, "off");
+      const sub = dir + "/sub";
+      mkdirSync(sub);
+      const target = dir + c.rel;
+      if (c.mode === "rm") rmSync(target, { force: true });
+      else {
+        chmodSync(target, 0o000);
+        st.after(() => {
+          if (existsSync(target)) chmodSync(target, 0o644);
+        });
+      }
+      await boot();
+      for (const second of [call("probe", []), call("log", ["--nope"])]) {
+        const before = tree(dir);
+        const replies = (await ask(batch([log("nb"), second], [dir, sub]))) as unknown as Reply[];
+        assert.deepEqual(
+          replies.map(({ id, error }) => ({ id, error })),
+          [
+            { id: 7, error: { code: -32000, message } },
+            { id: 8, error: { code: -32000, message } },
+          ],
+          c.name,
+        );
+        assert.deepEqual(tree(dir), before, c.name);
+      }
+    });
   }
+});
+
+await test("R4: split-batch dispatch reuses the admitted plan instead of re-reading config", async (t) => {
+  const { dir, ask, boot, rows } = await setup(t, "off");
+  trapPython(dir);
+  const sub = dir + "/sub";
+  mkdirSync(sub);
+  const hook = dir + "/pin-after-first.mjs";
+  const assetsFile = dir + "/assets.yaml";
+  const pinnedYaml =
+    "preferences:\n  daemon:\n    mode: on\n    durability: off\n  runtime:\n    slice_overrides:\n      log: python\n";
+  writeFileSync(
+    hook,
+    `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+let tripped = false;
+const open = fs.openSync.bind(fs);
+fs.openSync = (p, ...rest) => {
+  const fd = open(p, ...rest);
+  if (!tripped && String(p).endsWith("/ledger.jsonl")) {
+    tripped = true;
+    fs.writeFileSync(${JSON.stringify(assetsFile)}, ${JSON.stringify(pinnedYaml)});
+  }
+  return fd;
+};
+syncBuiltinESMExports();
+`,
+  );
+  process.env.AO_ALLOW_PYTHON = "0";
+  process.env.NODE_OPTIONS = `--import=${hook}`;
+  await boot();
+  delete process.env.NODE_OPTIONS;
+  const replies = (await ask(batch([log("r4a"), log("r4b")], [dir, sub]))) as unknown as Reply[];
+  assert.deepEqual(
+    replies.map((r) => [r.id, r.result?.status]),
+    [
+      [7, 0],
+      [8, 0],
+    ],
+    JSON.stringify(replies),
+  );
+  assert.equal(rows(), 2);
+  // Prove the hook pinned log to Python during the first write: a follow-up call is refused.
+  const after = await ask(log("r4c"));
+  assert.deepEqual(after.error, { code: -32000, message: needsPython });
+  assert.equal(existsSync(dir + "/python-ran"), false);
 });
 
 await test("R5/B17-B18: old hello without durable enforces confine, live durability barrier, and fail-closed", async (t) => {

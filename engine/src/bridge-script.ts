@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import process from "node:process";
 
@@ -15,8 +15,18 @@ const LOADER =
 /** bridge.py of this checkout; the bundle has no such file. */
 export const bridge = engineFile("bridge.py");
 
-export function hasBridge(): boolean {
-  return EMBEDDED !== "" || existsSync(bridge);
+function readable(path: string): boolean {
+  try {
+    accessSync(path, constants.R_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function hasBridge(scripts?: string): boolean {
+  const ok = EMBEDDED !== "" || readable(bridge);
+  return ok && (scripts === undefined || readable(join(scripts, "orch.py")));
 }
 
 /**
@@ -25,6 +35,6 @@ export function hasBridge(): boolean {
  */
 export function bridgeArgs(dir = "", env: NodeJS.ProcessEnv = process.env): string[] {
   const file = isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
-  if (EMBEDDED === "" || existsSync(file)) return ["-I", file];
+  if (EMBEDDED === "" || readable(file)) return ["-I", file];
   return ["-I", "-c", LOADER, EMBEDDED, skillFile("scripts/orch.py", env)];
 }

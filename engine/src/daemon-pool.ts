@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
 import process from "node:process";
 
 import { bridgeArgs, hasBridge } from "./bridge-script.ts";
@@ -151,9 +150,7 @@ type PoolOpts = {
   python?: boolean;
   key?: string;
   guard?: () => string | undefined;
-  /** The barrier for this call, when it differs from the pool's. */
   durable?: boolean;
-  /** Refuse with this message instead of using Python. */
   noPython?: string | undefined;
 };
 
@@ -301,8 +298,7 @@ export class LanePool {
 
   private blockPython(line: string, req: unknown, check: boolean, opt?: PoolOpts) {
     if (opt?.noPython !== undefined) return rpcErrorReply(req, line, -32000, opt.noPython);
-    const files = () => hasBridge() && existsSync(scriptsRoot + "/orch.py");
-    if (this.opts.canUsePython?.() === false || (check && !files()))
+    if (this.opts.canUsePython?.() === false || (check && !hasBridge(scriptsRoot)))
       return rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE);
     return opt?.guard?.();
   }

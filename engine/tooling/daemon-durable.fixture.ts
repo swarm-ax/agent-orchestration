@@ -116,7 +116,14 @@ export function tree(dir: string): Record<string, string> {
   for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
     const path = entry.parentPath + "/" + entry.name;
     if (path.startsWith(dir + "/ao/")) continue;
-    out[path] = entry.isFile() ? readFileSync(path, "base64") : "";
+    if (!entry.isFile()) out[path] = "";
+    else {
+      try {
+        out[path] = readFileSync(path, "base64");
+      } catch {
+        out[path] = "<unreadable>";
+      }
+    }
   }
   return out;
 }

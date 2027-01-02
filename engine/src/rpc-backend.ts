@@ -181,9 +181,9 @@ function resolveDurability(
   cwd: string,
   hasEnv: boolean,
   daemonDurable: boolean,
-  callerDurability?: CallerDurability,
+  caller?: CallerDurability,
 ): { durable: boolean; error: string | undefined } {
-  const { durable: asked, durableError, assets: given } = callerDurability ?? {};
+  const { durable: asked, durableError, assets: given } = caller ?? {};
   const raw = knownAssetsPath(env) ?? (given !== undefined && given !== "" ? given : undefined);
   const live: DurabilityRead =
     asked === "error"
@@ -201,23 +201,20 @@ export function planLine(
   line: string,
   request: unknown,
   daemon: { backend: Backend; pins: boolean; durable: boolean },
-  callerDurability?: CallerDurability,
+  caller?: CallerDurability,
 ): CallPlan {
   const context: unknown = JSON.parse(line.slice(0, line.indexOf("\t")));
-  const caller = record(context) ? context : {};
-  const hasEnv = record(caller.env);
-  const env = hasEnv ? (caller.env as Env) : process.env;
-  const cwd = typeof caller.cwd === "string" ? caller.cwd : ".";
+  const ctx = record(context) ? context : {};
+  const hasEnv = record(ctx.env);
+  const env = hasEnv ? (ctx.env as Env) : process.env;
+  const cwd = typeof ctx.cwd === "string" ? ctx.cwd : ".";
   const items: unknown[] = Array.isArray(request) ? request : [request];
   const noPython = env.AO_ALLOW_PYTHON === "0" ? NO_PYTHON : undefined;
   const ts = daemon.backend === "ts";
-  let error = ts ? undefined : noPython;
-  let durable = daemon.durable;
-  if (items.some(keyed)) {
-    const resolved = resolveDurability(env, cwd, hasEnv, daemon.durable, callerDurability);
-    durable = resolved.durable;
-    error ??= resolved.error;
-  }
+  const dur = items.some(keyed)
+    ? resolveDurability(env, cwd, hasEnv, daemon.durable, caller)
+    : { durable: daemon.durable, error: undefined };
+  let error = (ts ? undefined : noPython) ?? dur.error;
   if (error === undefined && (daemon.pins || !ts))
     for (const item of items) error ??= requestEngineError(item, env, cwd);
   const allowed = (item: unknown) =>
@@ -227,8 +224,8 @@ export function planLine(
     error,
     python,
     noPython,
-    durable,
-    shared: !python && (ts || durable === daemon.durable),
+    durable: dur.durable,
+    shared: !python && (ts || dur.durable === daemon.durable),
   };
 }
 
