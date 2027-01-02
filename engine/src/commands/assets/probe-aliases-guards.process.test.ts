@@ -284,8 +284,9 @@ process.stdout.write(JSON.stringify({
   assert.ok(lBlock.includes("used_percent: 50"), saved);
 });
 
-// R2 F1 (mid-request rotation): rotating A -> B inside target 1's transport must NOT publish target 1's 33% reading.
-void test("R2 F1: credential rotation during target 1 request prevents publishing target 1", (t) => {
+// R3 F1 (2-run cache-poisoning regression): rotating A -> B inside target 1's transport must NOT
+// publish A's 33% reading to assets.yaml AND must NOT cache 33% for credential B's next run.
+void test("R2 F1: credential rotation during target 1 request prevents publishing and caching target 1", (t) => {
   const root = tempDir(t, "probe-aliases-r2-f1-req-");
   const cwd = join(root, "cwd");
   const bin = join(root, "bin");
@@ -294,6 +295,7 @@ void test("R2 F1: credential rotation during target 1 request prevents publishin
   const assets = join(root, "assets.yaml");
   const ledger = join(root, "ledger.jsonl");
   const dir = join(root, ".claude");
+  const cacheDir = join(root, "usage-cache");
   account(dir);
   fs.writeFileSync(assets, DUP_YAML);
   const countFile = join(bin, "count");
@@ -303,26 +305,59 @@ void test("R2 F1: credential rotation during target 1 request prevents publishin
 const fs = require("node:fs");
 const n = fs.existsSync(${JSON.stringify(countFile)}) ? Number(fs.readFileSync(${JSON.stringify(countFile)}, "utf8")) + 1 : 1;
 fs.writeFileSync(${JSON.stringify(countFile)}, String(n));
-fs.writeFileSync(${JSON.stringify(join(dir, ".credentials.json"))}, '{"accessToken":"rotated-B"}');
 const args = process.argv.slice(2);
 const [before, after] = args[6].split("%{http_code} %{header_json}");
-const body = JSON.stringify({ five_hour: { utilization: 33, resets_at: ${JSON.stringify(RESET)} } });
-process.stdout.write(body + before + "200 {}" + after);
+if (n === 1) {
+  fs.writeFileSync(${JSON.stringify(join(dir, ".credentials.json"))}, '{"accessToken":"rotated-B"}');
+  const body = JSON.stringify({ five_hour: { utilization: 33, resets_at: ${JSON.stringify(RESET)} } });
+  process.stdout.write(body + before + "200 {}" + after);
+} else {
+  const body = JSON.stringify({ five_hour: { utilization: 19, resets_at: ${JSON.stringify(RESET)} } });
+  process.stdout.write(body + before + "200 {}" + after);
+}
 `,
     { mode: 0o755 },
   );
-  const res = runProbeCommand(
-    ["--assets", assets, "--ledger", ledger, "--now", NOW, "--available=claude:m,work:m"],
-    {
-      cwd,
-      env: { HOME: root, TMPDIR: root, PATH: bin, AO_HOST_ID: "probe-test", TZ: "UTC" },
-    },
-  );
-  assert.equal(res.status, "handled");
-  assert.equal(res.exitCode, 1);
+  const env = { HOME: root, TMPDIR: root, PATH: bin, AO_HOST_ID: "probe-test", TZ: "UTC" };
+  const argv = [
+    "--assets",
+    assets,
+    "--ledger",
+    ledger,
+    "--now",
+    NOW,
+    "--available=claude:m,work:m",
+  ];
+
+  // Run 1: rotates A -> B mid-request while returning 33% -> must neither publish nor cache 33%.
+  const run1 = runProbeCommand(argv, { cwd, env });
+  assert.equal(run1.status, "handled");
+  assert.equal(run1.exitCode, 1);
   assert.equal(Number(fs.readFileSync(countFile, "utf8")), 1);
-  assert.ok(!fs.readFileSync(assets, "utf8").includes("used_percent: 33"));
+  assert.equal(fs.readFileSync(assets, "utf8"), DUP_YAML);
   assert.equal(fs.existsSync(ledger), false);
+  assert.equal(fs.existsSync(hashFile(cacheDir, dir)), false);
+
+  // Run 2: with credential B, provider MUST be called (no poisoned 33% hit) and 19% is published.
+  const run2 = runProbeCommand(argv, { cwd, env });
+  assert.equal(run2.status, "handled");
+  assert.equal(run2.exitCode, 0, run2.stdout + run2.stderr);
+  assert.equal(Number(fs.readFileSync(countFile, "utf8")), 2);
+  const saved = fs.readFileSync(assets, "utf8");
+  assert.ok(!saved.includes("used_percent: 33"), saved);
+  assert.ok(saved.includes("used_percent: 19"), saved);
+  const rows = fs
+    .readFileSync(ledger, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { provider: string; used_percent: number });
+  assert.deepEqual(
+    rows.map((r) => [r.provider, r.used_percent]),
+    [
+      ["claude", 19],
+      ["work", 19],
+    ],
+  );
 });
 
 // R2 F1 (symlink retarget with same token): retargeting ~/.linked from ~/old (34%) to ~/new (15%)

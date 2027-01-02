@@ -205,7 +205,10 @@ export type ClaudePrepared = {
   readonly verifyToken: () => string | undefined;
 };
 
-type PrepareOptions = Options & { readonly account?: ClaudeAccount };
+type PrepareOptions = Options & {
+  readonly account?: ClaudeAccount;
+  readonly verifyIdentity?: () => boolean;
+};
 type ClaudePlan = s.ProbeSampleOutcome | (() => s.ProbeSampleOutcome);
 
 function resolveAccount(
@@ -261,8 +264,22 @@ export function prepareClaudePlan(
       : undefined;
   if (path !== undefined) checkCachePath(path);
   if (lexicalPath !== undefined) checkCachePath(lexicalPath);
-  const plan = cachedUsage(path, lexicalPath, now, context, token, () =>
-    prepareUsage(env, context.cwd, token, options),
+  const plan = cachedUsage(
+    path,
+    lexicalPath,
+    now,
+    context,
+    token,
+    () => prepareUsage(env, context.cwd, token, options),
+    () => {
+      try {
+        if (verifyToken() !== tokenDigest) return false;
+        if (options.verifyIdentity !== undefined) return options.verifyIdentity();
+        return (tryRealpath(dir.open) ?? dir.lexical) === realId;
+      } catch {
+        return false;
+      }
+    },
   );
   return { plan, tokenDigest, verifyToken };
 }
@@ -293,6 +310,7 @@ function cachedUsage(
   context: s.ProbeSamplerContext,
   token: string,
   prepare: () => () => Decoded | undefined,
+  stillBound: () => boolean,
 ): ClaudePlan {
   const initial = checkCaches(path, lexicalPath, now, context, token).decided;
   if (initial !== undefined) return initial;
@@ -311,6 +329,7 @@ function cachedUsage(
       path,
       { entry: latest.entry, last: lastKnown(latest.result, latest.fetched) },
       token,
+      stillBound,
     );
   };
 }
@@ -321,6 +340,7 @@ function settle(
   path: string | undefined,
   cache: { entry: PyObject; last: string },
   token: string,
+  stillBound: () => boolean,
 ): s.ProbeSampleOutcome {
   const ts = epochSeconds(now);
   // From this point even unexpected decoding or formatting errors must settle locally.
@@ -329,7 +349,7 @@ function settle(
       const until = ts + retrySeconds(reply.retryAfter, ts);
       const out = noted(`HTTP 429, backing off until ${clock(until)}`, cache.last);
       const entry = new Map(cache.entry).set("backoff_until", new PyFloat(until));
-      rewriteCache(path, entry);
+      if (stillBound()) rewriteCache(path, entry);
       return out;
     }
     if (Number.isInteger(reply.status) && reply.status >= 300 && reply.status <= 599)
@@ -346,7 +366,9 @@ function settle(
       out.result.status_note.includes(token)
     )
       return s.unverified("usage request failed");
-    if (out.ok) saveCache(path, { result: out.result, fetched_at: ts, backoff_until: 0 });
+    // Do not cache a response if the credential or account symlink changed during the request.
+    if (out.ok && stillBound())
+      saveCache(path, { result: out.result, fetched_at: ts, backoff_until: 0 });
     return out;
   } catch {
     return s.unverified("usage request failed");

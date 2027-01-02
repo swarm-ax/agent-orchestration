@@ -73,6 +73,7 @@ function prepareSampler(
       const { plan, tokenDigest, verifyToken } = prepareClaudePlan(cfg, c.now, context, {
         env: c.env,
         account,
+        verifyIdentity: () => realClaudeAccount(account.open, c.ops) === account.real,
       });
       return {
         live: typeof plan === "function",
@@ -115,6 +116,54 @@ function prepareSampler(
   };
 }
 
+type PreparedPlan = NonNullable<ReturnType<typeof prepareSampler>>;
+
+function wrapPlan(
+  pid: string,
+  kind: string,
+  cfg: h.ProbeRecord,
+  c: Context,
+  account: ClaudeAccount | undefined,
+  plan: PreparedPlan,
+  aliases: ReturnType<typeof createAliasCoordinator>,
+): () => ProbeTarget {
+  const run = (): ProbeSample => {
+    const out = plan.sample();
+    return out.ok
+      ? { kind: "verified", pid, cfg, result: out.result }
+      : { kind: "unverified", pid, text: out.error };
+  };
+  // Even a cached Claude reading reserves the account for this batch.
+  if (cfg.group !== undefined && typeof cfg.group !== "string") deferNow("unknown probe identity");
+  if (!plan.reserve) return () => ({ kind: "local", sample: run() });
+  const key =
+    account?.real !== undefined
+      ? JSON.stringify([kind, account.real])
+      : identity(kind, cfg, c, account);
+  const verifyIdentity = () => identity(kind, cfg, c, account);
+  const slot = aliases.register({
+    pid,
+    kind,
+    key,
+    cfg,
+    live: plan.live,
+    isPublicClaude: plan.isPublicClaude,
+    tokenDigest: plan.tokenDigest,
+    verifyToken: plan.verifyToken,
+    effectiveKey: plan.effectiveKey,
+    verifyIdentity,
+    run,
+  });
+  if (slot !== undefined)
+    return () => ({ kind: "live", pid, identity: { kind: "known", key }, run: slot.run });
+  return () => {
+    if (verifyIdentity() !== key) deferNow("probe account changed");
+    if (plan.verifyToken !== undefined && plan.verifyToken() !== plan.tokenDigest)
+      deferNow("probe account changed");
+    return { kind: "local", sample: run() };
+  };
+}
+
 export function prepareTargets(
   targets: readonly YamlMap[],
   c: Context,
@@ -125,10 +174,7 @@ export function prepareTargets(
   const assetsPath = c.raw ?? "assets.yaml";
   const allIds = targets.map((row) => h.strOf(row, "id")).filter(h.has);
   const seenByReal = new Map<string, string>();
-  const aliases = createAliasCoordinator({
-    assetsPath,
-    supplied: supplied !== undefined,
-  });
+  const aliases = createAliasCoordinator({ assetsPath, supplied: supplied !== undefined });
   const context: h.ProbeSamplerContext = {
     cwd: c.cwd,
     cacheDir: c.cacheDir,
@@ -154,50 +200,12 @@ export function prepareTargets(
         if (!seenByReal.has(account.real)) seenByReal.set(account.real, pid);
       }
       const plan = prepareSampler(kind, cfg, c, context, supplied, local, account);
-      if (plan === undefined) {
-        if (h.BUILTIN.has(kind)) deferNow(`sampler '${kind}'`);
-        return () => ({
-          kind: "local",
-          sample: { kind: "unverified", pid, text: `unverified (unknown probe kind ${kind})` },
-        });
-      }
-      const run = (): ProbeSample => {
-        const out = plan.sample();
-        return out.ok
-          ? { kind: "verified", pid, cfg, result: out.result }
-          : { kind: "unverified", pid, text: out.error };
-      };
-      // Even a cached Claude reading reserves the account for this batch.
-      if (cfg.group !== undefined && typeof cfg.group !== "string")
-        deferNow("unknown probe identity");
-      if (!plan.reserve) return () => ({ kind: "local", sample: run() });
-      const key =
-        account?.real !== undefined
-          ? JSON.stringify([kind, account.real])
-          : identity(kind, cfg, c, account);
-      const verifyIdentity = () => identity(kind, cfg, c, account);
-      const slot = aliases.register({
-        pid,
-        kind,
-        key,
-        cfg,
-        live: plan.live,
-        isPublicClaude: plan.isPublicClaude,
-        tokenDigest: plan.tokenDigest,
-        verifyToken: plan.verifyToken,
-        effectiveKey: plan.effectiveKey,
-        verifyIdentity,
-        run,
+      if (plan !== undefined) return wrapPlan(pid, kind, cfg, c, account, plan, aliases);
+      if (h.BUILTIN.has(kind)) deferNow(`sampler '${kind}'`);
+      return () => ({
+        kind: "local",
+        sample: { kind: "unverified", pid, text: `unverified (unknown probe kind ${kind})` },
       });
-      if (slot === undefined) {
-        return () => {
-          if (verifyIdentity() !== key) deferNow("probe account changed");
-          if (plan.verifyToken !== undefined && plan.verifyToken() !== plan.tokenDigest)
-            deferNow("probe account changed");
-          return { kind: "local", sample: run() };
-        };
-      }
-      return () => ({ kind: "live", pid, identity: { kind: "known", key }, run: slot.run });
     } catch (error) {
       const reason = deferralReason(error);
       if (reason === undefined) throw error;
