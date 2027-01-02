@@ -45,7 +45,7 @@ export function finishLaunchRefusal(
       : resolve(env.cwd, options.ledger),
     true,
   );
-  const routingEnv = {
+  const routingEnv: Parameters<typeof deferStamp>[1] = {
     cwd: env.cwd,
     assetsPath: env.assetsPath,
     repoRoot: env.repoRoot,
@@ -61,7 +61,7 @@ export function finishLaunchRefusal(
     return deferNow("launch refusal spec path needs Python");
   }
   const label = `spec-${gateDigest(realSpec).slice(0, 20)}`;
-  const repo = resolveGateRepo(repoDir, assets, env);
+  const repo = resolveGateRepo(repoDir, assets, fields, env);
   const assetView = { map: assets, text: assetsText };
   const now = precheckGate(
     { ledger: realLedger, assets: assetView, env: routingEnv, ref: label, repo },

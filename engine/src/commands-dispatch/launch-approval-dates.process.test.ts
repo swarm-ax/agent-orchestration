@@ -248,3 +248,84 @@ await test("launch no-offers defers cleanly when harness allowlist filters every
   assert.equal(native.gates, undefined);
   assert.equal(native.payloadExists, true);
 });
+
+await test("F2: invalid UTF-8 payload is preserved byte-for-byte like Python", () => {
+  const box = createBox({ rawLedger: "" });
+  try {
+    writeFileSync(
+      box.env.assetsPath,
+      `${BASE_ASSETS}preferences:\n  approved_emergency:\n    - {target: ${MODEL}, until: "${UNREADABLE[0]}"}\n`,
+    );
+    writeFileSync(join(box.work, "task.launch.yaml"), SPEC);
+    writeFileSync(
+      join(box.work, "brief.txt"),
+      "GOAL: Fix it.\nCONTEXT / KNOWN FACTS: Three items.\nVERIFICATION: Run tests.\n",
+    );
+    const badBytes = Buffer.concat([
+      Buffer.from('{"modelSelection":{},"clientRequestId":"'),
+      Buffer.from([0xff]),
+      Buffer.from('"}'),
+    ]);
+    const payloadPath = join(box.work, "task.payload.json");
+    const args = ["launch", "task.launch.yaml", "--now", NOW];
+    resetState(box, false);
+    writeFileSync(payloadPath, badBytes);
+    const native = runInBox(box, true, args);
+    const nativeBytes = existsSync(payloadPath) ? readFileSync(payloadPath) : undefined;
+    resetState(box, false);
+    writeFileSync(payloadPath, badBytes);
+    const python = runInBox(box, false, args);
+    const pythonBytes = existsSync(payloadPath) ? readFileSync(payloadPath) : undefined;
+    assert.equal(native.rc, python.rc, "rc");
+    assert.equal(native.stdout, python.stdout, "stdout");
+    assert.equal(native.stderr, python.stderr, "stderr");
+    assert.deepEqual(native.ledger, python.ledger, "ledger");
+    assert.deepEqual(native.gates, python.gates, "gates");
+    assert.equal(native.payloadExists, true, "native must preserve invalid UTF-8 payload");
+    assert.equal(python.payloadExists, true, "python must preserve invalid UTF-8 payload");
+    assert.deepEqual(nativeBytes, badBytes);
+    assert.deepEqual(pythonBytes, badBytes);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+await test("F3: subdirectory .agents/orchestration.md Repo-name sets gate key like Python", () => {
+  const box = createBox({ rawLedger: "" });
+  try {
+    mkdirSync(join(box.work, "sub", ".agents"), { recursive: true });
+    writeFileSync(join(box.work, "sub", ".agents", "orchestration.md"), "- Repo-name: inner\n");
+    writeFileSync(
+      box.env.assetsPath,
+      `${BASE_ASSETS}preferences:\n  approved_emergency:\n    - {target: ${MODEL}, until: "${UNREADABLE[0]}"}\n`,
+    );
+    writeFileSync(join(box.work, "task.launch.yaml"), SPEC.replace("repo: .", "repo: sub"));
+    writeFileSync(
+      join(box.work, "brief.txt"),
+      "GOAL: Fix it.\nCONTEXT / KNOWN FACTS: Three items.\nVERIFICATION: Run tests.\n",
+    );
+    const args = ["launch", "task.launch.yaml", "--now", NOW];
+    resetState(box, true);
+    const native = runInBox(box, true, args);
+    resetState(box, true);
+    const python = runInBox(box, false, args);
+    assertGateParity(native, python, "sub repo");
+    assert.ok(
+      Object.keys(native.gates ?? {}).some((key) => key.startsWith("launch:inner/")),
+      `expected launch:inner/ gate key, got ${Object.keys(native.gates ?? {}).join(", ")}`,
+    );
+    // Without its own policy, a subdirectory falls back to the Git root Repo-name.
+    rmSync(join(box.work, "sub", ".agents", "orchestration.md"));
+    resetState(box, true);
+    const nativeFallback = runInBox(box, true, args);
+    resetState(box, true);
+    const pythonFallback = runInBox(box, false, args);
+    assertGateParity(nativeFallback, pythonFallback, "sub fallback repo");
+    assert.ok(
+      Object.keys(nativeFallback.gates ?? {}).some((key) => key.startsWith("launch:orchard/")),
+      `expected launch:orchard/ gate key, got ${Object.keys(nativeFallback.gates ?? {}).join(", ")}`,
+    );
+  } finally {
+    rmSync(box.root, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 import { deferStamp, sortJson } from "../commands-routing/defer-gate-digest.ts";
 import { aliasRepo, repoAliases, repoKey, validRepoName } from "../commands/landing/identity.ts";
-import { itemRepo } from "../commands/ledger/log-repo.ts";
+import { logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
 import type { LaunchResolveRefusal } from "./launch-resolve.ts";
 import type { ParsedLaunchSpec } from "./launch-spec.ts";
@@ -55,11 +55,18 @@ export function gateInputsDigest(
   return createHash("sha256").update(body).digest("hex");
 }
 
-export function resolveGateRepo(repoDir: string, assets: YamlMap, env: DispatchEnv): string {
+export function resolveGateRepo(
+  repoDir: string,
+  assets: YamlMap,
+  fields: ReadonlyMap<string, string>,
+  env: DispatchEnv,
+): string {
   const aliases = repoAliases(assets);
+  const named = fields.get("Repo-name");
+  if (named !== undefined && validRepoName(named)) return aliasRepo(named, aliases) ?? named;
   const where = { cwd: repoDir, env: env.env ?? {} };
-  const fromGit = itemRepo(where, aliases);
-  if (fromGit !== undefined) return fromGit;
+  const fromCheckout = logCheckoutRepo(where, aliases);
+  if (fromCheckout !== undefined) return fromCheckout;
   const fallback = repoKey(resolve(repoDir));
   return aliasRepo(fallback, aliases) ?? fallback;
 }
