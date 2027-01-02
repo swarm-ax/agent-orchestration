@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
 import { hasDroppedGitStateEnv } from "../../core/git-exec.ts";
@@ -82,9 +82,18 @@ export function resolveItemRepo(
   } catch {
     return deferNow("checkout missing or unreadable");
   }
+  let policyDir = dir;
+  if (expanded.split("/").includes("..")) {
+    try {
+      const realProbe = realpathSync.native(probe);
+      if (realProbe !== realpathSync.native(dir)) policyDir = realProbe;
+    } catch {
+      return deferNow("checkout realpath failed");
+    }
+  }
   if (hasDroppedGitStateEnv(env.env, []))
     deferNow("Git state variables need Python before selecting repository policy");
-  const top = toplevel({ cwd: dir, env: env.env }) ?? dir;
-  const root = openPolicy(dir).found ? dir : top;
+  const top = toplevel({ cwd: policyDir, env: env.env }) ?? policyDir;
+  const root = openPolicy(policyDir).found ? policyDir : top;
   return { dir, root };
 }

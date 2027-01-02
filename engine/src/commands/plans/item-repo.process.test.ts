@@ -578,6 +578,24 @@ const cases: RepoCase[] = [
     ],
     links: [["link", "target/deep"]],
   },
+  {
+    name: "R3: --repo link/.. loads policy from real target (target/AGENTS.md Board defers)",
+    args: () => ["p.md", "a", "--state", "pending", "--repo", "link/..", ...NOW],
+    files: { "p.md": BASE },
+    repos: [
+      {
+        path: "target",
+        git: "https://github.com/acme/widget.git",
+        files: {
+          "AGENTS.md": '## Orchestration\n\n- Board: {"state_prefixes":{"pending":["todo"]}}\n',
+          "deep/.keep": "",
+        },
+      },
+    ],
+    links: [["link", "target/deep"]],
+    defers: true,
+    reason: "Board",
+  },
 ];
 
 for (const c of cases) {
