@@ -1,5 +1,6 @@
 // The production `Locks` (#1624): Python's landing locks are `.lock.sqlite` files `_sqlite_lock`
-// takes, and these take the same files through the engine's lock database. Python's `_open_lock_db`
+// takes, and these take the same files through the engine's lock database. Only the lock of the CI
+// advisories is a plain file, which `_file_lock` takes. Python's `_open_lock_db`
 // checks come first, so an unusable file gives the same `LandingLockUnusable` text.
 import { accessSync, closeSync, constants, lstatSync, openSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -68,13 +69,37 @@ function writerActive(path: string): boolean {
   }
 }
 
+/** Takes `core._file_lock` of a path and gives its release. Without `create` it makes no file. */
+type HoldFile = (path: string, create: boolean) => () => void;
+let holdFile: HoldFile | undefined;
+/** Sets how to take the locks that are no lock database (`file-lock.ts`), which the compiled engine cannot. */
+export const useFileLock = (hold: HoldFile | undefined): void => {
+  holdFile = hold;
+};
+
+function fileLocked<T>(path: string, create: boolean, work: () => T): T {
+  markLock();
+  if (holdFile === undefined) throw new Defer("Python takes this landing lock with flock");
+  const release = holdFile(path, create);
+  try {
+    return work();
+  } finally {
+    release();
+  }
+}
+
+/** `work` under a lock that is no lock database, for a caller that only reads: it makes no file. */
+export const peekFileLocked = <T>(path: string, work: () => T): T => fileLocked(path, false, work);
+
+const isLockDb = (path: string): boolean => path.endsWith(".lock.sqlite");
+
 function tryLock<T>(
   path: string,
   work: () => T,
   before?: () => void,
 ): { readonly value: T } | undefined {
   markLock();
-  if (!path.endsWith(".lock.sqlite")) throw new Defer("Python takes this landing lock with flock");
+  if (!isLockDb(path)) throw new Defer("Python takes this landing lock with flock");
   if (before) {
     const busy = writerActive(path);
     before();
@@ -116,6 +141,7 @@ export const nodeLocks = (
 ): Locks => ({
   tryLock: (path, work) => tryLock(path, work, before),
   lock<T>(path: string, work: () => T): T {
+    if (!isLockDb(path)) return fileLocked(path, true, work);
     const locked = (): T => {
       wait?.stop();
       return work();

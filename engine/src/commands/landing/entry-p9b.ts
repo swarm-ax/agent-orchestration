@@ -32,6 +32,8 @@ function withReplay<T>(
   co.locked = () => {
     effects.locked = true;
   };
+  const unsavedCi: f.UnsavedCi = { texts: new Map(), saves: [] };
+  co.unsavedCi = unsavedCi;
   const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
   let result: T;
   try {
@@ -46,6 +48,7 @@ function withReplay<T>(
       return fail("landing could not finish after locking; check the ledger and rerun land-check");
     throw error;
   }
+  f.saveCiAdvisories(unsavedCi);
   try {
     replay.close();
   } catch (cleanup) {

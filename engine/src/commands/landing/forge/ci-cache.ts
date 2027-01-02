@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 
 import { pyInt } from "../../review/report-text.ts";
 import { reportForgeCi } from "./ci-report.ts";
+import { ahead, type UnsavedCi } from "./ci-unsaved.ts";
 import { PyOSError, PyValueError } from "./errors.ts";
 import { pyDumps } from "./executable.ts";
 import { heldOutput } from "./forge-text.ts";
@@ -21,6 +22,8 @@ export interface CiPorts {
   /** `core._FULL` (`--full`): every advisory prints, seen or not. */
   readonly full: boolean;
   readonly out: (line: string) => void;
+  /** Where the cache waits until the command has answered. Without it each report saves it. */
+  readonly unsaved?: UnsavedCi | undefined;
 }
 
 const LIMIT = 500;
@@ -73,7 +76,7 @@ export function newCiAdvisories(
       const fresh = [...fingerprints.keys()].filter((digest) => !seen.has(digest));
       const updated = [...seen, ...fresh].slice(-limit);
       if (!unchanged(updated, cached))
-        files.atomicText(path, `${pyDumps(updated.map((s): PyJson => s))}\n`);
+        files.atomicText(path, `${pyDumps(updated.map((s): PyJson => s))}\n`, true);
       return [...fingerprints]
         .filter(([digest]) => !seen.has(digest) || full)
         .map(([, message]) => message);
@@ -92,8 +95,11 @@ export const reportLandingForgeCi = (ports: CiPorts, ledger: string, state: PyOb
 function report(ports: CiPorts, ledger: string, state: PyObject): void {
   const { advisories } = reportForgeCi(state, { draftSkipsOnly: true }, ports.out);
   if (advisories.size === 0) return;
-  for (const message of newCiAdvisories(ports, ledger, state, advisories))
+  const { unsaved } = ports;
+  const seen = unsaved === undefined ? ports : { ...ports, ...ahead(ports, unsaved) };
+  for (const message of newCiAdvisories(seen, ledger, state, advisories))
     ports.out(
       `advisory: CI at ${pyStr(at(state, "head"))}: ${message}; ${advisories.get(message) ?? ""}`,
     );
+  unsaved?.saves.push(() => void newCiAdvisories(ports, ledger, state, advisories));
 }

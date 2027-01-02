@@ -1,9 +1,13 @@
+import { holdFile } from "../commands/landing/forge/file-lock.ts";
+import { useFileLock } from "../commands/landing/forge/node-locks.ts";
 import { fileFlock } from "../idempotency-store.ts";
 import { keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
 import * as slices from "./entry.ts";
 import { gateCall, keyedGates, unkeyed } from "./keyed-gates.ts";
 import { optedIn, readFile } from "./wire-assets.ts";
 import type { Dispatch } from "./wire.ts";
+
+useFileLock(holdFile);
 
 export { keyedGates };
 export { takeKey } from "./keyed-cli.ts";

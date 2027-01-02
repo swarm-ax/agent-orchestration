@@ -15,8 +15,8 @@ import {
 // only while the gate still passes. Node's own Python child exits 97, so a deferral is never taken
 // for an engine answer.
 export const DEFERRED = { status: 97, stdout: "", stderr: "" };
-const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
-const bridge = fileURLToPath(new URL("../../bridge.py", import.meta.url));
+export const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
+export const bridge = fileURLToPath(new URL("../../bridge.py", import.meta.url));
 export const REF = "github.com/org/demo#15";
 
 export const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Merge-queue: on\n");
@@ -27,7 +27,7 @@ export const store = join(state, ".idempotency");
 export const live = join(fx.dir, "live.json");
 const calls = join(fx.dir, "calls");
 export const adapter = join(fx.dir, "adapter");
-const stub = join(fx.dir, "stub");
+export const stub = join(fx.dir, "stub");
 mkdirSync(stub);
 writeFileSync(join(stub, "python3"), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
 writeFileSync(join(stub, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
