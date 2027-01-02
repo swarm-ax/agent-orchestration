@@ -277,14 +277,10 @@ const pathParityCases: readonly (readonly [string, readonly string[]])[] = [
   ["dot-test bare", [".test"]],
   ["trailing slash", ["engine/src/"]],
   ["trailing dot segment", ["foo/bar/."]],
-  ["trailing dot after name", ["a.b."]],
-  ["dot-leading trailing dot", [".a."]],
   ["single char", ["a"]],
   ["single dot", ["."]],
-  ["double dot", [".."]],
-  ["leading double dot py", ["..py"]],
-  ["leading triple dot py", ["...py"]],
-  ["leading double dot test", ["..test"]],
+  ["internal double dot py", ["a..py"]],
+  ["dot-leading name py", [".a.py"]],
   ["parent segment", ["foo/../bar"]],
   ["absolute path", ["/abs/a.ts"]],
   ["double slash", ["//double/a.ts"]],
@@ -316,6 +312,21 @@ same("--paths missing at end", {}, [...REVIEWER, "--paths"], {
   exit: 2,
   says: "argument --paths: expected at least one argument",
 });
+same(
+  "--paths stops at --now",
+  {},
+  [...REVIEWER, "--repo=orchard", "--paths", "src/a.ts", "--now", NOW],
+  { rows: 1 },
+);
+same(
+  "--paths stops at --bogus",
+  {},
+  [...REVIEWER, "--now", NOW, "--paths", "src/a.ts", "--bogus"],
+  {
+    exit: 2,
+    says: "unrecognized arguments: --bogus",
+  },
+);
 for (const [label, given] of [
   ["attached empty", ["--paths="]],
   ["empty arg", ["--paths", ""]],
@@ -327,6 +338,20 @@ for (const [label, given] of [
   ["before --plans-dir", ["--paths", "--plans-dir"]],
   ["before unknown flag", ["--paths", "--unknown-flag"]],
   ["missing with url", ["--paths", "https://example.com/a", "--paths"]],
+  ["trailing dot after name", ["--paths", "a.b."]],
+  ["dot-leading trailing dot", ["--paths", ".a."]],
+  ["trailing dot test", ["--paths", "archivo.test."]],
+  ["double dot", ["--paths", ".."]],
+  ["leading double dot py", ["--paths", "..py"]],
+  ["leading triple dot py", ["--paths", "...py"]],
+  ["leading double dot test", ["--paths", "..test"]],
+  ["dir leading double dot py", ["--paths", "src/..py"]],
+  ["dir leading triple dot py", ["--paths", "src/...py"]],
+  ["dir leading double dot test", ["--paths", "src/..test"]],
+  ["star then -1", ["--paths", "*", "-1"]],
+  ["star then -", ["--paths", "*", "-"]],
+  ["star then -space here", ["--paths", "*", "-space here"]],
+  ["path then -1 before --now", ["--paths", "src/a.ts", "-1", "--now", NOW]],
 ] as const)
   defers(`--paths ${label}`, {}, [...REVIEWER, ...given], "flag value needs argparse");
 same("a value after --paths=", {}, [...REVIEWER, "--paths=src/a.ts", "src/b.ts"], {

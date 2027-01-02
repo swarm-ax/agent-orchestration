@@ -295,11 +295,9 @@ function taskShape(risk: string, paths?: string[]): PyObject {
   for (const file of files) {
     const parts = file.toLowerCase().split("/");
     const name = parts.pop() ?? "";
-    // Match Python's PurePosixPath: stem must contain at least one non-dot character.
     const dot = name.lastIndexOf(".");
-    const hasSuffix = dot > 0 && name.slice(0, dot).replaceAll(".", "") !== "";
-    const stem = hasSuffix ? name.slice(0, dot) : name;
-    if (hasSuffix) suffixes.add(name.slice(dot));
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    if (dot > 0) suffixes.add(name.slice(dot));
     if (
       parts.some((part) => ["test", "tests", "__tests__"].includes(part)) ||
       stem.startsWith("test_") ||
