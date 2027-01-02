@@ -6,7 +6,6 @@ import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { safeRef } from "../ledger/attempt.ts";
 import { parsedLine } from "../ledger/gate-state.ts";
 import {
   AppendFailed,
@@ -24,17 +23,59 @@ import { appendReviewStream, reviewRotation, type StorageAssets } from "./review
 import { indexKey } from "./row-types.ts";
 
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
+const SHORT_CLAIM = pythonRegex(String.raw`\A(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
+const HTTP_DASH_CLAIM = pythonRegex(String.raw`\Ahttps?:-`, "i");
+const LOCAL_PATH = pythonRegex(String.raw`\A(?:[/~\\]|\.\.?/|[A-Za-z]:[\\/])`);
 const DROPPED = ["idempotency_key", "_adjudications"];
+
+const unverifiedRef = (): Row => ({
+  version: 1,
+  kind: "unverified",
+  item_kind: "unknown",
+  item_id: "",
+  claim: "",
+});
+
+/** Whether Python's `_claim(core, value)` returns a non-None tuple. */
+function isClaimRef(value: string): boolean {
+  return (
+    value.includes("://") ||
+    value.includes("#") ||
+    SHORT_CLAIM.test(value) ||
+    HTTP_DASH_CLAIM.test(value)
+  );
+}
+
+/** Python `len(str)`: Unicode code points rather than UTF-16 code units. */
+function codePointLength(value: string): number {
+  let count = 0;
+  for (
+    let index = 0;
+    index < value.length;
+    index += (value.codePointAt(index) ?? 0) > 0xffff ? 2 : 1
+  )
+    count += 1;
+  return count;
+}
+
+/** Python `re.split(r"[/\\]", value.rstrip("/\\"))[-1]` for local filesystem paths. */
+function stripLocalPath(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === "/" || value[end - 1] === "\\")) end -= 1;
+  let start = end;
+  while (start > 0 && value[start - 1] !== "/" && value[start - 1] !== "\\") start -= 1;
+  return value.slice(start, end);
+}
 
 /** `inherited_ref(previous)`: a repeated turn keeps its first row's identity, never the checkout's. */
 export function inheritedRef(previous: Row): unknown {
   if (Object.hasOwn(previous, "ref_identity")) return previous.ref_identity;
-  const value = previous.ref;
-  if (typeof value !== "string" || value === "")
-    return { version: 1, kind: "unverified", item_kind: "unknown", item_id: "", claim: "" };
-  // `_claim` and the 64-character rule need the identity rules; a plain local name has neither.
-  if (!safeRef(value)) throw new Defer("the inherited ref identity needs the claim rules");
-  return { version: 1, kind: "local", namespace: previous.repo ?? null, local_id: value };
+  const value = Object.hasOwn(previous, "ref") ? previous.ref : undefined;
+  if (typeof value !== "string" || value === "") return unverifiedRef();
+  if (isClaimRef(value) || codePointLength(value) === 64) return unverifiedRef();
+  const repo = Object.hasOwn(previous, "repo") ? (previous.repo ?? null) : null;
+  const localId = LOCAL_PATH.test(value) ? stripLocalPath(value) : value;
+  return { version: 1, kind: "local", namespace: repo, local_id: localId };
 }
 
 /** `_append_review`: `effective` with the fields it sets, and the row it hands to `_append_ledger`. */
