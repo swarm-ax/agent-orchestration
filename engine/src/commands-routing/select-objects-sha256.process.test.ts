@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout } from "node:timers/promises";
 
 import { ReadJournal } from "../commands/review/entry-e1.ts";
-import type { Git } from "../commands/review/refs.ts";
 import { objectProbe } from "./select-objects.ts";
+
+async function stablePack(path: string): Promise<void> {
+  const ready = lstatSync(path).ctimeMs + 2001;
+  for (let i = 0; i < 25 && Date.now() < ready; i++) await setTimeout(100);
+}
 
 await test("F7: SHA-256 repo defers on 40-char prefix OID and tracks full 64-char OID arrival", () => {
   const root = mkdtempSync(join(tmpdir(), "select-objects-sha256-"));
   try {
-    const git: Git = (args, input) => {
+    const git: Parameters<typeof objectProbe>[0] = (args, input) => {
       const r = spawnSync("git", args, { cwd: root, input, encoding: null });
       const stdoutBytes = Buffer.from(r.stdout);
       const stdout = stdoutBytes.toString("utf8");
@@ -44,6 +49,52 @@ await test("F7: SHA-256 repo defers on 40-char prefix OID and tracks full 64-cha
     assert.equal(written.code, 0);
     assert.equal(written.stdout.trim(), fullOid);
     assert.equal(journal.verify(), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+await test("F8: git prune --expire=now between batch and query defers on pruned loose object while packed object stays present", async () => {
+  const root = mkdtempSync(join(tmpdir(), "select-objects-prune-"));
+  try {
+    const git: Parameters<typeof objectProbe>[0] = (args, input) => {
+      const r = spawnSync("git", args, { cwd: root, input, encoding: null });
+      const stdoutBytes = Buffer.from(r.stdout);
+      const stdout = stdoutBytes.toString("utf8");
+      return {
+        code: r.status ?? -1,
+        stdout,
+        stderr: Buffer.from(r.stderr).toString("utf8"),
+        text: stdout,
+        stdoutBytes,
+      };
+    };
+    assert.equal(git(["init"]).code, 0);
+    writeFileSync(join(root, "a.txt"), "first\n");
+    writeFileSync(join(root, "b.txt"), "unreferenced-to-prune\n");
+    writeFileSync(join(root, "packed.txt"), "packed-object\n");
+    const oidA = git(["hash-object", "-w", "a.txt"]).stdout.trim();
+    const oidB = git(["hash-object", "-w", "b.txt"]).stdout.trim();
+    const oidPacked = git(["hash-object", "-w", "packed.txt"]).stdout.trim();
+    const packDir = join(root, ".git", "objects", "pack");
+    mkdirSync(packDir, { recursive: true });
+    assert.equal(
+      git(["pack-objects", "-q", ".git/objects/pack/base"], Buffer.from(oidPacked + "\n")).code,
+      0,
+    );
+    assert.equal(git(["prune-packed"]).code, 0);
+    await stablePack(packDir);
+
+    const journal = new ReadJournal();
+    const probe = objectProbe(git, {}, journal, () => [oidA, oidB, oidPacked]);
+    assert.equal(probe(oidA), true);
+    assert.equal(git(["prune", "--expire=now"]).code, 0);
+    assert.equal(git(["cat-file", "-e", oidB]).code, 1);
+    assert.throws(() => probe(oidB), {
+      message: "Git loose object disappeared during lookup",
+    });
+    assert.equal(probe(oidPacked), true);
+    assert.equal(journal.verify(), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
