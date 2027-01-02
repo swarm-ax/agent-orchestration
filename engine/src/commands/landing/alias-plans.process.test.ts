@@ -300,3 +300,75 @@ for (const [title, rows] of r1r2Controls)
       assert.equal(actionOf(native.reply.stdout), actionOf(python.reply.stdout));
       assert.equal(native.wrote, python.wrote);
     });
+
+for (const [label, kind] of [
+  ["plan", "plan"],
+  ["ownPlan", "ownPlan"],
+  ["planFinding", "planFinding"],
+] as const)
+  for (const host of both)
+    void test(`1c F1 --base only absent ${label}: ${host}`, (t) => {
+      const fx = makeRepoFixture("## Orchestration\n- Repo-name: example\n- Land: squash merge\n");
+      t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+      const [authority, path] =
+        host === "github" ? ["github.com", "org/demo"] : ["forge.example", "team/example"];
+      const project = `${authority}/${path}`;
+      const target = `${project}#7`;
+      git(fx.repo, [
+        "remote",
+        "set-url",
+        "origin",
+        host === "github" ? `https://${project}.git` : `git@forge.example:team/example`,
+      ]);
+      const stateDir = join(fx.dir, "state");
+      const ledger = join(stateDir, "ledger.jsonl");
+      const gates = join(stateDir, "gates.json");
+      const planRepo = kind === "ownPlan" ? "example" : "candidate";
+      const ref_identity = { version: 1, kind: "local", namespace: planRepo, local_id: "work" };
+      const rows = [
+        { ...cleanRow("work", fx.base, fx.head, "w1"), repo: planRepo, ...work, ref_identity },
+        {
+          ...cleanRow("work", fx.base, fx.head, "w2"),
+          repo: planRepo,
+          result: "clean",
+          ref_identity,
+        },
+        ...(kind === "planFinding"
+          ? [{ ...cleanRow("PR-7", fx.base, fx.head, "f"), repo: "candidate", result: "findings" }]
+          : []),
+      ];
+      const data = rows.map((row) => JSON.stringify(row) + "\n").join("");
+      const args = [
+        "--repo",
+        fx.repo,
+        "--ref",
+        target,
+        "--risk",
+        "low",
+        "--base",
+        fx.base,
+        "--repo-name",
+        "candidate",
+        "--ledger",
+        ledger,
+        "--assets",
+        fx.assets,
+      ];
+      const reset = () => {
+        rmSync(stateDir, { recursive: true, force: true });
+        mkdirSync(stateDir);
+        writeFileSync(ledger, data);
+      };
+      reset();
+      const python = runPy(args, fx.repo, fx.env);
+      assert.equal(existsSync(gates), false);
+      assert.equal(readFileSync(ledger, "utf8"), data);
+      reset();
+      const native = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
+      assert.equal(existsSync(gates), false);
+      assert.equal(readFileSync(ledger, "utf8"), data);
+      assert.equal(native.status, "handled", JSON.stringify(native));
+      assert.equal(native.exitCode, python.exitCode);
+      assert.equal(actionOf(native.stdout), actionOf(python.stdout));
+      assert.ok(actionOf(native.stdout).includes("review-round --cap"), native.stdout);
+    });

@@ -57,7 +57,8 @@ export function planEdge(request: AliasRequest, subject: Subject): PlanEdge | un
   const missing = label === undefined ? null : unknownPlan(label, given);
   if (!named(a, "plan_ref") && !local.some(([, r]) => r.get("event") === "implementation"))
     return { subject, action: missing };
-  const [base, head] = [planSha(a["base"]), planSha(a["head"])];
+  const rawHead = a["head"] ?? git(["rev-parse", "--verify", "HEAD^{commit}"]).text;
+  const [base, head] = [planSha(a["base"]), planSha(rawHead)];
   if (base === undefined || head === undefined || base === head)
     return { subject, action: missing };
   const plans: Local[] = [];
@@ -75,7 +76,7 @@ export function planEdge(request: AliasRequest, subject: Subject): PlanEdge | un
   };
   let action: string | null = null;
   try {
-    const hold = planRefusal(a, subject.project ?? "", local, ctx);
+    const hold = planRefusal({ ...a, base, head }, subject.project ?? "", local, ctx);
     action = typeof hold === "string" ? hold : null;
   } catch (error) {
     if (error instanceof Defer) return undefined;
