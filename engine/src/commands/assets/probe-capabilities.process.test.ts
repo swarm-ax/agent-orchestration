@@ -130,7 +130,7 @@ void test("handles absent, unreadable, and invalid UTF-8 ledger evidence", (t) =
   );
 });
 
-void test("refuses invalid flags before any writes while deferring supported options", (t) => {
+void test("refuses invalid flags before any writes while admitting probe options and deferring keyed runs", (t) => {
   const input = fixture(t, EMPTY_ASSETS);
   for (const flag of ["--as-of", "--window"]) {
     const args = ["--capabilities", "--assets", "assets.yaml", flag, NOW];
@@ -140,29 +140,48 @@ void test("refuses invalid flags before any writes while deferring supported opt
     assert.deepEqual(native(args, input), expected);
   }
   for (const flags of [["--init"], ["--fresh"], ["--provider", "pool-a"]]) {
-    assert.equal(
-      native(["--capabilities", "--assets", "assets.yaml", ...flags], input).status,
-      "defer",
-    );
+    const oracle = fixture(t, EMPTY_ASSETS);
+    const engine = fixture(t, EMPTY_ASSETS);
+    const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW, ...flags];
+    assert.deepEqual(runProbeCapabilities(args, engine), python(args, oracle));
   }
+  assert.equal(
+    native(["--capabilities", "--assets", "assets.yaml", "--idempotency-key", "k"], input).status,
+    "defer",
+  );
   const before = snapshot(input.cwd);
   const unknown = ["--capabilities", "--unknown"];
   assert.deepEqual(runProbeCommand(unknown, input), python(unknown, input));
   assert.deepEqual(snapshot(input.cwd), before);
 });
 
-void test("a fresh capability probe defers before sampling or effects when Claude needs Python", (t) => {
+void test("a fresh capability probe invokes the supplied sampler and defers only when keyed", (t) => {
   const input = fixture(t, EMPTY_ASSETS + "  - id: claude\n");
   input.env.AGENT_ORCHESTRATION_ASSETS = join(input.cwd, "assets.yaml");
   writeFileSync(join(input.cwd, "ledger.jsonl"), "{}\n");
   const before = snapshot(input.cwd);
-  const claude = t.mock.fn(() => assert.fail("capability preflight invoked a sampler"));
-  const result = beforeEffects(() =>
-    runProbeCommand(["--capabilities", "--fr"], { ...input, samplers: { claude } }),
+  const blocked = t.mock.fn(() => assert.fail("keyed capability preflight invoked a sampler"));
+  const keyed = beforeEffects(() =>
+    runProbeCommand(["--capabilities", "--fr", "--idempotency-key=test"], {
+      ...input,
+      samplers: { claude: blocked },
+    }),
   );
-  assert.deepEqual(result, { status: "defer", reason: "provider sampling needs Python" });
-  assert.equal(claude.mock.callCount(), 0);
+  assert.deepEqual(keyed, { status: "defer", reason: "probe --idempotency-key needs Python" });
+  assert.equal(blocked.mock.callCount(), 0);
   assert.deepEqual(snapshot(input.cwd), before);
+
+  const sampled = t.mock.fn(() => ({
+    ok: true as const,
+    result: { used_percent: 42, window: "5h", resets_at: "2026-12-25T16:00:00+00:00" },
+  }));
+  const res = runProbeCommand(["--capabilities", "--fr", "--now", NOW], {
+    ...input,
+    samplers: { claude: sampled },
+  });
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 0, res.stdout + res.stderr);
+  assert.equal(sampled.mock.callCount(), 1);
 });
 
 void test("probe argument refusals agree with the isolated Python oracle", (t) => {
@@ -204,28 +223,35 @@ void test("probe argument refusals agree with the isolated Python oracle", (t) =
   assert.deepEqual(runProbeCommand(["--cap"], input), python(["--cap"], input));
 });
 
-void test("an unscoped capability probe leaves harness overlays to Python", (t) => {
-  const box = fixture(
-    t,
-    EMPTY_ASSETS + "  - id: manual\nharnesses: {t3: {providers: {manual: {}}}}\n",
-  );
-  box.env.AGENT_ORCHESTRATION_HARNESS = "t3";
-  const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
-  assert.deepEqual(native(args, box), { status: "defer", reason: "harnesses overlay" });
-  const scoped = [...args, "--available", "manual:m"];
-  const expected = python(scoped, box);
-  assert.equal(expected.exitCode, 0, expected.stderr);
-  assert.deepEqual(native(scoped, box), expected);
+void test("an unscoped and scoped capability probe handle harness overlays matching Python", (t) => {
+  const yaml = EMPTY_ASSETS + "  - id: manual\nharnesses: {t3: {providers: {manual: {}}}}\n";
+  for (const extra of [[], ["--available", "manual:m"]]) {
+    const oracle = fixture(t, yaml);
+    const engine = fixture(t, yaml);
+    oracle.env.AGENT_ORCHESTRATION_HARNESS = "t3";
+    engine.env.AGENT_ORCHESTRATION_HARNESS = "t3";
+    const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW, ...extra];
+    const expected = python(args, oracle);
+    assert.equal(expected.exitCode, 0, expected.stderr);
+    assert.deepEqual(native(args, engine), expected);
+  }
 });
 
-void test("defers unsupported state and ledger layouts before any writes", (t) => {
+void test("handles missing assets, codex, and expired manual pools while deferring unsafe ledger layouts", (t) => {
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
   for (const assets of [
     undefined,
     "providers:\n  - id: codex\n",
     "providers:\n  - id: manual\n    status: exhausted\n    exhausted_until: 2025-12-25\n",
   ]) {
-    assert.equal(native(args, fixture(t, assets)).status, "defer");
+    const oracle = fixture(t, assets);
+    const engine = fixture(t, assets);
+    const expected = python(args, oracle);
+    assert.equal(expected.exitCode, 0, expected.stderr);
+    assert.deepEqual(runProbeCapabilities(args, engine), {
+      ...expected,
+      stdout: expected.stdout.replaceAll(oracle.cwd, engine.cwd),
+    });
   }
   for (const suffix of [".rollup-0000000000000001"]) {
     const input = fixture(t, EMPTY_ASSETS);
@@ -287,7 +313,7 @@ for (const [variable, defaultDir, file, content] of [
   ["CODEX_HOME", ".codex", "config.toml", 'service_tier = "fast"\n'],
   ["CLAUDE_CONFIG_DIR", ".claude", "settings.json", '{"fastMode":true}\n'],
 ] as const) {
-  void test(`defers fast-tier advice from ${variable} or its default directory`, (t) => {
+  void test(`matches Python fast-tier advice from ${variable} or its default directory`, (t) => {
     const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
     for (const override of [false, true]) {
       const setup = (): Fixture => {
@@ -298,11 +324,16 @@ for (const [variable, defaultDir, file, content] of [
         writeFileSync(join(input.cwd, dir, file), content);
         return input;
       };
-      const expected = python(args, setup());
+      const oracle = setup();
+      const engine = setup();
+      const expected = python(args, oracle);
       assert.equal(expected.exitCode, 0, expected.stderr);
       assert.ok(expected.stdout.includes("restore "));
       assert.ok(expected.stdout.includes(file));
-      assert.equal(native(args, setup()).status, "defer");
+      assert.deepEqual(native(args, engine), {
+        ...expected,
+        stdout: expected.stdout.replaceAll(oracle.cwd, engine.cwd),
+      });
     }
   });
 }
@@ -322,7 +353,7 @@ for (const flag of ["--assets", "--ledger"]) {
   }
 }
 
-void test("defers fast-tier lookup when Python normalizes parent components", (t) => {
+void test("handles fast-tier lookup when parent components normalize matching Python", (t) => {
   const setup = (): Fixture => {
     const input = fixture(t, EMPTY_ASSETS);
     input.env.CODEX_HOME = "nonexistent/..";
@@ -330,10 +361,15 @@ void test("defers fast-tier lookup when Python normalizes parent components", (t
     return input;
   };
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
-  const expected = python(args, setup());
+  const oracle = setup();
+  const engine = setup();
+  const expected = python(args, oracle);
   assert.equal(expected.exitCode, 0, expected.stderr);
   assert.ok(expected.stdout.includes("config.toml service_tier to default"));
-  assert.equal(native(args, setup()).status, "defer");
+  assert.deepEqual(native(args, engine), {
+    ...expected,
+    stdout: expected.stdout.replaceAll(oracle.cwd, engine.cwd),
+  });
 });
 
 for (const aliases of ["[route]", "{t3: [Route]}"]) {
@@ -358,17 +394,25 @@ for (const aliases of ["[route]", "{t3: [Route]}"]) {
   });
 }
 
-void test("capabilities defer before writes on conflicting aliases or a configured account", (t) => {
-  const args = ["--capabilities", "--assets", "assets.yaml"];
-  const input = fixture(t, "providers:\n  - id: claude\n    aliases: {t3: [route]}\n");
-  input.env.T3CODE_THREAD_ID = "test";
-  mkdirSync(join(input.cwd, ".claude"));
-  assert.equal(native(args, input).status, "defer");
+void test("capabilities defer on conflicting aliases and report unverified for credential-less .claude", (t) => {
+  const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
+  const yaml = "providers:\n  - id: claude\n    aliases: {t3: [route]}\n";
+  const oracle = fixture(t, yaml);
+  const engine = fixture(t, yaml);
+  for (const box of [oracle, engine]) {
+    box.env.T3CODE_THREAD_ID = "test";
+    mkdirSync(join(box.cwd, ".claude"));
+  }
+  const expected = python(args, oracle);
+  assert.deepEqual(runProbeCapabilities(args, engine), {
+    ...expected,
+    stdout: expected.stdout.replaceAll(oracle.cwd, engine.cwd),
+  });
   const conflict = fixture(t, "providers:\n  - id: one\n    aliases: [Two]\n  - id: two\n");
   assert.equal(native(args, conflict).status, "defer");
 });
 
-void test("expired individual lockout requires a probe write even in an ok group", (t) => {
+void test("expired individual lockout clears natively in --capabilities matching Python", (t) => {
   for (const id of ["manual", "codex"]) {
     const yaml = `providers:
   - id: ${id}
@@ -381,13 +425,23 @@ void test("expired individual lockout requires a probe write even in an ok group
 `;
     const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
     const oracle = fixture(t, yaml);
+    const engine = fixture(t, yaml);
     oracle.env.AO_ENGINE = "python";
-    if (id === "codex") oracle.env.T3CODE_THREAD_ID = "test";
-    assert.ok(python(args, oracle).stdout.includes("expired individual lockout cleared"));
+    if (id === "codex") {
+      oracle.env.T3CODE_THREAD_ID = "test";
+      engine.env.T3CODE_THREAD_ID = "test";
+    }
+    const expected = python(args, oracle);
+    assert.ok(expected.stdout.includes("expired individual lockout cleared"));
     assert.ok(!readFileSync(join(oracle.cwd, "assets.yaml"), "utf8").includes("exhausted_models"));
-    const input = fixture(t, yaml);
-    if (id === "codex") input.env.T3CODE_THREAD_ID = "test";
-    assert.equal(native(args, input).status, "defer");
+    assert.deepEqual(runProbeCapabilities(args, engine), {
+      ...expected,
+      stdout: expected.stdout.replaceAll(oracle.cwd, engine.cwd),
+    });
+    assert.equal(
+      readFileSync(join(engine.cwd, "assets.yaml"), "utf8"),
+      readFileSync(join(oracle.cwd, "assets.yaml"), "utf8"),
+    );
   }
 });
 

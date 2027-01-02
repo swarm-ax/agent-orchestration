@@ -21,15 +21,6 @@ const VISIBLE = (
   "-h --help --full --assets --now --catalog --capabilities --ledger --init --provider " +
   `${LOW} ${EXHAUSTED} --available --fresh`
 ).split(" ");
-const CAPABILITY_FLAGS = new Set([
-  "--capabilities",
-  "--full",
-  "--fresh",
-  "--assets",
-  "--ledger",
-  "--now",
-  "--available",
-]);
 const PROBE_SPEC: ArgparseSpec = {
   command: "probe",
   usageTail: "",
@@ -65,8 +56,6 @@ export function inspectProbeArgv(argv: readonly string[]): ParsedProbe | Command
     if (help) return { status: "handled", exitCode: 0, stdout: selectionHelp.probe, stderr: "" };
     const capabilities = flags.has("--capabilities");
     if (flags.has(KEY)) deferNow("probe --idempotency-key needs Python");
-    if (capabilities && [...flags.keys()].some((flag) => !CAPABILITY_FLAGS.has(flag)))
-      deferNow("probe option needs argparse or the Python probe");
     return { status: "parsed", mode: capabilities ? "capabilities" : "live", flags };
   } catch (error) {
     const result = finishedResult(error);

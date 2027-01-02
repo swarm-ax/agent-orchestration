@@ -68,7 +68,7 @@ function prepareSampler(
   local: h.ProbeSamplers,
   account: ClaudeAccount | undefined,
 ) {
-  if (supplied === undefined && !c.p.capabilities) {
+  if (supplied === undefined) {
     if (kind === "claude" && account !== undefined) {
       const { plan, tokenDigest, verifyToken } = prepareClaudePlan(cfg, c.now, context, {
         env: c.env,
@@ -192,9 +192,7 @@ export function prepareTargets(
       const kind = cfg["kind"];
       if (typeof kind !== "string") deferNow("invalid probe kind");
       const account =
-        kind === "claude" && supplied === undefined && !c.p.capabilities
-          ? resolveClaudeAccount(cfg, c)
-          : undefined;
+        kind === "claude" && supplied === undefined ? resolveClaudeAccount(cfg, c) : undefined;
       if (account?.real !== undefined) {
         realHint = account.real;
         if (!seenByReal.has(account.real)) seenByReal.set(account.real, pid);

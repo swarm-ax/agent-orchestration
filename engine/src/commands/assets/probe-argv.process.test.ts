@@ -181,11 +181,7 @@ void test("unsupported probe argv defers unchanged before effects", (t) => {
     ["--idempotency-key", "keep"],
     ["--idempotency-key=first", "--id", "last"],
     ["--id=keep", "--prov=codex"],
-    ["--cap", "--init"],
-    ["--cap", "--low=95"],
-    ["--cap", "--cat=custom.yaml"],
-    ["--cap", "--prov=codex"],
-    ["--cap", "--fr"],
+    ["--cap", "--idempotency-key=keep"],
     ["--provider=codex", "--now", "2026-W52-5"],
   ]) {
     const env = envFor(ts);
