@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -328,6 +328,74 @@ await test("defers on wrong-length or non-hex OID before invoking cat-file and s
       assert.throws(() => probe(bad), { message: "unsupported Git object format" });
     }
     assert.equal(calls.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+await test("F8: speculative loose present hit is revalidated when queried, while packed hit stays single-batch", () => {
+  const oidLooseKept = oidFor(0x11);
+  const oidLoosePruned = oidFor(0x22);
+  const oidPacked = oidFor(0x33);
+  const types = new Map<string, string>([
+    [oidLooseKept, "blob"],
+    [oidLoosePruned, "blob"],
+    [oidPacked, "blob"],
+  ]);
+  const root = mkdtempSync(join(tmpdir(), "select-objects-f8-"));
+  const objects = join(root, "objects");
+  mkdirSync(objects, { recursive: true });
+  const writeLoose = (oid: string) => {
+    const dir = join(objects, oid.slice(0, 2));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, oid.slice(2)), "data");
+  };
+  writeLoose(oidLooseKept);
+  writeLoose(oidLoosePruned);
+  const batchCalls: string[][] = [];
+  const catFileECalls: string[] = [];
+  const git: Git = (args, input) => {
+    if (args[0] === "rev-parse" && args[1] === "--show-object-format") {
+      return {
+        code: 0,
+        stdout: "sha1\n",
+        stderr: "",
+        text: "sha1\n",
+        stdoutBytes: Buffer.from("sha1\n"),
+      };
+    }
+    if (args[0] === "rev-parse") {
+      const stdout = objects + "\n";
+      return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };
+    }
+    if (args[0] === "cat-file" && args[1] === "--batch-check=%(objectname) %(objecttype)") {
+      assert.ok(input !== undefined);
+      const oids = Buffer.from(input).toString("utf8").trimEnd().split("\n");
+      batchCalls.push(oids);
+      const stdout = oids.map((oid) => `${oid} ${types.get(oid) ?? "missing"}\n`).join("");
+      return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };
+    }
+    if (args[0] === "cat-file" && args[1] === "-e") {
+      const oid = args[2] ?? "";
+      catFileECalls.push(oid);
+      return { code: 1, stdout: "", stderr: "", text: "", stdoutBytes: Buffer.alloc(0) };
+    }
+    throw new Error(`unexpected git args: ${args.join(" ")}`);
+  };
+  try {
+    const journal = new ReadJournal();
+    const probe = objectProbe(git, {}, journal, () => [oidLooseKept, oidLoosePruned, oidPacked]);
+    assert.equal(probe(oidLooseKept), true);
+    assert.equal(probe(oidPacked), true);
+    assert.equal(batchCalls.length, 1);
+    assert.equal(catFileECalls.length, 0);
+    // Prune the unreferenced loose object before its row is queried.
+    unlinkSync(join(objects, oidLoosePruned.slice(0, 2), oidLoosePruned.slice(2)));
+    assert.throws(() => probe(oidLoosePruned), {
+      message: "Git loose object disappeared during lookup",
+    });
+    assert.deepEqual(catFileECalls, [oidLoosePruned]);
+    assert.equal(batchCalls.length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
