@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { Deferral } from "../shared/result.ts";
 import { nodePreflightFacts } from "./node-facts.ts";
-import { validateTipField } from "./tip-policy-fields.ts";
+import { tipField, validateTipField } from "./tip-policy-fields.ts";
 
 const root = resolve(import.meta.dirname, "../../../..");
 const script = `import json,sys
@@ -267,6 +267,25 @@ void test("TC-1..TC-5 & F3/F4: validateTipField matches Python _load_repo_policy
         hasLanes: true,
         doc: "- Retro lanes: {}\n- High risk: a[z-a]b",
       },
+      // F4: lexical pass + free-text discard happen BEFORE glob compilation, preserving error order.
+      {
+        key: "High risk",
+        raw: "a[z-a]b; free text",
+        hasLanes: true,
+        doc: "- Retro lanes: {}\n- High risk: a[z-a]b; free text",
+      },
+      {
+        key: "High risk",
+        raw: "src/[a&&b]; free text",
+        hasLanes: true,
+        doc: "- Retro lanes: {}\n- High risk: src/[a&&b]; free text",
+      },
+      {
+        key: "High risk",
+        raw: "a[z-a]b; source:../escape.md",
+        hasLanes: true,
+        doc: "- Retro lanes: {}\n- High risk: a[z-a]b; source:../escape.md",
+      },
       // TC-3 & F3: full errors and invalidFields without prefix filtering
       {
         key: "Retro",
@@ -347,10 +366,15 @@ void test("TC-1..TC-5 & F3/F4: validateTipField matches Python _load_repo_policy
       const actual = validateTipField(c.key, c.raw, c.hasLanes, [], { source: "AGENTS.md" });
       assert.deepEqual(actual, expected[i], `${c.key}: ${c.raw}`);
     }
-    // F4: odd regex character class is surfaced as an explicit `deferred` status instead of throwing.
+    // F4: odd regex character class is surfaced as an explicit `deferred` status when surviving free-text discard.
     const oddGlob = validateTipField("High risk", "src/[a&&b]", true, [], { source: "AGENTS.md" });
     assert.equal(oddGlob.status, "deferred");
     assert.equal(oddGlob.reason, "glob class needs Python re");
+    // In tipField wrapper, `src/[a&&b]; free text` defers `High risk` (not `glob class needs Python re`).
+    assert.throws(
+      () => tipField("High risk", "src/[a&&b]; free text", true, []),
+      (err: unknown) => err instanceof Error && err.message === "High risk",
+    );
     // Negative control with non-empty knownFamilies rejects family:unknown
     const rejectedUnknown = validateTipField("Models", "ui → family:unknown", false, [], {
       knownFamilies: ["anthropic"],

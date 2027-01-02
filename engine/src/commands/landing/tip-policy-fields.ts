@@ -11,22 +11,14 @@ import type { Json, TipPolicy } from "./entry.ts";
 
 export { repoOf };
 
-type OkV = {
-  readonly status: "ok";
-  readonly parsed: Json;
-  readonly warnings: string[];
-  readonly errors: string[];
-  readonly invalidFields: string[];
+type Validation = {
+  status: "ok" | "deferred";
+  parsed: Json;
+  warnings: string[];
+  errors: string[];
+  invalidFields: string[];
+  reason?: string;
 };
-type DefV = {
-  readonly status: "deferred";
-  readonly reason: string;
-  readonly parsed: null;
-  readonly warnings: string[];
-  readonly errors: string[];
-  readonly invalidFields: string[];
-};
-type Validation = OkV | DefV;
 
 const POLICY_LINK = pythonRegex(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`);
 const SOURCE_BAD = pythonRegex(String.raw`[\\*?\s]|^[/~]|(^|/)\.\.(/|$)`);
@@ -36,112 +28,113 @@ const MODEL_EX = "example: Models: ui → family:anthropic";
 const MODEL_ARROW = pythonRegex(String.raw`^(.*?)\s*(?:→|->)\s*(.+)$`);
 const MODEL_FAMILY = pythonRegex(String.raw`^family:([A-Za-z0-9_-]+)(?:\s*(.*))?$`);
 const RERUN =
-  "rerun the failed job or command once (references/verification.md); " +
-  "if it fails again, diagnose it as a real failure";
+  "rerun the failed job or command once (references/verification.md); if it fails again, diagnose it as a real failure";
 const ok = (
   parsed: Json,
   warnings: string[] = [],
   errors: string[] = [],
   invalidFields: string[] = [],
-): OkV => ({ status: "ok", parsed, warnings, errors, invalidFields });
-const defRes = (reason: string): DefV => ({
-  status: "deferred",
-  reason,
-  parsed: null,
-  warnings: [],
-  errors: [],
-  invalidFields: [],
-});
+): Validation => ({ status: "ok", parsed, warnings, errors, invalidFields });
 const runDeferred = (work: () => Validation): Validation => {
   try {
     return work();
   } catch (err) {
-    const why = deferralReason(err);
-    if (why !== undefined) return defRes(why);
+    const reason = deferralReason(err);
+    if (reason !== undefined) return { ...ok(null), status: "deferred", reason };
     throw err;
   }
 };
-
-function checkSourceItem(item: string): { kind: string; value: string } | string {
-  const p = strip(item.slice(7));
-  if (p === "" || POLICY_LINK.test(p))
-    return `High risk: source: takes a plain repo-relative path: ${pyRepr(item)} (${RISK_EX})`;
-  if (SOURCE_BAD.test(p))
-    return `High risk: invalid repo-relative path ${pyRepr(p)} in source: (${RISK_EX})`;
-  return { kind: "source", value: p };
-}
-
-/** Reuses `policyRisk` diagnostics (no fs read for `source:`); reports Python-re globs as `deferred`. */
-function validateHighRisk(raw: string, hasLanes: boolean, source: string): Validation {
-  const parsed: { kind: string; value: string }[] = [];
-  const [warnings, errors]: [string[], string[]] = [[], []];
-  const freeErr = `High risk: free-text format is not supported (${RISK_EX})`;
+const FREE_RISK = `High risk: free-text format is not supported (${RISK_EX})`;
+const FREE_KNOWN =
+  "Known failures: free-text format is not supported (example: Known failures: /ETIMEDOUT/ => rerun)";
+const FREE_MODELS = `Models: free-text format is not supported (${MODEL_EX})`;
+type Visit<T> = (it: string, push: (v: T) => void, w: string[], e: string[]) => void;
+function collect<T>(
+  raw: string,
+  rx: boolean,
+  freeErr: string,
+  inv: string[],
+  visit: Visit<T>,
+  after?: (ps: T[], e: string[]) => void,
+): Validation {
+  const [ps, ws, es]: [T[], string[], string[]] = [[], [], []];
   let free = false;
   return runDeferred(() => {
-    for (const item of splitItems(raw)) {
-      if (item.startsWith("source:")) {
-        const res = checkSourceItem(item);
-        if (typeof res === "string") errors.push(res);
-        else parsed.push(res);
-        continue;
-      }
-      const r = policyRisk(item, ".", source, hasLanes);
-      warnings.push(...r.warnings);
-      for (const e of r.errors)
+    for (const it of splitItems(raw, rx)) {
+      const le: string[] = [];
+      visit(it, (v) => ps.push(v), ws, le);
+      for (const e of le)
         if (e === freeErr) free = true;
-        else errors.push(e);
-      for (const l of r.list?.[1] ?? []) {
-        const at = l.indexOf(": ");
-        parsed.push({ kind: l.slice(0, at), value: l.slice(at + 2) });
-      }
+        else es.push(e);
     }
-    if (free) errors.push(freeErr);
-    return ok(free ? [] : parsed, warnings, errors, errors.length > 0 ? ["High risk"] : []);
+    if (free) return ok([], ws, [...es, freeErr], inv);
+    after?.(ps, es);
+    return ok(ps as Json, ws, es, es.length > 0 ? inv : []);
   });
 }
-
+function checkSource(item: string): { kind: string; value: string } | string {
+  const p = strip(item.slice(7));
+  if (!p || POLICY_LINK.test(p))
+    return `High risk: source: takes a plain repo-relative path: ${pyRepr(item)} (${RISK_EX})`;
+  return SOURCE_BAD.test(p)
+    ? `High risk: invalid repo-relative path ${pyRepr(p)} in source: (${RISK_EX})`
+    : { kind: "source", value: p };
+}
+/** Lexical pass first (`check_fs=False`), then free-text discard, then glob compilation (`orch_policy.py:207`). */
+const validateHighRisk = (raw: string, hasLanes: boolean, src: string): Validation =>
+  collect<{ kind: string; value: string }>(
+    raw,
+    false,
+    FREE_RISK,
+    ["High risk"],
+    (it, push, w, e) => {
+      if (it.startsWith("source:")) {
+        const r = checkSource(it);
+        if (typeof r === "string") e.push(r);
+        else push(r);
+        return;
+      }
+      const r = policyRisk(it, ".", src, false);
+      w.push(...r.warnings);
+      e.push(...r.errors);
+      for (const l of r.list?.[1] ?? [])
+        push({ kind: l.slice(0, l.indexOf(": ")), value: l.slice(l.indexOf(": ") + 2) });
+    },
+    hasLanes
+      ? (ps, e) => {
+          for (const x of ps)
+            if (x.kind === "glob") e.push(...policyRisk(x.value, ".", src, true).errors);
+        }
+      : undefined,
+  );
 function knownRule(item: string): Record<string, string> {
   const lit = DELIMITED.exec(item)?.[0] ?? "";
   const rhs = strip(item.slice(lit.length + item.slice(lit.length).indexOf("=>") + 2));
-  const display = lit.slice(1, -1);
-  const base = { regex: display.replaceAll("\\/", "/"), display_regex: display };
-  return rhs === "rerun"
-    ? { ...base, action_kind: "rerun", action: RERUN }
-    : { ...base, action_kind: "command", action: strip(rhs.slice(1, -1)) };
+  const d = lit.slice(1, -1);
+  return {
+    regex: d.replaceAll("\\/", "/"),
+    display_regex: d,
+    action_kind: rhs === "rerun" ? "rerun" : "command",
+    action: rhs === "rerun" ? RERUN : strip(rhs.slice(1, -1)),
+  };
 }
-
-/** Reuses `policyFailures`; keeps valid rules beside errors and leaves `invalidFields` empty. */
-function validateKnownFailures(raw: string): Validation {
-  const parsed: Record<string, string>[] = [];
-  const errors: string[] = [];
-  const freeErr =
-    "Known failures: free-text format is not supported (example: Known failures: /ETIMEDOUT/ => rerun)";
-  let free = false;
-  return runDeferred(() => {
-    for (const item of splitItems(raw, true)) {
-      const f = policyFailures(item);
-      if (f.errors.length === 0) parsed.push(knownRule(item));
-      for (const e of f.errors)
-        if (e === freeErr) free = true;
-        else errors.push(e);
-    }
-    if (free) errors.push(freeErr);
-    return ok(free ? [] : parsed, [], errors, []);
+const validateKnownFailures = (raw: string): Validation =>
+  collect<Record<string, string>>(raw, true, FREE_KNOWN, [], (it, push, _w, e) => {
+    const f = policyFailures(it);
+    if (f.errors.length === 0) push(knownRule(it));
+    e.push(...f.errors);
   });
-}
-
-/** An option value without the wrapper that marks a Python float. */
 function plain(value: unknown): Json {
   if (Array.isArray(value)) return value.map(plain);
   if (typeof value !== "object" || value === null) return value as Json;
-  if ("\0float" in value) return value["\0float"] as number;
-  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v)]));
+  return "\0float" in value
+    ? (value["\0float"] as number)
+    : Object.fromEntries(Object.entries(value).map(([k, v]) => [k, plain(v)]));
 }
-
-const skipEntry = (item: string): Json => {
-  const at = item.indexOf("->");
-  return [strip(item.slice(0, at)), strip(item.slice(at + 2))];
-};
+const skipEntry = (it: string): Json => [
+  strip(it.slice(0, it.indexOf("->"))),
+  strip(it.slice(it.indexOf("->") + 2)),
+];
 const VALUES: Readonly<Record<string, (raw: string) => Json>> = {
   "Retro lanes": (raw) => JSON.parse(raw) as Json,
   "Retro land": (raw) => (raw.startsWith("`") ? strip(raw.slice(1, -1)) : raw),
@@ -151,60 +144,50 @@ const VALUES: Readonly<Record<string, (raw: string) => Json>> = {
   "Review-skip": (raw) => splitItems(raw).map(skipEntry),
   "Report-acks": (raw) => raw === "true",
 };
-
-function balanced(note: string): boolean {
-  let depth = 0;
-  for (const c of note) {
-    if (c === "(") depth++;
-    if (c === ")" && --depth < 0) return false;
+const balanced = (s: string) => {
+  let d = 0;
+  for (const c of s) {
+    if (c === "(") d++;
+    if (c === ")" && --d < 0) return false;
   }
-  return depth === 0;
+  return d === 0;
+};
+function parseModel(
+  it: string,
+  known: ReadonlySet<string>,
+): { task: string; family: string; note: string | null } | string {
+  const a = MODEL_ARROW.exec(it);
+  if (!a) return `Models: free-text format is not supported (${MODEL_EX})`;
+  const [task, rhs] = [strip(a[1] ?? ""), strip(a[2] ?? "")];
+  if (!task) return `Models: missing task type before '→' in ${pyRepr(it)} (${MODEL_EX})`;
+  const fm = MODEL_FAMILY.exec(rhs);
+  if (!fm)
+    return rhs.toLowerCase().startsWith("family:")
+      ? `Models: invalid family spec in ${pyRepr(it)} (${MODEL_EX})`
+      : `Models: free-text format is not supported (${MODEL_EX})`;
+  const family = (fm[1] ?? "").toLowerCase();
+  if (known.size > 0 && !known.has(family))
+    return `Models: unknown family ${pyRepr(family)} (known: ${[...known].sort().join(", ")}; ${MODEL_EX})`;
+  const rest = strip(fm[2] ?? "");
+  const note = rest.slice(1, -1);
+  if (rest && (!rest.startsWith("(") || !rest.endsWith(")") || !balanced(note)))
+    return `Models: unexpected trailing text ${pyRepr(rest)} in ${pyRepr(it)} (wrap notes in parentheses; example: Models: ui → family:anthropic (note))`;
+  return { task, family, note: rest ? strip(note) : null };
 }
-
-/** `_parse_models_field`; never adds `Models` to `invalid_fields`. */
-function validateModels(raw: string, knownFamilies: readonly string[]): Validation {
+const validateModels = (raw: string, knownFamilies: readonly string[]): Validation => {
   const known = new Set(knownFamilies);
-  const parsed: { task: string; family: string; note: string | null }[] = [];
-  const errors: string[] = [];
-  let free = false;
-  for (const item of splitItems(raw)) {
-    const arrow = MODEL_ARROW.exec(item);
-    if (arrow === null) {
-      free = true;
-      continue;
-    }
-    const [task, rhs] = [strip(arrow[1] ?? ""), strip(arrow[2] ?? "")];
-    if (task === "") {
-      errors.push(`Models: missing task type before '→' in ${pyRepr(item)} (${MODEL_EX})`);
-      continue;
-    }
-    const fm = MODEL_FAMILY.exec(rhs);
-    if (fm === null) {
-      if (rhs.toLowerCase().startsWith("family:"))
-        errors.push(`Models: invalid family spec in ${pyRepr(item)} (${MODEL_EX})`);
-      else free = true;
-      continue;
-    }
-    const family = (fm[1] ?? "").toLowerCase();
-    if (known.size > 0 && !known.has(family)) {
-      errors.push(
-        `Models: unknown family ${pyRepr(family)} (known: ${[...known].sort().join(", ")}; ${MODEL_EX})`,
-      );
-      continue;
-    }
-    const rest = strip(fm[2] ?? "");
-    const note = rest.slice(1, -1);
-    if (rest !== "" && (!rest.startsWith("(") || !rest.endsWith(")") || !balanced(note))) {
-      errors.push(
-        `Models: unexpected trailing text ${pyRepr(rest)} in ${pyRepr(item)} (wrap notes in parentheses; example: Models: ui → family:anthropic (note))`,
-      );
-      continue;
-    }
-    parsed.push({ task, family, note: rest === "" ? null : strip(note) });
-  }
-  if (free) errors.push(`Models: free-text format is not supported (${MODEL_EX})`);
-  return ok(free ? [] : parsed, [], errors, []);
-}
+  return collect<{ task: string; family: string; note: string | null }>(
+    raw,
+    false,
+    FREE_MODELS,
+    [],
+    (it, push, _w, e) => {
+      const r = parseModel(it, known);
+      if (typeof r === "string") e.push(r);
+      else push(r);
+    },
+  );
+};
 
 /** Pure Python-parity validator for `_load_repo_policy(check_fs=False)` fields (Option A helper). */
 export function validateTipField(
@@ -240,7 +223,7 @@ export function tipField(key: string, raw: string, hasLanes: boolean, unknown: U
     key === "High risk"
       ? validateHighRisk(raw, true, "AGENTS.md")
       : validateTipField(key, raw, hasLanes, unknown);
-  if (res.status === "deferred") return defer(res.reason);
+  if (res.status === "deferred") return defer(res.reason ?? key);
   const reason = key === "High risk" ? "High risk" : `tip ${key}`;
   return res.errors.length > 0 ? defer(reason) : res.parsed;
 }

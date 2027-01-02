@@ -109,6 +109,40 @@ void test("TC-6..TC-9 & F1/F2: validateLegacyOwners and validatedOwners vs both 
         yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https://github.com/org/demo.git/pull/7"}\n',
         live: "accept",
       },
+      // F2: URLs with `@` in query or fragment fail full-ref validation; clean URL control passes.
+      {
+        name: "url-at-query",
+        raw: {
+          "github.com/org/demo#7": {
+            repo: "demo",
+            ref: "https://github.com/org/demo/pull/7?user=a@b",
+          },
+        },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https://github.com/org/demo/pull/7?user=a@b"}\n',
+        live: "defer",
+      },
+      {
+        name: "url-at-fragment",
+        raw: {
+          "github.com/org/demo#7": {
+            repo: "demo",
+            ref: "https://github.com/org/demo/pull/7#a@b",
+          },
+        },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https://github.com/org/demo/pull/7#a@b"}\n',
+        live: "defer",
+      },
+      {
+        name: "url-clean-control",
+        raw: {
+          "github.com/org/demo#7": {
+            repo: "demo",
+            ref: "https://github.com/org/demo/pull/7?tab=files#top",
+          },
+        },
+        yaml: 'preferences:\n  review:\n    legacy_item_refs:\n      "github.com/org/demo#7": {repo: demo, ref: "https://github.com/org/demo/pull/7?tab=files#top"}\n',
+        live: "accept",
+      },
       // Oracle disagreement cases keep deferring in live `validatedOwners`
       {
         name: "issues-gh",
