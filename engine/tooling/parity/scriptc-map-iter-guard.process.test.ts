@@ -2,8 +2,8 @@
 // allows the safe ones, fails closed on IR it cannot read, and the safe rewrites print Node's values
 // in --optimization release and speed builds. Delete with the guard once #5798 is fixed upstream.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -231,18 +231,43 @@ esac
   });
 });
 
-await test("every native entry iterates Maps without the entries iterator", async (t) => {
+const NATIVE_ENTRIES = [
+  "src/native.ts",
+  "tooling/projection-parity.ts",
+  "src/index-store/entry.ts",
+  "src/idempotency-sqlite.ts",
+];
+
+await test("native-build.ts guards every native entry with guardNativeIr", () => {
+  const source = readFileSync(join(engine, "tooling", "native-build.ts"), "utf8");
+  const nativeMatch = /^const nativeEntry = "([^"]+)";$/mu.exec(source);
+  const extraMatch = /^const extraEntries = \[([\s\S]*?)\];$/mu.exec(source);
+  assert.ok(nativeMatch?.[1] !== undefined, "missing nativeEntry in tooling/native-build.ts");
+  assert.ok(extraMatch?.[1] !== undefined, "missing extraEntries in tooling/native-build.ts");
+  const extras = [...extraMatch[1].replaceAll(/\/\/.*$/gmu, "").matchAll(/"([^"]+)"/gu)].map(
+    (match) => match[1],
+  );
+  const guarded = [nativeMatch[1], ...extras];
+  for (const entry of NATIVE_ENTRIES) {
+    assert.ok(guarded.includes(entry), `native-build.ts must guard ${entry}`);
+  }
+  assert.match(source, /guardNativeIr\(\[nativeEntry, \.\.\.extraEntries\], env, state\)/u);
+  assert.match(source, /^\s*await guard;$/mu);
+});
+
+await test("guardNativeIr passes multiple clean entries", async (t) => {
   const { dir, env } = scratch(t);
-  const entries = [
-    "src/native.ts",
-    "tooling/projection-parity.ts",
-    "src/index-store/entry.ts",
-    "src/idempotency-sqlite.ts",
-  ];
-  await guardNativeIr(
-    entries.map((entry) => join(engine, entry)),
-    env,
-    dir,
+  const cleanA = program(dir, ALLOW.slice(0, 2));
+  const cleanB = join(dir, "clean-b.ts");
+  writeFileSync(
+    cleanB,
+    'const m = new Map<string, number>([["a", 1.29]]);\nlet s = 0;\nfor (const k of m.keys()) s += (m.get(k) ?? 0) * 2;\nconsole.log(s);\n',
+  );
+  const logs = t.mock.method(console, "log", () => undefined);
+  await guardNativeIr([cleanA, cleanB], env, dir);
+  assert.deepEqual(
+    logs.mock.calls.map((call) => call.arguments),
+    [[`scriptc --emit ir ${cleanA} ${cleanB}: 0 Map entries-iterator loops`]],
   );
 });
 
@@ -289,7 +314,40 @@ function report(minItems: number, decay: number): string[] {
 console.log(JSON.stringify({ sums: sums(2), report: report(1, 1.5) }));
 `;
 
-await test("the safe rewrites of both scriptc#5798 repros print Node's values in release and speed builds", (t) => {
+function runAsync(
+  command: string,
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; timeout: number },
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { env: options.env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, options.timeout);
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child
+      .once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      })
+      .once("close", (status) => {
+        clearTimeout(timer);
+        if (timedOut) reject(new Error(`${command} timed out after ${options.timeout}ms`));
+        else resolve({ status, stdout, stderr });
+      });
+  });
+}
+
+await test("the safe rewrites of both scriptc#5798 repros print Node's values in release and speed builds", async (t) => {
   // capability: clang is not on PATH, so scriptc cannot build the executables here
   if (!CLANG) return t.skip("clang is not on PATH, so scriptc cannot build the executables here");
   const { dir, env } = scratch(t);
@@ -298,16 +356,27 @@ await test("the safe rewrites of both scriptc#5798 repros print Node's values in
   const node = spawnSync(process.execPath, [file], { encoding: "utf8" });
   assert.equal(node.status, 0, node.stderr);
   assert.match(node.stdout, /^\{"sums":\[5\.16,1\.29,/u);
-  for (const level of ["release", "speed"]) {
-    const binary = join(dir, level);
-    const flags = ["--optimization", level, "--node-islands", "off", "--no-keep-llvm"];
-    const build = spawnSync("scriptc", ["build", file, ...flags, "-o", binary], {
-      encoding: "utf8",
-      env,
-      timeout: 300_000,
-    });
-    assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-    const run = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
-    assert.deepEqual([level, run.status, run.stdout], [level, 0, node.stdout], run.stderr);
-  }
+  const settled = await Promise.allSettled(
+    ["release", "speed"].map(async (level) => {
+      const levelDir = join(dir, level);
+      mkdirSync(levelDir);
+      const binary = join(levelDir, "safe");
+      const levelEnv = {
+        ...env,
+        TMPDIR: levelDir,
+        SCRIPTC_STATE_DIR: join(levelDir, "state"),
+        SCRIPTC_CACHE_DIR: join(levelDir, "cache"),
+      };
+      const flags = ["--optimization", level, "--node-islands", "off", "--no-keep-llvm"];
+      const build = await runAsync("scriptc", ["build", file, ...flags, "-o", binary], {
+        env: levelEnv,
+        timeout: 300_000,
+      });
+      assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
+      const run = await runAsync(binary, [], { timeout: 20_000 });
+      assert.deepEqual([level, run.status, run.stdout], [level, 0, node.stdout], run.stderr);
+    }),
+  );
+  const failed = settled.find((result) => result.status === "rejected");
+  if (failed !== undefined) throw failed.reason;
 });
