@@ -12,6 +12,7 @@ const HOOK_SUITES = [...CONFIG.requiredSuites, ...CONFIG.optionalSuites];
 const AGGREGATES = [
   "validate / require-behaviour",
   "typescript / typescript",
+  "typescript / ts-queue-verify",
   "native-engine / Native engine (ubuntu-22.04)",
 ];
 const LOST = /lost communication|received a shutdown signal|not acquired by Runner|No space left/iu;

@@ -371,11 +371,12 @@ void test("enqueue writes the head marker then the label", async () => {
   const plain = cli(node(), null);
   assert.equal(await plain.run("enqueue", "5", "--head", HEAD), 0);
   assert.deepEqual(plain.log, [`body text\n\n<!-- ao-land-head: ${HEAD} -->`, "add land"]);
-  assert.deepEqual(plain.lines, [
+  assert.deepEqual(plain.lines.slice(0, -1), [
     `enqueued: #5 head=${HEAD} label=land`,
     `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
     "overlap: no overlaps for #5",
   ]);
+  assert.match(plain.lines.at(-1) ?? "", /^stale-main: unavailable \(/u);
   const urgent = cli(node({ body: `x\n\n<!-- ao-land-head: ${OLD} -->`, labels: ["land"] }));
   assert.equal(await urgent.run("enqueue", "5", "--head", HEAD, "--urgent"), 0);
   assert.deepEqual(urgent.log, [

@@ -249,6 +249,7 @@ class PullRequestLifecycle(unittest.TestCase):
             "github.event.action": action,
             "github.event.changes.base": {"sha": SHA} if base_changed else None,
             "github.event.pull_request.draft": draft,
+            "inputs.queue_part": "",
             "needs.edited-metadata.result": "skipped",
             "needs.edited-metadata.outputs.verified": "",
             "needs.unit_selection.result": "success",
@@ -298,7 +299,12 @@ class PullRequestLifecycle(unittest.TestCase):
                     self.assertNotIn("\n    paths:", "\n" + pr_trigger)
                     job = name if name != "native-engine" else "native"
                     aggregate = jobs[job]
-                    self.assertIn("if: ${{ !cancelled() && (" + DRAFT_GUARD + ") }}", aggregate)
+                    expected_if = (
+                        "if: ${{ !cancelled() && inputs.queue_part == '' && (" + DRAFT_GUARD + ") }}"
+                        if name == "typescript"
+                        else "if: ${{ !cancelled() && (" + DRAFT_GUARD + ") }}"
+                    )
+                    self.assertIn(expected_if, aggregate)
                     check = re.search(r"(?m)^    name: (.+)$", aggregate)
                     required[name] = check[1] if check else job
 
@@ -327,7 +333,7 @@ class PullRequestLifecycle(unittest.TestCase):
         self.assertIn("\n  workflow_dispatch:", triggers)
         self.assertEqual(set(jobs), {
             "ts-selection", "ts-unit-and-gates", "ts-bridge",
-            "ts-process", "ts-process-queue", "ts-references", "typescript",
+            "ts-process", "ts-process-queue", "ts-references", "typescript", "ts-queue-verify",
         })
         self.assertCountEqual(
             re.search(r"needs: \[(.+)\]", jobs["ts-process"])[1].split(", "),

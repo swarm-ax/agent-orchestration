@@ -13,7 +13,6 @@ export {
   repoKey,
   validRepoName,
 } from "../landing/identity.ts";
-export { remoteNames } from "../landing/target-facts.ts";
 export { forgeIdentity } from "../ledger/forge-ref.ts";
 export { rejectMalformed, historyRow } from "./ledger-read.ts";
 export { reviewOptionsField, typed } from "./round-policy.ts";
@@ -21,6 +20,6 @@ export { REVIEW_OPTION_CHECKS } from "./round-options.ts";
 export { type Git, reviewCommit } from "./refs.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export { compareCodePoints } from "../../commands-ledger/history-shared.ts";
-export { watchPlainGit } from "./git-watch.ts";
+export { createRemoteTracker } from "./round-remotes.ts";
 export { policyAtCommit } from "./policy-at-commit.ts";
 export { observationOnly } from "../shared/observation-row.ts";
