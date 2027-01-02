@@ -5,7 +5,8 @@ import { join } from "node:path";
 /** Writes poisoned `python3`/`python` shims that log each invocation and exit 99. */
 export function writePythonStubs(stubBin: string, logPath: string): void {
   mkdirSync(stubBin, { recursive: true });
-  const script = `#!/bin/sh\nprintf '%s %s\\n' "$0" "$*" >> ${JSON.stringify(logPath)}\nexit 99\n`;
+  const q = JSON.stringify(logPath);
+  const script = `#!/bin/sh\nprintf '%s\\0' "$0" "$@" >> ${q}\nprintf '\\036' >> ${q}\nexit 99\n`;
   for (const name of ["python3", "python"]) {
     const target = join(stubBin, name);
     writeFileSync(target, script, "utf8");

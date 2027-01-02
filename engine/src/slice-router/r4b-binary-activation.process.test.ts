@@ -101,7 +101,24 @@ const SCENARIOS: readonly Scenario[] = [
           useGhStub: true,
         });
     },
-    verify: expectHold(),
+    verify: (s, fx) => {
+      const head2 = git(fx.repo, ["rev-parse", "HEAD"]);
+      assert.notEqual(head2, fx.head, "fixture head must advance past reviewed head");
+      expectHold(`review evidence: stale ${fx.base}..${fx.head}`)(s);
+      assert.ok(
+        s.stdout.includes(`re-review the delta ${fx.head}..${head2}`),
+        `expected delta ${fx.head}..${head2} in stdout:\n${s.stdout}`,
+      );
+      assert.ok(
+        s.stdout.includes(`--base ${fx.base} --head ${head2} --delta-from ${fx.head}`),
+        `expected live range --base ${fx.base} --head ${head2} --delta-from ${fx.head}:\n${s.stdout}`,
+      );
+      assert.deepEqual(
+        s.ledgerDelta.map((row) => (row as Row).event),
+        ["gate", "friction"],
+      );
+      assert.equal((s.ledgerDelta[0] as Row).reason, "review-evidence");
+    },
   },
   {
     name: "github head advance (review-round --land holds when live PR head differs)",
@@ -405,15 +422,20 @@ void test("R4b hybrid gate: land-check defers cleanly while stage is not approve
   assert.equal(existsSync(fb.ledger + ".gates.json"), false, "gates sidecar must not be written");
   assert.equal(existsSync(fb.receipt), false, "receipt must not be written");
   assert.equal(existsSync(fx.pyStubLog), true, "hybrid must invoke Python shim once");
-  const lines = readFileSync(fx.pyStubLog, "utf8").split("\n").filter(Boolean);
-  const expectedShim = [
-    join(fx.dir, "py-stub-bin", "python3"),
-    "-I",
-    BRIDGE_PY,
-    "--cli",
-    ...fb.cliArgs,
-  ].join(" ");
-  assert.deepEqual(lines, [expectedShim], `unexpected Python shim invocation: ${lines.join("\n")}`);
+  const rawLog = readFileSync(fx.pyStubLog, "utf8");
+  assert.ok(rawLog.endsWith("\x1e"), `malformed python stub log: ${JSON.stringify(rawLog)}`);
+  const calls = rawLog
+    .split("\x1e")
+    .filter((record) => record !== "")
+    .map((record) => {
+      assert.ok(record.endsWith("\0"), `malformed python stub record: ${JSON.stringify(record)}`);
+      return record.slice(0, -1).split("\0");
+    });
+  assert.deepEqual(
+    calls,
+    [[join(fx.dir, "py-stub-bin", "python3"), "-I", BRIDGE_PY, "--cli", ...fb.cliArgs]],
+    `unexpected Python shim argv: ${JSON.stringify(calls)}`,
+  );
 
   // With AO_ALLOW_PYTHON=0, hybrid runs the ported TS engine directly without calling Python.
   const noPy = runHybrid("no-python", { AO_ALLOW_PYTHON: "0" });
