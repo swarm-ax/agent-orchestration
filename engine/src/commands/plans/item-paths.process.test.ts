@@ -139,7 +139,7 @@ function parseFollowUpArgs(stdout: string): string[] {
   assert.ok(start >= 0, `expected printed follow-up command in stdout:\n${stdout}`);
   const line = stdout.slice(start + marker.length).split("\n", 1)[0] ?? "";
   const tokens: string[] = [];
-  for (let i = 0; i < line.length; ) {
+  for (let i = 0; i < line.length;) {
     while (i < line.length && line[i] === " ") i++;
     if (i >= line.length) break;
     let tok = "";
@@ -182,7 +182,11 @@ function assertMatchesAndFollowUp(
       const py1 = runPy(pyBox, initialArgs(pyArg));
       const ts1 = runTs(tsBox, initialArgs(tsArg));
       assert.equal(ts1.status, "handled", `TS deferred unexpectedly: ${JSON.stringify(ts1)}`);
-      assert.equal(ts1.exitCode, py1.rc, `initial exit mismatch\nPY: ${py1.stdout}\nTS: ${ts1.stdout}`);
+      assert.equal(
+        ts1.exitCode,
+        py1.rc,
+        `initial exit mismatch\nPY: ${py1.stdout}\nTS: ${ts1.stdout}`,
+      );
       assert.equal(py1.rc, 0, `Python initial call failed: ${py1.stdout}\n${py1.stderr}`);
       assert.equal(ts1.stdout, py1.stdout, "initial stdout mismatch");
       assert.equal(ts1.stderr, py1.stderr, "initial stderr mismatch");
@@ -197,13 +201,20 @@ function assertMatchesAndFollowUp(
       // Execute the EXACT printed CLI command in the SAME isolated HOME under AO_ALLOW_PYTHON=0.
       const py2 = runPy(pyBox, [...pyFollow, ...NOW]);
       const ts2 = runTsCli(tsBox, [...tsFollow, ...NOW]);
-      assert.equal(ts2.rc, py2.rc, `follow-up exit mismatch\nPY: ${py2.stdout}${py2.stderr}\nTS: ${ts2.stdout}${ts2.stderr}`);
+      assert.equal(
+        ts2.rc,
+        py2.rc,
+        `follow-up exit mismatch\nPY: ${py2.stdout}${py2.stderr}\nTS: ${ts2.stdout}${ts2.stderr}`,
+      );
       assert.equal(py2.rc, 0, `Python follow-up failed: ${py2.stdout}\n${py2.stderr}`);
       assert.equal(ts2.stdout, py2.stdout, "follow-up stdout mismatch");
       assert.equal(ts2.stderr, py2.stderr, "follow-up stderr mismatch");
       const pyPlan = realpathSync(join(pyBox.work, pyArg));
       const tsPlan = realpathSync(join(tsBox.work, tsArg));
-      assert.ok(readFileSync(pyPlan, "utf8").includes("t-9"), "Python thread missing in original plan");
+      assert.ok(
+        readFileSync(pyPlan, "utf8").includes("t-9"),
+        "Python thread missing in original plan",
+      );
       assert.ok(readFileSync(tsPlan, "utf8").includes("t-9"), "TS thread missing in original plan");
     } finally {
       beforeCleanup?.(pyBox);
