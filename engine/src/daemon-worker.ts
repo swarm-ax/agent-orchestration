@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { bridgeArgs } from "./bridge-script.ts";
 import { lineReader } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
-import { buildId, checkoutIdentity } from "./daemon-identity.ts";
+import { buildId, fileId, loadedSkill, skillState } from "./daemon-identity.ts";
 import { isCheckoutRoot, selfEntry } from "./self-entry.ts";
 import { skillFile } from "./skill-dir.ts";
 export { daemonBackend, permitsLine } from "./rpc-backend.ts";
@@ -37,9 +37,7 @@ const eloopError = (path: string, cause: unknown): NodeJS.ErrnoException =>
  */
 export function fileIdentity(path: string): string | undefined {
   try {
-    const real = realpathSync(path);
-    const stat = statSync(real, { bigint: true });
-    return `${real}\0${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+    return fileId(path);
   } catch (error) {
     if (isEloop(error)) throw eloopError(path, error);
     return undefined;
@@ -64,10 +62,7 @@ const touched = (id: string | undefined): boolean =>
   id !== undefined && Number(id.slice(id.lastIndexOf(":") + 1)) / 1e6 >= performance.timeOrigin;
 
 /** Takes each identity first, then checks that the file still holds what this process loaded. */
-export function captureBundle(
-  engineRoot: string,
-  engineVersion: string,
-): BundleState | { stale: string } | undefined {
+export function captureBundle(engineRoot: string): BundleState | { stale: string } | undefined {
   if (isCheckoutRoot(engineRoot)) return undefined;
   const skillPath = checkSkillCycle();
   const loaded = selfEntry();
@@ -83,9 +78,7 @@ export function captureBundle(
   )
     return { stale: entryPath };
   const skillId = fileIdentity(skillPath);
-  const now = checkoutIdentity(engineRoot, false, true);
-  if (touched(skillId) || now.engine_root !== engineRoot || now.engine_version !== engineVersion)
-    return { stale: skillPath };
+  if (touched(skillId) || skillState() !== loadedSkill()) return { stale: skillPath };
   const tracked = [entryPath, loadedReal];
   if (skillId !== undefined) tracked.push(skillPath, realOf(skillId));
   return {

@@ -33,7 +33,32 @@ export function buildId(): string {
   return [sourceHash, sourceTree, engineVersion].find((value) => value !== "") ?? "";
 }
 
+/** Real path + dev/ino/size/mtimeNs: no ctime, so a chmod keeps it. Throws for an unreadable path. */
+export function fileId(path: string): string {
+  const real = realpathSync(path);
+  const stat = statSync(real, { bigint: true });
+  return `${real}\0${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+}
+
+/** The effective SKILL.md, its real folder and its identity, with "" for what cannot be read. */
+export function skillState(): string {
+  const path = skillFile("SKILL.md");
+  const read = (get: () => string): string => {
+    try {
+      return get();
+    } catch {
+      return "";
+    }
+  };
+  return [path, read(() => realpathSync(dirname(path))), read(() => fileId(path))].join("\n");
+}
+
+let skillLoaded: string | undefined;
+/** `skillState` from just before this process first read the skill. */
+export const loadedSkill = (): string => (skillLoaded ??= skillState());
+
 function bundledIdentity(fallbackRoot: string, stampId: string, engineVersion: string): Identity {
+  loadedSkill();
   const skillMd = skillFile("SKILL.md");
   const skillDir = dirname(skillMd);
   const scriptsDir = join(skillDir, "scripts");

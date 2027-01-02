@@ -472,7 +472,7 @@ async function listen(args: ListenArgs): Promise<number> {
       );
     stop();
   };
-  const captured = captureBundle(engineRoot, engineVersion);
+  const captured = captureBundle(engineRoot);
   if (captured !== undefined && "stale" in captured) {
     reportChange(captured.stale);
     return 0;

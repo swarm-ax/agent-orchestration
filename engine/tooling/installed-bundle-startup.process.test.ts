@@ -28,7 +28,7 @@ import {
   sleep,
   stopQuietly,
 } from "./installed-bundle-daemon.fixture.ts";
-import { install } from "./installed-bundle.fixture.ts";
+import { install, versionedBundle } from "./installed-bundle.fixture.ts";
 
 const q = (value: string) => JSON.stringify(value);
 
@@ -42,15 +42,12 @@ await test("bundled daemon startup and idle freshness", { timeout: 300_000 }, as
   mkdirSync(config, { recursive: true });
   writeFileSync(join(config, "assets.yaml"), "preferences:\n  daemon:\n    mode: on\n");
   const socket = join(env.XDG_RUNTIME_DIR ?? "", "ao", "d.sock");
-  const cached = readdirSync(env.XDG_CACHE_HOME ?? "", {
-    recursive: true,
-    withFileTypes: true,
-  }).find((entry) => entry.isFile() && entry.name.endsWith(".mjs"));
-  assert.ok(cached !== undefined);
-  const bundle = readFileSync(join(cached.parentPath, cached.name), "utf8");
+  // `daemon()` looks for this leftover after every import and before the capture.
+  const discovery = join(env.XDG_RUNTIME_DIR ?? "", "ao", "orchd.runtime.json.tmp");
+  const bundle = await versionedBundle("a".repeat(40));
   const skill = readFileSync(join(root, "skill", "SKILL.md"), "utf8");
   const otherVersion = skill.replace(/version: "\d/u, (match) => match.slice(0, -1) + "9");
-  const otherBuild = bundle.replaceAll("a".repeat(64), "b".repeat(64));
+  const otherBuild = bundle.replaceAll("a".repeat(40), "b".repeat(40));
   assert.notEqual(otherVersion, skill);
   assert.notEqual(otherBuild, bundle);
   assert.equal(otherBuild.length, bundle.length);
@@ -137,6 +134,30 @@ fs.${name} = function (file, ...rest) {
     const daemon = await start(entry, childEnv, onCall("readFileSync", file, 1, swap, true), false);
     await neverListens(daemon, "Source changed at " + q(file));
   });
+
+  // The bundle carries the version of SKILL.md, so its fallback equals what was read.
+  for (const source of ["AO_SKILL_DIR", "AO_PYTHON_CLI"] as const)
+    for (const change of ["deleted", "unversioned", "deleted before capture", "folder deleted"])
+      await t.test(`a skill ${change} while loading (${source}) never listens`, async () => {
+        const { at, entry } = layout(`lost-${source}-${change.replaceAll(" ", "-")}`);
+        const cli = at("skill", "scripts", "orch.py");
+        writeFileSync(cli, "");
+        old(at("next.md"), skill.replace(/version: "/u, 'release: "'));
+        const file = at("skill", "SKILL.md");
+        const swap = {
+          deleted: `fs.rmSync(${q(file)});`,
+          unversioned: over(at("next.md"), file),
+          "deleted before capture": `fs.rmSync(${q(file)});`,
+          "folder deleted": `fs.rmSync(${q(at("skill"))}, { recursive: true });`,
+        }[change];
+        assert.ok(swap !== undefined);
+        const hook =
+          change === "deleted before capture"
+            ? onCall("lstatSync", discovery, 1, swap)
+            : onCall("readFileSync", file, 1, swap, true);
+        const childEnv = { ...env, [source]: source === "AO_SKILL_DIR" ? at("skill") : cli };
+        await neverListens(await start(entry, childEnv, hook, false), "Source changed at ");
+      });
 
   await t.test("a skill folder rotated to an equal version never listens", async () => {
     const { at, entry, env: childEnv } = layout("r3-folder");
