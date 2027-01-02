@@ -485,7 +485,7 @@ def local_check_plan(root, base, *, ci=False):
     return any(path.startswith("tools/") for path in paths), behaviour, any(map(engine_input, committed))
 
 
-def run_local_checks(args, root, parser):
+def run_local_checks(args, root):
     self_test, behaviour, marker = local_check_plan(root, args.base)
     if marker and Path(root, "engine/node_modules/knip/package.json").is_file():
         node = Path(root, "engine/node_modules/.bin/node")
@@ -505,8 +505,8 @@ def run_local_checks(args, root, parser):
     else:
         print("note: self-test skipped (no tools/ changes); run all cases with python3 tools/repo.py check --self-test")
     if behaviour:
-        options = ["behaviour", "--root", root, *(["--full"] if args.full else [])]
-        failed |= cmd_behaviour(parser.parse_args(options), out=lambda line: print(f"behaviour: {line}"))
+        print("note: behaviour deferred to CI (replay inputs changed); "
+              "run locally with python3 tools/repo.py behaviour")
     else:
         print("note: behaviour skipped (no replay input changes); "
               "run all cases with python3 tools/repo.py behaviour")
@@ -565,13 +565,13 @@ def _main(a, parser):
                 parser.error("--merge-group requires --base")
             kwargs = dict(merge_group=a.merge_group, skip_gate_diff=a.skip_gate_diff,
                           gate_diff_success_file=a.gate_diff_success_file)
-        extra_rc = run_local_checks(a, root, parser) if a.cmd == "check" and a.base and not os.environ.get("CI") else 0
+        extra_rc = run_local_checks(a, root) if a.cmd == "check" and a.base and not os.environ.get("CI") else 0
         lines = []
         rc = load_repo_tool("repo_lint").run_with_lint(a, root, cmd_lint, check, kwargs,
                                                       out=lines.append if extra_rc else print)
         if extra_rc:
             if not rc:
-                lines[-1] = "error: 1 problem(s); action: fix the self-test or behaviour failures reported above"
+                lines[-1] = "error: 1 problem(s); action: fix the self-test failures reported above"
             print("\n".join(lines))
         return extra_rc | rc
     if a.cmd == "load":
