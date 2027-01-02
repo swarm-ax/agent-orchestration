@@ -5,6 +5,10 @@ import { RACY_NS, type ReadJournal } from "../commands/review/entry-e1.ts";
 import type { Git } from "../commands/review/refs.ts";
 import { conflictDefer, deferNow } from "./types.ts";
 
+// Bounded per-path loose-object tracking avoids racy-timestamp false defers from unrelated
+// commits touching objects/<2-hex>, while still capping lstat work at commit time.
+export const MAX_MISSING_OBJECTS = 1024;
+
 const missing = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) === undefined;
 
 // A pack can arrive without moving a ref. Capture the listing before asking Git about
@@ -72,7 +76,7 @@ export function objectProbe(
     const found = git(["cat-file", "-e", oid]);
     if (found.code === 0) return true;
     if (found.code !== 1) deferNow("Git object lookup failed");
-    if (loose.size >= 32) deferNow("too many missing Git objects");
+    if (loose.size >= MAX_MISSING_OBJECTS) deferNow("too many missing Git objects");
     try {
       if (missing(path)) {
         loose.add(path);

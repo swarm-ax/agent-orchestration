@@ -420,7 +420,7 @@ const cases: Case[] = [
     defer: "partial or unreadable Git configuration",
   })),
   { name: "32 distinct misses and 64 pack entries", count: 32, packCount: 64, row: FOREIGN },
-  { name: "33 distinct misses", count: 33, row: FOREIGN, defer: "too many missing Git objects" },
+  { name: "200 distinct misses", count: 200, row: FOREIGN },
   { name: "65 pack entries", packCount: 65, row: MISSING, defer: STORE },
   ...(["base", "head"] as const).map((present) => ({
     name: `present ${present}`,
