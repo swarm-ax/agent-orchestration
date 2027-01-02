@@ -140,3 +140,21 @@ export function sameShadow(a: Shadow, b: Shadow): boolean {
     a.decision === b.decision
   );
 }
+
+type DecodedRef = readonly [string, string, string];
+
+/** Match Python `change.target(namespace)` for readers that pass `row.get("repo")`. */
+export function readerTarget(
+  reqDec: DecodedRef | undefined,
+  rowRepo: string | undefined,
+  reader: string,
+): DecodedRef | undefined {
+  if (
+    reqDec === undefined ||
+    (reqDec[0] !== "local" && reqDec[0] !== "claim") ||
+    (reader !== "author" && reader !== "checkout" && reader !== "binding")
+  )
+    return reqDec;
+  const ns = rowRepo ?? "";
+  return reqDec[1] === ns ? reqDec : [reqDec[0], ns, reqDec[2]];
+}

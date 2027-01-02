@@ -128,6 +128,115 @@ void test("ord=1695 shape: staleHead rc=1 flushes (author) advisory before PR fr
   assert.ok(ts.stdout.indexOf(adv) < ts.stdout.indexOf(act), ts.stdout);
 });
 
+void test("ord=1695 exact local-slug shape: warning -> (author) advisory -> PR freshness action", (t) => {
+  pinUuid(t);
+  const { cwd, base, git } = makeRepo();
+  writeFileSync(
+    join(cwd, "AGENTS.md"),
+    `## Orchestration\n- Repo-name: widget\n- Review-options: {"max_rounds": 2, "on_cap": "final-review", "post_cap_fix_review": "once"}\n`,
+  );
+  git("add", "AGENTS.md");
+  git("commit", "-m", "policy");
+  const head1 = git("rev-parse", "HEAD");
+  writeFileSync(join(cwd, "a.txt"), "3\n");
+  git("add", "a.txt");
+  git("commit", "-m", "delta");
+  const head2 = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", head2);
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+
+  const slug = "local-slug-len24-no-hash";
+  const seedText = [
+    {
+      event: "review-round",
+      repo: "widget",
+      ref: slug,
+      run_id: "r1",
+      base,
+      head: head1,
+      dirty: false,
+      result: "findings",
+      finding_classes: { bug: 1 },
+      provider: "openai",
+      model: "gpt-6-2-sol",
+      effort: "high",
+      implementer: "gemini-4-neon",
+      ref_identity: { version: 1, kind: "local", namespace: "widget", local_id: slug },
+      ts: "2026-12-26T09:00:00Z",
+    },
+    {
+      event: "select",
+      role: "implementer",
+      repo: "other-project",
+      ref: slug,
+      run_id: "sel-other",
+      worker_run: "impl-other",
+      ref_identity: { version: 1, kind: "local", namespace: "other-project", local_id: slug },
+      ts: "2026-12-26T09:01:00Z",
+    },
+  ]
+    .map((r) => JSON.stringify(r) + "\n")
+    .join("");
+  const { env, assets, tsLedger } = makeBox(
+    "providers:\n  openai:\n    models: [gpt-6-2-sol]\n  google:\n    models: [gemini-4-neon]\n",
+    seedText,
+  );
+  const argv = [
+    "--repo-dir",
+    cwd,
+    "--repo-name",
+    "widget",
+    "--ref",
+    slug,
+    "--run-id",
+    "r2",
+    "--base",
+    base,
+    "--head",
+    head2,
+    "--delta-from",
+    head1,
+    "--resolves",
+    "r1",
+    "--result",
+    "clean",
+    "--reviewer",
+    "openai:gpt-6-2-sol@high",
+    "--implementer",
+    "google:gemini-4-neon@high",
+    "--evidence",
+    "ev",
+    "--assets",
+    assets,
+    "--ledger",
+    tsLedger,
+    "--now",
+    NOW,
+  ];
+  const py = runPython(cwd, argv, env);
+  writeFileSync(tsLedger, seedText);
+  const ts = runReviewRoundCommand(argv, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+  assert.equal(ts.status, "handled", JSON.stringify({ py, ts }));
+  assert.equal(ts.exitCode, 1);
+  assert.equal(ts.exitCode, py.rc);
+  assert.equal(ts.stdout, py.stdout);
+  assert.equal(ts.stderr, py.stderr);
+  assert.equal(readFileSync(tsLedger, "utf8"), seedText, "0 ledger writes");
+  const lines = ts.stdout.trim().split("\n");
+  assert.equal(lines.length, 3, ts.stdout);
+  assert.equal(
+    lines[0]?.startsWith("warning: head already in target main of origin;"),
+    true,
+    lines[0],
+  );
+  assert.equal(lines[1], `advisory: ${slug} (author) current=distinct shadow=same`);
+  assert.equal(
+    lines[2]?.startsWith("action: local checkout cannot establish PR freshness;"),
+    true,
+    lines[2],
+  );
+});
+
 void test("review-round --cap SkillVersionHold rc=3 flushes (cap) advisory before hold action", (t) => {
   const { ts } = runParity(t, {
     targetPolicy: "## Orchestration\n- Repo-name: widget\n- Skill-version: 999.0.0\n",
