@@ -126,13 +126,20 @@ export function trackedIndexPaths(root: string, env: Env): Buffer[] {
   });
 }
 
-const defaultCheckIgnore: CheckIgnoreRunner = (root, input, env) =>
-  spawnSync("git", ["--no-replace-objects", "check-ignore", "--no-index", "--stdin", "-z"], {
-    cwd: root,
-    env: gitEnv(env),
-    input: utf8Path(input),
-    maxBuffer: 64 * 1024 * 1024,
-  });
+const defaultCheckIgnore: CheckIgnoreRunner = (root, input, env) => {
+  const proc = spawnSync(
+    "git",
+    ["--no-replace-objects", "check-ignore", "--no-index", "--stdin", "-z"],
+    {
+      cwd: root,
+      env: gitEnv(env),
+      input: utf8Path(input),
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  // Read the buffers directly to preserve their types when scriptc lowers the result.
+  return { status: proc.status, stdout: proc.stdout, stderr: proc.stderr, error: proc.error };
+};
 
 function parseCheckIgnoreOutput(
   proc: CheckIgnoreResult,

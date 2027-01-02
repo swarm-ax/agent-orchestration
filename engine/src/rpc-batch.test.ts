@@ -49,12 +49,24 @@ void test("after a plain friction row only another row or severity may follow", 
 void test("queries come before the first row, and no other writer joins a batch", () => {
   const queries = [severity, step("policy", false), step("backlog"), step("history", false)];
   assert.equal(stopped(...queries, step(ROW)), -1);
-  for (const line of ["item p a --state x", "scope --base b", "check", "snapshot p --out x"]) {
+  for (const line of ["item p a --state x", "scope --base b", "check", "tick p"]) {
     assert.equal(stopped(severity, step(line)), 1, line);
     assert.equal(stopped(step(line), severity), 0, line);
   }
   // A reply that is already decided runs nothing.
   assert.equal(stopped(step(ROW), { ...step("item"), action: {} }, severity), -1);
+});
+
+void test("a snapshot may only end a batch in which every other step reads", () => {
+  const snapshot = step("snapshot p --out x");
+  assert.equal(stopped(severity, step("history", false), step("backlog"), snapshot), -1);
+  assert.equal(stopped({ ...step("item"), action: {} }, snapshot), -1);
+  assert.equal(stopped(severity, snapshot, severity), 1);
+  assert.equal(stopped(snapshot, step("snapshot p --out y")), 0);
+  assert.equal(stopped(step(ROW), snapshot), 1);
+  assert.equal(stopped(step(ROW), severity, snapshot), 2);
+  assert.equal(stopped(severity, step("snapshot p --out x --idempotency-key k")), 1);
+  assert.equal(stopped(severity, { ...snapshot, action: () => defer }), 1);
 });
 
 void test("a step with a key stops the batch, also when its reply is already decided", () => {

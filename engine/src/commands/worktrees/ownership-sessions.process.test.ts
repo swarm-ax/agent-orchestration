@@ -380,11 +380,17 @@ void test("ownership requires both fallback states and a closed v1 contract", (t
     }),
   );
   fx.env.AO_SWARMREADY_BIN = bin;
-  const supported = { schema: 1, closedRoot: true, unclaimed: ["unknown", "clear"] };
+  const supported = {
+    schema: 1,
+    closedRoot: true,
+    checkoutPin: true,
+    unclaimed: ["unknown", "clear"],
+  };
   for (const ownership of [
     undefined,
     { ...supported, schema: 2 },
     { ...supported, closedRoot: false },
+    { ...supported, checkoutPin: false },
     { ...supported, unclaimed: ["clear"] },
     { ...supported, unclaimed: ["unknown"] },
     supported,
@@ -461,7 +467,7 @@ void test("ownership reports an unverified explicit binary as a contract failure
   fx.env.AO_SWARMREADY_BIN = binary;
   writeFileSync(
     binary,
-    '#!/bin/sh\necho \'{"schema":1,"ok":true,"data":{"ownership":{"schema":1,"closedRoot":true,"unclaimed":["unknown","clear"]}}}\'\n',
+    '#!/bin/sh\necho \'{"schema":1,"ok":true,"data":{"ownership":{"schema":1,"closedRoot":true,"checkoutPin":true,"unclaimed":["unknown","clear"]}}}\'\n',
     { mode: 0o700 },
   );
   const { snapshot, stderr } = probe(fx);

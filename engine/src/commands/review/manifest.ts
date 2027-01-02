@@ -262,6 +262,7 @@ export function attachManifest(
   root: string,
   record: Row,
   env: Env = process.env,
+  computeWorkingTree: (root: string, base: string, env: Env) => string = workingTreeManifest,
 ): Record<string, string> {
   const { base, head } = record;
   if (
@@ -286,9 +287,14 @@ export function attachManifest(
       .trim()
       .toLowerCase();
     if (current !== head) return {};
-    const wt = workingTreeManifest(root, base, env);
+    const wt = computeWorkingTree(root, base, env);
     return wt !== committedManifest(root, base, head, env) ? { candidate_manifest_sha256: wt } : {};
-  } catch {
-    return {};
+  } catch (err) {
+    if (
+      err instanceof ManifestError ||
+      (err instanceof Error && typeof (err as NodeJS.ErrnoException).code === "string")
+    )
+      return {};
+    throw err;
   }
 }

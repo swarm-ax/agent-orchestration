@@ -14,6 +14,8 @@ export type Escalation = {
   ref: string;
   read: string;
   printed: string;
+  /** The ref as typed, which an advisory names. */
+  advised: string;
   cause: string;
   complexity: string;
   risk: string;

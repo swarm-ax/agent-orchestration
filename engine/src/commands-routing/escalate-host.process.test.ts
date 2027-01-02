@@ -170,6 +170,16 @@ const cases: Case[] = [
   },
 ];
 
+cases.push({
+  name: "a rotation size after a quoted hash needs Python to read the assets",
+  edit: replace(
+    "assets.yaml",
+    '  ledger:\n    usage_enabled: true\n    repo_aliases: {orchard-old: orchard, "huerto-añejo": orchard}\n',
+    "  ledger: {repo_aliases: {orchard-old: 'orchard#x'}, rotate_bytes: 90000}\n",
+  ),
+  reason: "assets need Python to read",
+});
+
 runCases(cases);
 
 for (const lockExists of [true, false]) {

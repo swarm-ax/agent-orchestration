@@ -96,7 +96,7 @@ void test("the shipped pin names one complete asset for each target", () => {
     assert.ok(asset.bytes > 0);
   }
   assert.equal(pinned.tag, `tools-v${pinned.version}`);
-  assert.equal(pinned.version, "0.20.0");
+  assert.equal(pinned.version, "0.21.1");
   assert.equal(pinned.minVersion, pinned.version);
 });
 
@@ -186,8 +186,8 @@ void test("PATH needs a known version that is recent enough", async (t) => {
   const { dir, env } = scratch(t);
   const unknown = join(dir, "unknown");
   executable(join(unknown, "swarmready"));
-  const skipped = [unknown, npmInstall(dir, "0.19.1"), npmInstall(dir, "0.20.0-rc.1")];
-  const newer = npmInstall(dir, "0.21.0");
+  const skipped = [unknown, npmInstall(dir, "0.20.0"), npmInstall(dir, "0.21.1-rc.1")];
+  const newer = npmInstall(dir, "0.22.0");
   const pinnedCopy = join(dir, "standalone");
   executable(join(pinnedCopy, "swarmready"), BYTES);
   for (const good of [newer, npmInstall(dir, PIN.version), pinnedCopy])

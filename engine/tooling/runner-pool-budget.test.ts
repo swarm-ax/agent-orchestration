@@ -279,7 +279,15 @@ void test("an unreadable pool gives the static budget and a notice", async (t) =
       /runs-truncated.*raise maxRunsPerRepo/u,
       () =>
         readQueueShardBudget(CONFIG_PATH, env, () =>
-          Promise.resolve(Response.json({ total_count: 40, workflow_runs: [] })),
+          Promise.resolve(
+            Response.json(
+              {
+                total_count: 101,
+                workflow_runs: Array.from({ length: 100 }, (_, i) => ({ id: i + 1 })),
+              },
+              { headers: { link: '<https://api.github.com/next>; rel="next"' } },
+            ),
+          ),
         ),
     ],
     [
@@ -324,6 +332,17 @@ void test("more than sixty active runs read cleanly without runs-truncated", asy
   assert.doesNotMatch(stderr, /runs-truncated/u);
   assert.equal(stderr, `runner-pool: own=75 peer=0 max-shards=${MIN_QUEUE_SHARDS}`);
   assert.equal(shards, MIN_QUEUE_SHARDS);
+});
+
+void test("a short last page without rel=next tolerates transient total_count overcount", async (t) => {
+  const { shards, stderr } = await captured(t, () =>
+    readQueueShardBudget(CONFIG_PATH, env, () =>
+      Promise.resolve(Response.json({ total_count: 40, workflow_runs: [] })),
+    ),
+  );
+  assert.doesNotMatch(stderr, /runs-truncated/u);
+  assert.equal(stderr, `runner-pool: own=0 peer=0 max-shards=${MAX_QUEUE_SHARDS}`);
+  assert.equal(shards, MAX_QUEUE_SHARDS);
 });
 
 void test("a stalled API stops at the request timeout", async (t) => {

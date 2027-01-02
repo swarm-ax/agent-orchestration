@@ -95,6 +95,14 @@ function firstRunHost(path: string, inputs: SelectInputs) {
   return { assets, local: undefined };
 }
 
+/** The defaults `escalate` runs on without an assets file; a local catalog still applies. */
+function absentAssets(path: string, inputs: SelectInputs) {
+  if (inputs.read(path, 1) !== undefined) deferNow("assets changed");
+  const assets: YamlMap = new Map();
+  const catalog = shippedCatalog(path, (file) => inputs.read(file, 1 << 20));
+  return { assets, local: { catalog } };
+}
+
 /**
  * Keep the smaller, previously proven YAML subset for spellings check cannot report on (e.g.
  * quoted effort keys) or does not prove silent. Both readers use the same journal.
@@ -176,7 +184,9 @@ function loadCheckedAssets(
   untracked: UntrackedView | undefined,
   tracked: { harness: string } | undefined,
   env: RoutingEnv,
+  bare: boolean | undefined,
 ) {
+  if (bare === true && !assetsPresent(env)) return absentAssets(path, inputs);
   if (isFirstRun(env, untracked)) return firstRunHost(path, inputs);
   if (untracked !== undefined) return untrackedAssets(path, inputs, untracked, env.env);
   if (project === undefined && tracked !== undefined) {
@@ -240,6 +250,7 @@ function read(
   project?: (assets: YamlMap) => YamlMap,
   untracked?: UntrackedView,
   tracked?: { harness: string; readOnly?: boolean },
+  bare?: boolean,
 ): SelectHost {
   const path = selectAssetsPath(env);
   requireLocalCatalog(env, path);
@@ -250,7 +261,7 @@ function read(
   const mode = policyMode(repoDir, untracked, tracked);
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
-  const { assets, local } = loadCheckedAssets(path, inputs, project, untracked, tracked, env);
+  const { assets, local } = loadCheckedAssets(path, inputs, project, untracked, tracked, env, bare);
   models.requirePortableApprovals(assets);
   let queryOnly = checkSelectPolicies(
     inputs.journal,
@@ -335,6 +346,8 @@ export function loadSelectHost(
     readonly tracked?: { harness: string; readOnly?: boolean };
     readonly afterRead?: () => void;
     readonly inputs?: SelectInputs;
+    /** Reads a host without an assets file on the defaults instead of deferring. */
+    readonly bare?: boolean;
   },
 ): SelectHost {
   try {
@@ -347,6 +360,7 @@ export function loadSelectHost(
       options?.project,
       options?.untracked,
       options?.tracked,
+      options?.bare,
     );
   } catch (error) {
     if (isFinished(error)) throw error;
