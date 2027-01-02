@@ -93,9 +93,9 @@ void test("land-check retires the merged branch through swarmready and counts it
   const row = { path: "/w/a", branch: "topic", verdict: "retired", reason: "retired" };
   const host = fakeHost(t, answers([row]));
   assert.equal(advise(host, AUTO), `; retired 1 worktree(s); ${COMMAND} to retry kept worktrees`);
-  const [applied, refreshed] = host.calls();
-  assert.ok(applied?.includes("--mode auto --branch topic") === true, applied);
-  assert.ok(refreshed?.startsWith("worktree retire ") === true, refreshed);
+  const calls = host.calls();
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0]?.includes("--mode auto --branch topic") === true, calls[0]);
 });
 
 void test("land-check: an assets retire: off never calls swarmready, whatever AGENTS.md says", (t) => {
@@ -146,29 +146,55 @@ void test("an error that carries rows keeps the confirmed retired count", (t) =>
   }
 });
 
-void test("the calls after a merge share one time budget", (t) => {
+void test("the calls after a merge use the budget without a post-delete refresh", (t) => {
   const row = { path: "/w/a", branch: "topic", verdict: "retired", reason: "retired" };
   const stdout = Buffer.from(JSON.stringify({ data: [row], error: null }));
+  const host = fakeHost(t, answers([]));
+  const seen: number[] = [];
+  const said = advise(host, AUTO, (request) =>
+    retireInstalled({
+      ...request,
+      clock: () => 1_000,
+      exec: (run) => {
+        seen.push(run.timeoutMs ?? 0);
+        return { kind: "exit", status: 0, stdout, stderr: Buffer.alloc(0) };
+      },
+    }),
+  );
+  assert.deepEqual(seen, [30_000]);
+  assert.ok(said.startsWith("; retired 1 worktree(s); "), said);
+});
+
+void test("bulk retire preview and apply share one time budget", (t) => {
+  const eligible = { path: "/w/a", branch: "topic", verdict: "retire", reason: "eligible" };
+  const retired = { path: "/w/a", branch: "topic", verdict: "retired", reason: "retired" };
   for (const [spent, limits] of [
     [25_000, [30_000, 5_000]],
     [31_000, [30_000]],
   ] as const) {
     const host = fakeHost(t, answers([]));
+    fs.writeFileSync(host.assets, AUTO);
     let now = 1_000;
     const seen: number[] = [];
-    const said = advise(host, AUTO, (request) =>
-      retireInstalled({
-        ...request,
-        clock: () => now,
-        exec: (run) => {
-          seen.push(run.timeoutMs ?? 0);
-          now += spent;
-          return { kind: "exit", status: 0, stdout, stderr: Buffer.alloc(0) };
-        },
-      }),
-    );
+    const report = retireInstalled({
+      repoDir: host.repo,
+      assetsFile: host.assets,
+      operation: "retire",
+      mode: "manual",
+      budgetMs: 30_000,
+      env: host.env,
+      platform: "linux",
+      clock: () => now,
+      exec: (run) => {
+        seen.push(run.timeoutMs ?? 0);
+        now += spent;
+        const data = run.args.includes("--apply") ? [retired] : [eligible];
+        const stdout = Buffer.from(JSON.stringify({ data, error: null }));
+        return { kind: "exit", status: 0, stdout, stderr: Buffer.alloc(0) };
+      },
+    });
     assert.deepEqual(seen, limits);
-    assert.ok(said.startsWith("; retired 1 worktree(s); "), said);
+    assert.equal(report.retired, spent < 30_000 ? 1 : 0);
   }
 });
 
