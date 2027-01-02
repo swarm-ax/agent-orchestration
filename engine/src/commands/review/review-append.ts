@@ -251,8 +251,10 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
       const line = env.ordered === true ? undefined : lineOf();
       if (env.ordered !== true) unlocked(real, rotateAt);
       const dedupKeys = env.dedupKeys ?? [];
-      const admitted = () => {
+      const skipDedup = () => {
         if (hasDuplicate(real, row, dedupKeys)) throw new Deduped();
+      };
+      const admitted = () => {
         const held = admit();
         if (held !== undefined) throw new Held(held);
         const found = lstatSync(real, { throwIfNoEntry: false });
@@ -273,11 +275,12 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
           {
             rotateAt,
             durable: env.durable !== false,
+            skip: () => {
+              if (!hasDuplicate(real, row, dedupKeys)) return false;
+              outcome.skipped = true;
+              return true;
+            },
             guard: () => {
-              if (hasDuplicate(real, row, dedupKeys)) {
-                outcome.skipped = true;
-                return false;
-              }
               outcome.hold = admit();
               return outcome.hold === undefined;
             },
@@ -288,9 +291,17 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
         );
         if (outcome.skipped) return undefined;
         if (outcome.hold !== undefined) return outcome.hold;
-      } else if (env.locks === undefined)
-        appendLine(real, line, env.durable !== false, admitted, begin, rotateAt);
-      else appendLine(real, line, env.durable !== false, admitted, begin, rotateAt, env.locks);
+      } else
+        appendLine(
+          real,
+          line,
+          env.durable !== false,
+          admitted,
+          begin,
+          rotateAt,
+          env.locks,
+          skipDedup,
+        );
       env.written?.();
       return undefined;
     } catch (error) {

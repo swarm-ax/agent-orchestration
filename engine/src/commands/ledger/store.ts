@@ -478,6 +478,7 @@ export function appendLine(
   ready: (() => void) | undefined,
   rotateAt: number,
   locks?: LedgerLock,
+  skip?: () => void,
 ): void {
   if (aheadOfBatch()) requireBatchTarget(real);
   if (isAbsent(dirname(real))) {
@@ -487,6 +488,7 @@ export function appendLine(
   const fd = withLedgerLock(
     real,
     () => {
+      skip?.();
       guard?.();
       const opened = openLedger(real, durable, rotateAt);
       try {

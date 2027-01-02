@@ -37,6 +37,8 @@ interface Batch {
   readonly usageRotateAt: number;
   readonly durable: boolean;
   readonly locks?: LedgerLock | undefined;
+  /** Runs only under the writers' lock (never before dir create or layout switch); true skips with 0 writes. */
+  readonly skip?: () => boolean;
   readonly guard?: () => boolean;
   readonly ready?: () => void;
 }
@@ -168,6 +170,7 @@ function commit(
     state.changed = true;
   };
   const write = (ordered: boolean, both: boolean) => {
+    if (options.skip?.() === true) return;
     if (options.guard?.() === false) return;
     validateStream(target, limit);
     const rows = (ordered ? numberedRows : plain).map((row) => {
@@ -191,8 +194,14 @@ function commit(
   };
   for (let attempt = 0; attempt < 2; attempt++) {
     const before = mode(state);
-    if ((before ?? "M") !== desired || (before === undefined && !isAbsent(usage)))
-      bothLocks(state, prepare);
+    if ((before ?? "M") !== desired || (before === undefined && !isAbsent(usage))) {
+      const skipped = bothLocks(state, () => {
+        if (options.skip?.() === true) return true;
+        prepare();
+        return false;
+      });
+      if (skipped) return;
+    }
     if (desired === "S" && isAbsent("/proc/self/fdinfo")) break;
     if (
       withLedgerLock(
@@ -209,6 +218,7 @@ function commit(
       return;
   }
   bothLocks(state, () => {
+    if (options.skip?.() === true) return true;
     write(prepare(), true);
     return true;
   });

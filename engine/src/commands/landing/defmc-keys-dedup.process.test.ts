@@ -313,12 +313,16 @@ void test("differential: Python bool/int/float equality and canonical parent-sym
   symlinkSync(realDir, symDir);
   const entry = chainEntry({ review_run: true, resolution_run: false });
   const keys = Object.keys(entry);
-  const seed = { ...entry, review_run: 1, resolution_run: 0, ts: "2027-01-01T00:00:00+00:00" };
+  const seedRaw =
+    JSON.stringify({ ...entry, ts: "2027-01-01T00:00:00+00:00" })
+      .replace('"review_run":true', '"review_run":1.0')
+      .replace('"resolution_run":false', '"resolution_run":0.0') + "\n";
+  assert.ok(seedRaw.includes('"review_run":1.0') && seedRaw.includes('"resolution_run":0.0'));
   const tsReal = join(realDir, "ts.jsonl");
   const tsLink = join(symDir, "ts.jsonl");
   const pyReal = join(realDir, "py.jsonl");
-  writeFileSync(tsReal, JSON.stringify(seed) + "\n");
-  writeFileSync(pyReal, JSON.stringify(seed) + "\n");
+  writeFileSync(tsReal, seedRaw);
+  writeFileSync(pyReal, seedRaw);
   assert.equal(
     tsAppend(tsLink, { ...entry, ts: "2027-01-01T00:04:00+00:00" }, keys, env),
     undefined,
@@ -380,6 +384,7 @@ if (held !== undefined) throw new Error("unexpected hold: " + held);
   const c1 = runChild("1", "2027-01-01T00:00:00+00:00");
   const c2 = runChild("2", "2027-01-01T00:00:01+00:00");
   const deadline = Date.now() + 10_000;
+  let bothReady = false;
   while (Date.now() < deadline) {
     const ok1 = (() => {
       try {
@@ -397,9 +402,13 @@ if (held !== undefined) throw new Error("unexpected hold: " + held);
         return false;
       }
     })();
-    if (ok1 && ok2) break;
+    if (ok1 && ok2) {
+      bothReady = true;
+      break;
+    }
     await new Promise((r) => setTimeout(r, 10));
   }
+  assert.equal(bothReady, true, "both concurrent children must reach barrier before timeout");
   writeFileSync(goFile, "go");
   const [r1, r2] = await Promise.all([c1, c2]);
   assert.equal(r1.code, 0, r1.stderr);
