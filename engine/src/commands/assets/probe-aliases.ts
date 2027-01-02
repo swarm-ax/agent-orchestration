@@ -1,3 +1,4 @@
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { deferNow, deferralReason } from "../shared/result.ts";
 import type { ProbeSample } from "./probe-barrier.ts";
@@ -55,9 +56,9 @@ type LeaderState = {
   readonly pid: string;
   readonly kind: string;
   readonly live: boolean;
-  readonly open: string | undefined;
-  digest: string | undefined;
-  digestRead: boolean;
+  readonly isPublicClaude: boolean;
+  readonly tokenDigest: string | undefined;
+  readonly effectiveKey: string | undefined;
   settled: SettledOutcome | undefined;
 };
 
@@ -67,7 +68,10 @@ type AliasRegistration = {
   readonly key: string;
   readonly cfg: h.ProbeRecord;
   readonly live: boolean;
-  readonly accountOpen: string | undefined;
+  readonly isPublicClaude: boolean;
+  readonly tokenDigest: string | undefined;
+  readonly verifyToken: (() => string | undefined) | undefined;
+  readonly effectiveKey: string | undefined;
   readonly verifyIdentity: () => string;
   readonly run: () => ProbeSample;
 };
@@ -75,8 +79,10 @@ type AliasRegistration = {
 type AliasCoordinatorOptions = {
   readonly assetsPath: string;
   readonly supplied: boolean;
-  readonly fresh: boolean;
-  readonly tokenDigest: (open: string) => string | undefined;
+};
+
+type AliasCoordinator = {
+  readonly register: (entry: AliasRegistration) => { readonly run: () => ProbeSample } | undefined;
 };
 
 function cloneValue(value: unknown): unknown {
@@ -90,8 +96,30 @@ function cloneValue(value: unknown): unknown {
 // Pre-5b coexistence: defer before any effect. Post-5b: switch to refuseInput (exitCode 1).
 function deferOverlap(firstPid: string, secondPid: string, assetsPath: string): never {
   return deferNow(
-    `overlapping probe accounts (${firstPid}, ${secondPid}): fix account config in ${assetsPath} or pass --provider ${firstPid}`,
+    `overlapping probe accounts (${firstPid}, ${secondPid}): fix account config in ${shellQuote(assetsPath)} or pass --provider ${shellQuote(firstPid)}`,
   );
+}
+
+export function formatPrepDefer(
+  reason: string,
+  pid: string,
+  assetsPath: string,
+  otherPid?: string,
+  conflictingPid?: string,
+): string {
+  if (
+    reason !== "unknown probe identity" &&
+    reason !== "unknown probe account" &&
+    !reason.startsWith("Claude usage cache")
+  )
+    return reason;
+  const targets =
+    conflictingPid !== undefined && conflictingPid !== pid ? `${pid}, ${conflictingPid}` : pid;
+  const isolate =
+    otherPid !== undefined && otherPid !== pid
+      ? ` or isolate with --provider ${shellQuote(otherPid)}`
+      : "";
+  return `${reason} (${targets}: fix account config for ${shellQuote(pid)} in ${shellQuote(assetsPath)}${isolate})`;
 }
 
 function recordSettled(leader: LeaderState, sample: ProbeSample): void {
@@ -107,67 +135,43 @@ function replayFor(leader: LeaderState, pid: string, cfg: h.ProbeRecord): ProbeS
   return { kind: "unverified", pid, text: settled.text };
 }
 
-type AliasCoordinator = {
-  readonly register: (entry: AliasRegistration) => { readonly run: () => ProbeSample } | undefined;
-};
+function verifyBoundAccount(entry: AliasRegistration): void {
+  if (entry.verifyIdentity() !== entry.key) deferNow("probe account changed");
+  if (entry.verifyToken !== undefined && entry.verifyToken() !== entry.tokenDigest)
+    deferNow("probe account changed");
+}
+
+function liveRun(entry: AliasRegistration, leader: LeaderState): () => ProbeSample {
+  return () => {
+    verifyBoundAccount(entry);
+    // Marked before the request: from here the write guard bars Python and a second sampler.
+    markWrite();
+    const sample = entry.run();
+    recordSettled(leader, sample);
+    return sample;
+  };
+}
 
 export function createAliasCoordinator(opts: AliasCoordinatorOptions): AliasCoordinator {
   const leaders = new Map<string, LeaderState>();
-
-  const readLeaderDigest = (leader: LeaderState): string | undefined => {
-    if (!leader.digestRead) {
-      leader.digest = leader.open === undefined ? undefined : opts.tokenDigest(leader.open);
-      leader.digestRead = true;
-    }
-    return leader.digest;
-  };
-
-  const liveRun = (entry: AliasRegistration, leader: LeaderState, expectedDigest?: string) => {
-    return (): ProbeSample => {
-      if (entry.verifyIdentity() !== entry.key) deferNow("probe account changed");
-      if (expectedDigest !== undefined && entry.accountOpen !== undefined) {
-        if (opts.tokenDigest(entry.accountOpen) !== expectedDigest)
-          deferNow("probe account changed");
-      }
-      // Marked before the request: from here the write guard bars Python and a second sampler.
-      markWrite();
-      const sample = entry.run();
-      recordSettled(leader, sample);
-      return sample;
-    };
-  };
-
-  const canProveReuse = (entry: AliasRegistration, leader: LeaderState): string | undefined => {
-    if (entry.kind === "antigravity") return "ok";
-    if (entry.kind !== "claude" || entry.accountOpen === undefined) return undefined;
-    const prevDigest = readLeaderDigest(leader);
-    const curDigest = opts.tokenDigest(entry.accountOpen);
-    if (prevDigest === undefined || curDigest === undefined || prevDigest !== curDigest)
-      deferOverlap(leader.pid, entry.pid, opts.assetsPath);
-    return prevDigest;
-  };
 
   return {
     /** Classifies a reserved target as leader, ordered independent call, safe reuse, or pre-effect defer. */
     register(entry: AliasRegistration): { readonly run: () => ProbeSample } | undefined {
       const leader = leaders.get(entry.key);
       if (leader === undefined) {
-        const digest =
-          entry.kind === "claude" && entry.accountOpen !== undefined
-            ? opts.tokenDigest(entry.accountOpen)
-            : undefined;
         const state: LeaderState = {
           pid: entry.pid,
           kind: entry.kind,
           live: entry.live,
-          open: entry.accountOpen,
-          digest,
-          digestRead: entry.kind === "claude" && entry.accountOpen !== undefined,
+          isPublicClaude: entry.isPublicClaude,
+          tokenDigest: entry.tokenDigest,
+          effectiveKey: entry.effectiveKey,
           settled: undefined,
         };
         leaders.set(entry.key, state);
         if (!entry.live) return undefined;
-        return { run: liveRun(entry, state, digest) };
+        return { run: liveRun(entry, state) };
       }
 
       // Injected doubles have opaque side effects/state: keep ordered per-target evaluation.
@@ -175,35 +179,36 @@ export function createAliasCoordinator(opts: AliasCoordinatorOptions): AliasCoor
 
       if (leader.live !== entry.live) deferOverlap(leader.pid, entry.pid, opts.assetsPath);
 
-      if (!entry.live) {
-        if (entry.kind === "claude" && entry.accountOpen !== undefined) {
-          const prevDigest = readLeaderDigest(leader);
-          const curDigest = opts.tokenDigest(entry.accountOpen);
-          if (prevDigest !== curDigest) deferOverlap(leader.pid, entry.pid, opts.assetsPath);
+      if (entry.isPublicClaude) {
+        if (leader.tokenDigest !== entry.tokenDigest)
+          deferOverlap(leader.pid, entry.pid, opts.assetsPath);
+        if (!entry.live) {
+          return {
+            run: () => {
+              verifyBoundAccount(entry);
+              return entry.run();
+            },
+          };
         }
-        return undefined;
+        if (leader.tokenDigest === undefined || entry.tokenDigest === undefined)
+          deferOverlap(leader.pid, entry.pid, opts.assetsPath);
+        // Delegate Claude reuse to prepareClaude's pre-dispatch cache/cooldown check so TTL=0,
+        // transient 5xx responses, --fresh, and failed optional cache writes are never blindly replayed.
+        return { run: liveRun(entry, leader) };
       }
 
-      const proof = canProveReuse(entry, leader);
-      if (proof === undefined) deferOverlap(leader.pid, entry.pid, opts.assetsPath);
-
-      // Under --fresh, keep ordered live evaluation so cache bypass is explicit
-      // (while readCache still enforces any 429 cooldown written by target 1).
-      if (entry.kind === "claude" && opts.fresh) {
-        return { run: liveRun(entry, leader, proof) };
+      if (entry.kind === "antigravity") {
+        if (entry.effectiveKey === undefined || entry.effectiveKey !== leader.effectiveKey)
+          return { run: liveRun(entry, leader) };
+        return {
+          run: () => {
+            verifyBoundAccount(entry);
+            return replayFor(leader, entry.pid, entry.cfg);
+          },
+        };
       }
 
-      const expectedDigest = entry.kind === "claude" ? proof : undefined;
-      return {
-        run: () => {
-          if (entry.verifyIdentity() !== entry.key) deferNow("probe account changed");
-          if (expectedDigest !== undefined && entry.accountOpen !== undefined) {
-            if (opts.tokenDigest(entry.accountOpen) !== expectedDigest)
-              deferNow("probe account changed");
-          }
-          return replayFor(leader, entry.pid, entry.cfg);
-        },
-      };
+      return deferOverlap(leader.pid, entry.pid, opts.assetsPath);
     },
   };
 }

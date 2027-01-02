@@ -241,7 +241,14 @@ for (const [name, probe, reason, args = []] of [
     const before = tree(f);
     const { reasons, ...run } = await traced(f);
     assert.deepEqual(run, { status: undefined, stdout: "", stderr: "" });
-    assert.deepEqual(reasons, [reason]);
+    if (reason === "unknown probe account") {
+      const [msg = ""] = reasons;
+      assert.equal(reasons.length, 1);
+      assert.ok(msg.startsWith("unknown probe account (other:"), msg);
+      assert.ok(msg.includes("--provider antigravity"), msg);
+    } else {
+      assert.deepEqual(reasons, [reason]);
+    }
     assert.deepEqual(calls(f), []);
     assert.deepEqual(tree(f), before);
   });

@@ -272,7 +272,14 @@ export function assertCleanBaseDefer(
 ): Fixture | undefined {
   const ts = setup();
   const before = tree(ts);
-  assert.deepEqual(native(ts, argv), { status: "defer", reason: expectedReason });
+  const got = native(ts, argv);
+  if (expectedReason === "unknown probe identity") {
+    assert.equal(got.status, "defer");
+    assert.ok(got.reason.startsWith("unknown probe identity (antigravity:"), got.reason);
+    assert.ok(got.reason.includes("fix account config for antigravity in "), got.reason);
+  } else {
+    assert.deepEqual(got, { status: "defer", reason: expectedReason });
+  }
   assert.deepEqual(tree(ts), before);
   assert.deepEqual(markers(ts), []);
   if (mode === "sliceOnly") return;

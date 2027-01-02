@@ -330,7 +330,7 @@ void test("ambiguous alias with credential mismatch defers pre-effect naming con
   assert.equal(fs.existsSync(join(root, "usage-cache")), false);
 });
 
-void test("unresolvable alias inputs (symlink loop, non-string config_dir/group) defer pre-effect", (t) => {
+void test("unresolvable alias inputs (symlink loop, non-string config_dir/group, unsafe cache) defer pre-effect with IDs and fix command", (t) => {
   const root = tempDir(t, "probe-aliases-bad-");
   const loopA = join(root, "loop-a");
   const loopB = join(root, "loop-b");
@@ -339,26 +339,46 @@ void test("unresolvable alias inputs (symlink loop, non-string config_dir/group)
   const cases = [
     [
       "loop",
-      `  - id: claude\n    probe: {kind: claude, config_dir: ${loopA}}\n`,
-      "--available=claude:m",
+      "bad",
+      `  - id: healthy\n    probe: {kind: codex}\n  - id: bad\n    probe: {kind: claude, config_dir: ${loopA}}\n`,
+      "--available=healthy:m,bad:m",
       "unknown probe identity",
+      false,
     ],
     [
       "bad-dir",
-      "  - id: claude\n    probe: {kind: claude, config_dir: [x]}\n",
-      "--available=claude:m",
+      "bad",
+      "  - id: healthy\n    probe: {kind: codex}\n  - id: bad\n    probe: {kind: claude, config_dir: [x]}\n",
+      "--available=healthy:m,bad:m",
       "unknown probe account",
+      false,
     ],
     [
       "bad-group",
-      "  - id: agy\n    probe: {kind: antigravity, group: [x]}\n",
-      "--available=agy:m",
+      "bad",
+      "  - id: healthy\n    probe: {kind: codex}\n  - id: bad\n    probe: {kind: antigravity, group: [x]}\n",
+      "--available=healthy:m,bad:m",
       "unknown probe identity",
+      false,
+    ],
+    [
+      "cache-symlink",
+      "bad",
+      "  - id: healthy\n    probe: {kind: codex}\n  - id: bad\n    probe: {kind: claude}\n",
+      "--available=healthy:m,bad:m",
+      "Claude usage cache directory needs Python",
+      true,
     ],
   ] as const;
-  for (const [name, row, avail, expected] of cases) {
+  for (const [name, badId, row, avail, expected, symlinkCache] of cases) {
     const dir = join(root, name);
     fs.mkdirSync(dir);
+    if (symlinkCache) {
+      account(join(dir, ".claude"));
+      const target = join(root, `cache-target-${name}`);
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, join(dir, "usage-cache"));
+    }
     const assets = join(dir, "assets.yaml");
     const ledger = join(dir, "ledger.jsonl");
     const yaml = `version: 1\nproviders:\n${row}`;
@@ -369,10 +389,16 @@ void test("unresolvable alias inputs (symlink loop, non-string config_dir/group)
     });
     assert.equal(res.status, "defer", name);
     assert.ok(res.reason.includes(expected), `${name}: ${res.reason}`);
+    assert.ok(res.reason.includes(badId), `${name}: missing bad id: ${res.reason}`);
+    assert.ok(
+      res.reason.includes("--provider healthy"),
+      `${name}: missing isolation cmd: ${res.reason}`,
+    );
+    assert.ok(res.reason.includes(assets), `${name}: missing assets path: ${res.reason}`);
     assert.equal(fs.readFileSync(assets, "utf8"), yaml, name);
     assert.equal(fs.existsSync(ledger), false, name);
     assert.equal(fs.existsSync(assets + ".lock.sqlite"), false, name);
-    assert.equal(fs.existsSync(join(dir, "usage-cache")), false, name);
+    if (!symlinkCache) assert.equal(fs.existsSync(join(dir, "usage-cache")), false, name);
   }
 });
 
