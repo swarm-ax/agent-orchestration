@@ -247,19 +247,13 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
   };
   const advanceIfUnaffected = () => {
     if (view === undefined) return false;
+    let [used, { invalidates }] = [false, view];
     const match = ownChain;
-    if (match === undefined) return view.journal.verify({ invalidates: view.invalidates });
-    let used = false;
-    const { invalidates } = view;
-    return view.journal.verify({
-      invalidates: (row) => {
-        if (!used && match(row)) {
-          used = true;
-          return false;
-        }
-        return invalidates(row);
-      },
-    });
+    const check = match
+      ? (row: Readonly<Record<string, unknown>>) =>
+          !used && match(row) ? ((used = true), false) : invalidates(row)
+      : invalidates;
+    return view.journal.verify({ invalidates: check });
   };
   const refreshIfChanged = () => view !== undefined && !advanceIfUnaffected();
   return {

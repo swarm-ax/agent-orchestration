@@ -236,7 +236,11 @@ export function lastPolicyBlobIndex(run: (exec: Exec) => void): number {
   return at;
 }
 
-export function runDirectChain(fx: DirectFx, exec?: Exec, envMore?: Record<string, string>) {
+export function runDirectChain(
+  fx: DirectFx,
+  exec?: Exec,
+  envMore?: Record<string, string>,
+): { rc: number; lines: string[]; chainRows: Row[] } {
   const parsed = parseLandCheck(["land-check", ...fx.args], {
     cwd: fx.repo,
     home: fx.env["HOME"],
