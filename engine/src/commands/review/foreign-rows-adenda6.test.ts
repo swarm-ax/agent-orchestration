@@ -306,7 +306,20 @@ const SHAPE_CASES = [
   ["absent G5 uppercase clean-url", absentRow("HTTPS:-github.com-org-b-app-two-pull-1403"), "A"],
   ["absent !tied owner/repo#N", absentRow("acme/other#1403"), "A", false],
   ["absent tied owner/repo#N", absentRow("acme/other#1403", { base: OTHER_SHA }), "D", true],
-  ["absent !tied PR 001", absentRow("PR 001"), "D", false],
+  ["absent !tied PR 001", absentRow("PR 001"), "A", false],
+  ["absent tied PR 001", absentRow("PR 001", { base: OTHER_SHA }), "D", true],
+  [
+    "pr !tied item with 001",
+    baseRow({ ref: "item", ref_identity: prId({ item_id: "001" }) }),
+    "A",
+    false,
+  ],
+  [
+    "pr tied item with 001",
+    baseRow({ ref: "item", ref_identity: prId({ item_id: "001" }) }),
+    "D",
+    true,
+  ],
   ["absent tied SHA #N", absentRow("#1403", { base: OTHER_SHA }), "D", true],
   ["absent tied SHA PR-#N", absentRow("PR-#1403", { base: OTHER_SHA }), "D", true],
   [

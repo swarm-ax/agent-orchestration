@@ -117,13 +117,16 @@ function assertParity(
   const sb = makeBox(rows, opts.assets);
   const py = runPython(dir, argvFor(dir, ref, sb.assets, sb.pyLedger), sb.env);
   assert.equal(py.rc, 0, py.stdout + py.stderr);
+  const lockMeter = new LockMeter();
   const ts = runReviewRoundCommand(argvFor(dir, ref, sb.assets, sb.tsLedger), {
     cwd: dir,
     home: sb.home,
     env: { ...sb.env, AO_ALLOW_PYTHON: "0" },
+    lockMeter,
   });
   assert.equal(ts.status, "handled", JSON.stringify({ ts, py }));
   assert.equal(ts.exitCode, py.rc);
+  assert.ok(lockMeter.attempts > 0, `expected lock attempts > 0 on write`);
   const own = (s: string) => s.replaceAll(sb.pyLedger, "<L>").replaceAll(sb.tsLedger, "<L>");
   assert.equal(own(ts.stdout), own(py.stdout));
   assert.equal(ts.stderr, py.stderr);

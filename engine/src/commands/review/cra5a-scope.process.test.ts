@@ -205,13 +205,7 @@ for (const label of ["pr_1", "PR 001", "pr#1", "item"]) {
         ref_identity: label === "item" ? { ...prior.ref_identity, item_id: "001" } : undefined,
       }),
     );
-    const strictDefer = label === "PR 001" || label === "item";
-    compare(
-      forge,
-      self,
-      strictDefer ? "cross-project ref requires Python admission" : undefined,
-      strictDefer,
-    );
+    compare(forge, self);
   });
 }
 void test("ID17b identity without a ref", () => {

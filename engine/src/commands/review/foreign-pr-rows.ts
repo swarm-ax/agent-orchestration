@@ -35,6 +35,7 @@ const VETO_KEYS = new Set(
 const ITEM_TOKEN = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const ITEM_NUM = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const SHORT_NUM = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([1-9][0-9]*)\Z`, "i");
+const SHORT_PADDED = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?0*[1-9][0-9]*\Z`, "i");
 const SHORT_LIKE = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
 const SHORT_ISSUE = pythonRegex(String.raw`^#?([1-9][0-9]*)\Z`);
 const LOCAL_PR = pythonRegex(String.raw`^pr-[1-9][0-9]{0,31}\Z`, "i");
@@ -119,11 +120,8 @@ function validAbsentRef(
   if (cleanRef(ref) === ref && !SHORT_NUM.test(ref) && CLEAN_HOST_HASH.test(ref)) return true;
   if (isCleanUrl(ref) || validAbsentHostPath(ref, dec, req, d)) return true;
   if (tied) return false;
-  if (
-    cleanRef(ref) === ref &&
-    (SHORT_NUM.test(ref) || (cleanLocalLabel(ref) && !SHORT_LIKE.test(ref)))
-  )
-    return true;
+  if (SHORT_PADDED.test(ref)) return true;
+  if (cleanRef(ref) === ref && cleanLocalLabel(ref) && !SHORT_LIKE.test(ref)) return true;
   return dec === undefined && noUrlMeta(ref) && OWNER_REPO_HASH.test(ref);
 }
 function validPrProof(proof: RowFields, repo: string, itemId: string): boolean {
@@ -222,13 +220,17 @@ function validDisjointPr(
   ref: unknown,
   reqEp: string | undefined,
   fetched: ReadonlySet<string>,
+  tied: boolean,
 ): boolean {
   const f = parseForgeId(id, ITEM_TOKEN);
   if (f === undefined || !validPrProof(f.proof, f.cEp, f.item)) return false;
   const cFetch = normEndpointText(nonEmpty(f.proof, "fetch"));
   if (fetched.has(f.cEp) || (cFetch !== undefined && fetched.has(cFetch)) || reqEp === f.cEp)
     return false;
-  return prRefMatches(ref, f.auth, f.path, f.cEp, f.item, nonEmpty(f.proof, "route"));
+  return (
+    (!tied && ref === "item") ||
+    prRefMatches(ref, f.auth, f.path, f.cEp, f.item, nonEmpty(f.proof, "route"))
+  );
 }
 function issueRefMatches(
   ref: unknown,
@@ -351,10 +353,12 @@ function disjointIdentity(
   qRepo: string,
   d: Deps,
   req: Req,
+  tied: boolean,
 ): readonly string[] | undefined {
   if (!isFields(id) || id.get("version") !== 1) return undefined;
   const kind = nonEmpty(id, "kind");
-  if (kind === "pr") return validDisjointPr(id, ref, req.ep, d.fetched()) ? [repo] : undefined;
+  if (kind === "pr")
+    return validDisjointPr(id, ref, req.ep, d.fetched(), tied) ? [repo] : undefined;
   if (kind === "issue")
     return validDisjointIssue(id, ref, req.ep, d.fetched()) ? [repo] : undefined;
   if (kind === "unverified")
@@ -386,5 +390,5 @@ export function disjointCrossProject(
   if (!d.isDisjoint(repo, q.repo)) return undefined;
   if (!hasIdentity)
     return validAbsentRef(row.get("ref"), tied, decoded, req, d) ? [repo] : undefined;
-  return disjointIdentity(row.get("ref_identity"), row.get("ref"), repo, q.repo, d, req);
+  return disjointIdentity(row.get("ref_identity"), row.get("ref"), repo, q.repo, d, req, tied);
 }
