@@ -15,6 +15,15 @@ const REVIEW_BASE = [
 ];
 
 const INVALID_BASE = ["select", "--implementer", "fixture:model", "--ref", "#7"];
+const OMITTED_OFFERS = [
+  ...INVALID_BASE,
+  "--complexity",
+  "standard",
+  "--risk",
+  "low",
+  "--run-id",
+  "auto",
+];
 
 export const cases = [
   {
@@ -42,7 +51,27 @@ export const cases = [
   },
   {
     name: "end-of-options prefix without offers defers to argparse",
-    argv: ["--", ...INVALID_BASE, "--complexity", "standard", "--risk", "low", "--run-id", "auto"],
+    argv: ["--", ...OMITTED_OFFERS],
+    expected: { exit: 1, reason: "flag needs argparse" },
+  },
+  {
+    name: "empty global harness without offers defers to argparse",
+    argv: ["--harness=", ...OMITTED_OFFERS],
+    expected: { exit: 1, reason: "flag needs argparse" },
+  },
+  {
+    name: "dash-number global harness without offers defers to argparse",
+    argv: ["--harness", "-1", ...OMITTED_OFFERS],
+    expected: { exit: 1, reason: "flag needs argparse" },
+  },
+  {
+    name: "repeated harness cleared to empty without offers defers to argparse",
+    argv: ["--ha=codex", "--harness=", ...OMITTED_OFFERS],
+    expected: { exit: 1, reason: "flag needs argparse" },
+  },
+  {
+    name: "prefixed select with absent assets without offers defers to argparse",
+    argv: ["--harness", "codex", ...OMITTED_OFFERS, "--assets", "absent.yaml"],
     expected: { exit: 1, reason: "flag needs argparse" },
   },
   {

@@ -8,7 +8,7 @@ import { shellQuote as quoted } from "../commands-dispatch/pycompat.ts";
 import { shortRef, startedShort, type ShortRef } from "../commands/review/short-ref.ts";
 import { echoed, rerunArgs } from "../commands/shared/flat-ref.ts";
 import { expandUser } from "../commands/shared/paths.ts";
-import { acceptsSelectArgv, isOptionToken } from "./argv.ts";
+import { isOptionToken, selectArgvState } from "./argv.ts";
 import { SELECT } from "./select-options.ts";
 import { runSelect } from "./select.ts";
 import {
@@ -50,11 +50,34 @@ function readOptions(argv: readonly string[]): Map<string, Option> {
 const CHECKOUT = '"${CHECKOUT:?}"';
 const FULL_REF = '"${FULL_REF:?}"';
 
+export type PrefixedDiscovery = () => "supply" | "held" | "passthrough";
+
+function checkSelectArgv(
+  argv: readonly string[],
+  env: RoutingEnv,
+  prefix: readonly string[],
+  prefixedDiscovery?: PrefixedDiscovery,
+): "hold" | "skip" {
+  const reject = (): never => {
+    if (env.selectCapture !== undefined) env.selectCapture.argvRejected = true;
+    return deferNow("flag needs argparse");
+  };
+  const state = selectArgvState(SELECT, argv);
+  if (state === "invalid") return reject();
+  if (state === "omitted" && prefix.length > 0) {
+    const outcome = prefixedDiscovery?.() ?? "passthrough";
+    if (outcome === "held") return "skip";
+    if (outcome === "passthrough") return reject();
+  }
+  return "hold";
+}
+
 /** The hold of a reviewer `select` whose `--ref` names no verified repository, else undefined. */
 function shortRefHold(
   argv: readonly string[],
   env: RoutingEnv,
   prefix: readonly string[] = [],
+  prefixedDiscovery?: PrefixedDiscovery,
 ): RoutingResult | undefined {
   if (argv.includes("--help") || argv.includes("-h")) return undefined;
   const options = readOptions(argv);
@@ -72,10 +95,7 @@ function shortRefHold(
   const assets = resolve(env.cwd, text("--assets") || env.assetsPath);
   const ledger = resolve(env.cwd, text("--ledger") || join(dirname(assets), "ledger.jsonl"));
   if (startedShort(ref, { where, repo, assets, ledger })) return undefined;
-  if (!acceptsSelectArgv(SELECT, argv, prefix.includes("--"))) {
-    if (env.selectCapture !== undefined) env.selectCapture.argvRejected = true;
-    deferNow("flag needs argparse");
-  }
+  if (checkSelectArgv(argv, env, prefix, prefixedDiscovery) === "skip") return undefined;
   return handled(3, [action(refusal(argv, held, ref, root, dir, prefix))]);
 }
 
@@ -127,10 +147,11 @@ export function holdSelectShortRef(
   argv: readonly string[],
   env: RoutingEnv,
   prefix: readonly string[] = [],
+  prefixedDiscovery?: PrefixedDiscovery,
 ): RoutingResult | undefined {
   let held: RoutingResult | undefined;
   const checked = guarded(() => {
-    held = shortRefHold(argv, env, prefix);
+    held = shortRefHold(argv, env, prefix, prefixedDiscovery);
     return held ?? handled(0, []);
   }, argv);
   return held !== undefined || checked.kind === "defer" ? checked : undefined;
