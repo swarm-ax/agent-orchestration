@@ -145,7 +145,10 @@ export function recordLocked(target: Target, given: Receipt): Recorded {
       if (refused !== undefined) return { action: refused, failed: true };
       return { action: given.action, gateNotes: passGate(real, target, given, writer) };
     };
-    if (locked.held) return record();
+    if (locked.held) {
+      if (!verify()) return conflictDefer("the host changed meanwhile");
+      return record();
+    }
     return underReviewsLock(real, locks, () => {
       const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
       try {
