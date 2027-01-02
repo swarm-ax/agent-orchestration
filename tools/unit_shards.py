@@ -223,7 +223,7 @@ RECEIPT_WORKFLOW = "test_repo_output_contract.RepoContract.test_behaviour_workfl
 BRIEF_TESTS = {"test_launch_brief", "test_behaviour", BRIEF_WORKFLOW}
 RECEIPT_TESTS = BRIEF_TESTS | {"test_receipt_cli", RECEIPT_WORKFLOW}
 CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability", "test_index_handoff", "test_plans_state", "test_plan_overlap",
-             "test_plan_structured"}
+             "test_plan_structured", "test_rotated_ledger_fp_pub_1"}
 MARKER_TESTS = {"test_repo_batch", "test_repo_local_check"}
 RELEASE_COVERAGE_TESTS = {"test_npm_publish"}
 NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | MARKER_TESTS | RELEASE_COVERAGE_TESTS | {"test_ci_recovery", "test_index_settings", "test_release_land_queue"}

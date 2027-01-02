@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
-import { globSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { referenceReaders } from "./reference-readers.ts";
-import { isExclusiveTest, NATIVE_TESTS, selectTestGroups } from "./run-tests.ts";
+import {
+  DEFAULT_PROCESS_WEIGHT,
+  isExclusiveTest,
+  NATIVE_TESTS,
+  processShard,
+  processWeights,
+  selectTestGroups,
+} from "./run-tests.ts";
+import { scratchRoot } from "./scratch-root.ts";
 
 const sources = new Map([
   ["a.test.ts", 'new URL("../skills/agent-orchestration/references/review.md", import.meta.url)'],
@@ -87,5 +96,149 @@ void test("run-tests.ts offers the references group that CI runs", () => {
   for (const file of exclusive.paths) {
     assert.equal(isExclusiveTest(file), true, `references-exclusive must be exclusive: ${file}`);
     assert.equal(NATIVE_TESTS.has(file), false, `references-exclusive must exclude ${file}`);
+  }
+});
+
+void test("sharded references partition parallel and exclusive readers without losing isolation", (t) => {
+  const cwd = mkdtempSync(join(scratchRoot(), "ao-ref-shards-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const writeReader = (rel: string) => {
+    const full = join(cwd, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, 'export const doc = "references/example.md";\n');
+  };
+  for (const file of [
+    "a.process.test.ts",
+    "b.process.test.ts",
+    "c.process.test.ts",
+    "d.process.test.ts",
+    "u1.test.ts",
+    "u2.test.ts",
+    "src/daemon.process.test.ts",
+    "src/mcp/load.process.test.ts",
+    "tooling/no-python-bundle-smoke.process.test.ts",
+    "src/core/policy-native.process.test.ts",
+  ]) {
+    writeReader(file);
+  }
+
+  const unsharded = new Map(
+    selectTestGroups({ group: "references" }, cwd).map(([label, paths]) => [label, paths]),
+  );
+  for (const count of [1, 2, 4]) {
+    const parallelAll: string[] = [];
+    const exclusiveAll: string[] = [];
+    for (let index = 1; index <= count; index++) {
+      const groups = new Map(
+        selectTestGroups({ group: "references", shard: `${index}/${count}` }, cwd).map(
+          ([label, paths, limit]) => [label, { paths, limit }],
+        ),
+      );
+      const parallel = groups.get("references");
+      const exclusive = groups.get("references-exclusive");
+      assert.ok(parallel !== undefined && parallel.paths.length > 0);
+      assert.ok(exclusive !== undefined && exclusive.limit === 1);
+      parallelAll.push(...parallel.paths);
+      exclusiveAll.push(...exclusive.paths);
+    }
+    assert.deepEqual([...parallelAll].sort(), unsharded.get("references"));
+    assert.equal(new Set(parallelAll).size, parallelAll.length);
+    assert.deepEqual([...exclusiveAll].sort(), unsharded.get("references-exclusive"));
+    assert.equal(new Set(exclusiveAll).size, exclusiveAll.length);
+  }
+
+  assert.throws(
+    () => selectTestGroups({ group: "unit", shard: "1/2" }, cwd),
+    /--shard requires --group process or --group references/u,
+  );
+  assert.throws(
+    () => selectTestGroups({ group: "references", "files-file": "list.txt" }, cwd),
+    /--files-file requires --group process/u,
+  );
+  assert.throws(
+    () => selectTestGroups({ group: "references", shard: "5/4" }, cwd),
+    /--shard must be a 1-based index\/count/u,
+  );
+  assert.throws(
+    () => selectTestGroups({ group: "references", shard: "1/99" }, cwd),
+    /--shard must be a 1-based index\/count/u,
+  );
+});
+
+void test("processShard weights unit files at 1s when balancing mixed process and unit tests", () => {
+  const mixed = [
+    "unweighted.process.test.ts",
+    "u1.test.ts",
+    "u2.test.ts",
+    "u3.test.ts",
+    "u4.test.ts",
+  ].sort();
+  assert.deepEqual(processShard(mixed, "1/2"), ["unweighted.process.test.ts"]);
+  assert.deepEqual(processShard(mixed, "2/2"), [
+    "u1.test.ts",
+    "u2.test.ts",
+    "u3.test.ts",
+    "u4.test.ts",
+  ]);
+});
+
+void test("workflow ts-references shards cover every repo reference reader and stay balanced", () => {
+  const workflow = readFileSync(
+    join(import.meta.dirname, "../../.github/workflows/typescript.yml"),
+    "utf8",
+  );
+  const refsJob = workflow.split("\n  ts-references:\n")[1]?.split("\n  typescript:\n")[0];
+  assert.ok(refsJob !== undefined, "expected ts-references job in typescript.yml");
+  const match = /^\s+shard:\s*(\[[^\n]+\])$/mu.exec(refsJob);
+  assert.ok(match !== null, "expected matrix shard list in ts-references");
+  const shards = JSON.parse(match[1] ?? "") as string[];
+  assert.ok(shards.length >= 4, `expected at least 4 ts-references shards, got ${shards.length}`);
+  assert.deepEqual(
+    shards,
+    Array.from({ length: shards.length }, (_, i) => `${i + 1}/${shards.length}`),
+  );
+
+  const unsharded = new Map(
+    selectTestGroups({ group: "references" }).map(([label, paths]) => [label, paths]),
+  );
+  const parallelSeen: string[] = [];
+  const exclusiveSeen: string[] = [];
+  const procWeightsPerShard: number[] = [];
+  const maxExclusivePerShard = Math.ceil(
+    (unsharded.get("references-exclusive")?.length ?? 0) / shards.length,
+  );
+  for (const shard of shards) {
+    const groups = new Map(
+      selectTestGroups({ group: "references", shard }).map(([label, paths, limit]) => [
+        label,
+        { paths, limit },
+      ]),
+    );
+    const parallel = groups.get("references");
+    const exclusive = groups.get("references-exclusive");
+    assert.ok(parallel !== undefined && parallel.paths.length > 0, shard);
+    assert.ok(exclusive !== undefined && exclusive.limit === 1, shard);
+    assert.ok(exclusive.paths.length <= maxExclusivePerShard, shard);
+    parallelSeen.push(...parallel.paths);
+    exclusiveSeen.push(...exclusive.paths);
+    const procWeight = parallel.paths
+      .filter((file) => file.endsWith(".process.test.ts"))
+      .reduce((sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT), 0);
+    procWeightsPerShard.push(Math.round(procWeight * 10) / 10);
+  }
+  assert.deepEqual([...parallelSeen].sort(), unsharded.get("references"));
+  assert.equal(new Set(parallelSeen).size, parallelSeen.length);
+  assert.deepEqual([...exclusiveSeen].sort(), unsharded.get("references-exclusive"));
+  assert.equal(new Set(exclusiveSeen).size, exclusiveSeen.length);
+  const spread = Math.max(...procWeightsPerShard) - Math.min(...procWeightsPerShard);
+  assert.ok(
+    spread <= 60,
+    `ts-references process weight spread too high (${spread.toFixed(1)}s): ${procWeightsPerShard.join(", ")}`,
+  );
+  const maxWeight = Math.max(...procWeightsPerShard);
+  if (maxWeight > 1400) {
+    console.warn(
+      `warning: ts-references worst shard weight is ${maxWeight}s; increase matrix.shard count in .github/workflows/typescript.yml`,
+    );
   }
 });

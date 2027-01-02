@@ -601,7 +601,7 @@ def _rotate_ledger(path, limit):
         return _rotate_locked(path, limit)
 
 
-def _rotate_locked(path, limit):
+def _rotate_locked(path, limit, *, recreate=True):
     try:
         if os.path.getsize(path) < limit:
             return False
@@ -614,6 +614,10 @@ def _rotate_locked(path, limit):
     os.replace(path, f"{path}.archive-{number:016d}")
     _record_stream(path)
     _sync_directory(os.path.dirname(path))
+    if recreate:
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o666)
+        os.close(fd)
+        _sync_directory(os.path.dirname(path))
     if _group is not None:
         _group.rotated(path)
     return True

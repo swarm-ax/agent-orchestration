@@ -186,8 +186,11 @@ def ensure_bundle(
         shadow_rows = ctx.get("shadow_rows")
         if shadow_rows is not None:
             raw_rows = shadow_rows
-        elif not eff_ledger or not os.path.exists(eff_ledger):
+        elif not eff_ledger:
             raw_rows = ()
+        elif not os.path.exists(eff_ledger):
+            real = os.path.realpath(eff_ledger)
+            raw_rows = None if (core._ledger._ledger_archives(real) or core._ledger._numbered_rollups(real)) else ()
         else:
             raw_rows = None
         assets_view = core._asset_view(eff_raw_assets) if eff_raw_assets is not None else {}

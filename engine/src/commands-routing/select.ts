@@ -444,7 +444,7 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
     requireReadablePolicy(env.repoRoot || env.cwd);
   }
   const decided = (rc: number, ...lines: string[]): RoutingResult => {
-    if (present) requireRefusalHost(env, resolved.discovery, { select: true });
+    if (present) requireRefusalHost(env, resolved.discovery, { select: true, approvals: true });
     return handled(rc, lines);
   };
   const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));

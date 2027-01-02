@@ -243,7 +243,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     self: a.self_review === true,
     round: ordinaryRound(a),
   };
-  const deps = {
+  const depsFor = (pastNames: () => readonly string[] | undefined) => ({
     aliases,
     reqId: (canon: string) => {
       const id = inspectGit();
@@ -251,27 +251,53 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     },
     fetched: () => (inspectGit(), loadFetched()),
     isDisjoint: (other: string | undefined, repo: string) =>
-      io.disjointFrom(other, repo, aliases, names),
+      io.disjointFrom(other, repo, aliases, pastNames),
     shared: (ids: ReadonlySet<string>, projects: ReadonlySet<string>, repo: string) => {
+      if (a.cmd !== "review-round") return undefined;
+      const past = pastNames();
+      if (past === undefined) return undefined;
+      const declared = new Set(past.map((name) => ad.aliasRepo(name, aliases)));
+      for (const other of projects)
+        if (declared.has(ad.aliasRepo(other, aliases))) return undefined;
+      const hit = io.sharedCommit(inputGit(root, env), ids);
+      if (hit !== true) return hit;
       if (
-        a.cmd !== "review-round" ||
         a.brief === true ||
         h.isSet(a.selection) ||
         verified === undefined ||
         ad.aliasRepo(verified, aliases) !== repo
       )
         return undefined;
-      const past = names();
-      if (past === undefined) return undefined;
-      const declared = new Set(past.map((name) => ad.aliasRepo(name, aliases)));
-      for (const other of projects)
-        if (declared.has(ad.aliasRepo(other, aliases))) return undefined;
-      return io.sharedCommit(inputGit(root, env), ids);
+      return true;
     },
     defer: h.defer,
+  });
+  const buildFor = (repo: string, scanned: rs.ScopeScan) => {
+    let loaded = false;
+    let cached: readonly string[] | undefined;
+    const passNames = () => {
+      if (!loaded) {
+        loaded = true;
+        cached = names();
+      }
+      return cached;
+    };
+    const sc = rs.buildRoundScope(
+      { ...req, repo: ad.aliasRepo(repo, aliases) ?? repo },
+      depsFor(passNames),
+      scanned,
+    );
+    loaded = false;
+    cached = undefined;
+    return {
+      ...sc,
+      recheck: () => {
+        loaded = false;
+        cached = undefined;
+        return sc.recheck();
+      },
+    };
   };
-  const buildFor = (repo: string, scanned: rs.ScopeScan) =>
-    rs.buildRoundScope({ ...req, repo: ad.aliasRepo(repo, aliases) ?? repo }, deps, scanned);
   const scopeFor = (repo: string) => {
     const canon = ad.aliasRepo(repo, aliases) ?? repo;
     if (active !== undefined && activeRepo === canon) return active;
