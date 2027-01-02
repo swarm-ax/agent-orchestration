@@ -7,14 +7,12 @@ import { complete, derive, type Decoded, type SourceRow } from "../shared/identi
 import { exactUnverified } from "./exact-unverified-ref.ts";
 import { foreignEvidence, recordedCommits, type Evidence } from "./foreign-rows.ts";
 import { localPr, ownLabel } from "./identity-witnesses.ts";
-import { matchMixed, mixedPre, rawClaim } from "./mixed-ref-spellings.ts";
+import { cleanSpelling as sClean, matchMixed, mixedPre, rawClaim } from "./mixed-ref-spellings.ts";
 import * as ad from "./round-adapters.ts";
 
 const R = ad.pythonRegex;
 const ITEM = R(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const NUM = R(String.raw`^[1-9][0-9]*\Z`);
-const CLEAN = R(String.raw`[^A-Za-z0-9._#:-]+`, "g");
-const DASH = R(String.raw`^-+|-+\Z`, "g");
 const LPATH = R(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:[/\\])`);
 const PR_RT = ["pull", "pulls", "pull-requests", "merge_requests"];
 const PARENTS = ["parent_digest", "parent_row_id", "amendment_of", "amends"];
@@ -23,8 +21,6 @@ const str = (r: Py, k: string) => (typeof r.get(k) === "string" ? (r.get(k) as s
 const valid = (v: unknown): v is string => ne(v) && ad.strip(v) !== "" && isPrintableText(v);
 export const canonProj = (v: unknown, al: ad.Aliases): string | undefined =>
   valid(v) ? (al.get(v) ?? v) : undefined;
-const sClean = (v: string) =>
-  ad.strip(v).replaceAll(CLEAN, "-").replaceAll(DASH, "").slice(0, 64) || "item";
 const fv = (f: SourceRow["derivation"]["kind"]) => (f.ok ? f.value : undefined);
 type Py = ad.PyObject;
 type Claim = readonly [string, string | null, string];

@@ -16,7 +16,7 @@ const PROVEN_REPO_SOURCES = new Set(["fetch", "live"]);
 const FORBIDDEN_SHAPES = ["web", "flattened", "candidate", "transport", "pr", "short", "local"];
 
 /** Matches Python `_clean_spelling` (orch_gate_identity_kind.py:10,187-188), without basename. */
-function cleanSpelling(value: string): string {
+export function cleanSpelling(value: string): string {
   return ad.strip(value).replaceAll(CLEAN, "-").replaceAll(DASH, "").slice(0, 64) || "item";
 }
 
