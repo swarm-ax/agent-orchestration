@@ -433,3 +433,100 @@ else process.exit(1);`);
     );
   }
 });
+
+// PR #3776 R1-F1: independent ledger ref (#2) is not re-queried after phase-1 ENOSPC.
+void test("f1: failed phase-1 replace preserves independent ledger ref without re-query", () => {
+  const ledger =
+    '{"ts":"2026-03-19T10:00:00+00:00","event":"failure","repo":"acme/widgets","issue":"2"}\n';
+  const openOncePerIssue = ghStub(`
+const fs = require("node:fs");
+const path = require("node:path");
+const counter = path.join(path.dirname(process.argv[1]), "issue-calls.json");
+if (q.includes("issueOrPullRequest")) {
+  const seen = fs.existsSync(counter) ? JSON.parse(fs.readFileSync(counter, "utf8")) : {};
+  const entries = {};
+  for (const [, n] of q.matchAll(/r(\\d+):\\s*issueOrPullRequest/g)) {
+    seen[n] = (seen[n] || 0) + 1;
+    if (n === "2" && seen[n] > 1) process.exit(1);
+    entries["r" + n] = { issueState: "OPEN", createdAt: "${CREATED}", body: "" };
+  }
+  fs.writeFileSync(counter, JSON.stringify(seen));
+  console.log(JSON.stringify({ data: { repository: entries } }));
+} else if (q.includes("ISSUE_ADVANCED")) {${flowReply(CREATED)}}
+else process.exit(1);`);
+  for (const assets of [PLAIN, PREFERENCE]) {
+    const res = runPair(RUN, {
+      assets,
+      plans: ALPHA,
+      ledger,
+      gh: openOncePerIssue,
+      prepare: present,
+      fault: "replace-first",
+    });
+    assert.equal(res.tsRes.status, "handled", assets);
+    assert.equal(res.tsRes.exitCode, 0, assets);
+    assert.equal(res.pyRes.status, 0, assets);
+    assert.ok(
+      !res.tsRes.stdout.includes("note: forge reconciliation incomplete"),
+      res.tsRes.stdout,
+    );
+    assert.ok(res.tsCache?.includes('"2"') === true, res.tsCache);
+    assert.ok(!res.tsCache.includes('"1"'), res.tsCache);
+    assert.equal(res.tsCache, res.pyCache, assets);
+    assert.equal(
+      res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
+      res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
+      assets,
+    );
+  }
+});
+
+// PR #3776 R1-F1 mixed: ledger has both #1 (phase-1 dependent) and #2 (independent).
+void test("f1: failed phase-1 replace re-queries only dependent #1 and keeps independent #2", () => {
+  const ledger =
+    '{"ts":"2026-03-19T10:00:00+00:00","event":"failure","repo":"acme/widgets","issue":"1"}\n' +
+    '{"ts":"2026-03-19T10:00:00+00:00","event":"failure","repo":"acme/widgets","issue":"2"}\n';
+  const failSecond1AndAnyExtra2 = ghStub(`
+const fs = require("node:fs");
+const path = require("node:path");
+const counter = path.join(path.dirname(process.argv[1]), "issue-calls.json");
+if (q.includes("issueOrPullRequest")) {
+  const seen = fs.existsSync(counter) ? JSON.parse(fs.readFileSync(counter, "utf8")) : {};
+  const entries = {};
+  for (const [, n] of q.matchAll(/r(\\d+):\\s*issueOrPullRequest/g)) {
+    seen[n] = (seen[n] || 0) + 1;
+    if (n === "2" && seen[n] > 1) process.exit(1);
+    if (n === "1" && seen[n] > 1) continue;
+    entries["r" + n] = { issueState: "OPEN", createdAt: "${CREATED}", body: "" };
+  }
+  fs.writeFileSync(counter, JSON.stringify(seen));
+  console.log(JSON.stringify({ data: { repository: entries } }));
+} else if (q.includes("ISSUE_ADVANCED")) {${flowReply(CREATED)}}
+else process.exit(1);`);
+  for (const assets of [PLAIN, PREFERENCE]) {
+    const res = runPair(RUN, {
+      assets,
+      plans: ALPHA,
+      ledger,
+      gh: failSecond1AndAnyExtra2,
+      prepare: present,
+      fault: "replace-first",
+    });
+    assert.equal(res.tsRes.status, "handled", assets);
+    assert.equal(res.tsRes.exitCode, 0, assets);
+    assert.equal(res.pyRes.status, 0, assets);
+    assert.ok(
+      res.tsRes.stdout.includes("note: forge reconciliation incomplete for acme/widgets#1\n"),
+      res.tsRes.stdout,
+    );
+    assert.ok(!res.tsRes.stdout.includes("acme/widgets#2"), res.tsRes.stdout);
+    assert.ok(res.tsCache?.includes('"2"') === true, res.tsCache);
+    assert.ok(!res.tsCache.includes('"1"'), res.tsCache);
+    assert.equal(res.tsCache, res.pyCache, assets);
+    assert.equal(
+      res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
+      res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
+      assets,
+    );
+  }
+});

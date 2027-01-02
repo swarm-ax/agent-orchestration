@@ -1,6 +1,6 @@
 import { checkoutOrigin } from "../../backlog/host-policy.ts";
 import { pyDumps } from "../landing/forge/executable.ts";
-import type { PyObject } from "../landing/forge/py-json.ts";
+import { isDict, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
 import { admitCache, type Instant, prepareForgeStates } from "../plans/forge-cache.ts";
 import {
@@ -131,9 +131,56 @@ const saveRest = (
   return { actual, unwritten };
 };
 
+const repoEntry = (cache: PyObject, repo: string, n: number): PyJson | undefined => {
+  const entries = cache.get(repo);
+  return isDict(entries) ? entries.get(String(n)) : undefined;
+};
+
+/** Ledger refs that reused an unpersisted phase-1 observation and must be re-queried if phase 1 fails. */
+const dependentRefs = (
+  planWanted: ReconcileRead["wanted"],
+  ledgerWanted: ReconcileRead["wanted"],
+  pre: PyObject,
+  obsMerged: PyObject,
+): Map<string, Set<number>> => {
+  const out = new Map<string, Set<number>>();
+  ledgerWanted.forEach((nums, repo) => {
+    const planNums = planWanted.get(repo);
+    if (planNums === undefined) return;
+    nums.forEach((n) => {
+      if (!planNums.has(n)) return;
+      if (sameItem(repoEntry(obsMerged, repo, n), repoEntry(pre, repo, n))) return;
+      const set = out.get(repo) ?? new Set<number>();
+      set.add(n);
+      out.set(repo, set);
+    });
+  });
+  return out;
+};
+
+const combineRetry = (initial: Obs, dependent: ReconcileRead["wanted"], retried: Obs): Obs => {
+  const states = new Map(initial.states);
+  dependent.forEach((nums, repo) => {
+    nums.forEach((n) => {
+      const key = `${repo}#${n}`;
+      const next = retried.states.get(key);
+      if (next === undefined) states.delete(key);
+      else states.set(key, next);
+    });
+  });
+  return {
+    states,
+    merge: (latest) => retried.merge(initial.merge(latest)),
+    lock: initial.lock || retried.lock,
+    changed: initial.changed || retried.changed,
+    reused: initial.reused || retried.reused,
+  };
+};
+
 const savePhases = (
   r: ReconcileRead,
   ledgerWanted: ReconcileRead["wanted"],
+  dependent: ReconcileRead["wanted"],
   initialIssueStates: Obs,
   sigs: SignatureRead["seen"],
   flow: ReturnType<typeof rf.planFlow>,
@@ -154,7 +201,7 @@ const savePhases = (
     ]),
   ];
   const apply: ApplySigs = (l, s) => applyIssueSignatures(l, s, r.at, oldest).cache;
-  const retryLedger = () => phase1Failed && ledgerWanted.size > 0 && r.opts.ttlSeconds > 0;
+  const retryLedger = () => phase1Failed && dependent.size > 0 && r.opts.ttlSeconds > 0;
 
   const locked1 = lockBoardCache(r.path, () => {
     const latest = admitCache(r.path, touched);
@@ -176,13 +223,18 @@ const savePhases = (
 
   if (!locked1) {
     unwritten = sigs.map(([repo]) => repo);
-    if (r.observation.changed && ledgerWanted.size > 0 && r.opts.ttlSeconds > 0)
-      issueStates = prepareForgeStates(r.ctx, ledgerWanted, r.opts, r.at, r.pre);
+    if (r.observation.changed && dependent.size > 0 && r.opts.ttlSeconds > 0)
+      issueStates = combineRetry(
+        issueStates,
+        dependent,
+        prepareForgeStates(r.ctx, dependent, r.opts, r.at, r.pre),
+      );
     return { actual, unwritten, issueStates };
   }
 
   if (retryLedger()) {
-    issueStates = prepareForgeStates(r.ctx, ledgerWanted, r.opts, r.at, actual);
+    const retried = prepareForgeStates(r.ctx, dependent, r.opts, r.at, actual);
+    issueStates = combineRetry(issueStates, dependent, retried);
     const locked2 = lockBoardCache(r.path, () => {
       const latest = admitCache(r.path, touched);
       validateReachable(rerank, expected, latest, undefined, issueStates, sigs, apply);
@@ -229,6 +281,7 @@ export function preparePreference(
   const ledger = ledgerReconcile(read.ledger, read.assets, planRepos, explicitForge, at, origin);
   admitCache(path, ledger.wanted.keys());
   const obsMerged = observation.merge(pre);
+  const dependent = dependentRefs(read.wanted, ledger.wanted, pre, obsMerged);
   const issueStates = prepareForgeStates(ctx, ledger.wanted, opts, at, obsMerged);
   const signatures = readIssueSignatures(ctx, opts, ledger.signatures, ledger.oldest);
   const after = issueStates.merge(obsMerged);
@@ -267,6 +320,7 @@ export function preparePreference(
     const saved = savePhases(
       read,
       ledger.wanted,
+      dependent,
       issueStates,
       sigs,
       flow,
