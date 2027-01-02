@@ -199,8 +199,8 @@ function assertMatchesAndFollowUp(
       else if (expectedTarget instanceof RegExp) assert.match(tsTarget, expectedTarget);
 
       // Snapshot every entry before executing the exact printed follow-up command.
-      const pyPlan = realpathSync(join(pyBox.work, pyArg));
-      const tsPlan = realpathSync(join(tsBox.work, tsArg));
+      const pyPlan = realpathSync.native(join(pyBox.work, pyArg), { encoding: "buffer" });
+      const tsPlan = realpathSync.native(join(tsBox.work, tsArg), { encoding: "buffer" });
       pyGuard = lockedDir ? captureLockedGuard(pyBox.dir, pyPlan, lockedDir(pyBox)) : undefined;
       tsGuard = lockedDir ? captureLockedGuard(tsBox.dir, tsPlan, lockedDir(tsBox)) : undefined;
       const pyBefore = pyGuard?.snap ?? snapshotOthers(pyBox.dir, pyPlan);

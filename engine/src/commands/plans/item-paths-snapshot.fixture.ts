@@ -27,6 +27,12 @@ const joinBuf = (dir: Buffer, name: Buffer): Buffer =>
     ? Buffer.concat([dir, name])
     : Buffer.concat([dir, SEP, name]);
 
+function stripTrailingSep(b: Buffer): Buffer {
+  let end = b.length;
+  while (end > 1 && b[end - 1] === 0x2f) end -= 1;
+  return end === b.length ? b : b.subarray(0, end);
+}
+
 function header(tag: number, mode: number): Buffer {
   const buf = Buffer.allocUnsafe(5);
   buf[0] = tag;
@@ -35,9 +41,9 @@ function header(tag: number, mode: number): Buffer {
 }
 
 /** Snapshots every entry under `dir` using raw Buffer paths (hex-keyed), type tag, mode, and raw bytes. */
-export function snapshotOthers(dir: string, origReal: string): Record<string, Buffer> {
+export function snapshotOthers(dir: string, origReal: Buffer): Record<string, Buffer> {
   const out: Record<string, Buffer> = {};
-  const origBuf = Buffer.from(origReal, "utf8");
+  const origBuf = stripTrailingSep(origReal);
   const walk = (cur: Buffer): void => {
     for (const name of readdirSync(cur, { encoding: "buffer" })) {
       const full = joinBuf(cur, name);
@@ -60,7 +66,7 @@ export function snapshotOthers(dir: string, origReal: string): Record<string, Bu
       }
     }
   };
-  walk(Buffer.from(dir, "utf8"));
+  walk(stripTrailingSep(Buffer.from(dir, "utf8")));
   return out;
 }
 
@@ -82,7 +88,7 @@ export function closeLockedGuard(guard: LockedGuard | undefined): void {
 }
 
 /** Temporarily chmods `locked` to `0o700` to open a pinned fd and snapshot its subtree, then restores mode. */
-export function captureLockedGuard(dir: string, origReal: string, locked: string): LockedGuard {
+export function captureLockedGuard(dir: string, origReal: Buffer, locked: string): LockedGuard {
   const st = lstatSync(locked);
   assert.ok(st.isDirectory(), `expected directory: ${locked}`);
   const mode = st.mode & 0o7777;
@@ -105,7 +111,7 @@ export function captureLockedGuard(dir: string, origReal: string, locked: string
 }
 
 /** Asserts `locked` is the exact same live directory (pinned fd, nlink > 0, mode, ino, dev) and subtree bytes match. */
-export function verifyLockedGuard(dir: string, origReal: string, guard: LockedGuard): void {
+export function verifyLockedGuard(dir: string, origReal: Buffer, guard: LockedGuard): void {
   try {
     const st = lstatSync(guard.path);
     assert.ok(st.isDirectory(), `locked entry is no longer a directory: ${guard.path}`);

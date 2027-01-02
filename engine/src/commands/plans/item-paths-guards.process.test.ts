@@ -101,8 +101,9 @@ syncBuiltinESMExports();`;
 void test("F1/F2/F3: snapshotOthers handles raw Buffer names, mutations, specials, and EACCES", () => {
   const box = makeBox();
   try {
-    const orig = realpathSync(join(box.work, "state", "plans"));
-    // Non-UTF-8 0xff filename and literal U+FFFD filename must both appear distinctly.
+    const orig = realpathSync.native(join(box.work, "state", "plans"), { encoding: "buffer" });
+    // Non-UTF-8 0xff filename and literal U+FFFD filename must both appear distinctly,
+    // and passing raw Buffer origReal for 0xff excludes ONLY 0xff (even with trailing `/`).
     const fffdPath = join(box.work, "\ufffd.md");
     const ffPath = Buffer.concat([
       Buffer.from(box.work, "utf8"),
@@ -115,6 +116,12 @@ void test("F1/F2/F3: snapshotOthers handles raw Buffer names, mutations, special
     const snapBefore = snapshotOthers(box.dir, orig);
     assert.ok(Buffer.from(fffdPath, "utf8").toString("hex") in snapBefore);
     assert.ok(ffPath.toString("hex") in snapBefore);
+    const snapExclFf = snapshotOthers(box.dir, ffPath);
+    assert.ok(Buffer.from(fffdPath, "utf8").toString("hex") in snapExclFf);
+    assert.ok(!(ffPath.toString("hex") in snapExclFf));
+    const snapExclSlash = snapshotOthers(box.dir, Buffer.concat([ffPath, Buffer.from("/")]));
+    assert.ok(Buffer.from(fffdPath, "utf8").toString("hex") in snapExclSlash);
+    assert.ok(!(ffPath.toString("hex") in snapExclSlash));
     writeFileSync(ffPath, `${PLAN}\nt-9`);
     assert.notDeepEqual(snapshotOthers(box.dir, orig), snapBefore, "0xff file mutation");
     unlinkSync(fffdPath);
@@ -197,16 +204,26 @@ void test("F1/F2/F3: snapshotOthers handles raw Buffer names, mutations, special
 
 void test("F2/F3: captureLockedGuard closes fd on chmod EIO; verifyLockedGuard catches all mutations", () => {
   const box = makeBox();
-  const orig = realpathSync(join(box.work, "state", "plans"));
+  const orig = realpathSync.native(join(box.work, "state", "plans"), { encoding: "buffer" });
   const locked = join(box.work, "noaccess");
   try {
     mkdirSync(join(locked, "inner"), { recursive: true });
     chmodSync(locked, 0);
-    // chmod EIO in finally must still close pinned fd (zero fd delta).
+    // chmod EIO on restore must fire while pinned fd is open and close it (zero fd delta).
     const beforeFds = readdirSync("/proc/self/fd").length;
     const hook = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
-const orig = fs.chmodSync; let n = 0;
-fs.chmodSync = (p, m) => { if (String(p) === ${JSON.stringify(locked)} && ++n === 2) throw Object.assign(new Error("EIO"), { code: "EIO", errno: -5 }); return orig(p, m); };
+const orig = fs.chmodSync; const state = { calls: [], fdDuring: -1 };
+globalThis.__fdProbe = state;
+fs.chmodSync = (p, m) => {
+  if (String(p) === ${JSON.stringify(locked)}) {
+    state.calls.push(m);
+    if (state.calls.length === 2) {
+      state.fdDuring = fs.readdirSync("/proc/self/fd").length;
+      throw Object.assign(new Error("boom"), { code: "EIO", errno: -5 });
+    }
+  }
+  return orig(p, m);
+};
 syncBuiltinESMExports();`;
     const flag = `--import=data:text/javascript,${encodeURIComponent(hook)}`;
     const fdRes = spawnSync(
@@ -218,8 +235,13 @@ syncBuiltinESMExports();`;
         `import { readdirSync } from "node:fs";
 import { captureLockedGuard } from ${JSON.stringify(fixtureTs)};
 const b = readdirSync("/proc/self/fd").length;
-try { captureLockedGuard(${JSON.stringify(box.dir)}, ${JSON.stringify(orig)}, ${JSON.stringify(locked)}); } catch {}
+let caught;
+try { captureLockedGuard(${JSON.stringify(box.dir)}, Buffer.from(${JSON.stringify(orig.toString("hex"))}, "hex"), ${JSON.stringify(locked)}); } catch (e) { caught = e; }
 const a = readdirSync("/proc/self/fd").length;
+const s = globalThis.__fdProbe;
+if (s.calls.length !== 3 || s.calls[0] !== 0o700 || s.calls[1] !== 0 || s.calls[2] !== 0) throw new Error("unexpected calls: " + JSON.stringify(s.calls));
+if (s.fdDuring !== b + 1) throw new Error("fd not open during EIO: before=" + b + " during=" + s.fdDuring);
+if (!caught || caught.code !== "EIO" || caught.errno !== -5 || caught.message !== "boom") throw new Error("unexpected err: " + caught);
 if (a !== b) throw new Error("fd leak: " + b + " -> " + a);`,
       ],
       { encoding: "utf8" },
