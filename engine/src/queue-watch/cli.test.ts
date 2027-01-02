@@ -152,4 +152,38 @@ void test("test context blocks the decoy host queue-watch state dir even through
     );
     assert.match(errors[0] ?? "", blocked, JSON.stringify(args));
   }
+  // TMPDIR override pointing to a non-temp parent must NOT bypass the guard.
+  const previousTmpdir = process.env["TMPDIR"];
+  process.env["TMPDIR"] = "/";
+  try {
+    errors.length = 0;
+    assert.equal(
+      runQueueWatch(["add", "1", "--repo", "o/r", "--thread", "t1"], {
+        XDG_STATE_HOME: customXdg,
+        NODE_TEST_CONTEXT: "child-v8",
+      }),
+      2,
+    );
+    assert.match(errors[0] ?? "", blocked);
+  } finally {
+    if (previousTmpdir === undefined) delete process.env["TMPDIR"];
+    else process.env["TMPDIR"] = previousTmpdir;
+  }
+  // Symlinked watches child escaping an allowed temp dir must be blocked.
+  const escapeRoot = join(root, "escape-state");
+  const escapeState = join(escapeRoot, "agent-orchestration", "queue-watch");
+  const outsideWatches = join(root, "outside-watches");
+  mkdirSync(escapeState, { recursive: true });
+  mkdirSync(outsideWatches, { recursive: true });
+  symlinkSync(outsideWatches, join(escapeState, "watches"));
+  errors.length = 0;
+  assert.equal(
+    runQueueWatch(["add", "1", "--repo", "o/r", "--thread", "t1"], {
+      XDG_STATE_HOME: escapeRoot,
+      NODE_TEST_CONTEXT: "child-v8",
+    }),
+    2,
+  );
+  assert.match(errors[0] ?? "", blocked);
+  assert.equal(existsSync(join(outsideWatches, "o~r~1.json")), false);
 });

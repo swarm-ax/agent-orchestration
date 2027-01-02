@@ -553,22 +553,26 @@ void test(
     const daemonUrl = new URL("./daemon.ts", import.meta.url).href;
     const storeUrl = new URL("./store.ts", import.meta.url).href;
     const script = `
+      import assert from "node:assert/strict";
       import { serve } from ${JSON.stringify(daemonUrl)};
       import { addWatch } from ${JSON.stringify(storeUrl)};
       const dir = process.argv[1];
       const watch = { repo: "o/r", pr: 1, head: "a".repeat(40), thread: "t1", labels: ["land"], inspect: "" };
       addWatch(dir, watch, Date.now());
-      let step = 0;
+      let step = 0, seen = 0;
+      const origErr = console.error;
+      console.error = (...a) => {
+        if (String(a[0] ?? "").startsWith("warning: queue-watch o/r#1 not found on GitHub")) seen++;
+        origErr(...a);
+      };
       const github = {
         cancel() {},
         async get(path) {
           if (path.includes("state=open")) {
             step++;
-            if (step === 2) return { status: 500, body: "", etag: "", error: "boom", pauseMs: undefined };
-            if (step === 4) {
-              addWatch(dir, watch, Date.now());
-            }
-            if (step >= 6) process.kill(process.pid, "SIGTERM");
+            if (step === 2) { assert.equal(seen, 1, "initial 404"); return { status: 500, body: "", etag: "", error: "boom", pauseMs: undefined }; }
+            if (step === 4) { assert.equal(seen, 1, "no dup after 500"); addWatch(dir, watch, Date.now()); }
+            if (step >= 6) { assert.equal(seen, 2, "fresh warning for W2"); process.kill(process.pid, "SIGTERM"); }
             return { status: 200, body: "[]", etag: '"e"', error: "", pauseMs: undefined };
           }
           return { status: 404, body: "{}", etag: "", error: "", pauseMs: undefined };

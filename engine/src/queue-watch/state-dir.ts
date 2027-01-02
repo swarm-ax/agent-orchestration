@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import process from "node:process";
@@ -36,9 +36,41 @@ function realUserHome(): string {
   }
 }
 
+const POSIX_TEMP_ROOTS = [
+  "/tmp",
+  "/var/tmp",
+  "/private/tmp",
+  "/private/var/folders",
+  "/run/agent-test-tmp",
+  "/dev/shm",
+] as const;
+const STATE_CHILDREN = ["watches", "service.lock", "enabled"] as const;
+
+function allowedTempRoots(env: Env): string[] {
+  if (process.platform === "win32") return [canonical(tmpdir())];
+  const roots = POSIX_TEMP_ROOTS.map((root) => canonical(root));
+  const runnerTemp = env["RUNNER_TEMP"] ?? process.env["RUNNER_TEMP"] ?? "";
+  if (isAbsolute(runnerTemp)) roots.push(canonical(runnerTemp));
+  return roots;
+}
+
 function isWithin(target: string, root: string): boolean {
   const rel = relative(root, target);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function isWithinOrEqual(target: string, root: string): boolean {
+  const rel = relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function isUnsafeTestTarget(
+  target: string,
+  hostDefault: string | undefined,
+  roots: string[],
+): boolean {
+  if (hostDefault !== undefined && isWithinOrEqual(target, hostDefault)) return true;
+  return !roots.some((root) => isWithin(target, root));
 }
 
 export function isBlockedTestStateDir(
@@ -49,12 +81,20 @@ export function isBlockedTestStateDir(
   const inTest =
     (env["NODE_TEST_CONTEXT"] ?? "") !== "" || (process.env["NODE_TEST_CONTEXT"] ?? "") !== "";
   if (!inTest) return false;
+  const hostDefault = isAbsolute(userHome)
+    ? canonical(join(userHome, ".local", "state", "agent-orchestration", "queue-watch"))
+    : undefined;
+  const roots = allowedTempRoots(env);
   const target = canonical(dir);
-  if (isAbsolute(userHome)) {
-    const hostDefault = join(userHome, ".local", "state", "agent-orchestration", "queue-watch");
-    if (target === canonical(hostDefault)) return true;
+  if (isUnsafeTestTarget(target, hostDefault, roots)) return true;
+  for (const child of STATE_CHILDREN) {
+    const childPath = join(dir, child);
+    if (lstatSync(childPath, { throwIfNoEntry: false }) === undefined) continue;
+    const childTarget = canonical(childPath);
+    if (!isWithin(childTarget, target) || isUnsafeTestTarget(childTarget, hostDefault, roots))
+      return true;
   }
-  return !isWithin(target, canonical(tmpdir()));
+  return false;
 }
 
 export function assertIsolatedTestState(
