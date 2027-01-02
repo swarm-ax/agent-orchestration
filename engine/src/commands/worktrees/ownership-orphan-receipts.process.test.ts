@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -75,8 +75,16 @@ void test("orphan receipt without own locators delegates to complete sessions ex
   assert.ok(stderr.includes(`retire receipt ${key1} in ${plan}.dispatch.json`), stderr);
 });
 
-void test("reused thread on another checkout or checkout none leaves old checkout unclaimed", (t) => {
+void test("reused thread on another checkout or checkout none leaves old checkout unknown-orchestration-owner", async (t) => {
   const fx = remoteFixture(t);
+  const oldCheckout = join(fx.root, "old-checkout");
+  const otherCheckout = join(fx.root, "other-checkout");
+  fx.git("worktree", "add", "-b", "old-work", oldCheckout);
+  fx.git("worktree", "add", "-b", "other-work", otherCheckout);
+  fx.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  fx.git("update-ref", "refs/remotes/origin/old-work", "HEAD");
+  fx.git("update-ref", "refs/remotes/origin/other-work", "HEAD");
+
   const plan = join(fx.plans, "p.md");
   writeFileSync(plan, table("| live | pending | |\n"));
   writeReceipts(plan, {
@@ -88,8 +96,6 @@ void test("reused thread on another checkout or checkout none leaves old checkou
   assert.equal(noneRes.output.unclaimed, "unknown");
   assert.deepEqual(noneRes.output.claims, []);
 
-  const otherCheckout = join(fx.root, "other-checkout");
-  mkdirSync(otherCheckout);
   fx.exportSessions([{ id: "t1", state: "completed", settled: true, path: otherCheckout }]);
   const otherRes = run(fx, ["--sessions-file", fx.sessions]);
   assert.equal(otherRes.output.complete, true, otherRes.stderr);
@@ -97,6 +103,81 @@ void test("reused thread on another checkout or checkout none leaves old checkou
   assert.deepEqual(otherRes.output.claims, [
     { owner_ref: "t1", state: "clear", path: otherCheckout },
   ]);
+
+  // Verify the final consumer verdict for oldCheckout is unknown-orchestration-owner.
+  const ownershipFile = join(fx.root, "ownership.json");
+  const snapshotFile = join(fx.root, "snapshot.json");
+  const userFile = join(fx.root, "user.json");
+  writeFileSync(snapshotFile, JSON.stringify(otherRes.output), { mode: 0o600 });
+  writeFileSync(
+    userFile,
+    JSON.stringify({
+      containers: "none",
+      linuxProcessVisibility: "same-uid-visible",
+      darwinProcessVisibility: "same-uid-visible",
+    }),
+    { mode: 0o600 },
+  );
+  writeFileSync(
+    ownershipFile,
+    JSON.stringify({
+      repo: "example.test/owner/repo",
+      requiredSources: ["plans", "ledger", "sessions"],
+      maxAgeMs: 900000,
+      file: snapshotFile,
+    }),
+    { mode: 0o600 },
+  );
+  writeFileSync(join(fx.root, "gh"), "#!/bin/sh\necho '[]'\n", { mode: 0o700 });
+  const retireOut = execFileSync(
+    fx.env.AO_SWARMREADY_BIN ?? "",
+    [
+      "worktree",
+      "retire",
+      "--repo-dir",
+      fx.repo,
+      "--github-repo",
+      "owner/repo",
+      "--default-branch",
+      "main",
+      "--ownership",
+      ownershipFile,
+      "--branch-publication",
+      "remote-reachable",
+      "--remote-reachability",
+      "local-tracking",
+      "--min-idle-hours",
+      "0",
+      "--user-config",
+      userFile,
+      ...(process.platform === "linux" ? ["--process-visibility", "same-uid-visible"] : []),
+      "--json",
+    ],
+    {
+      env: { ...fx.env, PATH: fx.root + ":" + (fx.env.PATH ?? "") },
+      cwd: fx.root,
+      encoding: "utf8",
+    },
+  );
+  const { data } = JSON.parse(retireOut) as {
+    data: { path: string; reason: string; verdict: string }[];
+  };
+  if (data.some((row) => row.reason === "unknown-checkout-process")) {
+    const module = "../../../node_modules/@swarm-ax/swarmready-tools/dist/worktree/ownership.js";
+    const { ownershipPass } = (await import(module)) as {
+      ownershipPass(
+        this: void,
+        options: { repo: string; ownership: string },
+        length: number,
+      ): Promise<{ check(candidate: { entry: { branch: string }; target: string }): string }>;
+    };
+    const pass = await ownershipPass({ repo: fx.repo, ownership: ownershipFile }, 40);
+    assert.equal(data.find((row) => row.path === oldCheckout)?.verdict, "keep", retireOut);
+    assert.equal(pass.check({ entry: { branch: "old-work" }, target: oldCheckout }), "unknown");
+  } else {
+    const oldRow = data.find((row) => row.path === oldCheckout);
+    assert.equal(oldRow?.reason, "unknown-orchestration-owner", JSON.stringify(data));
+  }
 });
 
 void test("every unretired receipt for the same missing item is evaluated separately", (t) => {
@@ -117,6 +198,8 @@ for (const [label, extra] of [
   ["admin_dir null", { admin_dir: null }],
   ["pr empty object", { pr: {} }],
   ["repo empty string (closes repoMatcher bug)", { repo: "" }],
+  ["repo slash (closes repoMatcher normalization bypass)", { repo: "/" }],
+  ["repo .git (closes repoMatcher normalization bypass)", { repo: ".git" }],
   ["repo mismatch", { repo: "other/repo" }],
   ["thread leading whitespace", { thread: " t1" }],
   ["thread trailing whitespace", { thread: "t1 " }],
@@ -209,7 +292,48 @@ process.stdout.write(JSON.stringify({
   const bad = run(fx, [], JSON.stringify([process.execPath, missingExporter]));
   assert.equal(bad.output.complete, false, bad.stderr);
   assert.deepEqual(bad.output.sources[0], { id: "plans", status: "failed" });
-  assert.ok(bad.stderr.includes("fix missing plan threads in sessions export: t-late"), bad.stderr);
+  assert.ok(bad.stderr.includes(`receipt ${key1} in ${plan}.dispatch.json`), bad.stderr);
+  assert.ok(bad.stderr.includes("missing item i-old"), bad.stderr);
+  assert.ok(bad.stderr.includes("thread t-late is not in the sessions export"), bad.stderr);
+  assert.ok(bad.stderr.includes(`action: restore item i-old to ${plan}`), bad.stderr);
+});
+
+void test("orphan receipt guard (f) preserves receipt identity when pass 2 drops a pass 1 thread", (t) => {
+  const fx = remoteFixture(t);
+  const plan = join(fx.plans, "p.md");
+  writeFileSync(plan, table("| live | pending | |\n"));
+  writeReceipts(plan, {
+    [key1]: { item: "i-first", step: "impl", state: "running", thread: "t-pass1" },
+    [key2]: { item: "i-second", step: "impl", state: "running", thread: "t-pass2" },
+  });
+  const exporter = join(fx.root, "export-drop.mjs");
+  writeFileSync(
+    exporter,
+    `
+const args = process.argv.slice(2);
+const want = [];
+for (let i = 0; i < args.length; i++) if (args[i] === "--thread-id") want.push(args[i + 1]);
+const sessions = want.length === 0
+  ? [{ id: "t-pass1", state: "completed", settled: true }]
+  : [{ id: "t-pass2", state: "completed", settled: true }];
+process.stdout.write(JSON.stringify({
+  repo: ${JSON.stringify("example.test/owner/repo")},
+  complete: true,
+  observed_at: new Date().toISOString(),
+  sessions,
+}));
+`,
+  );
+  const bad = run(fx, [], JSON.stringify([process.execPath, exporter]));
+  assert.equal(bad.output.complete, false, bad.stderr);
+  assert.deepEqual(bad.output.sources[0], { id: "plans", status: "failed" });
+  assert.deepEqual(bad.output.sources.at(-1), { id: "sessions", status: "failed" });
+  assert.ok(bad.stderr.includes(`orphan receipt ${key1}`), bad.stderr);
+  assert.ok(bad.stderr.includes("missing item i-first"), bad.stderr);
+  assert.ok(
+    bad.stderr.includes("sessions changed during thread lookup; retry ownership"),
+    bad.stderr,
+  );
 });
 
 void test("orphan receipt guard (a) fails closed for unreadable or non-regular .dispatch.json", (t) => {
@@ -238,7 +362,18 @@ void test("orphan receipt guard (a) fails closed for unreadable or non-regular .
   assert.equal(dirRes.output.complete, false, dirRes.stderr);
   assert.ok(dirRes.stderr.includes("unreadable plan receipts"), dirRes.stderr);
 
-  chmodSync(target, 0o600);
+  const modePlan = join(fx.plans, "mode000.md");
+  const modeSidecar = modePlan + ".dispatch.json";
+  writeFileSync(modePlan, table("| live | pending | |\n"));
+  writeFileSync(modeSidecar, "{}");
+  chmodSync(modeSidecar, 0o000);
+  try {
+    const modeRes = run(fx, []);
+    assert.equal(modeRes.output.complete, false, modeRes.stderr);
+    assert.deepEqual(modeRes.output.sources[0], { id: "plans", status: "failed" });
+  } finally {
+    chmodSync(modeSidecar, 0o600);
+  }
 });
 
 void test("misleading Repo: suffix is omitted on error line when error already carries action:", (t) => {

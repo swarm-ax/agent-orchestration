@@ -80,6 +80,77 @@ void test("plan-check stays quiet when receipt is retired or item exists", () =>
   });
 });
 
+void test("plan-check does not flag a receipt for a valid ID | State | Branch table without Needs owner", () => {
+  withEnv(({ work, env }) => {
+    const plan = join(work, "no-owner.md");
+    writeFileSync(
+      plan,
+      [
+        "## Current state",
+        "",
+        "| ID | State | Branch |",
+        "| --- | --- | --- |",
+        "| i-live | in progress | topic |",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      plan + ".dispatch.json",
+      JSON.stringify({
+        [key1]: { item: "i-live", step: "impl", state: "running", thread: "t1" },
+      }),
+    );
+    const res = runPlanCheck(["no-owner.md"], env);
+    assert.equal(res.status, "handled");
+    assert.equal(res.exitCode, 0, res.stdout);
+    assert.ok(!res.stdout.includes("orphan dispatch receipt"), res.stdout);
+  });
+});
+
+void test("plan-check keeps exit code 0 in both plain and --multi-item modes on valid plan with orphan or bad sidecar", () => {
+  withEnv(({ work, env }) => {
+    const plan = join(work, "board.md");
+    writeFileSync(plan, validPlan);
+    writeFileSync(
+      plan + ".dispatch.json",
+      JSON.stringify({
+        [key1]: { item: "i-gone", step: "impl", state: "running", thread: "t1" },
+      }),
+    );
+    for (const args of [["board.md"], ["board.md", "--multi-item", "--plans-dir", "."]]) {
+      const res = runPlanCheck(args, env);
+      assert.equal(res.status, "handled");
+      assert.equal(res.exitCode, 0, `${args.join(" ")}: ${res.stdout}`);
+      assert.ok(res.stdout.includes(`warn: orphan dispatch receipt ${key1}`), res.stdout);
+      assert.ok(res.stdout.includes("action: "), res.stdout);
+    }
+
+    writeFileSync(plan + ".dispatch.json", "{broken");
+    for (const args of [["board.md"], ["board.md", "--multi-item", "--plans-dir", "."]]) {
+      const res = runPlanCheck(args, env);
+      assert.equal(res.status, "handled");
+      assert.equal(res.exitCode, 0, `${args.join(" ")}: ${res.stdout}`);
+      assert.ok(
+        res.stdout.includes("warn: dispatch receipts file board.md.dispatch.json"),
+        res.stdout,
+      );
+    }
+  });
+});
+
+void test("plan-check warns locally on sidecar lstat error (ENAMETOOLONG) instead of deferring", () => {
+  withEnv(({ work, env }) => {
+    const name = "p".repeat(244) + ".md";
+    const plan = join(work, name);
+    writeFileSync(plan, validPlan);
+    const res = runPlanCheck([name], env);
+    assert.equal(res.status, "handled");
+    assert.equal(res.exitCode, 0, res.stdout);
+    assert.ok(res.stdout.includes("warn: dispatch receipts file"), res.stdout);
+    assert.ok(res.stdout.includes("could not stat dispatch receipts"), res.stdout);
+  });
+});
+
 void test("plan-check warns instead of swallowing unreadable or non-regular .dispatch.json", () => {
   withEnv(({ work, env }) => {
     const plan = join(work, "p.md");

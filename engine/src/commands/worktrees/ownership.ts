@@ -261,6 +261,7 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
     mentions: checkoutMentions(dir, repo),
     ids: live?.ids,
     named: new Set<string>(),
+    orphanThreads: new Map<string, string[]>(),
     ...(live !== undefined && sessions === undefined ? { request } : {}),
   };
   collect("plans", () => {
@@ -298,8 +299,11 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
     }
     const listed = live.ids;
     const missing = threads.filter((id) => !listed.has(id));
-    if (missing.length > 0)
+    if (missing.length > 0) {
+      const orphanErrors = missing.flatMap((id) => host.orphanThreads.get(id) ?? []);
+      if (orphanErrors.length > 0) throw new Error(orphanErrors.join("\nownership: plans: "));
       throw new Error("fix missing plan threads in sessions export: " + missing.join(", "));
+    }
     return plans;
   });
   collect("ledger", () => ledgerClaims(file, repo, config));
