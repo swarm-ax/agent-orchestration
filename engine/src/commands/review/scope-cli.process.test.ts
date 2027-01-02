@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
 import { tree } from "../../slice-router/host-shape/tree.ts";
 import { dispatchSliceB } from "../../slice-router/slice-b.ts";
 
@@ -39,7 +40,7 @@ function makeFixture(name: string, opts: { dirty?: boolean; policy?: string } = 
   mkdirSync(join(dir, "scratch"), { recursive: true });
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: dir, env: gitEnv, encoding: "utf8" }).trim();
-  git("init", "-q", "-b", "main", "--template=");
+  initHermeticGit(dir, { args: ["-b", "main"], env: gitEnv });
   writeFileSync(join(dir, "src/old.ts"), "export const a = 1;\nexport const b = 2;\n");
   writeFileSync(join(dir, "docs/guide.md"), "# Guide\nline 2\n");
   if (opts.policy !== undefined) {
@@ -97,7 +98,7 @@ function makeCrissCrossFixture() {
   mkdirSync(dir, { recursive: true });
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: dir, env: gitEnv, encoding: "utf8" }).trim();
-  git("init", "-q", "-b", "main", "--template=");
+  initHermeticGit(dir, { args: ["-b", "main"], env: gitEnv });
   writeFileSync(join(dir, "root.txt"), "root\n");
   git("add", "root.txt");
   git("commit", "-qm", "root");

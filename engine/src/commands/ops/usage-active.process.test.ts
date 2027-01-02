@@ -241,8 +241,37 @@ function sandbox(layout: Layout): string {
   for (const [path, to] of Object.entries(layout.links ?? {}))
     put(path, (full) => symlinkSync(to, full));
   chmodSync(join(dir, `${STATE}host-id`), 0o600);
-  if (layout.git !== undefined)
-    assert.equal(spawnSync("git", ["init", "-q", join(dir, layout.git)]).status, 0);
+  if (layout.git !== undefined) {
+    const repo = join(dir, layout.git);
+    const setupEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "maintenance.auto",
+      GIT_CONFIG_VALUE_0: "false",
+      GIT_CONFIG_KEY_1: "gc.auto",
+      GIT_CONFIG_VALUE_1: "0",
+    };
+    assert.equal(
+      spawnSync(
+        "git",
+        ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "--template=", repo],
+        { env: setupEnv },
+      ).status,
+      0,
+    );
+    assert.equal(
+      spawnSync("git", ["-C", repo, "config", "--local", "maintenance.auto", "false"], {
+        env: setupEnv,
+      }).status,
+      0,
+    );
+    assert.equal(
+      spawnSync("git", ["-C", repo, "config", "--local", "gc.auto", "0"], { env: setupEnv }).status,
+      0,
+    );
+  }
   return dir;
 }
 

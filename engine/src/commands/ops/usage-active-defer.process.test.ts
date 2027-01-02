@@ -181,8 +181,37 @@ function build(layout: Layout): string {
   for (const [path, text] of Object.entries(body)) writeFileSync(where(path), text);
   for (const [path, target] of Object.entries(layout.links ?? {})) symlinkSync(target, where(path));
   for (const path of layout.fifos ?? []) assert.equal(spawnSync("mkfifo", [where(path)]).status, 0);
-  if (layout.git !== undefined)
-    assert.equal(spawnSync("git", ["init", "-q", join(dir, layout.git)]).status, 0);
+  if (layout.git !== undefined) {
+    const repo = join(dir, layout.git);
+    const setupEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "maintenance.auto",
+      GIT_CONFIG_VALUE_0: "false",
+      GIT_CONFIG_KEY_1: "gc.auto",
+      GIT_CONFIG_VALUE_1: "0",
+    };
+    assert.equal(
+      spawnSync(
+        "git",
+        ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "--template=", repo],
+        { env: setupEnv },
+      ).status,
+      0,
+    );
+    assert.equal(
+      spawnSync("git", ["-C", repo, "config", "--local", "maintenance.auto", "false"], {
+        env: setupEnv,
+      }).status,
+      0,
+    );
+    assert.equal(
+      spawnSync("git", ["-C", repo, "config", "--local", "gc.auto", "0"], { env: setupEnv }).status,
+      0,
+    );
+  }
   for (const [path, mode] of Object.entries(layout.modes ?? {})) chmodSync(join(dir, path), mode);
   return dir;
 }
