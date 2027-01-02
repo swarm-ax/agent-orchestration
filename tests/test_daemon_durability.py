@@ -468,10 +468,7 @@ os.replace = record
         self.assertIn("rotated", self.local(check)["result"]["stdout"])
         archive = next(self.ledger.parent.glob("ledger.archive-*"))
         calls = (self.home / "fsync.log").read_text().splitlines()
-        self.assertEqual(
-            calls,
-            ["%d %d ok" % self.inode(archive), "rename", "%d %d ok" % self.inode(archive.parent), "%d %d ok" % self.inode(archive.parent)],
-        )
+        self.assertEqual(calls, ["%d %d ok" % self.inode(archive), "rename", *["%d %d ok" % self.inode(archive.parent)] * 2])
 
     def test_replay_scans_active_archives_and_rollups(self):
         request = self.log("a", "KA")
@@ -695,8 +692,7 @@ sys.setprofile(observe)""")
         self.assertEqual(self.serve(self.log("r1", "K1"))[0]["result"]["status"], 0)
         self.assertIn(row, self.synced())
         self.assertIn("rotated", self.local(self.request("ledger-check", "--ledger", str(self.ledger)))["result"]["stdout"])
-        self.assertTrue(self.ledger.exists())
-        self.assertEqual(self.ledger.stat().st_size, 0)
+        self.assertTrue(self.ledger.exists() and self.ledger.stat().st_size == 0)
         replies = [self.local(self.log("r1", "K1")), self.serve(self.log("r1", "K1"), durable=False)[0],
                    self.serve(self.log("r1", "K1"))[0]]
         self.assertEqual([reply["result"]["status"] for reply in replies], [0, 0, 0])
