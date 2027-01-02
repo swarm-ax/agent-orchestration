@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,6 +42,7 @@ type RepoCase = {
   files?: Record<string, string>;
   home?: Record<string, string>;
   repos?: RepoSetup[];
+  links?: [string, string][];
   defers?: boolean;
   reason?: string;
   env?: Record<string, string>;
@@ -73,6 +75,9 @@ function build(c: RepoCase): Box {
       mkdirSync(dirname(join(repoDir, name)), { recursive: true });
       writeFileSync(join(repoDir, name), body);
     }
+  }
+  for (const [name, target] of c.links ?? []) {
+    symlinkSync(join(work, target), join(work, name));
   }
   return { dir, home, work };
 }
@@ -418,6 +423,160 @@ const cases: RepoCase[] = [
     files: { "p.md": BASE },
     repos: [{ path: "target" }],
     defers: true,
+  },
+  // --- R1: empty --repo / --repo-dir occurrences must not be masked or treated as `.` ---
+  {
+    name: "R1: empty --repo-dir= defers without writing",
+    args: () => ["p.md", "a", "--state", "pending", "--repo-dir=", ...NOW],
+    files: { "p.md": BASE },
+    defers: true,
+    reason: "empty",
+  },
+  {
+    name: "R1: empty --repo= defers without writing",
+    args: () => ["p.md", "a", "--state", "pending", "--repo=", ...NOW],
+    files: { "p.md": BASE },
+    defers: true,
+    reason: "empty",
+  },
+  {
+    name: "R1: empty --repo-dir= before valid --repo . defers without writing",
+    args: () => ["p.md", "a", "--state", "pending", "--repo-dir=", "--repo", ".", ...NOW],
+    files: { "p.md": BASE },
+    defers: true,
+    reason: "empty",
+  },
+  {
+    name: "R1: empty --repo= before valid --repo-dir . defers without writing",
+    args: () => ["p.md", "a", "--state", "pending", "--repo=", "--repo-dir", ".", ...NOW],
+    files: { "p.md": BASE },
+    defers: true,
+    reason: "empty",
+  },
+  {
+    name: "R1: blank --repo '   ' defers without writing",
+    args: () => ["p.md", "a", "--state", "pending", "--repo", "   ", ...NOW],
+    files: { "p.md": BASE },
+    defers: true,
+    reason: "empty",
+  },
+  {
+    name: "R1 counterexample: valid --repo ./sub then --repo . lets last win",
+    args: () => ["p.md", "a", "--state", "blocked", "--repo", "./sub", "--repo", ".", ...NOW],
+    files: { "p.md": BASE },
+    home: { "assets.yaml": ASSETS, "ledger.jsonl": "" },
+    repos: [{ path: "sub", git: "https://github.com/acme/sub.git" }],
+  },
+  // --- R2: subdirectory policy takes precedence over git root policy ---
+  {
+    name: "R2: --repo target/sub with Board policy defers for --state pending",
+    args: () => ["p.md", "a", "--state", "pending", "--repo", "target/sub", ...NOW],
+    files: { "p.md": BASE },
+    repos: [
+      {
+        path: "target",
+        git: "https://github.com/acme/widget.git",
+        files: {
+          "sub/AGENTS.md": '## Orchestration\n\n- Board: {"state_prefixes":{"pending":["todo"]}}\n',
+        },
+      },
+    ],
+    defers: true,
+    reason: "Board",
+  },
+  {
+    name: "R2: --repo target/sub with Retro.advise_on_item_done false suppresses retro advisory",
+    args: () => ["p.md", "a", "--state", "done", "--repo", "target/sub", ...NOW],
+    files: { "p.md": BASE },
+    home: {
+      "assets.yaml": RETRO_ASSETS,
+      "ledger.jsonl": `${JSON.stringify({ ts: "2026-02-01T00:00:00+00:00", event: "complete", repo: "widget", ref: "x", role: "implementer", outcome: "done" })}\n`,
+    },
+    repos: [
+      {
+        path: "target",
+        git: "https://github.com/acme/widget.git",
+        files: {
+          "sub/AGENTS.md": '## Orchestration\n\n- Retro: {"advise_on_item_done":false}\n',
+        },
+      },
+    ],
+  },
+  {
+    name: "R2 counterexample: --repo target/sub without policy falls back to target/AGENTS.md",
+    args: () => ["p.md", "a", "--state", "done", "--repo", "target/sub", ...NOW],
+    files: { "p.md": BASE },
+    repos: [
+      {
+        path: "target",
+        git: "https://github.com/acme/widget.git",
+        files: {
+          "AGENTS.md": '## Orchestration\n\n- Board: {"state_prefixes":{"pending":["todo"]}}\n',
+          "sub/.keep": "",
+        },
+      },
+    ],
+    defers: true,
+    reason: "Board",
+  },
+  // --- R3: symlink followed by `..` resolves lexically like Python ---
+  {
+    name: "R3: --repo link/.. blocked advisory uses lexical dir (work), not symlink target",
+    args: () => ["p.md", "a", "--state", "blocked", "--repo", "link/..", ...NOW],
+    files: { "p.md": BASE },
+    home: { "assets.yaml": ASSETS, "ledger.jsonl": "" },
+    repos: [
+      {
+        path: "target",
+        git: "https://github.com/acme/widget.git",
+        files: { "deep/.keep": "" },
+      },
+    ],
+    links: [["link", "target/deep"]],
+  },
+  {
+    name: "R3: --repo link/.. in-progress action prints lexical --repo .",
+    args: () => ["p.md", "a", "--state", "in progress", "--repo", "link/..", ...NOW],
+    files: { "p.md": BASE },
+    repos: [
+      {
+        path: "target",
+        git: "https://github.com/acme/widget.git",
+        files: { "deep/.keep": "" },
+      },
+    ],
+    links: [["link", "target/deep"]],
+  },
+  {
+    name: "R3: --repo link/.. done retro advisory uses lexical dir (work), not symlink target",
+    args: () => ["p.md", "a", "--state", "done", "--repo", "link/..", ...NOW],
+    files: { "p.md": BASE },
+    home: {
+      "assets.yaml": RETRO_ASSETS,
+      "ledger.jsonl": `${JSON.stringify({ ts: "2026-02-01T00:00:00+00:00", event: "complete", repo: "widget", ref: "x", role: "implementer", outcome: "done" })}\n`,
+    },
+    repos: [
+      {
+        path: "target",
+        git: "https://github.com/acme/widget.git",
+        files: { "deep/.keep": "" },
+      },
+    ],
+    links: [["link", "target/deep"]],
+  },
+  {
+    name: "R3 counterexample: simple symlink --repo link resolves to widget",
+    args: () => ["p.md", "a", "--state", "blocked", "--repo", "link", ...NOW],
+    files: { "p.md": BASE },
+    home: { "assets.yaml": ASSETS, "ledger.jsonl": "" },
+    repos: [
+      {
+        path: "target",
+        git: "https://github.com/acme/widget.git",
+        files: { "deep/.keep": "" },
+      },
+    ],
+    links: [["link", "target/deep"]],
   },
 ];
 
