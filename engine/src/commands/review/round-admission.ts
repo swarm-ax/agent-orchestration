@@ -7,6 +7,7 @@ import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as po from "./plan-overlap.ts";
 import * as ad from "./round-adapters.ts";
+import { unresolvedReviewSlot } from "./round-adjacency.ts";
 import {
   classify,
   matchesSpelling,
@@ -327,6 +328,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     scopeFor(projCanon);
   inspectGit();
   let current = verifyLedger;
+  let lockedScan: rs.ScopeScan | undefined;
   const prepare = (
     repo: string,
     lines: Parameters<io.PrepareReview>[0],
@@ -349,6 +351,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
       activeRepo = ad.aliasRepo(repo, aliases) ?? repo;
       active = sc;
     }
+    lockedScan = latest.scopeScan;
     current = fresh;
   };
   const verify = (): undefined => {
@@ -368,6 +371,8 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     root,
     assets,
     admissionHold: admit,
+    unresolvedSlot: () =>
+      unresolvedReviewSlot(rawRef, activeRepo, identity, aliases, fetched, lockedScan),
     git,
     identity,
     retryClaim: ref.forge?.name ?? "",
