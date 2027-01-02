@@ -472,5 +472,31 @@ await test(
     assert.match(combined, /failed to run node_modules\/\.bin\/scriptc/u);
     assert.match(combined, /ENOENT/u);
     assert.match(combined, /pnpm -C engine install --frozen-lockfile/u);
+
+    const binDir = join(engine, "node_modules", ".bin");
+    mkdirSync(binDir, { recursive: true });
+    const scriptcStub = join(binDir, "scriptc");
+    const repro =
+      "cd engine && node_modules/.bin/scriptc coverage src/daemon-client.ts --node-islands off --fail-on divergences";
+    for (const [label, body, expected] of [
+      ["exit 2", "#!/bin/sh\nexit 2\n", /status=2, signal=null/u],
+      ["SIGTERM", "#!/bin/sh\nkill -TERM $$\n", /status=null, signal=SIGTERM/u],
+    ] as const) {
+      writeFileSync(scriptcStub, body, { mode: 0o755 });
+      const failRes = spawnSync(
+        process.execPath,
+        ["tooling/daemon-client-native.process.test.ts"],
+        {
+          cwd: engine,
+          env: { PATH: process.env.PATH ?? "", HOME: outer, TMPDIR: outer },
+          encoding: "utf8",
+        },
+      );
+      const failOut = `${failRes.stdout}${failRes.stderr}`;
+      assert.notEqual(failRes.status, 0, `${label}: expected non-zero exit:\n${failOut}`);
+      assert.doesNotMatch(failOut, /\bSKIP\b|# skip\b/u, label);
+      assert.match(failOut, expected, label);
+      assert.ok(failOut.includes(repro), `${label}: missing repro command in:\n${failOut}`);
+    }
   },
 );

@@ -456,11 +456,10 @@ void test("real-repo sanity: select-process-graph.ts is global input and pure ty
 });
 
 void test("PR #3841 shape: daemon-client-native is selected from HEAD graph for new and deep transitive imports", () => {
-  const sources = {
+  const baseSources = {
     "src/daemon-client.ts":
       'import { call } from "./rpc-backend.ts";\nexport const client = () => call();\n',
-    "src/rpc-backend.ts":
-      'import { order } from "./commands-routing/usage-order.ts";\nexport const call = () => order();\n',
+    "src/rpc-backend.ts": "export const call = () => 1;\n",
     "src/commands-routing/usage-order.ts": "export const order = () => 1;\n",
     "src/daemon-frames.ts": "export async function* frames() {}\n",
     "tooling/daemon-fixture.ts":
@@ -473,20 +472,32 @@ void test("PR #3841 shape: daemon-client-native is selected from HEAD graph for 
     ].join("\n"),
     "src/other/unrelated.process.test.ts": "export const ok = 1;\n",
   };
+  const headSources = {
+    ...baseSources,
+    "src/rpc-backend.ts":
+      'import { order } from "./commands-routing/usage-order.ts";\nexport const call = () => order();\n',
+  };
 
-  // Case 1: PR introduces a new transitive import chain (daemon-client -> rpc-backend -> usage-order).
-  const addedChain = runSynthetic(sources, [
-    "src/daemon-client.ts",
+  // BASE graph does not link usage-order.ts from daemon-client.ts, so editing only usage-order.ts skips the test.
+  const baseDeepOnly = runSynthetic(baseSources, ["src/commands-routing/usage-order.ts"]);
+  assert.equal(baseDeepOnly.full, false);
+  assert.equal(baseDeepOnly.files.includes("tooling/daemon-client-native.process.test.ts"), false);
+
+  // HEAD graph adds rpc-backend.ts -> usage-order.ts, so editing only usage-order.ts selects the test.
+  const headDeepOnly = runSynthetic(headSources, ["src/commands-routing/usage-order.ts"]);
+  assert.equal(headDeepOnly.full, false);
+  assert.equal(headDeepOnly.files.includes("tooling/daemon-client-native.process.test.ts"), true);
+  assert.equal(headDeepOnly.files.includes("src/other/unrelated.process.test.ts"), false);
+
+  // Same when PR edits rpc-backend.ts + usage-order.ts without touching daemon-client.ts.
+  const headChainWithoutClient = runSynthetic(headSources, [
     "src/rpc-backend.ts",
     "src/commands-routing/usage-order.ts",
   ]);
-  assert.equal(addedChain.full, false);
-  assert.equal(addedChain.files.includes("tooling/daemon-client-native.process.test.ts"), true);
-  assert.equal(addedChain.files.includes("src/other/unrelated.process.test.ts"), false);
-
-  // Case 2: PR edits only a deep transitive dependency of daemon-client.
-  const deepOnly = runSynthetic(sources, ["src/commands-routing/usage-order.ts"]);
-  assert.equal(deepOnly.full, false);
-  assert.equal(deepOnly.files.includes("tooling/daemon-client-native.process.test.ts"), true);
-  assert.equal(deepOnly.files.includes("src/other/unrelated.process.test.ts"), false);
+  assert.equal(headChainWithoutClient.full, false);
+  assert.equal(
+    headChainWithoutClient.files.includes("tooling/daemon-client-native.process.test.ts"),
+    true,
+  );
+  assert.equal(headChainWithoutClient.files.includes("src/other/unrelated.process.test.ts"), false);
 });

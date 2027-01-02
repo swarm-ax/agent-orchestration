@@ -55,11 +55,9 @@ before(() => {
 });
 
 void test("scriptc covers the daemon client with Node islands off", () => {
-  const result = spawnSync(
-    scriptc,
-    ["coverage", "src/daemon-client.ts", ...flags, "--fail-on", "divergences"],
-    { env, encoding: "utf8" },
-  );
+  const args = ["coverage", "src/daemon-client.ts", ...flags, "--fail-on", "divergences"];
+  const repro = `cd engine && ${scriptc} ${args.join(" ")}`;
+  const result = spawnSync(scriptc, args, { env, encoding: "utf8" });
   assert.equal(
     result.error,
     undefined,
@@ -68,7 +66,7 @@ void test("scriptc covers the daemon client with Node islands off", () => {
   assert.equal(
     result.status,
     0,
-    `scriptc coverage failed (status=${String(result.status)}, signal=${String(result.signal)})\n${result.stdout}${result.stderr}`,
+    `scriptc coverage failed (status=${String(result.status)}, signal=${String(result.signal)}); reproduce with: ${repro}\n${result.stdout}${result.stderr}`,
   );
 });
 
