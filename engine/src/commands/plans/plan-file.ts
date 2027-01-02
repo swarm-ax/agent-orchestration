@@ -7,9 +7,9 @@ import {
   openSync,
   readlinkSync,
   readSync,
-  realpathSync,
+  statSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import {
   opaqueArgument,
@@ -114,45 +114,96 @@ export function plansDirectory(env: PlansEnv, plansDir?: string): string {
     : resolve(env.cwd, plansDir);
 }
 
-/** Resolve links before applying parent segments, even when a link target is missing. */
-function resolveMissing(path: string, base = "/", active = new Set<string>()): string {
-  let prefix = base;
-  for (const part of path.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") {
-      prefix = dirname(prefix);
+const isOsError = (error: unknown): boolean =>
+  typeof (error as NodeJS.ErrnoException | undefined)?.code === "string";
+
+/** Matches Python `os.path.exists` during candidate probing; non-OS errors still throw. */
+function pathExists(path: string): boolean {
+  try {
+    statSync(path);
+    return true;
+  } catch (error) {
+    if (isOsError(error)) return false;
+    throw error;
+  }
+}
+
+function readSymlinkTarget(path: string): string {
+  const raw = readlinkSync(path, { encoding: "buffer" });
+  try {
+    return utf8.decode(raw);
+  } catch {
+    return deferNow("plan path needs Python");
+  }
+}
+
+/** Matches Python `os.path.realpath(..., strict=False)` without the kernel symlink limit. */
+function realpathLoose(filename: string, cwd: string): string {
+  const rest: (string | undefined)[] = filename.split("/").reverse();
+  let partCount = rest.length;
+  let path = filename.startsWith("/") ? "/" : cwd;
+  const seen = new Map<string, string | undefined>();
+  while (partCount > 0) {
+    const name = rest.pop();
+    if (name === undefined) {
+      const link = rest.pop();
+      if (link !== undefined) seen.set(link, path);
       continue;
     }
-    const next = join(prefix, part);
-    prefix = next;
-    if (active.has(next)) continue;
-    let target: string;
-    try {
-      target = readlinkSync(next);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "EINVAL" || code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP")
-        continue;
-      throw error;
+    partCount -= 1;
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      const slash = path.lastIndexOf("/");
+      path = slash > 0 ? path.slice(0, slash) : "/";
+      continue;
     }
-    active.add(next);
-    prefix = resolveMissing(target, isAbsolute(target) ? "/" : dirname(next), active);
-    active.delete(next);
+    const newpath = path === "/" ? `/${name}` : `${path}/${name}`;
+    let target: string | undefined;
+    try {
+      const info = lstatSync(newpath);
+      if (!info.isSymbolicLink()) {
+        path = newpath;
+        continue;
+      }
+      if (seen.has(newpath)) {
+        path = seen.get(newpath) ?? newpath;
+        continue;
+      }
+      target = readSymlinkTarget(newpath);
+    } catch (error) {
+      if (!isOsError(error)) throw error;
+    }
+    if (target !== undefined) {
+      if (target.startsWith("/")) path = "/";
+      seen.set(newpath, undefined);
+      rest.push(newpath, undefined);
+      const parts = target.split("/").reverse();
+      for (const part of parts) rest.push(part);
+      partCount += parts.length;
+      continue;
+    }
+    path = newpath;
   }
-  return prefix;
+  return path;
+}
+
+/** Shared Python `_item_path` helper used by both `locateItem` and `namesPlan`. */
+function resolvedItemPath(env: PlansEnv, name: string, assetsPath = env.assetsPath): string {
+  const expanded = expandUser(name, env.env.HOME);
+  if (expanded === undefined) return deferNow("item path requires a user home lookup");
+  let target = expanded;
+  if (target !== "" && !target.includes("/") && !pathExists(pyJoin(env.cwd, target))) {
+    const file = target.endsWith(".md") ? target : `${target}.md`;
+    target = join(dirname(resolve(env.cwd, assetsPath)), "plans", file);
+  }
+  const path = realpathLoose(target, env.cwd);
+  if (path.includes("\ufffd")) deferNow("plan path needs Python");
+  return path;
 }
 
 /** Item modes accept literal paths, including relative segments resolved by the filesystem. */
 export function locateItem(env: PlansEnv, name: string): string | undefined {
-  const expanded = expandUser(name, env.env.HOME);
-  if (expanded === undefined) return deferNow("item path requires a user home lookup");
-  const here = pyJoin(env.cwd, expanded);
-  const file = expanded.endsWith(".md") ? expanded : `${expanded}.md`;
-  const target =
-    expanded.includes("/") || !isAbsent(here)
-      ? here
-      : join(dirname(resolve(env.cwd, env.assetsPath)), "plans", file);
-  const path = planTarget(target.split("/").includes("..") ? resolveMissing(target) : target);
+  const path = planTarget(resolvedItemPath(env, name));
   if (path !== undefined) printable(path, env.env);
   return path;
 }
@@ -165,16 +216,7 @@ export const unreadableItem = (): CommandResult =>
  * other name is `<assets dir>/plans/<name>.md`, links followed either way.
  */
 export function namesPlan(env: PlansEnv, assets: string, slug: string, plan: string): boolean {
-  let here = resolve(env.cwd, slug);
-  if (isAbsent(here)) {
-    here = resolve(dirname(resolve(env.cwd, assets)), "plans", `${slug}.md`);
-    if (isAbsent(here)) return false;
-  }
-  try {
-    return realpathSync.native(here) === plan;
-  } catch {
-    return deferNow("plan name is a dangling link or unreadable");
-  }
+  return resolvedItemPath(env, slug, assets) === plan;
 }
 
 /** Bounded, non-blocking read of a plain file: a FIFO, `/dev/zero` or a huge file defers at once. */

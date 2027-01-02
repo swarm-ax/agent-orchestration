@@ -130,6 +130,8 @@ export function itemTarget(plan: Plan, env: PlansEnv): string {
   const std = !MODES.has(slug) && !slug.startsWith("-") && namesPlan(env, assets, slug, plan.path);
   const rel = relative(env.cwd, plan.path);
   const target = std ? slug : rel === basename(rel) || rel.startsWith("-") ? `./${rel}` : rel;
+  // Python's `_item_action` skips `target.startswith("~")`; defer conservatively to avoid mis-expanding to HOME.
+  if (target.startsWith("~")) deferNow("plan target starting with ~ requires Python");
   return quoted(target);
 }
 
