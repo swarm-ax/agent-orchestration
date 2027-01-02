@@ -247,19 +247,31 @@ void test("unreadable completion plan defers before locking", () => {
   }
 });
 
-void test("completion plan symlink loop defers instead of failing handler", () => {
+void test("completion plan symlink loop matches Python for bare name and defers for explicit path", () => {
   const cwd = mkdtempSync(join(tmpdir(), "complete-eloop-"));
   try {
     symlinkSync(join(cwd, "p.md"), join(cwd, "p.md"));
-    const result = runPlansItem(complete("eloop").args, {
+    const bare = runPlansItem(complete("eloop").args, {
       cwd,
       home: cwd,
       assetsPath: join(cwd, "assets.yaml"),
       repoRoot: cwd,
       env: {},
     });
-    assert.equal(result.status, "defer");
-    assert.equal(result.reason.startsWith("handler failed:"), false);
+    assert.equal(bare.status, "handled");
+    assert.equal(bare.exitCode, 1);
+    assert.ok(bare.stdout.includes("use a readable plan file"));
+
+    const explicitArgs = complete("eloop").args.map((arg) => (arg === "p.md" ? "./p.md" : arg));
+    const explicit = runPlansItem(explicitArgs, {
+      cwd,
+      home: cwd,
+      assetsPath: join(cwd, "assets.yaml"),
+      repoRoot: cwd,
+      env: {},
+    });
+    assert.equal(explicit.status, "defer");
+    assert.equal(explicit.reason.startsWith("handler failed:"), false);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
