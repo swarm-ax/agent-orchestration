@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import process from "node:process";
 
 import { record } from "./contracts.ts";
+import { keyed } from "./daemon-rpc.ts";
 import { envBackend, type Backend } from "./env-backend.ts";
 import { routeCommand, runtimeSettings } from "./slice-router/router.ts";
 import {
@@ -107,23 +108,79 @@ export function requestEngineError(request: unknown, env: Env, cwd = "."): strin
   return undefined;
 }
 
-/** `permitsRequest` for a daemon line, `<context>\t<request>`, in its caller's environment. */
-export function permitsLine(line: string, request: unknown): boolean {
+const NO_PYTHON =
+  "This call requires Python; action: use a TypeScript-supported command, or unset AO_ALLOW_PYTHON for the caller and the daemon";
+
+/** The preference that a daemon started with durability off may have missed. `--assets` never sets it. */
+function durabilityOn(env: Env, cwd: string): boolean {
+  let value = runtimeAssets(env, cwd)?.assets;
+  for (const key of ["preferences", "daemon", "durability"])
+    value = record(value) ? value[key] : undefined;
+  return value === "on";
+}
+
+export type CallPlan = {
+  /** Reply with this before any effect. */
+  error: string | undefined;
+  /** The daemon's main worker may take the call. */
+  shared: boolean;
+  /** A pin or a setting sends the call to Python. */
+  python: boolean;
+  /** Set when `AO_ALLOW_PYTHON=0`: the refusal for a call that only Python can answer. */
+  noPython: string | undefined;
+  /** The call needs the sync barrier, whatever durability the daemon started with. */
+  durable: boolean;
+};
+
+/** Plan a daemon line, `<context>\t<request>`, in its caller's environment. */
+export function planLine(
+  line: string,
+  request: unknown,
+  daemon: { backend: Backend; pins: boolean; durable: boolean },
+): CallPlan {
   const context: unknown = JSON.parse(line.slice(0, line.indexOf("\t")));
-  const { env, cwd } = record(context) ? context : {};
-  return permitsRequest(
-    request,
-    record(env) ? (env as Env) : process.env,
-    typeof cwd === "string" ? cwd : undefined,
-  );
+  const caller = record(context) ? context : {};
+  const env = record(caller.env) ? (caller.env as Env) : process.env;
+  const cwd = typeof caller.cwd === "string" ? caller.cwd : ".";
+  const items: unknown[] = Array.isArray(request) ? request : [request];
+  const noPython = env.AO_ALLOW_PYTHON === "0" ? NO_PYTHON : undefined;
+  const ts = daemon.backend === "ts";
+  let error = ts ? undefined : noPython;
+  if (daemon.pins || !ts) for (const item of items) error ??= requestEngineError(item, env, cwd);
+  // TypeScript also answers a malformed request, but only Python's wording is the reference.
+  const allowed = (item: unknown) =>
+    requestCommand(item) === undefined ? noPython !== undefined : permitsRequest(item, env, cwd);
+  const python = daemon.pins && !items.every(allowed);
+  const durable = daemon.durable || (items.some(keyed) && durabilityOn(env, cwd));
+  // A Python main worker cannot add a barrier it did not start with.
+  return {
+    error,
+    python,
+    noPython,
+    durable,
+    shared: !python && (ts || durable === daemon.durable),
+  };
 }
 
 /**
  * An exact `AO_DAEMON_BACKEND=ts` wins and ignores the pins, as before it was the default. A
- * default daemon checks each call's pins. Durable mode runs Python only, so it starts as Python.
+ * default daemon checks each call's pins. Invalid settings stop the start before any effect.
  */
-export function daemonBackend(env: Env, durable: boolean): { backend: Backend; pins: boolean } {
-  if (env.AO_DAEMON_BACKEND === "ts") return { backend: "ts", pins: false };
-  const ts = !durable && envBackend(env) === "ts" && tsAssets(env, ".") !== undefined;
+export function daemonBackend(env: Env): { backend: Backend; pins: boolean } {
+  const chosen = env.AO_DAEMON_BACKEND ?? "";
+  if (chosen === "ts") return { backend: "ts", pins: false };
+  if (chosen !== "" && chosen !== "python")
+    throw new Error(
+      "Invalid AO_DAEMON_BACKEND; action: unset AO_DAEMON_BACKEND or use ts or python",
+    );
+  const error = engineError(env, ".");
+  if (error !== undefined) throw new Error(error);
+  const noPython = env.AO_ALLOW_PYTHON === "0";
+  if (noPython && envBackend(env) !== "ts")
+    throw new Error(
+      "Python is disabled by AO_ALLOW_PYTHON=0; action: unset AO_DAEMON_BACKEND or unset AO_ALLOW_PYTHON to use Python",
+    );
+  // Without Python, unreadable assets refuse each call until they are repaired.
+  const ts = envBackend(env) === "ts" && (noPython || tsAssets(env, ".") !== undefined);
   return { backend: ts ? "ts" : "python", pins: ts };
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
@@ -46,6 +46,7 @@ function barrier(dir: string) {
       `    def sync(self):
         if self.files and os.path.exists(os.environ["HOME"] + "/armed"):
             import socket
+            open(os.environ["HOME"] + "/pid", "w").write(str(os.getpid()))
             with socket.socket(socket.AF_UNIX) as gate:
                 gate.settimeout(15)
                 gate.connect(os.environ["HOME"] + "/barrier")
@@ -56,6 +57,7 @@ function barrier(dir: string) {
 
 async function crash(t: TestContext, worker: boolean) {
   const { dir, start } = fixture(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   barrier(dir);
   const gate = createServer();
   gate.listen(dir + "/barrier");
@@ -108,17 +110,46 @@ for (let i = 0; i < Number(process.env.AO_CHAOS_RUNS ?? 2); i++) {
   await test("SIGKILL before sync, retry all 128 writers " + i, async (t) => crash(t, i % 2 === 1));
 }
 
-await test("128 concurrent keyed writers all commit through durable groups", async (t) => {
+await test("a killed fallback worker of a durable TypeScript daemon acknowledges nothing", async (t) => {
   const { dir, start } = fixture(t);
+  barrier(dir);
+  const gate = createServer();
+  gate.listen(dir + "/barrier");
+  t.after(() => {
+    gate.close();
+  });
+  await once(gate, "listening", timeout());
   const child = start();
   await once(child.stdout, "data", timeout());
-  const elapsed = await burst(dir, await client(dir), 0);
-  const expected = Array.from({ length: 128 }, (_, i) => "burst-row-0-" + i);
-  assert.deepEqual(rows(dir).sort(), expected.sort());
-  t.diagnostic(
-    `burst ${elapsed.toFixed(1)} ms, overhead limit ${overheadLimitMs(hostFsyncPairMs(dir))} ms`,
-  );
+  const { remote } = await client(dir);
+  const connected = once(gate, "connection", timeout());
+  writeFileSync(dir + "/armed", "");
+  const pending = remote(write(dir, 0));
+  const socket = (await connected)[0] as Socket;
+  const worker = Number(readFileSync(dir + "/pid", "utf8"));
+  assert.notEqual(worker, child.pid);
+  process.kill(worker, "SIGKILL");
+  assert.ok((await pending)?.includes("Lane 2 worker exited") === true);
+  socket.destroy();
+  rmSync(dir + "/armed");
+  assert.deepEqual(rows(dir), ["row-0"]);
+  assert.ok((await remote(write(dir, 0)))?.includes('"status":0') === true);
+  assert.deepEqual(rows(dir), ["row-0"]);
 });
+
+for (const backend of ["python", ""])
+  await test(`128 concurrent keyed writers all commit durably, backend=${backend || "default"}`, async (t) => {
+    const { dir, start } = fixture(t);
+    process.env.AO_DAEMON_BACKEND = backend;
+    const child = start();
+    await once(child.stdout, "data", timeout());
+    const elapsed = await burst(dir, await client(dir), 0);
+    const expected = Array.from({ length: 128 }, (_, i) => "burst-row-0-" + i);
+    assert.deepEqual(rows(dir).sort(), expected.sort());
+    t.diagnostic(
+      `burst ${elapsed.toFixed(1)} ms, overhead limit ${overheadLimitMs(hostFsyncPairMs(dir))} ms`,
+    );
+  });
 
 await test("the bench rejects a missing or invalid round count before measuring", () => {
   for (const args of [["--rounds", "0"], ["--rounds", "abc"], ["--rounds"], ["--rounds", "1.5"]]) {
@@ -137,6 +168,7 @@ await test("the bench rejects a missing or invalid round count before measuring"
 
 await test("local append completes while a durable group is waiting to sync", async (t) => {
   const { dir, start } = fixture(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   barrier(dir);
   const gate = createServer();
   gate.listen(dir + "/barrier");

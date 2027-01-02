@@ -30,7 +30,7 @@ import {
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
 import { interpreter, interpreterAt, interpreterId } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
-import { daemonBackend, permitsLine, workerProcess } from "./daemon-worker.ts";
+import { confine, daemonBackend, planLine, workerProcess } from "./daemon-worker.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
@@ -222,7 +222,7 @@ async function serve(
         socket.end((await respond(line, "null", true, request)) + "\n");
         return;
       }
-      context = JSON.stringify(request.context ?? null);
+      context = JSON.stringify(confine(request.context));
       const py = typeof request.python === "string" ? request.python : null;
       caller = {
         cwd: df.validCwd(request.cwd) ? request.cwd : undefined,
@@ -244,6 +244,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
     seconds,
     httpPort,
   );
+  const selected = daemonBackend(process.env);
   const { EventBus, parseMaxWaiters } = await import("./daemon-events.ts");
   const { DaemonRuntimeServices } = await import("./daemon-runtime-services.ts");
   const events = new EventBus(config.capacity, parseMaxWaiters(process.env.AO_EVENT_MAX_WAITERS));
@@ -281,7 +282,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
       services: new DaemonRuntimeServices(undefined, process.env.AO_DAEMON_STATE_STORE),
       ledger: new DaemonLedgerSessions(),
       config,
-      ...daemonBackend(process.env, config.durable),
+      ...selected,
       pythonState: {},
       port,
       lane2MaxWorkers,
@@ -392,9 +393,10 @@ async function listen(args: ListenArgs): Promise<number> {
   const recorded = interpreter();
   pythonState.python = interpreterId(recorded);
   const canUsePython = () =>
-    recorded === undefined
-      ? backend === "python" || config.durable
-      : interpreterAt(recorded.path)?.id === recorded.id;
+    process.env.AO_ALLOW_PYTHON !== "0" &&
+    (recorded === undefined
+      ? backend === "python"
+      : interpreterAt(recorded.path)?.id === recorded.id);
   const options = {
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
@@ -410,8 +412,9 @@ async function listen(args: ListenArgs): Promise<number> {
     },
   };
   const lanePool = new LanePool(options);
-  // Fast deferrals must never queue behind a slow call, even at cap one.
-  const fast = new LanePool({ ...options, maxWorkers: 1 });
+  // Fast deferrals must never queue behind a slow call, even at cap one. The queue holds a burst
+  // as large as one durable Python group.
+  const fast = new LanePool({ ...options, maxWorkers: 1, maxQueue: 128 });
   const clients = new Map<number, () => void>();
   const server = createServer();
   const sources = new AbortController();
@@ -503,13 +506,18 @@ async function runServer(
     try {
       if (reply !== undefined) return await reply;
       const slow = classifyLane(batch) === "slow-io";
-      const python = args.pins && !permitsLine(line, batch);
-      if (!slow && !python) {
-        const primary = await dispatcher.dispatch(line, batch);
+      const { backend, pins, config } = args;
+      const plan = planLine(line, batch, { backend, pins, durable: config.durable });
+      const { error, python, shared, durable, noPython } = plan;
+      if (error !== undefined) return rpcErrorReply(batch, line, -32000, error);
+      if (!slow && shared) {
+        const primary = await dispatcher.dispatch(line, batch, durable);
         if (primary !== undefined) return primary;
       }
       return await (slow ? lanePool : fast).dispatch(line, batch, reqSignal, {
         python: !slow || python,
+        durable,
+        noPython,
         key: `${slow ? "slow-io" : "fast"}|${caller?.py ?? ""}|${caller?.assets ?? ""}`,
         guard: () =>
           caller?.py !== undefined && caller.py !== pythonState.python

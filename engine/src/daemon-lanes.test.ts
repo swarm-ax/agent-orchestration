@@ -829,3 +829,33 @@ await test("R1-F2: onSpawnPython ENOSPC during deferred drain fails promptly wit
   await flushMicrotasks();
   assert.deepEqual(rejections, []);
 });
+
+await test("a call without Python tries TypeScript again, and each barrier has its own worker", async () => {
+  const spawned: string[] = [];
+  const pool = new LanePool({
+    maxWorkers: 3,
+    timeoutMs: 1000,
+    durable: false,
+    backend: "ts",
+    spawnWorker: (durable, kind) => {
+      spawned.push(`${kind}:${durable}`);
+      return fakeWorker(
+        (frame) =>
+          Promise.resolve(kind === "ts" && spawned.length < 2 ? '{"status":"defer"}' : frame),
+        0,
+      ).worker;
+    },
+  });
+  const request = { jsonrpc: "2.0", id: 1, method: "mutate", params: { command: "probe" } };
+  const line = rpcLine(request);
+  assert.equal(await pool.dispatch(line, request), line);
+  assert.deepEqual(spawned, ["ts:false", "python:false"]);
+  // The pool remembers the deferral and an idle Python worker waits, but this caller refuses it.
+  assert.equal(await pool.dispatch(line, request, undefined, { noPython: "refused" }), line);
+  assert.deepEqual(spawned, ["ts:false", "python:false"]);
+  const python = { python: true, durable: true };
+  assert.equal(await pool.dispatch(line, request, undefined, python), "1\t" + line);
+  assert.equal(await pool.dispatch(line, request, undefined, { python: true }), line);
+  assert.deepEqual(spawned, ["ts:false", "python:false", "python:true"]);
+  await pool.close();
+});
