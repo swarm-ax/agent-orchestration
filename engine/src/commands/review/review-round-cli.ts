@@ -26,6 +26,26 @@ import { runReviewRound } from "./review-round.ts";
 import { admitRound, stripUrlCredentials, unresolvedRetry } from "./round-admission.ts";
 import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
 
+function effectiveWrittenIdentity(
+  row: Readonly<Record<string, unknown>>,
+  fallback: Readonly<Record<string, unknown>> | undefined,
+): { readonly kind: unknown; readonly external: unknown } | undefined {
+  const id =
+    Object.hasOwn(row, "ref_identity") && row.ref_identity !== undefined
+      ? row.ref_identity
+      : fallback;
+  if (id instanceof Map) return { kind: id.get("kind"), external: id.get("external") };
+  if (id !== null && typeof id === "object" && !Array.isArray(id)) {
+    const rec = id as Record<string, unknown>;
+    return { kind: rec.kind, external: rec.external };
+  }
+  return undefined;
+}
+
+const isUnverifiedIdentity = (
+  id: { readonly kind: unknown; readonly external: unknown } | undefined,
+): boolean => id !== undefined && (id.kind === "unverified" || id.external === "unverified");
+
 /** Runs `review-round` over real P4c/P5 Node ports, deferring unported routes silently. */
 export function runReviewRoundCommand(
   argv: readonly string[],
@@ -92,9 +112,7 @@ export function runReviewRoundCommand(
           admission,
           beforeRecordWrite: (row) => {
             if (parsed.namespace.land === true || blocksPostRecord(row)) return;
-            const id = admission.identity;
-            if (id === undefined || (id.kind !== "unverified" && id.external !== "unverified"))
-              return;
+            if (!isUnverifiedIdentity(effectiveWrittenIdentity(row, admission.identity))) return;
             const hold = reviewShortRefHold(safe, {
               cwd: ctx.cwd,
               root: admission.root,
