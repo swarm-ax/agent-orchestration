@@ -16,7 +16,7 @@ import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 
 export { createCorrectionPorts, nodeCapHistory };
-export { unresolvedReviewSlot } from "./round-adjacency.ts";
+export { reviewCountView } from "./round-adjacency.ts";
 
 const IDX = pythonRegex(String.raw`^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?\n`);
 const HUNK = pythonRegex(String.raw`^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@`);
@@ -217,6 +217,7 @@ export const nodeCapHooks = (
   assets: h.RoundAssets = { map: new Map(), text: "" },
   cwd?: string,
   shadowMatch?: (row: h.Row, admitted: boolean, reader: string) => boolean,
+  unresolvedSlot: ad.CapHooks["unresolvedSlot"] = () => false,
 ): ad.CapHooks => {
   const p5 = () => h.defer("cap step is handled in P5");
   const ref = h.isStr(inp.record.ref) ? inp.record.ref : h.isStr(a.ref) ? a.ref : "";
@@ -273,7 +274,7 @@ export const nodeCapHooks = (
       ),
     history: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases, shadowMatch),
     correctionPolicy: correction.correctionPolicy,
-    unresolvedSlot: () => false,
+    unresolvedSlot,
     prCoordinates: () => correction.prCoordinates(ref),
   };
 };

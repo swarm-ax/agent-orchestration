@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import * as e1 from "./entry-e1.ts";
-import { inputGit, unresolvedReviewSlot } from "./node-cap-hooks.ts";
+import { inputGit, reviewCountView } from "./node-cap-hooks.ts";
 import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as po from "./plan-overlap.ts";
@@ -327,7 +327,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     scopeFor(projCanon);
   inspectGit();
   let current = verifyLedger;
-  let lockedScan: rs.ScopeScan | undefined;
+  const counts = reviewCountView(rawRef, aliases, fetched, assets.map);
   const prepare = (
     repo: string,
     lines: Parameters<io.PrepareReview>[0],
@@ -350,7 +350,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
       activeRepo = ad.aliasRepo(repo, aliases) ?? repo;
       active = sc;
     }
-    lockedScan = latest.scopeScan;
+    counts.prepare(activeRepo, identity, latest.scopeScan);
     current = fresh;
   };
   const verify = (): undefined => {
@@ -370,8 +370,8 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     root,
     assets,
     admissionHold: admit,
-    unresolvedSlot: () =>
-      unresolvedReviewSlot(rawRef, activeRepo, identity, aliases, fetched, lockedScan),
+    unresolvedSlot: counts.unresolvedSlot,
+    capBundle: counts.bundle,
     git,
     identity,
     retryClaim: ref.forge?.name ?? "",
