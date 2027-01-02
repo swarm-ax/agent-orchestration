@@ -138,6 +138,8 @@ void test("under the lock, big ints survive and uncertain depth or digit limits 
   updateCache(path, raced(path, '{"a": 9007199254740993}'), (cache) => cache);
   assert.equal(read(), '{"a": 9007199254740993}\n');
   for (const uncertain of [
+    `{"d":${"[".repeat(512)}${"]".repeat(512)}}`,
+    `{"d":${"[".repeat(10_000)}${"]".repeat(10_000)}}`,
     "[".repeat(50_300) + "]".repeat(50_300),
     "[".repeat(60_000) + "]".repeat(60_000),
     `{"x":${"9".repeat(4301)}}`,

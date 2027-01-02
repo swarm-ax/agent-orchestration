@@ -14,14 +14,16 @@ import {
 import { writeAtomic } from "../board/snapshot.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { pyDumps } from "../landing/forge/executable.ts";
-import { isDict, pyJsonLoadsLenient } from "../landing/forge/py-json.ts";
-import type { PyObject } from "../landing/forge/py-json.ts";
+import { isDict, isList, pyJsonLoadsLenient } from "../landing/forge/py-json.ts";
+import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { holdingLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { forgeCachePath, isAbsent } from "../shared/sandbox.ts";
 import { EMPTY, type ForgeContext } from "./forge-gh.ts";
 
 const NO_WAIT = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const MAX_CACHE_DEPTH = 512;
+const DEEP_CACHE_REASON = "forge cache nests too deep for safe processing";
 
 type CacheBytes =
   | { kind: "absent" }
@@ -91,6 +93,40 @@ function classifyCacheFile(path: string, limit?: number): CacheBytes {
   }
 }
 
+/** Iterative container-depth guard so downstream recursive `pyDumps`/`sameItem`/`toPlainValue` never overflow the stack. */
+function exceedsCacheDepth(root: PyJson, maxDepth: number): boolean {
+  if (!isList(root) && !isDict(root)) return false;
+  const stack: { value: PyJson; depth: number }[] = [{ value: root, depth: 1 }];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined) break;
+    if (current.depth > maxDepth) return true;
+    const next = current.depth + 1;
+    if (isList(current.value)) {
+      for (const item of current.value)
+        if (isList(item) || isDict(item)) stack.push({ value: item, depth: next });
+    } else if (isDict(current.value)) {
+      current.value.forEach((item) => {
+        if (isList(item) || isDict(item)) stack.push({ value: item, depth: next });
+      });
+    }
+  }
+  return false;
+}
+
+function parseCacheText(text: string): CacheState {
+  try {
+    const cache = pyJsonLoadsLenient(text);
+    if (exceedsCacheDepth(cache, MAX_CACHE_DEPTH))
+      return { kind: "defer", reason: DEEP_CACHE_REASON };
+    return { kind: "ok", cache: isDict(cache) ? cache : EMPTY };
+  } catch (error) {
+    if (error instanceof JsonDecodeError) return { kind: "ok", cache: EMPTY };
+    if (error instanceof Deferral) return { kind: "defer", reason: error.message };
+    throw error;
+  }
+}
+
 function parseCacheBytes(bytes: Uint8Array): CacheState {
   let text: string;
   try {
@@ -98,14 +134,14 @@ function parseCacheBytes(bytes: Uint8Array): CacheState {
   } catch {
     return { kind: "ok", cache: EMPTY };
   }
-  try {
-    const cache = pyJsonLoadsLenient(text);
-    return { kind: "ok", cache: isDict(cache) ? cache : EMPTY };
-  } catch (error) {
-    if (error instanceof JsonDecodeError) return { kind: "ok", cache: EMPTY };
-    if (error instanceof Deferral) return { kind: "defer", reason: error.message };
-    throw error;
-  }
+  return parseCacheText(text);
+}
+
+/** Parse forge cache JSON text with the shared depth and deferral classification. */
+export function parseForgeCacheJson(text: string): PyObject {
+  const result = parseCacheText(text);
+  if (result.kind === "defer") return deferNow(result.reason);
+  return result.cache;
 }
 
 function classifyCache(path: string): CacheState {

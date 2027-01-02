@@ -110,7 +110,7 @@ function makeSandbox(mode: Mode, setupCache: CacheSetup, emptyPlans = false) {
 
 function cleanupSandbox(box: string, cachePath: string): void {
   try {
-    chmodSync(cachePath, 0o600);
+    if (lstatSync(cachePath).isFile()) chmodSync(cachePath, 0o600);
   } catch {
     // Ignore absent or non-chmodable entries during cleanup.
   }
@@ -243,6 +243,26 @@ void test("F2 rows 3-6: directory, symlink to /dev/null, dangling symlink, and F
       assertCleanDefer(label, mode, setupCache, reason, { skipTree });
     }
   }
+  const targetDir = mkdtempSync(join(tmpdir(), "forge-cache-target-"));
+  const targetFile = join(targetDir, "target.json");
+  try {
+    writeFileSync(targetFile, VALID_CACHE);
+    chmodSync(targetFile, 0o644);
+    assertCleanDefer(
+      "4b.symlink-owned-file-mode",
+      BOARD_MODE,
+      (p) => symlinkSync(targetFile, p),
+      "forge cache is not a regular file",
+      { skipTree: true },
+    );
+    assert.equal(
+      lstatSync(targetFile).mode & 0o777,
+      0o644,
+      "cleanup must not chmod symlink target",
+    );
+  } finally {
+    rmSync(targetDir, { recursive: true, force: true });
+  }
 });
 
 void test("F3 row 7: chmod 000 defers cleanly as unreadable, never handler failed: EACCES", () => {
@@ -292,5 +312,28 @@ void test("F1 rows 9-10: 4301-digit integer and depth 50,300 / 60,000 defer clea
   ];
   for (const [label, setupCache, reason] of cases) {
     for (const mode of MODES) assertCleanDefer(label, mode, setupCache, reason);
+  }
+});
+
+void test("F1 deep-nesting guard: realistic/threshold depths match Python; threshold+1, 4k priority_fields, and 10k defer cleanly", () => {
+  const depthOnly = (n: number) => `{"d":${"[".repeat(n)}${"]".repeat(n)}}`;
+  const priorityDeep = (n: number) =>
+    `{"acme/widgets":{"1":{"state":"open","ts":"2026-03-20T11:55:00Z","created_at":"2026-03-01T00:00:00Z","priority_fields":{"a":${"[".repeat(n)}${"]".repeat(n)}}}}}`;
+
+  for (const [label, raw] of [
+    ["depth-20", depthOnly(20)],
+    ["depth-512-threshold", depthOnly(511)],
+  ] as const) {
+    for (const mode of MODES) assertExactParity(label, mode, (p) => writeFileSync(p, raw));
+  }
+
+  const deepReason = "forge cache nests too deep for safe processing";
+  for (const [label, raw] of [
+    ["depth-513-over-threshold", depthOnly(512)],
+    ["depth-10000", depthOnly(10_000)],
+    ["priority-fields-4000", priorityDeep(4_000)],
+  ] as const) {
+    for (const mode of MODES)
+      assertCleanDefer(label, mode, (p) => writeFileSync(p, raw), deepReason);
   }
 });

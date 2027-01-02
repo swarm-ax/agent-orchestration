@@ -1,13 +1,12 @@
-import { JsonDecodeError } from "../commands/landing/forge/errors.ts";
 import {
   isDict,
   isList,
   PyFloat,
   PyInt,
-  pyJsonLoadsLenient,
   type PyJson,
   type PyObject,
 } from "../commands/landing/forge/py-json.ts";
+import { parseForgeCacheJson } from "../commands/plans/forge-file.ts";
 import { isoMicros } from "../commands/prod-check/time.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { issueFields } from "./config.ts";
@@ -71,14 +70,8 @@ function toPlainObject(obj: PyObject): Row {
   return out;
 }
 
-function parseCacheDict(text: string): PyObject | null {
-  try {
-    const parsed = pyJsonLoadsLenient(text);
-    return isDict(parsed) ? parsed : null;
-  } catch (error) {
-    if (error instanceof JsonDecodeError) return null;
-    throw error;
-  }
+function parseCacheDict(text: string): PyObject {
+  return parseForgeCacheJson(text);
 }
 
 function indexSignatures(
@@ -144,7 +137,6 @@ export function decodeForgeCache(
     closedSignatures: new Map(),
   };
   const raw = parseCacheDict(decode(bytes));
-  if (raw === null) return cache;
   const seen = new Map<string, number>();
   for (const name of [...raw.keys()].sort()) {
     const repo = forgeRepo(name),
