@@ -16,6 +16,18 @@ const localCatalog = [
   "    scores: {low: 51}",
   "",
 ].join("\n");
+// A valid local catalog that passes checkedAssets so the (full, with local catalog) rows
+// genuinely exercise the full reader rather than falling back to the restricted reader.
+const fullLocalCatalog = [
+  "models:",
+  "  - id: fixture-model",
+  "    name: Fixture model",
+  "    family: fixture-family",
+  "    cost: cheap",
+  "    rating: estimated",
+  "    scores: {low: 51}",
+  "",
+].join("\n");
 const codex = "codex:gpt-6-2-sol";
 const claude = "claude:claude-opus-5-5";
 const providers = "providers:\n  - {id: codex, status: ok}\n  - {id: claude, status: ok}";
@@ -64,26 +76,37 @@ function fields(
 }
 
 // A representative value for every field enters each route with and without a local catalog.
+// `restricted-fallback` omits the comment tab but uses `localCatalog` (missing `name`/`source`),
+// which makes checkedAssets throw "the merged catalog needs Python's report" and fall back to the
+// restricted reader. `full` with local catalog uses `fullLocalCatalog` so it stays in full.
 function routeVariants(row: TwinCase): TwinCase[] {
   const assets = row.files?.[assetsPath] ?? "";
-  return ["restricted", "full", "direct"].flatMap((route) =>
-    [false, true].map((local) => ({
-      ...row,
-      name:
-        route === "restricted" && !local
-          ? row.name
-          : `${row.name} (${route}, ${local ? "with" : "without"} local catalog)`,
-      argv:
-        route === "direct"
-          ? [...row.argv, "--exclude-provider", "codex", "--exclude-provider", "claude"]
-          : row.argv,
-      files: {
-        ...row.files,
-        [assetsPath]: route === "restricted" ? assets : assets.slice(assets.indexOf("\n") + 1),
-        ...(local ? { [localPath]: localCatalog } : {}),
-      },
-    })),
-  );
+  const stripped = assets.slice(assets.indexOf("\n") + 1);
+  const directArgv = [...row.argv, "--exclude-provider", "codex", "--exclude-provider", "claude"];
+  const variant = (
+    label: string,
+    contents: string,
+    catalog: string | undefined,
+    argv = row.argv,
+  ): TwinCase => ({
+    ...row,
+    name: label === "" ? row.name : `${row.name} (${label})`,
+    argv,
+    files: {
+      ...row.files,
+      [assetsPath]: contents,
+      ...(catalog === undefined ? {} : { [localPath]: catalog }),
+    },
+  });
+  return [
+    variant("", assets, undefined),
+    variant("restricted, with local catalog", assets, localCatalog),
+    variant("full, without local catalog", stripped, undefined),
+    variant("full, with local catalog", stripped, fullLocalCatalog),
+    variant("restricted-fallback, with local catalog", stripped, localCatalog),
+    variant("direct, without local catalog", stripped, undefined, directArgv),
+    variant("direct, with local catalog", stripped, localCatalog, directArgv),
+  ];
 }
 
 const preference = (key: string, value: string) => `${providers}\npreferences:\n  ${key}: ${value}`;
