@@ -17,6 +17,7 @@ import {
   hookRejectionNote,
   readAvailableSnapshot,
   tryLoadAssetsMap,
+  type DiscoveryAdmission,
   type DiscoveryEnv,
 } from "../host/discovery-guard.ts";
 import {
@@ -209,13 +210,13 @@ function injectCache(ctx: Ctx, opts: Opts, path: string, harness: string | undef
     ...(injectedHarness === undefined ? {} : { pythonPrefix: ["--harness", injectedHarness] }),
   };
 }
-function refreshOmitted(
-  opts: Parameters<typeof admitDiscovery>[0],
-  flag: string | null | undefined,
-  bridge: Opts,
-): ReturnType<typeof admitDiscovery> | undefined {
+type OmittedAdmission = { kind: "resolved"; admitted: DiscoveryAdmission } | { kind: "capture" };
+
+/** Pure read-only post-initial-admission decision shared by `refreshOmitted` and `selectDiscoveryOutcome`. */
+function resolveOmittedAdmission(opts: Parameters<typeof admitDiscovery>[0]): OmittedAdmission {
   const admitted = admitDiscovery(opts);
-  if (admitted.kind === "held" && admitted.event === "hold_conflicting_cache") return admitted;
+  if (admitted.kind === "held" && admitted.event === "hold_conflicting_cache")
+    return { kind: "resolved", admitted };
   const { assets, command, argv } = opts;
   const refresh =
     (admitted.kind === "passthrough" && admitted.refresh === true) ||
@@ -231,8 +232,20 @@ function refreshOmitted(
     hasFlag(argv, "--available") ||
     hasProvenArgparseError(command, argv, true)
   )
-    return admitted;
-  if (bridge.passiveProbe === true) return mayCapture(opts) ? undefined : admitted;
+    return { kind: "resolved", admitted };
+  if (!mayCapture(opts))
+    return { kind: "resolved", admitted: admitDiscovery({ ...opts, attempted: true }) };
+  return { kind: "capture" };
+}
+
+function refreshOmitted(
+  opts: Parameters<typeof admitDiscovery>[0],
+  flag: string | null | undefined,
+  bridge: Opts,
+): DiscoveryAdmission | undefined {
+  const plan = resolveOmittedAdmission(opts);
+  if (plan.kind === "resolved") return plan.admitted;
+  if (bridge.passiveProbe === true) return undefined;
   captureOmitted(opts, flag, bridge.selectCapture);
   return admitDiscovery({ ...opts, attempted: true });
 }
@@ -304,7 +317,7 @@ export function selectDiscoveryOutcome(
   const read = opts.read ?? readAssetsBytes;
   const res = resolveBridgeAssets(argv, cmd, subArgv, { ...opts, read }, read);
   if (res?.assets === undefined) return "passthrough";
-  const admitOpts = {
+  const plan = resolveOmittedAdmission({
     command: cmd,
     argv: subArgv,
     env: opts.env,
@@ -312,15 +325,9 @@ export function selectDiscoveryOutcome(
     globalHarness,
     assets: res.assets,
     read,
-  };
-  const admitted = admitDiscovery(admitOpts);
-  if (admitted.kind === "admitted") return "supply";
-  if (admitted.kind === "held" && admitted.event === "hold_conflicting_cache") return "held";
-  const refresh =
-    (admitted.kind === "passthrough" && admitted.refresh === true) ||
-    (admitted.kind === "held" && admitted.event === "hold_missing_cache");
-  if (refresh && mayCapture(admitOpts)) return "supply";
-  return admitted.kind === "held" ? "held" : "passthrough";
+  });
+  if (plan.kind === "capture" || plan.admitted.kind === "admitted") return "supply";
+  return plan.admitted.kind === "held" ? "held" : "passthrough";
 }
 
 function runBridge(argv: readonly string[], opts: Opts): BridgeRun {
