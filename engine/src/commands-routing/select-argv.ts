@@ -2,6 +2,7 @@
 // whose choices and errors `argv.ts` models.
 import { flagStamp } from "../commands/ledger/clock.ts";
 import { parseArgsWith, type ArgsSpec } from "../commands/shared/argv.ts";
+import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { text, type Spec } from "./argv.ts";
 import { stampNow } from "./defer-gate-digest.ts";
@@ -16,7 +17,8 @@ const OWN: ArgsSpec = {
   repeat: ["--paths"],
 };
 
-const plainPath = pythonRegex(String.raw`^[a-zA-Z0-9_][a-zA-Z0-9_./-]*[a-zA-Z0-9_]\Z`);
+/** Any non-blank path without NUL; argparse accepts it and `taskShape` never persists it. */
+const plainPath = (path: string): boolean => strip(path) !== "" && !path.includes("\0");
 
 const PARENT = pythonRegex(String.raw`(?:^|/)\.\./`);
 
@@ -29,7 +31,7 @@ const plainLedger = (path: string): boolean =>
 const RULES = {
   token: () => {},
   value: (value: string, name: string): boolean =>
-    name === "--paths" ? plainPath.test(value) : name !== "--ledger" || plainLedger(value),
+    name === "--paths" ? plainPath(value) : name !== "--ledger" || plainLedger(value),
 };
 
 export type SelectArgs = {
