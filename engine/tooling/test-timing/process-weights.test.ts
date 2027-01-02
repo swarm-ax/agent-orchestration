@@ -8,9 +8,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 
+import { isShardedProcessTest } from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
 import {
   WEIGHTS_FRAGMENT_PREFIX,
@@ -18,6 +19,7 @@ import {
   parseWeightFragment,
 } from "./process-weights.ts";
 import {
+  collectExistingTestFiles,
   computeLandWeightOverrides,
   computeRefreshedWeights,
   findAbsorbedFragments,
@@ -350,4 +352,49 @@ void test("invalid optional land weights fall back to the checked-in weights", (
   const loaded = loadProcessWeights(dir, { observed: JSON.stringify({ [file]: 12 }) });
   assert.deepEqual(loaded.weights, new Map([[file, 12]]));
   assert.deepEqual(loaded.snapshot, new Map([[file, 5]]));
+});
+
+void test("collectExistingTestFiles preserves unmeasured native and exclusive weights while pruning deleted files", () => {
+  const engineRoot = resolve(import.meta.dirname, "../..");
+  const allExistingFiles = collectExistingTestFiles(engineRoot);
+  const shardedExistingFiles = new Set([...allExistingFiles].filter(isShardedProcessTest));
+
+  const mapIterGuard = "tooling/parity/scriptc-map-iter-guard.process.test.ts";
+  const readJournalNative = "src/commands/review/read-journal-ledger-native.process.test.ts";
+  const exclusiveDaemon = "src/daemon.process.test.ts";
+  const shardedSample = "src/commands/review/read-journal-host.process.test.ts";
+  const deleted = "src/deleted-test.process.test.ts";
+
+  assert.equal(allExistingFiles.has(mapIterGuard), true);
+  assert.equal(allExistingFiles.has(readJournalNative), true);
+  assert.equal(allExistingFiles.has(exclusiveDaemon), true);
+  assert.equal(shardedExistingFiles.has(mapIterGuard), false);
+  assert.equal(shardedExistingFiles.has(readJournalNative), false);
+  assert.equal(shardedExistingFiles.has(exclusiveDaemon), false);
+
+  const snapshot = new Map([
+    [mapIterGuard, 155],
+    [readJournalNative, 121],
+    [exclusiveDaemon, 50],
+    [shardedSample, 0.3],
+    [deleted, 10],
+  ]);
+  const refreshed = computeRefreshedWeights({
+    observed: new Map([[shardedSample, [500]]]),
+    snapshot,
+    existingFiles: allExistingFiles,
+  });
+  assert.deepEqual(refreshed, {
+    [shardedSample]: 0.5,
+    [readJournalNative]: 121,
+    [exclusiveDaemon]: 50,
+    [mapIterGuard]: 155,
+  });
+
+  const landLogs = [
+    `process-file-duration ${mapIterGuard} 160000ms\nprocess-file-duration ${readJournalNative} 125000ms\nprocess-file-duration ${exclusiveDaemon} 55000ms\nprocess-file-duration ${shardedSample} 15000ms\nprocess-file-duration ${deleted} 10000ms`,
+  ];
+  assert.deepEqual(computeLandWeightOverrides(landLogs, new Map(), shardedExistingFiles), {
+    [shardedSample]: 15,
+  });
 });

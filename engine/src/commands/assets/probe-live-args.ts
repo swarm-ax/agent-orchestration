@@ -48,7 +48,13 @@ type ProbeSamplerFn = (c: Rec, n: sh.ProbeNow, x: ProbeSamplerContext) => ProbeS
 export type ProbeSamplers = Readonly<Partial<Record<string, ProbeSamplerFn>>>;
 export type SampleAct =
   | { ok: false; text: string }
-  | { ok: true; pid: string; cfg: Rec; res: sh.ProbeRecord };
+  | {
+      ok: true;
+      pid: string;
+      cfg: Rec;
+      res: sh.ProbeRecord;
+      windowKeyOrders?: readonly (readonly string[])[];
+    };
 export type { ParsedAvailableFile as BridgeAvailability } from "../../host/discovery.ts";
 export type { StatusCommandOptions };
 export { parseLiveProbeArgv } from "./probe-argv.ts";

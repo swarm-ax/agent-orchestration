@@ -10,7 +10,7 @@ import {
   type ReviewsLockBudget,
 } from "../../review/reviews-lock.ts";
 import { HOLD, stop, type LandingStop } from "../stop.ts";
-import { reviewsLockPath } from "./state-files.ts";
+import { PyTimeoutError, reviewsLockPath, type Locks } from "./state-files.ts";
 
 export type RevalidateFn = () => LandingStop | null;
 export const LANDING_RECHECK_ATTEMPTS = 8;
@@ -24,6 +24,7 @@ export type RecheckPorts = {
 
 type LandingReviewsLock = Pick<RecheckPorts, "lock"> & {
   publish: (dl: number | undefined, work: () => boolean, approved: string) => boolean;
+  shared: Locks;
   reset: () => void;
 };
 
@@ -53,7 +54,31 @@ export function landingReviewsLock(
     check(reviewsLockPath(real));
     return { real, active, check };
   };
+  const shared: Locks = {
+    lock<T>(path: string, work: () => T): T {
+      const active = (budget ??= reviewsLockBudget(env, Math.min(remainingMs(), 30_000), {
+        before: () => (publishing ? undefined : before()),
+        remainingMs,
+      }));
+      const prev = publishing;
+      publishing = true;
+      try {
+        return metered(active, meter, () => active.lock(path, work));
+      } finally {
+        publishing = prev;
+      }
+    },
+    tryLock<T>(path: string, work: () => T): { readonly value: T } | undefined {
+      try {
+        return { value: shared.lock(path, work) };
+      } catch (err) {
+        if (err instanceof ReviewsLockTimeoutError) throw new PyTimeoutError(err.message);
+        throw err;
+      }
+    },
+  };
   return {
+    shared,
     reset: () => {
       budget = undefined;
     },

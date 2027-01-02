@@ -331,7 +331,6 @@ const cases: Case[] = [
   esc("ledger present", withCurrent("nonsense"), { home: { "ledger.jsonl": "" }, defers: true }),
   esc("assets file present", withCurrent("nonsense"), {
     home: { "assets.yaml": "providers: []\n" },
-    defers: true,
   }),
 ];
 

@@ -49,7 +49,11 @@ export function realClaudeAccount(open: string, ops: AssetsFileOps): string {
 }
 
 type SettledOutcome =
-  | { readonly kind: "verified"; readonly result: ProbeRecord }
+  | {
+      readonly kind: "verified";
+      readonly result: ProbeRecord;
+      readonly windowKeyOrders?: readonly (readonly string[])[];
+    }
   | { readonly kind: "unverified"; readonly text: string };
 
 type LeaderState = {
@@ -123,7 +127,12 @@ export function formatPrepDefer(
 }
 
 function recordSettled(leader: LeaderState, sample: ProbeSample): void {
-  if (sample.kind === "verified") leader.settled = { kind: "verified", result: sample.result };
+  if (sample.kind === "verified")
+    leader.settled = {
+      kind: "verified",
+      result: sample.result,
+      ...(sample.windowKeyOrders === undefined ? {} : { windowKeyOrders: sample.windowKeyOrders }),
+    };
   else if (sample.kind === "unverified") leader.settled = { kind: "unverified", text: sample.text };
 }
 
@@ -131,7 +140,15 @@ function replayFor(leader: LeaderState, pid: string, cfg: h.ProbeRecord): ProbeS
   const settled = leader.settled;
   if (settled === undefined) deferNow("missing reused probe result");
   if (settled.kind === "verified")
-    return { kind: "verified", pid, cfg, result: cloneValue(settled.result) as ProbeRecord };
+    return {
+      kind: "verified",
+      pid,
+      cfg,
+      result: cloneValue(settled.result) as ProbeRecord,
+      ...(settled.windowKeyOrders === undefined
+        ? {}
+        : { windowKeyOrders: settled.windowKeyOrders }),
+    };
   return { kind: "unverified", pid, text: settled.text };
 }
 

@@ -57,6 +57,7 @@ export {
   lstatSync,
   openSync,
   fstatSync,
+  readSync,
   realpathSync,
   statSync,
 } from "node:fs";

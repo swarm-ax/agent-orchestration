@@ -231,18 +231,20 @@ esac
   });
 });
 
-await test("every native entry iterates Maps without the entries iterator", async (t) => {
+// Live native-build.ts guardNativeIr wiring is tested in tooling/native-build.process.test.ts.
+await test("guardNativeIr passes multiple clean entries", async (t) => {
   const { dir, env } = scratch(t);
-  const entries = [
-    "src/native.ts",
-    "tooling/projection-parity.ts",
-    "src/index-store/entry.ts",
-    "src/idempotency-sqlite.ts",
-  ];
-  await guardNativeIr(
-    entries.map((entry) => join(engine, entry)),
-    env,
-    dir,
+  const cleanA = program(dir, ALLOW.slice(0, 2));
+  const cleanB = join(dir, "clean-b.ts");
+  writeFileSync(
+    cleanB,
+    'const m = new Map<string, number>([["a", 1.29]]);\nlet s = 0;\nfor (const k of m.keys()) s += (m.get(k) ?? 0) * 2;\nconsole.log(s);\n',
+  );
+  const logs = t.mock.method(console, "log", () => undefined);
+  await guardNativeIr([cleanA, cleanB], env, dir);
+  assert.deepEqual(
+    logs.mock.calls.map((call) => call.arguments),
+    [[`scriptc --emit ir ${cleanA} ${cleanB}: 0 Map entries-iterator loops`]],
   );
 });
 
