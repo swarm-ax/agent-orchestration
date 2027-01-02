@@ -1,3 +1,20 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { runPlansItem, type PlansEnv } from "./entry.ts";
 import { type Case, NOW, plan, row, runCases } from "./item-harness.process.test.ts";
 
 // Differential parity for the spelling of the plan argument of an `item` change (see
@@ -23,3 +40,337 @@ const cases: Case[] = [
 ];
 
 await runCases(cases);
+
+// Differential parity for shared plan path resolution (`locateItem` + `namesPlan`):
+// R2 (.md.md), R5 (broken plans/ link), R6 (broken cwd link + valid plans/ link),
+// F1 (45-link chain, `..` after inaccessible/invalid component), and negative controls.
+// Every case that prints an `orch.py item ...` follow-up command executes that command
+// in the same isolated HOME under AO_ALLOW_PYTHON=0 and compares against Python.
+const repoRoot = new URL("../../../../", import.meta.url).pathname;
+const orchPy = join(repoRoot, "skills/agent-orchestration/scripts/orch.py");
+const pythonDir = dirname(execFileSync("which", ["python3"], { encoding: "utf8" }).trim());
+const childPath = `${pythonDir}:/bin`;
+
+type FollowUpBox = {
+  dir: string;
+  home: string;
+  work: string;
+  stateAssets: string;
+  cleanup: () => void;
+};
+
+function makeBox(): FollowUpBox {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "item-paths-3747-")));
+  const home = join(dir, "home");
+  const work = join(dir, "work");
+  const stateDir = join(work, "state");
+  const plansDir = join(stateDir, "plans");
+  const codexHome = join(dir, "codex");
+  const claudeDir = join(dir, "claude");
+  mkdirSync(plansDir, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  mkdirSync(codexHome, { recursive: true });
+  mkdirSync(claudeDir, { recursive: true });
+  const stateAssets = join(stateDir, "assets.yaml");
+  writeFileSync(stateAssets, ASSETS);
+  const cleanup = () => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup failures
+    }
+  };
+  return { dir, home, work, stateAssets, cleanup };
+}
+
+function childEnv(box: FollowUpBox, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    PATH: childPath,
+    HOME: box.home,
+    CODEX_HOME: join(box.dir, "codex"),
+    CLAUDE_CONFIG_DIR: join(box.dir, "claude"),
+    AGENT_ORCHESTRATION_ASSETS: box.stateAssets,
+    AO_ALLOW_PYTHON: "0",
+    ...extra,
+  };
+}
+
+function runPy(box: FollowUpBox, args: string[]): { rc: number; stdout: string; stderr: string } {
+  const res = spawnSync("python3", [orchPy, "item", ...args], {
+    cwd: box.work,
+    env: childEnv(box, { _AO_HANDED_OFF: "1" }),
+    encoding: "utf8",
+  });
+  return { rc: res.status ?? -1, stdout: res.stdout, stderr: res.stderr };
+}
+
+function runTs(box: FollowUpBox, args: string[]) {
+  const env: PlansEnv = {
+    cwd: box.work,
+    home: box.home,
+    repoRoot: box.work,
+    assetsPath: box.stateAssets,
+    env: childEnv(box),
+  };
+  return runPlansItem(args, env);
+}
+
+function parseFollowUpTarget(stdout: string): string {
+  const marker = "run orch.py item ";
+  const start = stdout.indexOf(marker);
+  assert.ok(start >= 0, `expected printed follow-up command in stdout:\n${stdout}`);
+  const rest = stdout.slice(start + marker.length);
+  if (rest.startsWith("'")) {
+    let out = "";
+    for (let i = 1; i < rest.length; i++) {
+      if (rest.startsWith("'\\''", i)) {
+        out += "'";
+        i += 3;
+      } else if (rest[i] === "'") {
+        return out;
+      } else {
+        out += rest[i];
+      }
+    }
+    assert.fail(`unterminated single-quoted target in stdout:\n${stdout}`);
+  }
+  const space = rest.indexOf(" ");
+  assert.ok(space > 0, `expected target token in stdout:\n${stdout}`);
+  return rest.slice(0, space);
+}
+
+function assertMatchesAndFollowUp(
+  name: string,
+  setup: (box: FollowUpBox) => string,
+  expectedTarget?: string | RegExp,
+  beforeCleanup?: (box: FollowUpBox) => void,
+): void {
+  void test(name, () => {
+    const pyBox = makeBox();
+    const tsBox = makeBox();
+    try {
+      const pyArg = setup(pyBox);
+      const tsArg = setup(tsBox);
+      const initialArgs = (arg: string) => [arg, "a", "--state", "in progress", ...NOW];
+
+      const py1 = runPy(pyBox, initialArgs(pyArg));
+      const ts1 = runTs(tsBox, initialArgs(tsArg));
+      assert.equal(ts1.status, "handled", `TS deferred unexpectedly: ${JSON.stringify(ts1)}`);
+      assert.equal(
+        ts1.exitCode,
+        py1.rc,
+        `initial exit code mismatch\nPY: ${py1.stdout}\nTS: ${ts1.stdout}`,
+      );
+      assert.equal(py1.rc, 0, `Python initial call failed: ${py1.stdout}\n${py1.stderr}`);
+      assert.equal(ts1.stdout, py1.stdout, "initial stdout mismatch");
+      assert.equal(ts1.stderr, py1.stderr, "initial stderr mismatch");
+
+      const pyTarget = parseFollowUpTarget(py1.stdout);
+      const tsTarget = parseFollowUpTarget(ts1.stdout);
+      assert.equal(tsTarget, pyTarget, "follow-up target mismatch");
+      if (typeof expectedTarget === "string") {
+        assert.equal(tsTarget, expectedTarget);
+      } else if (expectedTarget instanceof RegExp) {
+        assert.match(tsTarget, expectedTarget);
+      }
+
+      // Execute the printed follow-up command in the SAME isolated HOME under AO_ALLOW_PYTHON=0.
+      const followUpArgs = (target: string) => [
+        target,
+        "a",
+        "--thread=t-9",
+        "--thread-harness=claude",
+        ...NOW,
+      ];
+      const py2 = runPy(pyBox, followUpArgs(pyTarget));
+      const ts2 = runTs(tsBox, followUpArgs(tsTarget));
+      assert.equal(ts2.status, "handled", `TS deferred on follow-up: ${JSON.stringify(ts2)}`);
+      assert.equal(
+        ts2.exitCode,
+        py2.rc,
+        `follow-up exit code mismatch\nPY: ${py2.stdout}\nTS: ${ts2.stdout}`,
+      );
+      assert.equal(py2.rc, 0, `Python follow-up failed: ${py2.stdout}\n${py2.stderr}`);
+      assert.equal(ts2.stdout, py2.stdout, "follow-up stdout mismatch");
+      assert.equal(ts2.stderr, py2.stderr, "follow-up stderr mismatch");
+    } finally {
+      beforeCleanup?.(pyBox);
+      beforeCleanup?.(tsBox);
+      pyBox.cleanup();
+      tsBox.cleanup();
+    }
+  });
+}
+
+assertMatchesAndFollowUp(
+  "R2: root garden.md.md prints garden.md.md (never garden.md) and executes follow-up",
+  (box) => {
+    writeFileSync(join(box.work, "garden.md.md"), PLAN);
+    return "garden.md.md";
+  },
+  "./garden.md.md",
+);
+
+assertMatchesAndFollowUp(
+  "R2: nested sub/garden.md.md prints sub/garden.md.md (never garden.md) and executes follow-up",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    writeFileSync(join(box.work, "sub", "garden.md.md"), PLAN);
+    return "sub/garden.md.md";
+  },
+  "sub/garden.md.md",
+);
+
+assertMatchesAndFollowUp(
+  "R5: broken state/plans/garden.md -> missing.md with real sub/garden.md.md emits explicit path and executes follow-up",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    writeFileSync(join(box.work, "sub", "garden.md.md"), PLAN);
+    symlinkSync("missing.md", join(box.work, "state", "plans", "garden.md"));
+    return "sub/garden.md.md";
+  },
+  "sub/garden.md.md",
+);
+
+assertMatchesAndFollowUp(
+  "R6: broken cwd/garden.md -> missing.md AND state/plans/garden.md -> ../../sub/garden.md.md executes printed follow-up under AO_ALLOW_PYTHON=0",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    writeFileSync(join(box.work, "sub", "garden.md.md"), PLAN);
+    symlinkSync("missing.md", join(box.work, "garden.md"));
+    symlinkSync("../../sub/garden.md.md", join(box.work, "state", "plans", "garden.md"));
+    return "sub/garden.md.md";
+  },
+  "garden.md",
+);
+
+assertMatchesAndFollowUp(
+  "F1: 45-link chain in state/plans/garden.md -> sub/garden.md.md matches Python and executes follow-up",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    const target = join(box.work, "sub", "garden.md.md");
+    writeFileSync(target, PLAN);
+    let prev = target;
+    for (let i = 45; i >= 1; i--) {
+      const link = join(box.work, `l${i}`);
+      symlinkSync(prev, link);
+      prev = link;
+    }
+    symlinkSync(prev, join(box.work, "state", "plans", "garden.md"));
+    return "sub/garden.md.md";
+  },
+  "garden.md",
+);
+
+assertMatchesAndFollowUp(
+  "F1: 45-link chain in cwd/garden.md with no plans/ fallback matches Python and executes follow-up",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    const target = join(box.work, "sub", "garden.md.md");
+    writeFileSync(target, PLAN);
+    let prev = target;
+    for (let i = 45; i >= 1; i--) {
+      const link = join(box.work, `l${i}`);
+      symlinkSync(prev, link);
+      prev = link;
+    }
+    symlinkSync(prev, join(box.work, "garden.md"));
+    return "sub/garden.md.md";
+  },
+  "sub/garden.md.md",
+);
+
+assertMatchesAndFollowUp(
+  "F1: .. after inaccessible directory matches Python and executes follow-up",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    writeFileSync(join(box.work, "sub", "garden.md.md"), PLAN);
+    const locked = join(box.work, "noaccess");
+    mkdirSync(join(locked, "inner"), { recursive: true });
+    chmodSync(locked, 0);
+    return "noaccess/missing/../../sub/garden.md.md";
+  },
+  "sub/garden.md.md",
+  (box) => {
+    try {
+      chmodSync(join(box.work, "noaccess"), 0o700);
+    } catch {
+      // ignore if absent
+    }
+  },
+);
+
+assertMatchesAndFollowUp(
+  "F1: .. after regular file and dangling symlink matches Python and executes follow-up",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    writeFileSync(join(box.work, "sub", "garden.md.md"), PLAN);
+    writeFileSync(join(box.work, "afile"), "not a dir\n");
+    symlinkSync("missing.md", join(box.work, "dang"));
+    return "afile/../dang/../sub/garden.md.md";
+  },
+  "sub/garden.md.md",
+);
+
+assertMatchesAndFollowUp(
+  "negative control: symlink loop in state/plans/garden.md matches Python and executes follow-up",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    writeFileSync(join(box.work, "sub", "garden.md.md"), PLAN);
+    symlinkSync("loop2", join(box.work, "state", "plans", "garden.md"));
+    symlinkSync("garden.md", join(box.work, "state", "plans", "loop2"));
+    return "sub/garden.md.md";
+  },
+  "sub/garden.md.md",
+);
+
+assertMatchesAndFollowUp(
+  "negative control: valid symlink state/plans/garden.md -> ../../sub/garden.md.md emits alias and executes follow-up",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    writeFileSync(join(box.work, "sub", "garden.md.md"), PLAN);
+    symlinkSync("../../sub/garden.md.md", join(box.work, "state", "plans", "garden.md"));
+    return "sub/garden.md.md";
+  },
+  "garden.md",
+);
+
+assertMatchesAndFollowUp(
+  "negative control: .txt plan emits explicit path and executes follow-up",
+  (box) => {
+    mkdirSync(join(box.work, "sub"), { recursive: true });
+    writeFileSync(join(box.work, "sub", "garden.txt"), PLAN);
+    return "sub/garden.txt";
+  },
+  "sub/garden.txt",
+);
+
+void test("negative control: genuinely missing plan returns rc 1 matching Python", () => {
+  const pyBox = makeBox();
+  const tsBox = makeBox();
+  try {
+    const args = ["missing.md", "a", "--state", "done", ...NOW];
+    const py = runPy(pyBox, args);
+    const ts = runTs(tsBox, args);
+    assert.equal(ts.status, "handled");
+    assert.equal(ts.exitCode, 1);
+    assert.equal(py.rc, 1);
+    assert.equal(ts.stdout, py.stdout);
+  } finally {
+    pyBox.cleanup();
+    tsBox.cleanup();
+  }
+});
+
+void test("negative control: directory target defers cleanly without crashing", () => {
+  const tsBox = makeBox();
+  try {
+    mkdirSync(join(tsBox.work, "adir"), { recursive: true });
+    const ts = runTs(tsBox, ["adir", "a", "--state", "done", ...NOW]);
+    assert.equal(ts.status, "defer");
+    assert.ok(ts.reason.includes("plain file"));
+    assert.equal(readFileSync(tsBox.stateAssets, "utf8"), ASSETS);
+  } finally {
+    tsBox.cleanup();
+  }
+});
