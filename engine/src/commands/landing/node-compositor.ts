@@ -107,7 +107,7 @@ export function nodeCompositorPorts(
       ...recheck,
       lock: (dl, work) => {
         const stable = recheck.lock(dl, work);
-        verifyInputs();
+        verifyInputs(direct?.retrying());
         return stable;
       },
     },
@@ -115,9 +115,9 @@ export function nodeCompositorPorts(
       const [a, pre] = [c[0], c[1] as NodePre];
       const session = plan ?? direct;
       if (session === undefined) return decide();
-      const hold = (reason: string, action: string) => {
+      const hold = (reason: string, action: string, rec = true) => {
         a["_last_hold_reason"] = reason;
-        return pre.gate.hold(reason, action);
+        return pre.gate.hold(reason, action, rec);
       };
       // Inline, because a compiled build would pass a copy of the gate.
       const reset = () => {

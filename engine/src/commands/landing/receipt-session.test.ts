@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 
 import { AppendFailed } from "../ledger/store.ts";
-import type { Entry } from "../review/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { ReviewsLockTimeoutError } from "../review/reviews-lock.ts";
 import * as f from "./forge/entry.ts";
 import { directSession } from "./receipt-session.ts";
 import { LandingTimeout } from "./stop.ts";
+
+type Entry = ReturnType<Parameters<typeof directSession>[2]["entries"]>[number];
 
 const unused = () => assert.fail("unexpected call");
 const noop = () => undefined;
@@ -188,9 +188,9 @@ void test("directSession verifies previous merge-chain append against current le
 });
 
 void test("directSession re-prepares in place on unrelated change without redeciding", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "direct-sess-"));
+  const dir = mkdtempSync(`${tmpdir()}/direct-sess-`);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const ledger = join(dir, "ledger.jsonl");
+  const ledger = `${dir}/ledger.jsonl`;
   writeFileSync(ledger, '{"event":"review-round"}\n');
   let publishCalls = 0;
   const session = directSession(
@@ -225,7 +225,7 @@ void test("directSession re-prepares in place on unrelated change without redeci
     },
     () => {
       decides++;
-      session.publish(join(dir, "receipt"), "{}\n", noop);
+      session.publish(`${dir}/receipt`, "{}\n", noop);
       return 0;
     },
   );
@@ -286,7 +286,7 @@ void test("directSession settles lock timeouts, value/OS/append/timeout errors a
     ["py value error", () => new f.PyValueError("inputs changed"), "receipt-or-forge", false, true],
     [
       "pending checks",
-      () => new f.PendingRequiredChecks("checks pending"),
+      () => new f.PendingRequiredChecks("checks pending", ["ci"]),
       "checks-pending",
       false,
       true,
@@ -335,7 +335,9 @@ void test("directSession settles lock timeouts, value/OS/append/timeout errors a
     assert.equal(rc, 3, label);
     assert.equal(timedOut, expectTimeout, label);
     assert.equal(holds.length, 1, label);
-    assert.equal(holds[0]?.reason, expectedReason, label);
-    assert.equal(holds[0]?.rec ?? true, expectRec, label);
+    const first = holds[0];
+    assert.ok(first);
+    assert.equal(first.reason, expectedReason, label);
+    assert.equal(first.rec ?? true, expectRec, label);
   }
 });
