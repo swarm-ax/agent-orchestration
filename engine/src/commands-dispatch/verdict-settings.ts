@@ -134,6 +134,15 @@ function granted(
 const meteredDenied = (chosen: YamlMap | undefined, assets: YamlMap, approved: boolean): boolean =>
   truthy(chosen?.get("pay_per_use")) && !(approved && preference(assets, "pay_per_use") === "ask");
 
+function requireResolvedAvoid(assets: YamlMap, resolve: ReturnType<typeof snapshotResolver>): void {
+  const raw = preference(assets, "models.avoid");
+  if (
+    Array.isArray(raw) &&
+    raw.some((e) => typeof e !== "string" || resolve(e, true, true)[0] === undefined)
+  )
+    deferNow("unresolved avoided model");
+}
+
 /** The catalog ID both spellings name, or why policy/approvals send the observation to `hold`. */
 function approvedModel(
   [provider, chosen, mid, effort]: readonly [string, YamlMap | undefined, string, string],
@@ -153,6 +162,7 @@ function approvedModel(
   if (typeof canonical !== "string") return deferNow("model differs or is not in the catalog");
   if (observed.model !== null && got?.get("id") !== canonical)
     return deferNow("model differs or is not in the catalog");
+  requireResolvedAvoid(assets, resolveSnapshot);
   const avoid = avoidMatch(assets, resolveSnapshot);
   const names = [mid, canonical, observed.model, observed.requested, observed.executed].filter(
     (name): name is string => name !== null,
@@ -233,16 +243,6 @@ type SettingsOutcome =
   | { kind: "verified"; settings: VerifiedSettings }
   | { kind: "mismatch"; reason: string };
 
-function observedEffort(
-  raw: string | null,
-  ran: string | null,
-  executed: string | null,
-  effort: string,
-) {
-  if (raw === null) return ran === executed ? null : effort;
-  return normalizeEffort(raw);
-}
-
 function evaluateSettings(
   receipt: Readonly<Record<string, unknown>>,
   observed: Observed,
@@ -266,7 +266,9 @@ function evaluateSettings(
     standardTiers(effective, chosen, rawObsProvider ?? rawProvider, provider),
   );
   const ran = executedModel(executed, effort, effective);
-  const obsEffort = observedEffort(optionalValue(observed.effort), ran, executed, effort);
+  const rawEffort = optionalValue(observed.effort);
+  const obsEffort =
+    rawEffort === null ? (ran === executed ? null : effort) : normalizeEffort(rawEffort);
   const obsProvider =
     rawObsProvider === null ? null : canonicalPool(assets, rawObsProvider, harness)[0];
   if (

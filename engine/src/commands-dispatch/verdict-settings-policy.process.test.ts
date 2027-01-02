@@ -173,6 +173,16 @@ await runCases([
     oracleExitCode: 0,
     oracleOutput: pythonRegex(String.raw`dispatch-check: ok`),
   },
+  {
+    name: "observed extra-high effort alias with resolved unrelated avoid passes natively",
+    args: flags({ "--effort": "extra-high" }),
+    ledger: emergencyReceipt("claude:claude-opus-5-5@xhigh"),
+    files: {
+      "assets.yaml": withPref("  models:\n    avoid: [gpt-6-2-sol]"),
+    },
+    oracleExitCode: 0,
+    oracleOutput: pythonRegex(String.raw`dispatch-check: ok`),
+  },
 
   // 5. Negative/control cases: remaining unported sub-cases defer with zero writes
   {
@@ -183,6 +193,28 @@ await runCases([
     },
     defers: true,
     oracleExitCode: 3,
+  },
+  {
+    name: "observed extra-high alias with unresolved avoid entry defers with zero writes",
+    args: flags({ "--effort": "extra-high" }),
+    ledger: emergencyReceipt("claude:claude-opus-5-5@xhigh"),
+    files: {
+      "assets.yaml": withPref("  models:\n    avoid: [unlisted-custom-model]"),
+    },
+    defers: true,
+    oracleExitCode: 0,
+  },
+  {
+    name: "approved metered pool with unresolved avoid entry defers with zero writes",
+    args: [...flags(), "--pay-per-use-approved"],
+    files: {
+      "assets.yaml": meteredAsk.replace(
+        "  pay_per_use: ask",
+        "  pay_per_use: ask\n  models:\n    avoid: [unlisted-custom-model]",
+      ),
+    },
+    defers: true,
+    oracleExitCode: 0,
   },
   {
     name: "timed approved_emergency grant defers with zero writes",
