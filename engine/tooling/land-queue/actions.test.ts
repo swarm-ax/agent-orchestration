@@ -1,14 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  createActions,
-  failedJobs,
-  observeJobs,
-  scrub,
-  type Job,
-  type Results,
-} from "./actions.ts";
+import { createActions, observeJobs, scrub, type Job, type Results } from "./actions.ts";
 import { classifyFailure } from "./classify.ts";
 
 const GREEN = { validate: "success", typescript: "success", "native-engine": "success" } as const;
@@ -40,36 +33,13 @@ void test("passes green suites and treats skipped or unexplained ones as infrast
   ]);
 });
 
-void test("bisects and blames a unit-and-gates defect while queue shards run in parallel", () => {
-  const unitFail = job("typescript / ts-unit-and-gates", {
-    html_url: "https://github.test/unit-job",
-  });
-  const aggregate = job("typescript / typescript", {
-    steps: [{ name: "Run pnpm test", conclusion: "failure" }],
-  });
-  assert.equal(observeJobs({ typescript: "failure" }, [unitFail, aggregate]).length, 1);
-  assert.equal(
-    decide({ ...GREEN, typescript: "failure" }, [unitFail, aggregate]),
-    "bisect:functional-defect",
-  );
-  assert.deepEqual(
-    failedJobs([unitFail, aggregate]).map((entry) => entry.name),
-    ["typescript / ts-unit-and-gates"],
-  );
-
-  // If a parallel queue shard also fails with fail-fast cancelling siblings, both real failures are blamed.
-  const shardFail = job("typescript / ts-process-queue (1/6)");
-  const shardCancelled = job("typescript / ts-process-queue (2/6)", {
-    conclusion: "cancelled",
-    steps: [],
-  });
-  const both = [unitFail, shardFail, shardCancelled, aggregate];
-  assert.equal(observeJobs({ typescript: "failure" }, both).length, 2);
-  assert.equal(decide({ ...GREEN, typescript: "failure" }, both), "bisect:functional-defect");
-  assert.deepEqual(
-    failedJobs(both).map((entry) => entry.name),
-    ["typescript / ts-unit-and-gates", "typescript / ts-process-queue (1/6)"],
-  );
+void test("bisects a unit-and-gates defect that leaves the queue shards unstarted", () => {
+  const jobs = [
+    job("typescript / ts-unit-and-gates"),
+    job("typescript / typescript", { steps: [{ name: "Run pnpm test", conclusion: "failure" }] }),
+  ];
+  assert.equal(observeJobs({ typescript: "failure" }, jobs).length, 1);
+  assert.equal(decide({ ...GREEN, typescript: "failure" }, jobs), "bisect:functional-defect");
 });
 
 void test("bisects a real defect despite fail-fast cancelled siblings and the aggregate", () => {
