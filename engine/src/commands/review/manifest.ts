@@ -288,7 +288,12 @@ export function attachManifest(
     if (current !== head) return {};
     const wt = workingTreeManifest(root, base, env);
     return wt !== committedManifest(root, base, head, env) ? { candidate_manifest_sha256: wt } : {};
-  } catch {
-    return {};
+  } catch (err) {
+    if (
+      err instanceof ManifestError ||
+      (err instanceof Error && typeof (err as NodeJS.ErrnoException).code === "string")
+    )
+      return {};
+    throw err;
   }
 }
