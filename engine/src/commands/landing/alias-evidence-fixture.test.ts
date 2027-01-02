@@ -31,7 +31,7 @@ export type Call = {
   last?: string | Uint8Array | null;
   shallow?: boolean;
   sibling?: boolean;
-  assets?: (kit: Kit) => string;
+  assets?: string | ((kit: Kit) => string);
 };
 
 export const work = { event: "implementation", role: "implementer", model: "m", result: undefined };
@@ -140,7 +140,9 @@ export function answers(
   }
   if (call.source !== "absent") args.push("--target", target, "--write-receipt", files.receipt);
   args.push(...(call.more ?? []));
-  const settings = readFileSync(assets, "utf8") + (call.assets?.(kit) ?? "");
+  const settings =
+    readFileSync(assets, "utf8") +
+    (typeof call.assets === "function" ? call.assets(kit) : (call.assets ?? ""));
   const data = call
     .rows(kit)
     .map((row) => JSON.stringify(row) + "\n")
