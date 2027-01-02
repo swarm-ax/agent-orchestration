@@ -870,4 +870,6 @@ await test("canUsePython enforces AO_ALLOW_PYTHON=0 even with a valid recorded i
   assert.equal(canUsePython(undefined, "python", {}), true);
   assert.equal(canUsePython(undefined, "python", { AO_ALLOW_PYTHON: "0" }), false);
   assert.equal(canUsePython(undefined, "ts", {}), false);
+  // The path still holds an interpreter, but no longer the one that the daemon recorded.
+  assert.equal(canUsePython({ ...found, id: found.id + "-replaced" }, "ts", {}), false);
 });

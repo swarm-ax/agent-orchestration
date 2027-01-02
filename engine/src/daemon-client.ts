@@ -22,7 +22,7 @@ import {
 import { checkoutIdentity, directoryId, runtimePath, type Identity } from "./daemon-identity.ts";
 import { interpreter, interpreterId, socketPath } from "./daemon-path.ts";
 import { isServiceRpc } from "./daemon-services-rpc.ts";
-import { assets, readDurability } from "./daemon-settings.ts";
+import { assets, readDurability } from "./rpc-backend.ts";
 
 export { checkoutIdentity, directoryId, runtimePath, socketPath };
 

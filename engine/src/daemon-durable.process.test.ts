@@ -1,30 +1,25 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import {
-  chmodSync,
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import process from "node:process";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 
-import { client, isolate, query } from "../tooling/daemon-fixture.ts";
+import {
+  call,
+  connecting,
+  friction,
+  log,
+  needsPython,
+  setup,
+  trapPython,
+  tree,
+  type Reply,
+} from "../tooling/daemon-durable.fixture.ts";
+import { query } from "../tooling/daemon-fixture.ts";
 import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 
-type Reply = {
-  id?: unknown;
-  result?: { status: number; stdout: string; pid?: number; ts_backend?: boolean };
-  error?: { code: number; message: string };
-};
 const recovery = "action: restore storage access and retry with the same idempotency key";
-const needsPython = "This call requires Python; action: ";
 const health = { jsonrpc: "2.0", id: 1, method: "daemon.health" };
 
 /** Fails or kills on sync/open while marker files exist, and records ledger/receipt/dir fsyncs. */
@@ -67,41 +62,6 @@ fs.fsyncSync = (fd) => {
 };
 syncBuiltinESMExports();`;
 
-const call = (command: string, argv: string[], method = "mutate") => ({
-  jsonrpc: "2.0",
-  id: 7,
-  method,
-  params: { command, argv },
-});
-const friction = "--event friction --ref demo --note note --repo orchard".split(" ");
-const log = (key: string) => call("log", [...friction, "--idempotency-key=" + key]);
-
-async function setup(t: TestContext, durability: string) {
-  const { dir, start } = isolate(t);
-  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
-  const settings = (mode: string, extra = "") =>
-    writeFileSync(
-      dir + "/assets.yaml",
-      `preferences:\n  daemon:\n    mode: on\n    durability: ${mode}\n${extra}`,
-    );
-  settings(durability);
-  const { remote } = await client(dir);
-  const ask = async (request: unknown) =>
-    JSON.parse((await remote(JSON.stringify(request), undefined, 30_000)) ?? "null") as Reply;
-  const boot = async () => {
-    const child = start();
-    await once(child.stdout, "data", { signal: AbortSignal.timeout(PROCESS_HANG_TIMEOUT_MS) });
-    return child;
-  };
-  const rows = () =>
-    existsSync(dir + "/ledger.jsonl")
-      ? readFileSync(dir + "/ledger.jsonl", "utf8")
-          .trim()
-          .split("\n").length
-      : 0;
-  return { dir, settings, ask, boot, rows, remote };
-}
-
 function refuses(reply: Reply, text: string) {
   assert.ok(reply.error?.message.includes(text) === true, JSON.stringify(reply));
 }
@@ -109,24 +69,6 @@ function refuses(reply: Reply, text: string) {
 function trace(dir: string) {
   process.env.AO_TEST_DIR = dir;
   process.env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent(hook);
-}
-
-/** The first `python3` on PATH only leaves a mark. */
-function trapPython(dir: string) {
-  mkdirSync(dir + "/bin");
-  writeFileSync(dir + "/bin/python3", `#!/bin/sh\ntouch '${dir}/python-ran'\nexit 97\n`);
-  chmodSync(dir + "/bin/python3", 0o755);
-  process.env.PATH = `${dir}/bin:${process.env.PATH ?? ""}`;
-}
-
-function tree(dir: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    const path = entry.parentPath + "/" + entry.name;
-    if (path.startsWith(dir + "/ao/")) continue;
-    out[path] = entry.isFile() ? readFileSync(path, "base64") : "";
-  }
-  return out;
 }
 
 await test("a default durable daemon runs TypeScript and never acknowledges an unsynced write", async (t) => {
@@ -354,8 +296,15 @@ await test("without Python, unreadable assets refuse calls until they are repair
   assert.equal((await ask(health)).result?.ts_backend, true);
   const before = tree(dir);
   const rejected = await ask(log("during-failure"));
-  assert.equal(rejected.error?.code, -32000, JSON.stringify(rejected));
-  assert.ok(rejected.error.message.includes("action:"), JSON.stringify(rejected));
+  assert.deepEqual(rejected.error, {
+    code: -32000,
+    message: `Cannot verify durability: ${dir}/assets.yaml: expected a top-level mapping; action: make its top level a YAML mapping and retry`,
+  });
+  // Without a key no barrier is asked for, but the engine settings are as unknown.
+  const unkeyed = await ask(call("log", friction));
+  assert.deepEqual(unkeyed.error, { code: -32000, message: needsPython });
+  const asked = await ask(JSON.parse(query(7)));
+  assert.deepEqual(asked.error, { code: -32000, message: needsPython });
   assert.equal(rows(), 0);
   assert.equal(existsSync(dir + "/.idempotency"), false);
   assert.deepEqual(tree(dir), before);
@@ -396,7 +345,12 @@ await test("R1: durability survives relative assets + subfolder cwd, one-shot EI
   writeFileSync(dir + "/assets-eio", "");
   const eioReply = await ask(log("eio-assets"));
   assert.equal(eioReply.error?.code, -32000, JSON.stringify(eioReply));
-  assert.ok(eioReply.error.message.includes("action:"), JSON.stringify(eioReply));
+  assert.ok(
+    eioReply.error.message.endsWith(
+      "could not read the file; action: restore read access to it and retry",
+    ),
+    JSON.stringify(eioReply),
+  );
   assert.equal(rows(), 1);
   rmSync(dir + "/synced", { force: true });
   const afterEio = await ask(log("eio-assets"));
@@ -512,4 +466,115 @@ await test("AO_ALLOW_PYTHON=0 leaves no .idempotency/ on keyed log over a symlin
   assert.equal(existsSync(dir + "/.idempotency"), false);
   assert.equal(existsSync(dir + "/python-ran"), false);
   assert.deepEqual(tree(dir), before);
+});
+
+const MIB = 1024 * 1024;
+const faults: [string, (path: string) => void, string][] = [
+  [
+    "a list at the root",
+    (path) => writeFileSync(path, "- a\n"),
+    "expected a top-level mapping; action: make its top level a YAML mapping and retry",
+  ],
+  [
+    "more than 1 MiB",
+    (path) => writeFileSync(path, "preferences: {}\n#".padEnd(MIB + 1, "x")),
+    "1048577 bytes exceed the 1 MiB limit; action: reduce it to at most 1 MiB and retry",
+  ],
+  [
+    "other bytes than UTF-8",
+    (path) => writeFileSync(path, Buffer.from("preferences: {} # \xe9\n", "latin1")),
+    "not valid UTF-8; action: save it as UTF-8 and retry",
+  ],
+  [
+    "an unknown durability",
+    (path) => writeFileSync(path, "preferences:\n  daemon:\n    durability: maybe\n"),
+    "invalid preferences.daemon.durability; action: set preferences.daemon.durability to off or on and retry",
+  ],
+  [
+    "a directory",
+    (path) => mkdirSync(path),
+    "not a regular file; action: replace it with a regular YAML file and retry",
+  ],
+  [
+    "a file without read access",
+    (path) => writeFileSync(path, "preferences: {}\n", { mode: 0 }),
+    "could not read the file; action: restore read access to it and retry",
+  ],
+];
+
+await test("each unreadable durability names its cause and its edit, in the client and in the daemon", async (t) => {
+  const { dir, settings, ask, boot, rows } = await setup(t, "off");
+  const path = dir + "/assets.yaml";
+  const drop = () => rmSync(path, { recursive: true, force: true });
+  await boot();
+  for (const [at, [name, damage, text]] of faults.entries()) {
+    const expected = {
+      code: -32000,
+      message: `Cannot verify durability: ${path}: ${text}`,
+    };
+    const repair = () => {
+      drop();
+      settings("off");
+    };
+    drop();
+    damage(path);
+    // The client read the fault. The repair before its hello arrives must not hide it.
+    const early = await ask(log("early-" + at), connecting(repair));
+    assert.deepEqual(early.error, expected, "client: " + name);
+    // The client read `off`, and the daemon meets the fault.
+    const late = await ask(
+      log("late-" + at),
+      connecting(() => {
+        drop();
+        damage(path);
+      }),
+    );
+    assert.deepEqual(late.error, expected, "daemon: " + name);
+    repair();
+    assert.equal(rows(), 0, name);
+    assert.equal(existsSync(dir + "/.idempotency"), false, name);
+  }
+  // Exactly 1 MiB is still read.
+  const text = "preferences:\n  daemon:\n    mode: on\n    durability: off\n#";
+  writeFileSync(path, text.padEnd(MIB, "x"));
+  const full = await ask(log("full"));
+  assert.ok(full.error?.message.startsWith("Cannot verify durability") !== true);
+  settings("off");
+  assert.equal((await ask(log("repaired"))).result?.status, 0);
+});
+
+await test("an unkeyed call reads assets above 1 MiB without Python, as before", async (t) => {
+  const { dir, ask, boot } = await setup(t, "off");
+  trapPython(dir);
+  process.env.AO_ALLOW_PYTHON = "0";
+  await boot();
+  const text = "preferences:\n  daemon:\n    mode: on\n#";
+  writeFileSync(dir + "/assets.yaml", text.padEnd(MIB + 1, "x"));
+  assert.equal((await ask(JSON.parse(query(7)))).result?.status, 0);
+  assert.equal(existsSync(dir + "/python-ran"), false);
+});
+
+await test("a hello with an invalid durable field blames the protocol and not the YAML", async (t) => {
+  const { ask, boot, rows } = await setup(t, "off");
+  await boot();
+  const invalid =
+    "Cannot verify durability: invalid durable field in daemon.hello; action: send durable as on or off, or as error with a durable_error text, and retry";
+  for (const value of ["bogus", "ON", "", true, null, 1, ["on"], "error"]) {
+    const edit = (hello: Record<string, unknown>) => {
+      assert.equal(hello.durable, "off", "the client declares what it read");
+      hello.durable = value;
+    };
+    const reply = await ask(
+      log("protocol"),
+      connecting(() => undefined, edit),
+    );
+    assert.deepEqual(reply.error, { code: -32000, message: invalid }, JSON.stringify(value));
+  }
+  assert.equal(rows(), 0);
+  const old = (hello: Record<string, unknown>) => delete hello.durable;
+  const reply = await ask(
+    log("protocol"),
+    connecting(() => undefined, old),
+  );
+  assert.equal(reply.result?.status, 0, "a hello without the field is not invalid");
 });

@@ -7,7 +7,7 @@ import { lineReader, validContext } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
 import { interpreterAt, type Interpreter } from "./daemon-path.ts";
 export { withoutSettingsCache } from "./daemon-settings.ts";
-export { daemonBackend, planBatch, planLine, type CallerDurability } from "./rpc-backend.ts";
+export { daemonBackend, planLine, PYTHON_MISSING, type CallerDurability } from "./rpc-backend.ts";
 
 /** Whether this daemon may spawn or use Python under the current environment and interpreter identity. */
 export function canUsePython(
@@ -49,13 +49,15 @@ export async function workerProcess(
 ): Promise<Worker> {
   if (backend === "ts") {
     const { executeRpc } = await import("./rpc-executor.ts");
+    const run = (line: string, options: { durable?: boolean; judge?: boolean }) => {
+      const i = line.indexOf("\t");
+      const ctx: unknown = JSON.parse(line.slice(0, i));
+      return executeRpc(Buffer.from(line.slice(i + 1)), ctx, options);
+    };
     return {
       alive: () => true,
-      dispatch: (line, _batch, durable = config.durable) => {
-        const i = line.indexOf("\t");
-        const ctx: unknown = JSON.parse(line.slice(0, i));
-        return Promise.resolve(executeRpc(Buffer.from(line.slice(i + 1)), ctx, { durable }));
-      },
+      admits: (line) => run(line, { judge: true }) !== undefined,
+      dispatch: (line, _batch, durable = config.durable) => Promise.resolve(run(line, { durable })),
       close: () => undefined,
     };
   }
@@ -91,6 +93,8 @@ export async function workerProcess(
 type Worker = {
   child?: import("node:child_process").ChildProcess;
   alive: () => boolean;
+  /** Whether the in-process executor takes this line, judged without running it. */
+  admits?: (line: string) => boolean;
   dispatch: (line: string, batch: unknown, durable?: boolean) => Promise<string | undefined>;
   close: () => void;
 };

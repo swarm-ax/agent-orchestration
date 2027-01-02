@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
@@ -28,8 +28,8 @@ function fixture(t: TestContext, durable = true) {
   return setup;
 }
 
-function rows(dir: string) {
-  return readFileSync(dir + "/ledger", "utf8")
+function rows(dir: string, name = "/ledger") {
+  return readFileSync(dir + name, "utf8")
     .trim()
     .split("\n")
     .map((line) => (JSON.parse(line) as { ref: string }).ref);
@@ -139,13 +139,13 @@ await test("a killed fallback worker of a durable TypeScript daemon acknowledges
 
 const tsSyncHook = `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-const dir = process.env.AO_SYNC_DIR, realSync = fs.fsyncSync;
+const dir = process.env.AO_SYNC_DIR, file = dir + "/" + process.env.AO_SYNC_LEDGER, realSync = fs.fsyncSync;
 fs.fsyncSync = (fd) => {
   const info = fs.fstatSync(fd);
-  const ledger = fs.statSync(dir + "/ledger", { throwIfNoEntry: false });
+  const ledger = fs.statSync(file, { throwIfNoEntry: false });
   const idemDir = fs.statSync(dir + "/.idempotency", { throwIfNoEntry: false });
   if (info.ino === ledger?.ino) {
-    const count = fs.readFileSync(dir + "/ledger", "utf8").trim().split("\\n").filter(Boolean).length;
+    const count = fs.readFileSync(file, "utf8").trim().split("\\n").filter(Boolean).length;
     fs.appendFileSync(dir + "/fsync-log", "ledger:" + count + "\\n");
   } else if (info.ino === idemDir?.ino) {
     fs.appendFileSync(dir + "/fsync-log", "dir:.idempotency\\n");
@@ -202,6 +202,7 @@ os.fsync = trace_sync
     );
     if (backend === "") {
       process.env.AO_SYNC_DIR = dir;
+      process.env.AO_SYNC_LEDGER = "ledger";
       process.env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent(tsSyncHook);
     }
     const child = start();
@@ -224,6 +225,49 @@ os.fsync = trace_sync
       `burst ${elapsed.toFixed(1)} ms, overhead limit ${overheadLimitMs(hostFsyncPairMs(dir))} ms`,
     );
   });
+
+await test("128 concurrent keyed writes sync in TypeScript before each reply, without Python", async (t) => {
+  const { dir, start } = fixture(t);
+  mkdirSync(dir + "/bin");
+  writeFileSync(dir + "/bin/python3", `#!/bin/sh\ntouch '${dir}/python-ran'\nexit 97\n`);
+  chmodSync(dir + "/bin/python3", 0o755);
+  process.env.PATH = `${dir}/bin:${process.env.PATH ?? ""}`;
+  process.env.AO_ALLOW_PYTHON = "0";
+  process.env.AO_SYNC_DIR = dir;
+  process.env.AO_SYNC_LEDGER = "ledger.jsonl";
+  process.env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent(tsSyncHook);
+  const child = start();
+  await once(child.stdout, "data", timeout());
+  const { remote } = await client(dir);
+  const early: string[] = [];
+  await Promise.all(
+    Array.from({ length: 128 }, async (_, i) => {
+      const digest = await crypto.subtle.digest("SHA-256", Buffer.from("write-" + i));
+      const name = Buffer.from(digest).toString("hex");
+      const argv = `--event friction --ref row-${i} --note note --repo orchard`;
+      const params = { command: "log", argv: [...argv.split(" "), "--idempotency-key=write-" + i] };
+      const request = { jsonrpc: "2.0", id: i, method: "mutate", params };
+      const reply = await remote(JSON.stringify(request), undefined, 20_000);
+      // Read now: a sync that follows the reply must not count, even before the last reply.
+      const trace = dir + "/fsync-log";
+      const events = existsSync(trace) ? readFileSync(trace, "utf8").split("\n") : [];
+      const own = events.lastIndexOf(`receipt:${name}.json`);
+      const stored = `${dir}/.idempotency/${name}.json`;
+      const receipt = existsSync(stored) ? readFileSync(stored, "utf8") : "";
+      const row = existsSync(dir + "/ledger.jsonl")
+        ? rows(dir, "/ledger.jsonl").indexOf("row-" + i) + 1
+        : 0;
+      const ledger = events.findIndex((e) => e.startsWith("ledger:") && Number(e.slice(7)) >= row);
+      const synced = row > 0 && ledger >= 0 && own > ledger;
+      if (reply?.includes('"status":0') !== true || !receipt.includes('"result"') || !synced)
+        early.push(`${i}: ${reply ?? "lost"} row=${row} ledger=${ledger} receipt=${own}`);
+      else if (!events.slice(own).includes("dir:.idempotency")) early.push(`${i}: directory`);
+    }),
+  );
+  assert.deepEqual(early, []);
+  assert.equal(new Set(rows(dir, "/ledger.jsonl")).size, 128);
+  assert.equal(existsSync(dir + "/python-ran"), false);
+});
 
 await test("the bench rejects a missing or invalid round count before measuring", () => {
   for (const args of [["--rounds", "0"], ["--rounds", "abc"], ["--rounds"], ["--rounds", "1.5"]]) {
