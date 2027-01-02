@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { loadAssets, type YamlMap } from "../core/entry.ts";
-import { prepareBriefPreview } from "./launch-brief.ts";
+import { prepareBriefPreview, resolveLaunchParent } from "./launch-brief.ts";
 import { requireBriefPaths, type BriefOptions } from "./launch-compiled.ts";
 import {
   checkExplicitOutput,
@@ -50,7 +50,9 @@ export function prepareLaunch(
   cliHarness: string | undefined,
   env: DispatchEnv,
   options: BriefOptions,
-): { spec: ParsedLaunchSpec; specAbs: string; target: OutputTarget } | DispatchResult {
+):
+  | { spec: ParsedLaunchSpec; specAbs: string; target: OutputTarget; parent?: string | null }
+  | DispatchResult {
   if (specPath.includes("\0")) deferNow("path needs Python");
   const specAbs = resolve(env.cwd, specPath);
   const scheduled = options.runResume !== undefined;
@@ -70,7 +72,15 @@ export function prepareLaunch(
   if (refusal !== undefined) return refusal;
   if (spec.compiled && options.resume !== undefined) deferNow("compiled Codex resume needs Python");
   if (spec.compiled && explicit !== undefined) deferNow("compiled launch with explicit output");
-  if (spec.compiled) requireBriefPaths(options);
+  if (spec.compiled) {
+    requireBriefPaths(options);
+    const resolved = resolveLaunchParent(options.parent, env);
+    if ("error" in resolved)
+      return options.printBrief === true
+        ? handled(1, [], [action(resolved.error)])
+        : refuseExecution(target, resolved.error);
+    return { spec, specAbs, target, parent: resolved.parent };
+  }
   return { spec, specAbs, target };
 }
 

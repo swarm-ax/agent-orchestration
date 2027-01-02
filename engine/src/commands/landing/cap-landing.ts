@@ -8,7 +8,13 @@ import { Defer, defer } from "../review/node-round-helpers.ts";
 import { afterRebase, recoverCycle } from "./cap-cycle.ts";
 import { strict } from "./delta-ranges.ts";
 import * as ld from "./entry.ts";
-import { observeClaim, nodeReviewEvidence, type RC, transfersSet } from "./node-reviews.ts";
+import {
+  observeClaim,
+  nodeReviewEvidence,
+  resolveLinkedIssueRecovery,
+  type RC,
+  transfersSet,
+} from "./node-reviews.ts";
 import { suspiciousRepo } from "./review-linked-gate.ts";
 
 type Row = rev.Row;
@@ -170,7 +176,7 @@ type Cap = Readonly<{
 }>;
 const some = (row: Row) => Object.keys(row).length > 0;
 
-function context(rc: RC, seen: rev.CapHistory, count: number, emit: Emit): Cap {
+function context(rc: RC, seen: rev.CapHistory, count: number, emit?: Emit): Cap {
   const { a, pre } = rc;
   const { repo, ref: fallback } = rc.pol.lp;
   const limit = options(rc).max_rounds;
@@ -202,7 +208,7 @@ function pendingCommand({ rc, seen, command }: Cap, correcting: boolean): string
 }
 
 /** The limit is spent and no decision has a verdict: only the limit round itself may still land. */
-function undecided(cap: Cap, pending: string, observed: Observed, emit: Emit): Outcome {
+function undecided(cap: Cap, pending: string, observed: Observed, emit?: Emit): Outcome {
   const { rc, seen, limit } = cap;
   const run = limitRun(seen.rounds, rc, limit, observed);
   // Python leaves a generated checkout name out of the gate history until a decision exists.
@@ -228,9 +234,9 @@ const settleVerdict = (cap: Cap, final: Row, observed: Observed): Outcome =>
     : cap.stop("final-review-failed", cap.command("--close-and-redesign"));
 
 /** Runs for every ledger snapshot before the lock (`checkCap`), then again for the decision. */
-export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
+export function capLandingRecovery(rc: RC, emit?: Emit): Outcome {
   const { lp } = rc.pol;
-  const seen = history(rc, emit);
+  const seen = history(rc, emit ?? (() => undefined));
   const { rounds, decision } = seen;
   let { final } = seen;
   const { max_rounds } = options(rc);
@@ -268,6 +274,26 @@ export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
   const observed: Observed = [rev.reviewCommit(git, rc.a.base), rev.reviewCommit(git, rc.a.head)];
   if (!some(final)) return undecided(cap, pending, observed, emit);
   return settleVerdict(cap, final, observed);
+}
+
+/** `orch_landing_once.linked_recovery`: check a granted linked issue's cap decision before the PR's cap. */
+export function linkedCapLandingRecovery(
+  rc: RC,
+  emit?: Emit,
+): readonly [number, string | null, ld.FinalRange | null] | null {
+  const { a, pre, pol } = rc;
+  const entries = rc.entries ?? defer("cap ledger snapshot");
+  const dec = resolveLinkedIssueRecovery(
+    { a, prepared: pre.prepared, repo: pol.lp.repo, aliases: pol.lp.aliases },
+    entries,
+    (r, m) => pre.gate.hold(r, m, false, emit),
+  );
+  if (dec.kind === "none") return null;
+  if (dec.kind === "stop") return dec.result;
+  // Isolate the issue's limit run. The shared gate emits a stop once and is silent in probes.
+  const lp = Object.assign({}, pol.lp, { ref: dec.target });
+  const cap = capLandingRecovery({ ...rc, a: { ...a }, pol: Object.assign({}, pol, { lp }) }, emit);
+  return cap.stopped !== null ? [cap.stopped, cap.recovery, cap.final] : null;
 }
 
 /**

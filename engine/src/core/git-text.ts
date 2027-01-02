@@ -52,7 +52,12 @@ export const spawnUtf8Exec: Exec = (request) => {
         if (code === undefined) {
           const result = spawn(file);
           code = (result.error as NodeJS.ErrnoException | undefined)?.code;
-          if (code === undefined || code === "ETIMEDOUT") return spawnOutcome(result);
+          if (
+            code === undefined ||
+            code === "ETIMEDOUT" ||
+            (code === "EPIPE" && typeof result.status === "number")
+          )
+            return spawnOutcome(result);
         }
         if (code === "EACCES") denied = true;
         else if (code !== "ENOENT" && code !== "ENOTDIR")

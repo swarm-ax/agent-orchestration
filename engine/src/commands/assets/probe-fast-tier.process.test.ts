@@ -18,8 +18,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { claudeFastMode } from "./probe-accounts.ts";
 import { approvalDeadline } from "./probe-approvals.ts";
+import { claudeFastMode } from "./probe-claude-settings.ts";
 import { fastTierReport } from "./probe-fast-report.ts";
 import { fastTierDefaults } from "./probe-fast-tier.ts";
 

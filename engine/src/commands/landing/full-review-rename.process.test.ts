@@ -105,7 +105,11 @@ for (const policy of ["default", "merge.renames=true"]) {
       await t.test("native approval and receipt match Python", () => {
         assert.deepEqual(
           { answer, ...actual },
-          { answer: { status: "handled", ...py }, ...expected },
+          {
+            answer: { status: "handled", ...py },
+            ...expected,
+            locks: [...expected.locks, "ledger.jsonl.write.lock.sqlite"].sort(),
+          },
         );
       });
     });

@@ -479,7 +479,7 @@ void test("plan-overlap, cross-spelling, unverified repeat, and truncated route-
   assert.equal(runDirect(issuesRepo.dir, issuesArgs).status, "handled");
   assert.deepEqual(runDirect(issuesRepo.dir, issuesArgs), idDefer);
 
-  const crossLedger = makeLedger([
+  const crossSeed = [
     implRow("github.com/acme/widget#42", {
       version: 1,
       authority: "github.com",
@@ -488,8 +488,17 @@ void test("plan-overlap, cross-spelling, unverified repeat, and truncated route-
       item_id: "42",
       proof: { fetch: "github.com/acme/widget" },
     }),
+  ];
+  const pyCrossLedger = makeLedger(crossSeed);
+  const [pyCross] = runPythonBatch([
+    { cwd: gh.dir, args: receiptArgs(gh, ["--ref", PR_URL], pyCrossLedger) },
   ]);
-  assert.deepEqual(runDirect(gh.dir, receiptArgs(gh, ["--ref", PR_URL], crossLedger)), idDefer);
+  assert.ok(pyCross !== undefined);
+  const crossLedger = makeLedger(crossSeed);
+  assert.deepEqual(runDirect(gh.dir, receiptArgs(gh, ["--ref", PR_URL], crossLedger)), {
+    status: "handled",
+    ...pyCross,
+  });
 
   const unvLedger = makeLedger([
     implRow("https:-github.com-acme-other-pull-42", {

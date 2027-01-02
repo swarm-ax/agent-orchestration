@@ -1,6 +1,7 @@
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { isCommitSha } from "../commands/review/refs.ts";
 import { isOptionToken as isPyOptionToken, parsePyInt } from "../commands/shared/py-argparse.ts";
+export { isOptionToken } from "../commands/shared/py-argparse.ts";
 import { pyRepr } from "../core/entry.ts";
 import { strip } from "../core/yaml.ts";
 import { closestMatch } from "../parity/difflib.ts";
@@ -368,17 +369,20 @@ export function parseFlags(
 }
 
 /** The syntax check also covers options whose effects the engine leaves to Python. */
-export function acceptsSelectArgv(spec: Spec, argv: readonly string[]): boolean {
+export function selectArgvState(
+  spec: Spec,
+  argv: readonly string[],
+): "invalid" | "offers" | "omitted" {
   const meta = COMMAND_OPTIONS[spec.command];
   try {
     const { argv: safe } = sanitizeRefArgs(meta, argv, () => {
       throw new SilentParseError("invalid ref");
     });
     // Discovery can supply offers after routing. Check the tokens the caller actually supplied.
-    runParse({ spec, meta, argv: safe, advisory: "", silent: true });
-    return true;
+    const flags = runParse({ spec, meta, argv: safe, advisory: "", silent: true });
+    return hasSelectOffers(flags) ? "offers" : "omitted";
   } catch (error) {
-    if (error instanceof SilentParseError || deferralReason(error) !== undefined) return false;
+    if (error instanceof SilentParseError || deferralReason(error) !== undefined) return "invalid";
     throw error;
   }
 }

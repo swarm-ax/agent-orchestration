@@ -12,7 +12,7 @@ import { resolveAssetsTarget } from "./transaction.ts";
 
 const MAX_ASSETS_BYTES = 1024 * 1024;
 
-export function readCapabilityAssets(path: string): Buffer {
+function readCapabilityAssets(path: string): Buffer {
   const lock = path + ".lock";
   const lockInfo = lstatSync(lock, { throwIfNoEntry: false });
   if (lockInfo !== undefined && !lockInfo.isFile()) deferNow("assets lock needs Python");

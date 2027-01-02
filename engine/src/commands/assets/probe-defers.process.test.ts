@@ -15,7 +15,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { hasFastTierDefault } from "./probe-accounts.ts";
 import { fastTierDefaults } from "./probe-fast-tier.ts";
 import { runLiveProbeCommand } from "./probe-live.ts";
 import { runProbeCapabilities } from "./probe.ts";
@@ -80,8 +79,17 @@ function snapshotTree(root: string): Record<string, string> {
   return out;
 }
 
-void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => {
-  const dir = sandbox(t);
+void test("fastTierDefaults matches Codex TOML and Claude JSON rules", (t) => {
+  const check = (backend: "codex" | "claude", content: string) => {
+    const dir = sandbox(t);
+    const file = join(dir, backend === "codex" ? "config.toml" : "settings.json");
+    writeFileSync(file, content, "utf8");
+    const env =
+      backend === "codex"
+        ? { ...baseEnv(dir), CODEX_HOME: dir }
+        : { ...baseEnv(dir), CLAUDE_CONFIG_DIR: dir };
+    return fastTierDefaults(new Map(), { catalog: new Map(), cwd: dir, env }).length > 0;
+  };
   const cases: readonly [string, "codex" | "claude", string, boolean][] = [
     ["c-casefold.toml", "codex", 'service_tier="ſtandard"', false],
     ["c-strip.toml", "codex", 'service_tier="\u0085auto\u0085"', false],
@@ -136,12 +144,13 @@ void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => 
     ["j-fast.json", "claude", '{"fastMode": true}', true],
   ];
   for (const [name, backend, content, expected] of cases) {
-    const file = join(dir, name);
-    writeFileSync(file, content, "utf8");
-    assert.equal(hasFastTierDefault(file, backend), expected, name);
+    assert.equal(check(backend, content), expected, name);
   }
-  assert.equal(hasFastTierDefault(join(dir, "missing.toml"), "codex"), false);
-  assert.equal(hasFastTierDefault(join(dir, "missing.json"), "claude"), false);
+  const emptyDir = sandbox(t);
+  assert.deepEqual(
+    fastTierDefaults(new Map(), { catalog: new Map(), cwd: emptyDir, env: baseEnv(emptyDir) }),
+    [],
+  );
 });
 
 void test("probe --capabilities handles non-fast config.toml and settings.json with Python parity", (t) => {
@@ -177,8 +186,8 @@ void test("probe --capabilities handles non-fast config.toml and settings.json w
   }
 });
 
-void test("probe --capabilities still defers on active fast-tier or ambiguous TOML with zero writes", (t) => {
-  const cases: readonly [string, string, string][] = [
+void test("probe --capabilities handles active fast-tier with Python parity", (t) => {
+  const nativeCases: readonly [string, string, string][] = [
     [".codex/config.toml", 'service_tier = "fast"\n', "codex fast tier"],
     [
       ".codex/config.toml",
@@ -221,57 +230,73 @@ void test("probe --capabilities still defers on active fast-tier or ambiguous TO
     [".claude/settings.json", '\uFEFF{"fastMode": true}\n', "R5: claude UTF-8 BOM with fastMode"],
   ];
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
-  for (const [rel, content, label] of cases) {
-    const dir = sandbox(t);
-    writeFileSync(join(dir, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
-    const target = join(dir, rel);
-    mkdirSync(join(target, ".."), { recursive: true });
-    writeFileSync(target, content, "utf8");
-    const before = snapshotTree(dir);
-    const ts = runProbeCapabilities(args, { cwd: dir, env: baseEnv(dir), home: dir });
-    assert.equal(ts.status, "defer", label);
-    assert.deepEqual(snapshotTree(dir), before, label);
+  for (const [rel, content, label] of nativeCases) {
+    const pyDir = sandbox(t);
+    const tsDir = sandbox(t);
+    for (const d of [pyDir, tsDir]) {
+      writeFileSync(join(d, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
+      const target = join(d, rel);
+      mkdirSync(join(target, ".."), { recursive: true });
+      writeFileSync(target, content, "utf8");
+    }
+    const py = runPython(args, pyDir, baseEnv(pyDir));
+    const ts = runProbeCapabilities(args, { cwd: tsDir, env: baseEnv(tsDir), home: tsDir });
+    assert.equal(ts.status, "handled", label);
+    assert.equal(ts.exitCode, py.exitCode, label);
+    assert.equal(ts.stdout.replaceAll(tsDir, "<D>"), py.stdout.replaceAll(pyDir, "<D>"), label);
+    assert.equal(ts.stderr, py.stderr, label);
+    assert.deepEqual(snapshotTree(tsDir), snapshotTree(pyDir), label);
   }
 });
 
-void test("R2/R5: defers on catalog.local.yaml quirks and UTF-16 settings.json matching Python", (t) => {
+void test("R2/R5: handles catalog.local.yaml quirks and UTF-16 settings.json matching Python", (t) => {
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
 
   // R2: catalog.local.yaml overrides quirks.codex.standard_service_tiers
-  const r2Dir = sandbox(t);
-  writeFileSync(join(r2Dir, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
-  writeFileSync(
-    join(r2Dir, "catalog.local.yaml"),
-    "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
-    "utf8",
-  );
-  mkdirSync(join(r2Dir, ".codex"));
-  writeFileSync(join(r2Dir, ".codex/config.toml"), 'service_tier = "auto"\n', "utf8");
-  const r2Before = snapshotTree(r2Dir);
-  const r2Py = runPython(args, r2Dir, baseEnv(r2Dir));
+  const r2PyDir = sandbox(t);
+  const r2TsDir = sandbox(t);
+  for (const d of [r2PyDir, r2TsDir]) {
+    writeFileSync(join(d, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
+    writeFileSync(
+      join(d, "catalog.local.yaml"),
+      "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
+      "utf8",
+    );
+    mkdirSync(join(d, ".codex"));
+    writeFileSync(join(d, ".codex/config.toml"), 'service_tier = "auto"\n', "utf8");
+  }
+  const r2Py = runPython(args, r2PyDir, baseEnv(r2PyDir));
   assert.equal(r2Py.exitCode, 0, r2Py.stderr);
   assert.equal(r2Py.stdout.includes("service_tier to default"), true, r2Py.stdout);
-  const r2Ts = runProbeCapabilities(args, { cwd: r2Dir, env: baseEnv(r2Dir), home: r2Dir });
-  assert.equal(r2Ts.status, "defer", "R2: catalog.local.yaml quirks must defer");
-  assert.deepEqual(snapshotTree(r2Dir), r2Before, "R2: zero writes on defer");
+  const r2Ts = runProbeCapabilities(args, { cwd: r2TsDir, env: baseEnv(r2TsDir), home: r2TsDir });
+  assert.equal(r2Ts.status, "handled", "R2: catalog.local.yaml quirks matches Python");
+  assert.equal(r2Ts.exitCode, r2Py.exitCode);
+  assert.equal(r2Ts.stdout.replaceAll(r2TsDir, "<D>"), r2Py.stdout.replaceAll(r2PyDir, "<D>"));
+  assert.deepEqual(snapshotTree(r2TsDir), snapshotTree(r2PyDir));
 
   // R5: UTF-16 LE settings.json with fastMode: true
-  const r5Dir = sandbox(t);
-  writeFileSync(join(r5Dir, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
-  mkdirSync(join(r5Dir, ".claude"));
+  const r5PyDir = sandbox(t);
+  const r5TsDir = sandbox(t);
   const utf16 = Buffer.concat([
     Buffer.from([0xff, 0xfe]),
     Buffer.from('{"fastMode": true}\n', "utf16le"),
   ]);
-  writeFileSync(join(r5Dir, ".claude/settings.json"), utf16);
-  const r5Py = runPython(args, r5Dir, baseEnv(r5Dir));
+  for (const d of [r5PyDir, r5TsDir]) {
+    writeFileSync(join(d, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
+    mkdirSync(join(d, ".claude"));
+    writeFileSync(join(d, ".claude/settings.json"), utf16);
+  }
+  const r5Py = runPython(args, r5PyDir, baseEnv(r5PyDir));
   assert.equal(r5Py.exitCode, 0, r5Py.stderr);
   assert.equal(r5Py.stdout.includes("fastMode to false"), true, r5Py.stdout);
-  const r5Ts = runProbeCapabilities(args, { cwd: r5Dir, env: baseEnv(r5Dir), home: r5Dir });
-  assert.equal(r5Ts.status, "defer", "R5: UTF-16 settings.json must defer");
+  const r5Ts = runProbeCapabilities(args, { cwd: r5TsDir, env: baseEnv(r5TsDir), home: r5TsDir });
+  assert.equal(r5Ts.status, "handled", "R5: UTF-16 settings.json matches Python");
+  assert.equal(r5Ts.exitCode, r5Py.exitCode);
+  assert.equal(r5Ts.stdout.replaceAll(r5TsDir, "<D>"), r5Py.stdout.replaceAll(r5PyDir, "<D>"));
+  assert.deepEqual(snapshotTree(r5TsDir), snapshotTree(r5PyDir));
 });
 
-void test("R6: defers on escaped TOML profiles/service_tier matching Python, keeps literal \\\\ paths native", (t) => {
+void test("R6: handles escaped TOML profiles/service_tier and literal \\\\ paths matching Python", (t) => {
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
   const r6Cases: readonly [string, string][] = [
     [
@@ -284,17 +309,21 @@ void test("R6: defers on escaped TOML profiles/service_tier matching Python, kee
     ],
   ];
   for (const [content, label] of r6Cases) {
-    const dir = sandbox(t);
-    writeFileSync(join(dir, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
-    mkdirSync(join(dir, ".codex"));
-    writeFileSync(join(dir, ".codex/config.toml"), content, "utf8");
-    const before = snapshotTree(dir);
-    const py = runPython(args, dir, baseEnv(dir));
+    const pyDir = sandbox(t);
+    const tsDir = sandbox(t);
+    for (const d of [pyDir, tsDir]) {
+      writeFileSync(join(d, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
+      mkdirSync(join(d, ".codex"));
+      writeFileSync(join(d, ".codex/config.toml"), content, "utf8");
+    }
+    const py = runPython(args, pyDir, baseEnv(pyDir));
     assert.equal(py.exitCode, 0, `${label}: ${py.stderr}`);
     assert.equal(py.stdout.includes("service_tier to default"), true, `${label}: ${py.stdout}`);
-    const ts = runProbeCapabilities(args, { cwd: dir, env: baseEnv(dir), home: dir });
-    assert.equal(ts.status, "defer", label);
-    assert.deepEqual(snapshotTree(dir), before, `${label}: zero writes on defer`);
+    const ts = runProbeCapabilities(args, { cwd: tsDir, env: baseEnv(tsDir), home: tsDir });
+    assert.equal(ts.status, "handled", label);
+    assert.equal(ts.exitCode, py.exitCode, label);
+    assert.equal(ts.stdout.replaceAll(tsDir, "<D>"), py.stdout.replaceAll(pyDir, "<D>"), label);
+    assert.deepEqual(snapshotTree(tsDir), snapshotTree(pyDir), label);
   }
 
   // Literal doubled backslash before "u" (e.g. Windows path) is not a unicode escape.
@@ -453,14 +482,28 @@ void test("runLiveProbeCommand allows untargeted probe.codex_home with non-fast 
   );
 });
 
-void test("capabilities skip opening nonregular and oversized settings", (t) => {
+void test("fastTierDefaults skips opening nonregular and oversized settings", (t) => {
   const root = sandbox(t);
   const path = join(root, "config.toml");
+  const env = { ...baseEnv(root), CODEX_HOME: root };
   writeFileSync(path, "#".repeat(1 << 20));
-  assert.equal(hasFastTierDefault(path, "codex"), false);
+  assert.deepEqual(fastTierDefaults(new Map(), { catalog: new Map(), cwd: root, env }), []);
   writeFileSync(path, "#".repeat((1 << 20) + 1));
-  assert.equal(hasFastTierDefault(path, "codex"), true);
-  assert.equal(hasFastTierDefault("/dev/null", "codex"), true);
+  assert.throws(() => fastTierDefaults(new Map(), { catalog: new Map(), cwd: root, env }), {
+    message: "tier settings file needs Python",
+  });
+  symlinkSync("/dev/null", join(root, "devnull.toml"));
+  const devDir = sandbox(t);
+  symlinkSync("/dev/null", join(devDir, "config.toml"));
+  assert.throws(
+    () =>
+      fastTierDefaults(new Map(), {
+        catalog: new Map(),
+        cwd: devDir,
+        env: { ...baseEnv(devDir), CODEX_HOME: devDir },
+      }),
+    { message: "tier settings file needs Python" },
+  );
 });
 
 void test("configured defaults match the frozen oracle without changing any file or mtime", (t) => {

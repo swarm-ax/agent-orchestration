@@ -11,6 +11,7 @@ import {
   clock,
   DEFER,
   files,
+  GIT_FIXTURE_ENV,
   log,
   makeBox,
   mutate,
@@ -21,6 +22,7 @@ import {
   row,
   runPython,
   runTs,
+  withCheckout,
   type Box,
   type Mode,
   type Prepare,
@@ -64,19 +66,6 @@ const withPlan: Prepare = ({ config }) => {
     join(config, "assets.yaml"),
     `  board:\n    state_prefixes: ${prefixes}in-progress: [en curso], done: [hecho]}\n`,
   );
-};
-const withCheckout: Prepare = ({ cwd }) => {
-  const git = (...args: string[]) => {
-    const who = ["-c", "user.name=f", "-c", "user.email=f@example.invalid"];
-    const done = spawnSync("git", ["-C", cwd, ...who, ...args], { encoding: "utf8" });
-    assert.equal(done.status, 0, done.stderr);
-  };
-  git("init", "-q", "-b", "main");
-  for (const text of ["a", "b"]) {
-    fs.writeFileSync(join(cwd, "f.txt"), text);
-    git("add", "f.txt");
-    git("commit", "-qm", text);
-  }
 };
 const brokenLedgerLock: Prepare = ({ ledger }) =>
   fs.writeFileSync(ledger + ".write.lock.sqlite", "bad".repeat(300), { mode: 0o600 });
@@ -418,4 +407,37 @@ void test("the command line refuses the whole batch with status 1 when Python is
   assert.equal(run.status, 1, run.stderr);
   assert.ok(run.stdout.includes("-32000"), run.stdout);
   assert.deepEqual(files(box.root), before);
+});
+
+void test("withCheckout and GIT_FIXTURE_ENV disable git auto maintenance and gc without GIT_* in box.env", (t) => {
+  const box = makeBox(t);
+  assert.deepEqual(
+    Object.keys(box.env).filter((key) => key.startsWith("GIT_")),
+    [],
+  );
+  reset(box, withCheckout);
+  for (const [key, expected] of [
+    ["maintenance.auto", "false"],
+    ["gc.auto", "0"],
+  ] as const) {
+    const local = spawnSync("git", ["-C", box.cwd, "config", "--local", "--get", key], {
+      env: box.env,
+      encoding: "utf8",
+    });
+    assert.equal(local.status, 0, local.stderr);
+    assert.equal(local.stdout.trim(), expected, `local ${key}`);
+  }
+  const bare = makeBox(t);
+  reset(bare, nothing);
+  for (const [key, expected] of [
+    ["maintenance.auto", "false"],
+    ["gc.auto", "0"],
+  ] as const) {
+    const fromEnv = spawnSync("git", ["-C", bare.cwd, "config", "--get", key], {
+      env: { ...bare.env, ...GIT_FIXTURE_ENV },
+      encoding: "utf8",
+    });
+    assert.equal(fromEnv.status, 0, fromEnv.stderr);
+    assert.equal(fromEnv.stdout.trim(), expected, `env ${key}`);
+  }
 });

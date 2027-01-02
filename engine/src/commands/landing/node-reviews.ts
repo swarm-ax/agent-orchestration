@@ -21,7 +21,9 @@ import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import {
+  approvedLinkedIssueRecheck,
   benignOwn,
+  evidenceLinkedIssueGuard,
   localScopeClaim,
   localPlan,
   withoutPython,
@@ -181,6 +183,12 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
   let snapshot = rc.entries;
   const entries = (strict = true, validate = p.required) =>
     (snapshot ??= rev.ledgerEntries(lp, { strict, validate }));
+  const linked = evidenceLinkedIssueGuard(
+    { a, prepared: pre.prepared, repo: p.repo, aliases: p.aliases },
+    () => entries(p.signal !== "none" || ld.optStr(a, "base") !== undefined, p.required),
+    (r, m) => pre.gate.hold(r, m, false, em),
+  );
+  if (linked.hold !== null) return linked.hold;
   if (p.legacyItem) pre.grants.set("association", ld.fingerprint(p.legacyItem));
   const auth = authorRuns(p, entries, em);
   const planAuthors = rc.plan?.authors();
@@ -223,7 +231,10 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
           const foreign = foreignRows(a, p, prepared.state.linked_issues ?? []);
           for (const [, raw] of entries())
             if (foreign(raw)) rev.checkReviewRow(raw);
-            else if (planRef === undefined || raw.get("ref") !== planRef)
+            else if (
+              (planRef === undefined || raw.get("ref") !== planRef) &&
+              !linked.isVerified(raw)
+            )
               check(rev.reviewRow(raw, { allowFloat: true }));
         }
         const match = (found: readonly Row[]) => p6b.matchRange(rc, ctx, found, allow);
@@ -307,13 +318,21 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   if (clearing) defer("--clear-followup");
   if (invalidChain(chain))
     return gate.hold("review", ld.HOLD + "verify the review chain and retry", false, em);
+  const linkedHold = approvedLinkedIssueRecheck(
+    { a, prepared, repo: p.repo, aliases: p.aliases, ledgerPath: lp, entries: rc.entries },
+    ev.head,
+    (r, m) => gate.hold(r, m, false, em),
+  );
+  if (linkedHold !== null) return linkedHold;
   const pf = pre.landingPreflight;
   if (prepared && !pf) return gate.hold("preflight", ld.HOLD + "rerun land-check", false, em);
   if (a["_revalidate_only"] !== true) delete a["_revalidated_chain_state"];
   const readRev = (v = a["_revalidated_chain_state"]): CS | null =>
     tr.revalidatedChainState() ?? (Array.isArray(v) ? (v as unknown as CS) : null);
-  const m0 = { exec: rc.exec, runCheck: f.nodeRunCheck, tree: f.nodeTempTree, clock, out: em };
-  const mr = f.mergedResult({ ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh });
+  const m0 = { exec: rc.exec, runCheck: f.nodeRunCheck, tree: f.nodeTempTree, clock };
+  const m1 = { ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh };
+  const merged = (out: Emit) => f.mergedResult({ ...m1, out });
+  const mr = rc.direct?.check(merged, em, o.env, o.cwd) ?? merged(em);
   const harness = ld.effectiveHarness(o.env, a["current_harness"]);
   const p0 = { ...p, parsed, assets, harness };
   const policy = { ...p0, ledgerPath: lp, targetPolicy: parsed };
@@ -371,7 +390,8 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
       );
       const f1 = { repo: c.repo, inputs: c.inputs as JO, evidence: c.evidence as JO };
       const f2 = { ...f1, action: c.action, attestation: c.adapterAttestation, admission };
-      return f.finishLanding(rc.plan ? { ...fp, publish: rc.plan.publish } : fp, c.a, pf, f2);
+      const publish = (rc.plan ?? rc.direct)?.publish;
+      return f.finishLanding(publish ? { ...fp, publish } : fp, c.a, pf, f2);
     },
   });
   const s = res.stop;

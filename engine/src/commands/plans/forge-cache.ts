@@ -1,10 +1,9 @@
 // `_forge_states` over the shared forge cache (orch_item_refs.py). Whatever Python might decide
 // differently defers before the lock; nothing under it does.
-import { UnsupportedBacklog } from "../../backlog/identity.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
+import { isoMicros } from "../prod-check/time.ts";
 import { deferNow } from "../shared/result.ts";
 import { cachePath, readCache, updateCache } from "./forge-file.ts";
 import {
@@ -33,53 +32,30 @@ export const instantOf = (micro: string, local: string): Instant => ({
 const cacheState = (value: PyJson | undefined): ForgeState | undefined =>
   value === "open" || value === "closed" || value === "merged" ? value : undefined;
 
-const OFFSET = pythonRegex("[Z+-]");
-
-const COMPACT_OFFSET = pythonRegex(String.raw`(T.*[+-][0-9]{2})([0-9]{2})?\Z`);
-
-/** `created_at` as `_ts` reads it, `+0000` and `+00` included; `null` for a form only Python reads. */
-export function createdMicros(value: unknown): number | null | undefined {
-  if (typeof value !== "string") return undefined;
-  try {
-    const full = value.replace(
-      COMPACT_OFFSET,
-      (_, head: string, minutes) => `${head}:${minutes ?? "00"}`,
-    );
-    return backlogMicros(full, true) ?? undefined;
-  } catch (error) {
-    if (error instanceof UnsupportedBacklog) return null;
-    throw error;
-  }
+/** `created_at` as `_ts` reads it, `+0000` and `+00` included; `undefined` when unparseable. */
+export function createdMicros(value: unknown): number | undefined {
+  const micros = isoMicros(value);
+  return micros === null ? undefined : Number(micros);
 }
 
-/** `_ts(entry, require_offset=True)` in microseconds; `undefined` for a stamp only Python reads. */
-function readStamp(entry: PyJson | undefined): number | null | undefined {
-  const value = map(entry).get("ts");
-  try {
-    return backlogMicros(value, true);
-  } catch (error) {
-    if (!(error instanceof UnsupportedBacklog)) throw error;
-    // With no sign after the date, Python parses a naive time or nothing: `None` either way.
-    return typeof value === "string" && OFFSET.test(value.slice(10)) ? undefined : null;
-  }
+/** `_ts(entry, require_offset=True)` in microseconds; unparseable timestamps read as `null`. */
+function readStamp(entry: PyJson | undefined): number | null {
+  const micros = isoMicros(map(entry).get("ts"));
+  return micros === null ? null : Number(micros);
 }
 
 function stampOf(entry: PyJson | undefined): number | null {
-  const stamp = readStamp(entry);
-  return stamp === undefined ? deferNow("timestamp outside the supported ISO form") : stamp;
+  return readStamp(entry);
 }
 
-/** Under the lock: a stamp only Python reads counts as the newest, so its entry is kept. */
+/** Under the lock: unparseable timestamps read as `null` (expired), matching Python's `_ts`. */
 export function lockedStamp(entry: PyJson | undefined): number | null {
-  const stamp = readStamp(entry);
-  return stamp === undefined ? Infinity : stamp;
+  return readStamp(entry);
 }
 
-/** The cache, once every entry of `repos` has a date Python and the engine read alike. */
-export function admitCache(path: string, repos: Iterable<string>): PyObject {
-  const cache = readCache(path);
-  for (const repo of repos) map(cache.get(repo)).forEach((entry) => void stampOf(entry));
-  return cache;
+/** Read the forge cache permissively, matching Python's `_read_forge_cache`. */
+export function admitCache(path: string, _repos: Iterable<string>): PyObject {
+  return readCache(path);
 }
 
 /** `_forge_lookup`: fresh entries answer from the cache; the rest are read in batches. */

@@ -10,6 +10,7 @@ import {
   mkdirSync,
   renameSync,
   statSync,
+  symlinkSync,
   utimesSync,
   readFileSync,
   rmSync,
@@ -736,4 +737,82 @@ fs.watch = function (file, ...rest) {
   const afterRecovery = await health(830);
   assert.equal(afterRecovery?.pid, child.pid);
   assert.equal(afterRecovery?.lane2_workers, 2);
+});
+
+await test("Case 9: symlinked scripts/ watches orch.py, ignores chmod, handles nested edits and ./.. links", async (t) => {
+  const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
+  );
+  const scriptsLink = dir + "/skills/agent-orchestration/scripts";
+  mkdirSync(dir + "/external");
+  const realScripts = dir + "/external/real-scripts";
+  renameSync(scriptsLink, realScripts);
+  symlinkSync(realScripts, scriptsLink);
+  mkdirSync(realScripts + "/nested");
+  writeFileSync(realScripts + "/nested/helper.py", "# helper\n");
+  symlinkSync(".", realScripts + "/self-link");
+  symlinkSync("..", realScripts + "/parent-link");
+  symlinkSync("does-not-exist.py", realScripts + "/dangling-link");
+  const child = start(null);
+  const banner = String(
+    (await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) }))[0],
+  );
+  assert.ok(banner.startsWith("listening "), banner);
+  const copy = await client(dir);
+  const health = JSON.parse(
+    (await copy.remote(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }))) ?? "{}",
+  ) as { result?: { pid?: number; worker_alive?: boolean } };
+  assert.equal(health.result?.pid, child.pid);
+  assert.equal(health.result?.worker_alive, true);
+
+  const target = scriptsLink + "/orch.py";
+  chmodSync(target, 0o640);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(child.exitCode, null, child.errors);
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+  appendFileSync(target, "\n");
+  await closed;
+  assert.ok(child.errors.includes("Source changed at " + JSON.stringify(target)), child.errors);
+  assert.equal(child.exitCode, 0);
+  assert.equal(existsSync(socketPath()), false);
+});
+
+await test("Case 9: lazy Python fallback watches children of a symlinked scripts/ directory", async (t) => {
+  const { dir } = isolate(t);
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  writeFileSync(
+    dir + "/engine/bridge.py",
+    `import json, os, sys
+for line in sys.stdin.buffer:
+    _, raw = line.split(b"\\t", 1)
+    req = json.loads(raw.decode("utf-8"))
+    print(json.dumps({"jsonrpc": "2.0", "id": req.get("id"), "result": {"status": 0, "stdout": f"py:{os.getpid()}", "stderr": ""}}, separators=(",", ":")), flush=True)
+`,
+  );
+  const scriptsLink = dir + "/skills/agent-orchestration/scripts";
+  mkdirSync(dir + "/external");
+  const realScripts = dir + "/external/real-scripts";
+  renameSync(scriptsLink, realScripts);
+  symlinkSync(realScripts, scriptsLink);
+  const child = startWithBackend(t, dir, "ts");
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+  const copy = await client(dir);
+  const deferredReq = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 91,
+    method: "mutate",
+    params: { command: "probe", argv: ["--fixture-force-python", "--idempotency-key=k-sym-lazy"] },
+  });
+  const reply = await copy.remote(deferredReq, undefined, 10_000);
+  assert.ok((reply ?? "").includes('"stdout":"py:'), String(reply));
+  const target = scriptsLink + "/orch.py";
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+  appendFileSync(target, "\n");
+  await closed;
+  assert.ok(child.errors.includes("Source changed at " + JSON.stringify(target)), child.errors);
+  assert.equal(child.exitCode, 0);
 });
