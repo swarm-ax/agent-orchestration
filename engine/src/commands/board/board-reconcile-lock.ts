@@ -3,10 +3,12 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
+import { pyDumps } from "../landing/forge/executable.ts";
 import type { PyObject } from "../landing/forge/py-json.ts";
 import { updateCache } from "../plans/forge-file.ts";
-import { holdLockDb, unsafeLock } from "../shared/lock-db.ts";
+import { holdingLockDb, holdLockDb, unsafeLock } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
+import { writeAtomic } from "./snapshot.ts";
 
 const reason = "forge cache lock needs Python";
 
@@ -67,4 +69,26 @@ export function saveBoardCache(
     if (!(error instanceof Deferral) && !(error instanceof Error && "code" in error)) throw error;
   }
   return { stored, written: stored ? written : undefined };
+}
+
+/** Atomically replace the forge cache file with serialized `next`. */
+export function writeBoardCache(path: string, next: PyObject): boolean {
+  return writeAtomic(path, `${pyDumps(next)}\n`);
+}
+
+/** Runs `work` under the forge cache SQLite lock; returns false when the lock cannot be taken.
+ * A `Deferral` thrown by `work` propagates so pre-write cache validation defers cleanly. */
+export function lockBoardCache(path: string, work: () => void): boolean {
+  const state = { locked: false };
+  try {
+    holdingLockDb(`${path}.lock.sqlite`, () => {
+      state.locked = true;
+      work();
+    });
+    return true;
+  } catch (error) {
+    if (state.locked) throw error;
+    if (!(error instanceof Deferral) && !(error instanceof Error && "code" in error)) throw error;
+    return false;
+  }
 }

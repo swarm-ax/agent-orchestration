@@ -392,3 +392,44 @@ void test("board --reconcile saves the archive summary and frees the lock it hel
     db.close();
   }
 });
+
+// Final-review F1: ENOSPC on phase-1 replace + failing 2nd state query -> flow only + note.
+void test("f1: failed phase-1 replace re-queries ledger ref and reports incomplete on 2nd failure", () => {
+  const ledger =
+    '{"ts":"2026-03-19T10:00:00+00:00","event":"failure","repo":"acme/widgets","issue":"1"}\n';
+  const openOnceThenFail = ghStub(`
+const fs = require("node:fs");
+const path = require("node:path");
+const counter = path.join(path.dirname(process.argv[1]), "state-calls");
+if (q.includes("issueOrPullRequest")) {
+  const n = (fs.existsSync(counter) ? Number(fs.readFileSync(counter, "utf8")) : 0) + 1;
+  fs.writeFileSync(counter, String(n));
+  if (n > 1) process.exit(1);
+  ${openStates(CREATED)}
+} else if (q.includes("ISSUE_ADVANCED")) {${flowReply(CREATED)}}
+else process.exit(1);`);
+  for (const assets of [PLAIN, PREFERENCE]) {
+    const res = runPair(RUN, {
+      assets,
+      plans: ALPHA,
+      ledger,
+      gh: openOnceThenFail,
+      prepare: present,
+      fault: "replace-first",
+    });
+    assert.equal(res.tsRes.status, "handled", assets);
+    assert.equal(res.tsRes.exitCode, 0, assets);
+    assert.equal(res.pyRes.status, 0, assets);
+    assert.ok(
+      res.tsRes.stdout.includes("note: forge reconciliation incomplete for acme/widgets#1\n"),
+    );
+    assert.ok(res.tsCache?.includes('"_board_issue_flow"') === true, res.tsCache);
+    assert.ok(!res.tsCache.includes('"acme/widgets":{"1"'), res.tsCache);
+    assert.equal(res.tsCache, res.pyCache, assets);
+    assert.equal(
+      res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
+      res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
+      assets,
+    );
+  }
+});

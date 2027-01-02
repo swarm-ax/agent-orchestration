@@ -72,15 +72,14 @@ function lookup(
   wanted: ReadonlyMap<string, ReadonlySet<number>>,
   cache: PyObject,
   now: Instant,
-  disk?: PyObject,
 ): { states: Map<string, ForgeState>; updated: Map<string, PyJson>; reused: boolean } {
   const states = new Map<string, ForgeState>();
-  const updated = merged(disk ?? cache);
-  const valid = (src: PyObject, repo: string) =>
-    new Map([...map(src.get(repo))].filter(([, e]) => cacheState(map(e).get("state"))));
+  const updated = merged(cache);
   let reused = false;
   for (const repo of [...wanted.keys()].sort()) {
-    const stored = valid(cache, repo);
+    const stored = new Map(
+      [...map(cache.get(repo))].filter(([, entry]) => cacheState(map(entry).get("state"))),
+    );
     const next = new Map<string, PyJson>();
     const missing: number[] = [];
     const repoNums = wanted.get(repo);
@@ -103,8 +102,7 @@ function lookup(
         next.set(String(n), entry);
       }
     }
-    const base = disk === undefined ? stored : valid(disk, repo);
-    if (base.size > 0 || next.size > 0) updated.set(repo, merged(base, next));
+    if (stored.size > 0 || next.size > 0) updated.set(repo, merged(stored, next));
     else updated.delete(repo);
     next.forEach((entry, n) => {
       const state = cacheState(map(entry).get("state"));
@@ -146,14 +144,13 @@ function mergeCache(
   return result;
 }
 
-/** Observe before board output admission. Replay only the observed changes against `disk ?? cache`. */
+/** Observe before board output admission. Replay only the observed changes against the locked cache. */
 export function prepareForgeStates(
   ctx: ForgeContext,
   wanted: ReadonlyMap<string, ReadonlySet<number>>,
   options: ForgeOptions,
   now: Instant,
   cache: PyObject,
-  disk?: PyObject,
 ): {
   states: Map<string, ForgeState>;
   merge: (latest: PyObject) => PyObject;
@@ -165,18 +162,10 @@ export function prepareForgeStates(
 } {
   const cached = options.ttlSeconds > 0;
   const before = cached ? cache : EMPTY;
-  const base = cached && disk !== undefined ? disk : before;
-  const { states, updated, reused } = lookup(
-    ctx,
-    options,
-    wanted,
-    before,
-    now,
-    cached ? disk : undefined,
-  );
-  const changed = cached && !sameItem(updated, base);
+  const { states, updated, reused } = lookup(ctx, options, wanted, before, now);
+  const changed = cached && !sameItem(updated, before);
   const merge = (latest: PyObject): PyObject =>
-    changed ? mergeCache(latest, base, updated, wanted.keys()) : latest;
+    changed ? mergeCache(latest, before, updated, wanted.keys()) : latest;
   return { states, merge, lock: cached && wanted.size > 0, changed, reused };
 }
 
