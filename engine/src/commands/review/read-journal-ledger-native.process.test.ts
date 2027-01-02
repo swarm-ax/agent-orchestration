@@ -17,14 +17,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { buildNativeProbe } from "../../../tooling/parity/native-probe.ts";
 import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
+import { runSelect } from "../../commands-routing/select.ts";
 
-const engine = fileURLToPath(new URL("../../..", import.meta.url));
+const engine = join(import.meta.dirname, "..", "..", "..");
 const probe = join(engine, "tooling", "parity", "ledger-scan-native-probe.ts");
-const nativeEntryPath = fileURLToPath(new URL("../../native.ts", import.meta.url));
+const nativeEntryPath = join(import.meta.dirname, "..", "..", "native.ts");
 const nativeBin = process.env.AO_TEST_NATIVE_BIN;
 const entry = nativeBin === undefined ? [process.execPath, nativeEntryPath] : [nativeBin];
 const CLANG = spawnSync("sh", ["-c", "command -v clang"]).status === 0;
@@ -62,55 +62,66 @@ void test("the native build verifies tail-guard normStamp and ledger-scan", (t) 
   }
 });
 
+function createSelectFixture(prefix: string): {
+  root: string;
+  work: string;
+  assetsPath: string;
+  selectLedger: string;
+  env: Record<string, string | undefined>;
+} {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  const home = join(root, "home");
+  const work = join(root, "work");
+  const skillDir = join(root, "skill");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(work, { recursive: true });
+  mkdirSync(join(skillDir, "scripts"), { recursive: true });
+  mkdirSync(join(skillDir, "assets"), { recursive: true });
+
+  const repoSkill = join(engine, "..", "skills", "agent-orchestration");
+  copyFileSync(join(repoSkill, "catalog.yaml"), join(skillDir, "catalog.yaml"));
+  copyFileSync(join(repoSkill, "SKILL.md"), join(skillDir, "SKILL.md"));
+  copyFileSync(
+    join(repoSkill, "assets", "assets.example.yaml"),
+    join(skillDir, "assets", "assets.example.yaml"),
+  );
+  const stub = join(skillDir, "scripts", "orch.py");
+  writeFileSync(stub, "#!/bin/sh\nexit 97\n");
+  chmodSync(stub, 0o755);
+
+  const assetsPath = join(home, "assets.yaml");
+  const selectLedger = join(home, "ledger.jsonl");
+  writeFileSync(assetsPath, ASSETS);
+  writeFileSync(selectLedger, '{"event":"usage"}\n');
+
+  const env: Record<string, string | undefined> = {
+    PATH: process.env.PATH,
+    HOME: home,
+    TMPDIR: root,
+    XDG_STATE_HOME: join(home, "state"),
+    XDG_CACHE_HOME: join(home, "cache"),
+    AGENT_ORCHESTRATION_ASSETS: assetsPath,
+    AO_HOST_ID: "native-probe",
+    AO_PYTHON_CLI: stub,
+    AO_ALLOW_PYTHON: "0",
+  };
+
+  const init = spawnSync("git", ["init", "-q"], { cwd: work, env, encoding: "utf8" });
+  assert.equal(init.status, 0, init.stderr);
+  const remote = spawnSync(
+    "git",
+    ["remote", "add", "origin", "https://github.com/acme/orchard.git"],
+    { cwd: work, env, encoding: "utf8" },
+  );
+  assert.equal(remote.status, 0, remote.stderr);
+  writeFileSync(join(work, "AGENTS.md"), "## Orchestration\n\n- Repo-name: orchard\n");
+
+  return { root, work, assetsPath, selectLedger, env };
+}
+
 void test("native-safe: select --run-id writes receipt with bigint stamps without Python fallback", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch-select-run-id-native-"));
+  const { root, work, selectLedger, env } = createSelectFixture("orch-select-run-id-native-");
   try {
-    const home = join(root, "home");
-    const work = join(root, "work");
-    const skillDir = join(root, "skill");
-    mkdirSync(home, { recursive: true });
-    mkdirSync(work, { recursive: true });
-    mkdirSync(join(skillDir, "scripts"), { recursive: true });
-    mkdirSync(join(skillDir, "assets"), { recursive: true });
-
-    const repoSkill = join(engine, "..", "skills", "agent-orchestration");
-    copyFileSync(join(repoSkill, "catalog.yaml"), join(skillDir, "catalog.yaml"));
-    copyFileSync(join(repoSkill, "SKILL.md"), join(skillDir, "SKILL.md"));
-    copyFileSync(
-      join(repoSkill, "assets", "assets.example.yaml"),
-      join(skillDir, "assets", "assets.example.yaml"),
-    );
-    const stub = join(skillDir, "scripts", "orch.py");
-    writeFileSync(stub, "#!/bin/sh\nexit 97\n");
-    chmodSync(stub, 0o755);
-
-    const assetsPath = join(home, "assets.yaml");
-    const selectLedger = join(home, "ledger.jsonl");
-    writeFileSync(assetsPath, ASSETS);
-    writeFileSync(selectLedger, '{"event":"usage"}\n');
-
-    const env: Record<string, string | undefined> = {
-      PATH: process.env.PATH,
-      HOME: home,
-      TMPDIR: root,
-      XDG_STATE_HOME: join(home, "state"),
-      XDG_CACHE_HOME: join(home, "cache"),
-      AGENT_ORCHESTRATION_ASSETS: assetsPath,
-      AO_HOST_ID: "native-probe",
-      AO_PYTHON_CLI: stub,
-      AO_ALLOW_PYTHON: "0",
-    };
-
-    const init = spawnSync("git", ["init", "-q"], { cwd: work, env, encoding: "utf8" });
-    assert.equal(init.status, 0, init.stderr);
-    const remote = spawnSync(
-      "git",
-      ["remote", "add", "origin", "https://github.com/acme/orchard.git"],
-      { cwd: work, env, encoding: "utf8" },
-    );
-    assert.equal(remote.status, 0, remote.stderr);
-    writeFileSync(join(work, "AGENTS.md"), "## Orchestration\n\n- Repo-name: orchard\n");
-
     const run = spawnSync(
       entry[0] ?? "",
       [
@@ -137,6 +148,42 @@ void test("native-safe: select --run-id writes receipt with bigint stamps withou
     );
     assert.ifError(run.error);
     assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
+    assert.ok(
+      readFileSync(selectLedger, "utf8").includes('"select-receipt"'),
+      "select --run-id did not write select-receipt",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("runSelect --run-id with short --ref #101 exercises selectRef and writes select-receipt", () => {
+  const { root, work, assetsPath, selectLedger, env } =
+    createSelectFixture("orch-select-short-ref-");
+  try {
+    const sel = runSelect(
+      [
+        "--role",
+        "reviewer",
+        "--available",
+        "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+        "--implementer",
+        "claude-opus-5-5",
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--repo",
+        "orchard",
+        "--ref",
+        "#101",
+        "--run-id",
+        "auto",
+      ],
+      { cwd: work, assetsPath, repoRoot: work, env },
+    );
+    assert.equal(sel.kind, "handled", JSON.stringify(sel));
+    assert.equal(sel.exitCode, 0, JSON.stringify(sel));
     assert.ok(
       readFileSync(selectLedger, "utf8").includes('"select-receipt"'),
       "select --run-id did not write select-receipt",
