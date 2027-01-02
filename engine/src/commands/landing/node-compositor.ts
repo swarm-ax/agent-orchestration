@@ -16,6 +16,7 @@ type NodePol = p8.CompositorPolicy &
   nr.PolSlice & { binding?: Exclude<ReturnType<typeof ld.planBinding>, string | undefined> };
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
+  direct: boolean;
   closing: f.ClosingPorts;
   reportReason: (reason: string | null) => void;
   locked: () => void;
@@ -267,8 +268,13 @@ export function nodeCompositorPorts(
       };
       const inputs = { a, assets, rawAssets, policy, adapter, readJson, emit, facts };
       const loaded = { invalid: li.loaded.invalid, identity: li.loaded.identity };
-      const res = ld.landingPolicy({ ...li, ...inputs, loaded });
+      const planned = () => nf.planContext(env, pfO);
+      const context = { ...pfO, owners: pre.owners, planned, load, emit };
+      const history = nf.aliasHistory({ prepared, replay, loaded: li.loaded }, context);
+      const direct = opts.direct === true ? { projectConflict: history.conflict } : {};
+      const res = ld.landingPolicy({ ...li, ...inputs, loaded, ...direct });
       if ("rc" in res) {
+        if (history.report(res, o.out)) return res.rc;
         if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
           rh.defer("plan transfer ledger identity");
         if (res.lastReason === "repo-identity") {

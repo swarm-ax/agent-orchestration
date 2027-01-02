@@ -3,7 +3,7 @@
  * names the next command (exit 3, nothing written). Every other defer stays a defer: a route the
  * engine has not ported is never reported as a hold.
  */
-import { landCheckCommand, type LandArgs } from "../commands/landing/command.ts";
+import { correctionEdge as correctionText, type LandArgs } from "../commands/landing/command.ts";
 import { parseLandCheck } from "../commands/shared/namespace.ts";
 import { runWithoutPython } from "../commands/shared/standalone.ts";
 import type { Dispatch } from "./wire.ts";
@@ -37,11 +37,7 @@ function landArgs(argv: readonly string[], at: At): LandArgs | undefined {
 
 function correctionEdge(argv: readonly string[], at: At): string {
   const own = argv[0] === "land-check" ? landArgs(argv, at) : undefined;
-  const retry =
-    own === undefined
-      ? "--repo-name NAME"
-      : `--repo-name by running ${landCheckCommand(own, argv.includes("--plan") ? ["--plan"] : [], ["repo_name"])} --repo-name "$CANONICAL_PROJECT"`;
-  return `cannot prove which project owns this ref; pass ${retry}, map the project in ${ALIASES}, or record a fresh review on the canonical ref`;
+  return correctionText(own);
 }
 
 /** The action for a retired-feature defer of `argv`, or `undefined` when it is about anything else. */
