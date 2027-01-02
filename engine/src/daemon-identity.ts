@@ -40,7 +40,7 @@ export function fileId(path: string): string {
   return `${real}\0${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
 }
 
-/** The effective SKILL.md, its real folder and its identity, with "" for what cannot be read. */
+/** Real folder and identity of the effective SKILL.md, with "" for what cannot be read. */
 export function skillState(): string {
   const path = skillFile("SKILL.md");
   const read = (get: () => string): string => {
@@ -50,7 +50,7 @@ export function skillState(): string {
       return "";
     }
   };
-  return [path, read(() => realpathSync(dirname(path))), read(() => fileId(path))].join("\n");
+  return [read(() => realpathSync(dirname(path))), read(() => fileId(path))].join("\n");
 }
 
 let skillLoaded: string | undefined;

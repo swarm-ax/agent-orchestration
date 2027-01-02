@@ -92,7 +92,9 @@ await test("checkoutIdentity names a build stamped only with its version by that
       AO_PYTHON_CLI: join(root, "no-such-skill", "scripts", "orch.py"),
     },
     () => {
-      assert.equal(checkoutIdentity(root, false, true).engine_id, "1.2.3");
+      assert.doesNotThrow(() => {
+        assert.equal(checkoutIdentity(root, false, true).engine_id, "1.2.3");
+      });
     },
   );
 });
