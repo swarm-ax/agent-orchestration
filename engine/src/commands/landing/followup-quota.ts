@@ -14,14 +14,23 @@ type QuotaOffer = { pair: string; group: Pool };
 type Readiness = { matched: boolean; usable: boolean; reset: Reset | undefined };
 const maps = (v: unknown): YamlMap[] => (Array.isArray(v) ? v.filter((g) => g instanceof Map) : []);
 const calendar = pythonRegex("^[0-9]{4}-?[0-9]{2}-?[0-9]{2}");
-const offsetAt = pythonRegex(String.raw`([+-])([0-9]{2}):([0-9]{2})\Z`);
+const offsetAt = pythonRegex(
+  String.raw`([+-])([0-9]{2})(?::?([0-9]{2}))?(?::?([0-9]{2})(?:[.,][0-9]+)?)?\Z`,
+);
 function parsed(value: YamlValue | undefined, now: m.Now): Reset | undefined {
-  if (typeof value !== "string" || !calendar.test(value.trim())) return undefined;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  const head = calendar.exec(trimmed);
+  if (head === null) return undefined;
   const ms = m.parseTime(value, now);
   if (ms === undefined) return undefined;
-  const zone = offsetAt.exec(value.trim());
-  let offset = value.trim().endsWith("Z") ? 0 : now.offsetMinutes;
-  if (zone) offset = (zone[1] === "-" ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3]));
+  const rest = trimmed.slice(head[0].length);
+  const zone = offsetAt.exec(rest);
+  let offset = rest.endsWith("Z") ? 0 : now.offsetMinutes;
+  if (zone) {
+    const minutes = Number(zone[2]) * 60 + Number(zone[3] ?? 0);
+    offset = (zone[1] === "-" ? -1 : 1) * minutes;
+  }
   return { ms, offset };
 }
 const pickReset = (values: Reset[], latest = false) =>
