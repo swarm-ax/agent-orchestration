@@ -63,26 +63,33 @@ after(() => rmSync(root, { recursive: true, force: true }));
 
 beforeEach(() => {
   rmSync(state, { recursive: true, force: true });
-  for (const name of ["state", "sub", "linked-store", "xdg"])
+  for (const name of ["state", "sub", "linked-store", "xdg", ".local"])
     rmSync(join(repo, name), { recursive: true, force: true });
+  for (const name of ["outside", "assets-link.yaml", "xdg-link"])
+    rmSync(join(root, name), { recursive: true, force: true });
   mkdirSync(state);
   writeFileSync(assets, ASSETS);
   writeFileSync(ledger, "");
 });
 
-const baseEnv = (extra: Record<string, string> = {}): Record<string, string> => ({
-  PATH: process.env.PATH ?? "",
-  HOME: root,
-  AGENT_ORCHESTRATION_ASSETS: assets,
-  LANG: "C.UTF-8",
-  AO_HOST_ID: "host1",
-  ...extra,
-});
+const baseEnv = (extra: Record<string, string | undefined> = {}): Record<string, string> => {
+  const merged: Record<string, string | undefined> = {
+    PATH: process.env.PATH ?? "",
+    HOME: root,
+    AGENT_ORCHESTRATION_ASSETS: assets,
+    LANG: "C.UTF-8",
+    AO_HOST_ID: "host1",
+    ...extra,
+  };
+  return Object.fromEntries(
+    Object.entries(merged).filter((entry): entry is [string, string] => entry[1] !== undefined),
+  );
+};
 
 function callCli(
   python: boolean,
   args: readonly string[],
-  extra: Record<string, string> = {},
+  extra: Record<string, string | undefined> = {},
   cwd = repo,
 ) {
   const env = baseEnv({
@@ -103,7 +110,7 @@ function callRpc(
   python: boolean,
   command: string,
   argv: readonly string[],
-  extra: Record<string, string> = {},
+  extra: Record<string, string | undefined> = {},
   pipe = false,
   cwd = repo,
 ) {
@@ -176,7 +183,7 @@ void test("R1 (C18): non-opaque arguments defer cleanly over CLI, RPC, and pipe 
   assert.equal(callCli(false, control).status, 0);
 });
 
-void test("R3 (C19): keyed scope whose receipt store or fresh host-id lives inside checkout defers pre-effect", () => {
+void test("R3 (C19a): keyed scope whose receipt store lives inside checkout defers pre-effect", () => {
   const repoState = join(repo, "state");
   const repoAssets = join(repoState, "assets.yaml");
   const repoStore = join(repoState, ".idempotency");
@@ -214,7 +221,48 @@ void test("R3 (C19): keyed scope whose receipt store or fresh host-id lives insi
   assert.deepEqual(readdirSync(linked), []);
   rmSync(store, { force: true });
 
-  // External assets, fresh host-id with XDG_STATE_HOME inside checkout on working-tree receipt scope.
+  // F1.1: cwd outside checkout with --repo ../repo and store in repo/state.
+  const outside = join(root, "outside");
+  mkdirSync(outside);
+  const repoFlagArgs = [
+    ...args.slice(0, -2),
+    "--repo",
+    "../repo",
+    "--idempotency-key",
+    "repo-flag",
+  ];
+  assert.deepEqual(
+    callCli(false, repoFlagArgs, { AGENT_ORCHESTRATION_ASSETS: repoAssets }, outside),
+    DEFERRED,
+  );
+  assert.equal(existsSync(repoStore), false);
+  const pyRepoFlag = callCli(
+    true,
+    repoFlagArgs,
+    { AGENT_ORCHESTRATION_ASSETS: repoAssets },
+    outside,
+  );
+  assert.equal(pyRepoFlag.status, 0);
+  assert.ok(
+    pyRepoFlag.stdout.includes("files: 6/5") && pyRepoFlag.stdout.includes("action: trim:"),
+  );
+
+  // F1.2: assets.yaml symlink outside checkout pointing to repo/state/assets.yaml inside checkout.
+  rmSync(repoStore, { recursive: true, force: true });
+  const assetsLink = join(root, "assets-link.yaml");
+  symlinkSync(repoAssets, assetsLink);
+  assert.deepEqual(callCli(false, args, { AGENT_ORCHESTRATION_ASSETS: assetsLink }), DEFERRED);
+  assert.equal(existsSync(repoStore), false);
+  const pyLinkAssets = callCli(true, args, { AGENT_ORCHESTRATION_ASSETS: assetsLink });
+  assert.equal(pyLinkAssets.status, 0);
+  assert.ok(
+    pyLinkAssets.stdout.includes("files: 6/5") && pyLinkAssets.stdout.includes("action: trim:"),
+  );
+  rmSync(assetsLink, { force: true });
+});
+
+void test("R3 (C19b): keyed scope fresh host-id inside checkout defers pre-effect and positive controls stay native", () => {
+  const args = ["scope", "--full", "--base", base, "--max-files", "5", "--idempotency-key", "test"];
   const repoXdg = join(repo, "xdg");
   const wtReceipt = [
     "scope",
@@ -231,6 +279,7 @@ void test("R3 (C19): keyed scope whose receipt store or fresh host-id lives insi
     "--idempotency-key",
     "wt-host",
   ];
+  // External assets, fresh host-id with XDG_STATE_HOME inside checkout on working-tree receipt scope.
   assert.deepEqual(
     callCli(false, wtReceipt, { AO_HOST_ID: "", XDG_STATE_HOME: repoXdg }),
     DEFERRED,
@@ -240,7 +289,6 @@ void test("R3 (C19): keyed scope whose receipt store or fresh host-id lives insi
   // External XDG_STATE_HOME symlink pointing into the checkout must also resolve via physical().
   mkdirSync(repoXdg);
   const xdgLink = join(root, "xdg-link");
-  rmSync(xdgLink, { force: true });
   symlinkSync(repoXdg, xdgLink);
   assert.deepEqual(
     callCli(false, wtReceipt, { AO_HOST_ID: "", XDG_STATE_HOME: xdgLink }),
@@ -250,9 +298,85 @@ void test("R3 (C19): keyed scope whose receipt store or fresh host-id lives insi
   assert.equal(existsSync(store), false);
   rmSync(xdgLink, { force: true });
 
-  // Positive controls: external store stays native, including XDG_STATE_HOME inside checkout when AO_HOST_ID is set.
+  // F1.3: HOME inside checkout with AO_HOST_ID & XDG_STATE_HOME absent, external assets, receipt scope.
+  const homeReceipt = [
+    "scope",
+    "--full",
+    "--base",
+    base,
+    "--max-files",
+    "1",
+    "--ref",
+    "item-1",
+    "--author",
+    "codex:gpt-6-2-sol@medium",
+    "--author-role",
+    "implementer",
+    "--now",
+    NOW,
+    "--idempotency-key",
+    "home-host",
+  ];
+  const homeEnv = { HOME: repo, AO_HOST_ID: undefined, XDG_STATE_HOME: undefined };
+  assert.deepEqual(callCli(false, homeReceipt, homeEnv), DEFERRED);
+  assert.equal(existsSync(join(repo, ".local")), false);
+  assert.equal(existsSync(store), false);
+  const pyHome = callCli(true, homeReceipt, homeEnv);
+  assert.equal(pyHome.status, 0, pyHome.stdout + pyHome.stderr);
+  assert.equal(existsSync(join(repo, ".local/state/agent-orchestration/host-id")), true);
+  assert.ok(pyHome.stdout.includes("action: trim:"), pyHome.stdout);
+  rmSync(join(repo, ".local"), { recursive: true, force: true });
+  rmSync(store, { recursive: true, force: true });
+  writeFileSync(ledger, "");
+
+  // Positive controls: external store, AO_HOST_ID set, --head, read-only, non-git cwd, and sibling gates stay native.
   assert.equal(callCli(false, args).status, 0);
   assert.equal(callCli(false, wtReceipt, { XDG_STATE_HOME: repoXdg }).status, 0);
+  assert.equal(
+    callCli(false, [...wtReceipt.slice(0, -2), "--head", head, "--idempotency-key", "head-xdg"], {
+      AO_HOST_ID: undefined,
+      XDG_STATE_HOME: repoXdg,
+    }).status,
+    0,
+  );
+  assert.equal(
+    callCli(false, ["scope", "--base", base, "--idempotency-key", "plain-xdg"], {
+      AO_HOST_ID: undefined,
+      XDG_STATE_HOME: repoXdg,
+    }).status,
+    0,
+  );
+  const outside = join(root, "outside");
+  mkdirSync(outside);
+  const nogit = callCli(
+    false,
+    ["scope", "--base", "main", "--idempotency-key", "nogit"],
+    {},
+    outside,
+  );
+  assert.equal(nogit.status, 1);
+  assert.ok(nogit.stdout.includes("not a git repository"), nogit.stdout);
+  const repoState = join(repo, "state");
+  const repoAssets = join(repoState, "assets.yaml");
+  mkdirSync(repoState);
+  writeFileSync(repoAssets, ASSETS);
+  assert.equal(
+    callCli(
+      false,
+      [
+        "review-round",
+        "--self",
+        "--ref",
+        "beds",
+        "--run-id",
+        "r-store",
+        "--idempotency-key",
+        "rr-in-repo",
+      ],
+      { AGENT_ORCHESTRATION_ASSETS: repoAssets },
+    ).status,
+    0,
+  );
 });
 
 void test("R6 (C20): --full unresolved ref retry advisory preserves --idempotency-key identically to Python", () => {
@@ -309,4 +433,23 @@ void test("R6 (C20): --full unresolved ref retry advisory preserves --idempotenc
   const unkeyedTs = callCli(false, ["scope", ...recFor("#12")]);
   assert.deepEqual(unkeyedTs, unkeyedPy);
   assert.equal(unkeyedTs.stdout.includes("--idempotency-key"), false);
+
+  // F2: consecutive in-process executeRpc calls must not leak --idempotency-key to a later unkeyed call.
+  rmSync(store, { recursive: true, force: true });
+  writeFileSync(ledger, "");
+  const keyedRpc = JSON.parse(
+    callRpc(false, "scope", [...recFor("#12"), "--idempotency-key", "a1"]) ?? "",
+  ) as { result: { status: number; stdout: string } };
+  assert.equal(keyedRpc.result.status, 0);
+  assert.ok(keyedRpc.result.stdout.includes("--idempotency-key a1"), keyedRpc.result.stdout);
+  const unkeyedRpc = JSON.parse(callRpc(false, "scope", recFor("#9")) ?? "") as {
+    result: { status: number; stdout: string };
+  };
+  assert.equal(unkeyedRpc.result.status, 0);
+  assert.equal(
+    unkeyedRpc.result.stdout.includes("--idempotency-key"),
+    false,
+    unkeyedRpc.result.stdout,
+  );
+  assert.equal(unkeyedRpc.result.stdout.includes("a1"), false, unkeyedRpc.result.stdout);
 });
