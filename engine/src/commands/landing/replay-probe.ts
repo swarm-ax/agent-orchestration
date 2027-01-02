@@ -2,6 +2,8 @@
 // The evidence pass still uses Git's actual merge and remerge diff.
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
+import { gitCmd } from "./version-observation.ts";
+export { gitCmd };
 import { matchesUnionBlob } from "./version-union-conflict.ts";
 
 type Range = { base: string; head: string };
@@ -152,7 +154,7 @@ function probeContent(git: Git, old: Range, next: Range) {
   const seen = { shared: false };
   const same = probeReplay(
     (args, input) => {
-      seen.shared ||= args[0] === "check-attr";
+      seen.shared ||= gitCmd(args)[0] === "check-attr";
       return git(args, input);
     },
     old,

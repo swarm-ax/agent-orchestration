@@ -112,15 +112,25 @@ function envDigest(env: Env): string {
 const TREE = "^{tree}";
 const UPGRADE = "upgrade Git to support git merge-tree --write-tree";
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const GLOBAL_SKIP = new Set(["--no-replace-objects", "--no-lazy-fetch", "--literal-pathspecs"]);
+export function gitCmd(args: readonly string[]): readonly string[] {
+  let i = 0;
+  while (i < args.length)
+    if (args[i] === "-c") i += 2;
+    else if (GLOBAL_SKIP.has(args[i] ?? "")) i += 1;
+    else break;
+  return args.slice(i);
+}
 export function strict(git: Git): Git {
   return (args, input) => {
     const res = git(args, input);
     try {
       // The overlap probe compares these payloads as bytes. Paths, object IDs,
       // front matter and diagnostics still require unambiguous text.
+      const cmd = gitCmd(args);
       const bytes =
-        (args[0] === "merge-file" && args.includes("--stdout")) ||
-        (args[0] === "cat-file" && args[1] === "blob" && args[2]?.includes(":"));
+        (cmd[0] === "merge-file" && cmd.includes("--stdout")) ||
+        (cmd[0] === "cat-file" && cmd[1] === "blob" && cmd[2]?.includes(":"));
       if (bytes !== true) UTF8.decode(res.stdoutBytes);
     } catch {
       return defer("non-utf8 git output");
