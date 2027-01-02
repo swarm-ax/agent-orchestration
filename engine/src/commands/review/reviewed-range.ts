@@ -3,17 +3,15 @@
 // fsmonitor, initialized submodules) and --from-report candidate trees to Python.
 import { lstatSync } from "node:fs";
 
-import { pyRepr } from "../../core/entry.ts";
-import { lstrip } from "../../core/yaml.ts";
+import { pyRepr, strip } from "../../core/entry.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { checkoutGit, type GitContext } from "../../review-pack/hermetic-git.ts";
 import { norm } from "../../reviewer-selection/entry.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { truthy, type Row } from "./projection.ts";
-import { isCommitSha } from "./refs.ts";
+import { isCommitSha, reviewCommit, type Git } from "./refs.ts";
 import { Defer } from "./report-text.ts";
 import { promisor, resolveReviewedBase } from "./reviewed-range-base.ts";
-import { checkoutGit, pythonRegex, reviewCommit, strip, type Git } from "./round-adapters.ts";
-
-type GitEnv = NonNullable<Parameters<typeof checkoutGit>[0]>["env"];
 
 const POINTER = pythonRegex(
   String.raw`\A(?:[A-Za-z0-9][A-Za-z0-9._:-]*|https?://[^\s/@?#]+(?:/[^\s?#]*)?)\Z`,
@@ -41,6 +39,7 @@ function requireHead(value: unknown): void {
   );
 }
 
+const LEADING_SPACE = pythonRegex(String.raw`^\s+`);
 const URL_START = pythonRegex(String.raw`^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//`);
 const PATH_LIKE = pythonRegex(String.raw`[@?#=/\\]`);
 const AUTHORITY_END = pythonRegex(String.raw`[/?#]`);
@@ -52,7 +51,7 @@ function evidenceError(value: string, position: string): never {
       `--evidence${position} ${display}: ${reason}; replace with --evidence ${slug} and rerun review-round`,
     );
   };
-  const url = lstrip(value);
+  const url = value.replace(LEADING_SPACE, "");
   const prefix = URL_START.exec(url);
   if (prefix) {
     const address = url.slice(prefix[0].length);
@@ -219,7 +218,9 @@ export function reviewedRange(
   }
   if (base === undefined) return missing(git, "base", a.base);
   if (head === undefined) return missing(git, "head", a.head);
-  const resolved = resolveReviewedBase(git, a, repoDir, base, head, tip);
+  const resolution = resolveReviewedBase(git, a, repoDir, base, head, tip);
+  if (!resolution.ok) throw new PyValueError(resolution.error);
+  const resolved = resolution.base;
   if (resolved !== base) print(`review base: ${base} -> ${resolved} (merge-base)`);
   const wanted = typeof a.delta_from === "string" && a.delta_from !== "";
   const delta = wanted ? reviewCommit(git, a.delta_from) : undefined;
@@ -239,6 +240,6 @@ export function reviewedRange(
 
 /** `reviewed_range` over the checkout with the caller's environment, as `core._git` runs git there. */
 export const checkoutRange =
-  (env: GitEnv) =>
+  (env: GitContext["env"]) =>
   (repoDir: string, a: Row, tip: string | undefined, print: (line: string) => void): Row =>
     reviewedRange(checkoutGit({ cwd: repoDir, env }), a, tip, print, repoDir);

@@ -1,14 +1,15 @@
 // Base resolution and unverified-base refusals for `reviewedRange`:
 // `_fetched_default_tips` / `resolve_review_base` (orch_landing_preflight.py) and
 // `review_merge_base` / `_unverified_review_base` / `_review_base_retry` (orch_review_inputs.py).
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { strip } from "../../core/yaml.ts";
 import { optStr, orchCommand } from "../landing/command.ts";
 import { parseForgeItem } from "../landing/forge-item.ts";
-import { PyValueError } from "../landing/forge/errors.ts";
 import { checkoutForgeRemotes } from "../landing/forge/remotes.ts";
+import { remoteNames } from "../landing/target-facts.ts";
 import { truthy, type Row } from "./projection.ts";
-import { isCommitSha } from "./refs.ts";
+import { isCommitSha, reviewCommit, type Git } from "./refs.ts";
 import { Defer } from "./report-text.ts";
-import { remoteNames, reviewCommit, shellQuote, strip, type Git } from "./round-adapters.ts";
 import { reviewFixCommand } from "./round-commands.ts";
 
 /**
@@ -117,9 +118,13 @@ function unverifiedReviewBase(
   );
 }
 
+export type BaseResolution =
+  | { readonly ok: true; readonly base: string }
+  | { readonly ok: false; readonly error: string };
+
 /**
  * `review_merge_base`: resolves `base` against `tip` (or the unique fetched default tip when
- * `tip` is absent) and raises Python's `_unverified_review_base` refusal when unverified.
+ * `tip` is absent) or returns Python's `_unverified_review_base` refusal message.
  */
 export function resolveReviewedBase(
   git: Git,
@@ -128,10 +133,10 @@ export function resolveReviewedBase(
   base: string,
   head: string,
   tip: string | undefined,
-): string {
+): BaseResolution {
   if (tip !== undefined && !isCommitSha(tip)) throw new Defer("the target tip is not a SHA");
   const merged = mergeBase(git, base, head);
-  if (tip === undefined && merged === base) return base;
+  if (tip === undefined && merged === base) return { ok: true, base };
   let targetTip = tip;
   if (targetTip === undefined) {
     const tips = fetchedDefaultTips(git, optStr(a, "ref") ?? "");
@@ -140,10 +145,13 @@ export function resolveReviewedBase(
   const onTarget =
     targetTip !== undefined &&
     (base === targetTip || git(["merge-base", "--is-ancestor", base, targetTip]).code === 0);
-  if (merged !== undefined && (onTarget || merged === base)) return merged;
+  if (merged !== undefined && (onTarget || merged === base)) return { ok: true, base: merged };
   if (promisor(git)) throw new Defer("Python's git fetches the commit from the promisor remote");
   const displayRoot = root ?? optStr(a, "repo_dir");
   if (displayRoot === undefined || displayRoot === "")
     throw new Defer("the base cannot be verified against the target");
-  throw new PyValueError(unverifiedReviewBase(git, a, displayRoot, base, head, merged, targetTip));
+  return {
+    ok: false,
+    error: unverifiedReviewBase(git, a, displayRoot, base, head, merged, targetTip),
+  };
 }
