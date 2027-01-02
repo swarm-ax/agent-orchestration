@@ -23,7 +23,7 @@ export const PYTHON_UNAVAILABLE =
   "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
 
 /** The interpreter at this path now; a daemon compares it with the one it recorded at startup. */
-export function interpreterAt(path: string): Interpreter | undefined {
+function interpreterAt(path: string): Interpreter | undefined {
   try {
     accessSync(path, constants.X_OK);
     const stat = statSync(path, { bigint: true });

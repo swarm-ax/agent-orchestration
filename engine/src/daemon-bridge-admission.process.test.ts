@@ -128,9 +128,25 @@ await test("R2: non-regular bridge.py or orch.py (directory or FIFO) refuses spl
 });
 
 await test("R3: LanePool.blockPython rejects missing or unreadable bridge.py or orch.py with zero spawns", async (t) => {
-  const cases: { name: string; rel: string; mode: "rm" | "chmod" }[] = [
+  const cases: {
+    name: string;
+    rel: string;
+    mode: "rm" | "chmod" | "embed-rm" | "embed-ok";
+    allow?: boolean;
+  }[] = [
     { name: "missing bridge.py", rel: "engine/bridge.py", mode: "rm" },
     { name: "missing orch.py", rel: "skills/agent-orchestration/scripts/orch.py", mode: "rm" },
+    {
+      name: "embedded mode missing orch.py",
+      rel: "skills/agent-orchestration/scripts/orch.py",
+      mode: "embed-rm",
+    },
+    {
+      name: "embedded mode readable orch.py",
+      rel: "skills/agent-orchestration/scripts/orch.py",
+      mode: "embed-ok",
+      allow: true,
+    },
     ...(isRoot
       ? []
       : [
@@ -162,7 +178,18 @@ await test("R3: LanePool.blockPython rejects missing or unreadable bridge.py or 
           filter: (p) => !p.endsWith("__pycache__"),
         },
       );
-      if (c.mode === "rm") rmSync(target, { force: true });
+      if (c.mode === "embed-rm" || c.mode === "embed-ok") {
+        const bs = join(box, "engine/src/bridge-script.ts");
+        writeFileSync(
+          bs,
+          readFileSync(bs, "utf8").replace(
+            'const EMBEDDED: string = "";',
+            'const EMBEDDED: string = "pass";',
+          ),
+        );
+        rmSync(join(box, "engine/bridge.py"), { force: true });
+        if (c.mode === "embed-rm") rmSync(target, { force: true });
+      } else if (c.mode === "rm") rmSync(target, { force: true });
       else chmodSync(target, 0o000);
       const poolUrl = pathToFileURL(join(box, "engine/src/daemon-pool.ts")).href;
       const script = `
@@ -195,10 +222,15 @@ await test("R3: LanePool.blockPython rejects missing or unreadable bridge.py or 
         const req = { jsonrpc: "2.0", id: 7, method: "mutate", params: { command: "probe", argv: [] } };
         const line = JSON.stringify({ env: {} }) + "\\t" + JSON.stringify(req);
         const direct = await pool.dispatch(line, req, undefined, { python: true });
-        assert.ok(direct.includes("-32000") && direct.includes("Python unavailable"), direct);
-        const deferred = await pool.dispatch(line, req);
-        assert.ok(deferred.includes("-32000") && deferred.includes("Python unavailable"), deferred);
-        assert.equal(pySpawns, 0);
+        if (${c.allow === true ? "true" : "false"}) {
+          assert.ok(direct.includes('"status":0'), direct);
+          assert.equal(pySpawns, 1);
+        } else {
+          assert.ok(direct.includes("-32000") && direct.includes("Python unavailable"), direct);
+          const deferred = await pool.dispatch(line, req);
+          assert.ok(deferred.includes("-32000") && deferred.includes("Python unavailable"), deferred);
+          assert.equal(pySpawns, 0);
+        }
         await pool.close();
       `;
       execFileSync(process.execPath, ["--input-type=module", "-e", script], {
@@ -214,7 +246,9 @@ await test("R4: bundled daemon skips watching unreadable or absent bridge.py and
     engineVersion: "0.0.0-test",
     sourceTree: "b".repeat(40),
   });
-  const modes: ("chmod" | "absent")[] = isRoot ? ["absent"] : ["chmod", "absent"];
+  const modes: ("chmod" | "absent" | "orch-chmod")[] = isRoot
+    ? ["absent"]
+    : ["chmod", "absent", "orch-chmod"];
   for (const mode of modes) {
     await t.test(`bridge.py ${mode}`, async (st) => {
       const { dir, remote } = await setup(st, "off");
@@ -224,8 +258,15 @@ await test("R4: bundled daemon skips watching unreadable or absent bridge.py and
       const bundlePath = join(dir, "engine/src/review.mjs");
       writeFileSync(bundlePath, bundledCode);
       const bridgePath = join(dir, "engine/bridge.py");
+      const orchPath = join(dir, "skills/agent-orchestration/scripts/orch.py");
       if (mode === "absent") rmSync(bridgePath, { force: true });
-      else {
+      else if (mode === "orch-chmod") {
+        rmSync(bridgePath, { force: true });
+        chmodSync(orchPath, 0o000);
+        st.after(() => {
+          if (existsSync(orchPath)) chmodSync(orchPath, 0o644);
+        });
+      } else {
         chmodSync(bridgePath, 0o000);
         st.after(() => {
           if (existsSync(bridgePath)) chmodSync(bridgePath, 0o644);
@@ -289,9 +330,23 @@ await test("R4: bundled daemon skips watching unreadable or absent bridge.py and
         if (prevSkill === undefined) delete process.env.AO_SKILL_DIR;
         else process.env.AO_SKILL_DIR = prevSkill;
       });
+      const before = tree(dir);
       const replyRaw = await remote(raw, undefined, 15_000);
       assert.ok(replyRaw !== undefined, `missing reply (stderr=${stderr})`);
       const replies = JSON.parse(replyRaw) as Reply[];
+      if (mode === "orch-chmod") {
+        assert.deepEqual(
+          replies.map(({ id, error }) => ({ id, error })),
+          [
+            { id: 7, error: { code: -32000, message: pythonUnavailable } },
+            { id: 8, error: { code: -32000, message: pythonUnavailable } },
+          ],
+          `${mode}: ${replyRaw}`,
+        );
+        assert.equal(existsSync(spyLog), false, "orch-chmod must not spawn Python");
+        assert.deepEqual(tree(dir), before);
+        return;
+      }
       assert.deepEqual(
         replies.map((r) => [r.id, r.result?.status]),
         [

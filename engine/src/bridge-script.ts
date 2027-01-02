@@ -38,14 +38,11 @@ export function activeBridge(dir = ""): string | undefined {
   return readable(file) ? file : undefined;
 }
 
-export function hasBridge(scripts?: string): boolean {
+export function hasBridge(scripts: string): boolean {
   const file = activeBridge();
-  const scriptsOk = scripts === undefined || readable(join(scripts, "orch.py"));
-  if (file !== undefined) {
-    const target = diskOrch(file);
-    return target !== undefined && readable(target) && scriptsOk;
-  }
-  return EMBEDDED !== "" && scriptsOk;
+  const target =
+    file !== undefined ? diskOrch(file) : EMBEDDED !== "" ? join(scripts, "orch.py") : undefined;
+  return target !== undefined && readable(target);
 }
 
 /**
