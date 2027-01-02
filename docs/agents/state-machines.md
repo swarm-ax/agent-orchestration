@@ -43,3 +43,119 @@ transition entry point.
 
 Verify that rejected events preserve the current state. For admission
 decisions, apply the [fail-closed rule](../../CODING_STANDARDS.md#fail-closed-admission).
+
+## Single-owner cache
+
+### Ownership, identity, and state classes
+
+Assign one store owner per durable path or format. When two stores share a
+path with incompatible shapes, fail closed before writing: SQLite receipts in
+`engine/src/idempotency-sqlite.ts` refuse a directory at `.idempotency`, while
+`skills/agent-orchestration/scripts/orch_idempotency.py` calls `os.makedirs` on
+that path.
+
+Separate **memoized derived results** from **authoritative state**:
+
+- **Memoized derived results** can be dropped and recomputed safely. Valid
+  deterministic negatives are cacheable results—for example,
+  `VersionReplay` with `tag: "replay"` and `conflict: true` in
+  `engine/src/commands/landing/version-observation.ts`—while `Unavailable`
+  (`outcome.tag !== "replay"`) is skipped by `saveCache`.
+- **Authoritative state** carries retry, conflict, or cooldown obligations
+  that survive cache drops: unfinished reservations in
+  `engine/src/idempotency-receipt.ts` and `engine/src/idempotency-sqlite.ts`,
+  and `backoff_until` written after HTTP 429 in
+  `engine/src/commands/assets/probe-sampler-claude.ts`.
+
+Bind the cache key to every input that changes the decision, then run
+post-lookup liveness validation when inputs live outside the key:
+
+- **Env binding:** hash environment inputs only on env-dependent decision
+  paths. `envDigest` and `stateDigest` in `version-observation.ts` run only
+  when `this.env !== undefined`, scoping the cost away from unrelated injected
+  Git adapters.
+- **Schema version:** version persisted or cross-version caches; keep
+  in-memory `Map` caches (such as `ReplayCache`) unversioned.
+- **Post-lookup hit validation:** re-check external state before returning a
+  hit. `attrsMatch` in `version-observation.ts` re-runs recorded `check-attr`
+  probes after `replayCache.get(key)` and treats a missing or mismatched probe
+  as a miss.
+- **Write binding (distinct from hit validation):** guard cache writes so
+  only a request whose identity remains bound overwrites cached state.
+  `stillBound()` in `probe-sampler-claude.ts` guards both HTTP 200
+  `saveCache` and HTTP 429 `rewriteCache` calls. On disk reads, `readCache` and
+  `evaluateCaches` in `engine/src/commands/assets/probe-claude-cache.ts`
+  enforce TTL/window freshness and reject entries reflecting the current token
+  (no stored digest comparison). Separately, `wrapPlan` in
+  `engine/src/commands/assets/probe-targets.ts` re-checks `verifyToken()`
+  against `tokenDigest` before using a cached public Claude result; `realId`
+  falls back to `dir.lexical` when `tryRealpath(dir.open)` fails.
+- **Advisory peek vs lock:** any read before acquiring a lock is an **advisory
+  peek**. Re-read authoritative state under the lock before writing or
+  replaying—as `fileFlock` in `engine/src/idempotency-store.ts` peeks via
+  `admission`/`standing` and `settle` in `idempotency-receipt.ts` re-reads
+  under the key lock.
+
+### Contract-derived cache matrix
+
+Derive a test matrix from the cache contract. For each row, assert the
+observable outcome, whether work reran vs wrote, and the winning state under
+lock after any advisory peek. Example rows from the caches above:
+
+| Condition | Expected outcome | Work / write |
+| --- | --- | --- |
+| Cold entry | Computed result returned | Computes once; writes if cacheable (`tag: "replay"`, including `conflict: true`) |
+| Valid hit with matching post-lookup probe (`attrsMatch` true) | Cached result returned | Skips recompute and write |
+| Recoverable invalid probe (missing metadata, digest change, or ordinary non-timeout Git error) | `attrsMatch` returns `false` (miss) | Recomputes and saves valid result |
+| Git timeout (`GIT_TIMEOUT_CODE`) during hit revalidation | `rawGit` throws `Defer("git timed out")` before `attrsMatch` returns `false` | Exits `cacheHit`; no recompute, no write |
+| Env or config change on an env-dependent path (`this.env !== undefined`) | Key miss via `stateDigest` | Recomputes under the new key |
+| Active backoff before HTTP request | `checkCaches` returns active wait note | **0** HTTP requests; no cache write |
+| HTTP 429 response after request | `settle` returns wait note | Persists `backoff_until` via `rewriteCache` only when `stillBound()` is true and a writable cache path exists; otherwise returns the note with no write |
+| State changes between advisory peek and lock acquisition | Winning state is the locked re-read in `settle` | Applies conflict, replay, or rerun from the locked read |
+
+*Done when*: every cache contract has one owner per durable path, separates
+memoized results from authoritative state, matches key/validation/write-binding
+scopes to its code path, and covers its applicable matrix rows with observable
+outcome, rerun/write, and locked-state assertions.
+
+## Shared differential vector corpus
+
+### Corpus format and parity
+
+Keep cross-implementation test inputs in one shared corpus so both runners
+exercise the same bytes and sequences. Match the format to the interface under
+test: JSON, JSONL, raw bytes, or executable command sequences.
+
+Examples in this repository:
+
+- `tests/fixtures/projection/*.jsonl` shared by
+  `engine/src/index-store/projection-vectors.test.ts` and
+  `tests/test_projection_vectors.py` (including CRLF/trailing-newline byte
+  variants).
+- Executable mutation sequences in
+  `engine/src/commands-dispatch/admission-differential.process.test.ts` testing
+  `fast(S0 -> S1) == fresh(S1)` against `orch.py`.
+
+### Invariant-driven counterexamples
+
+Add negative and counterexample cases for every new or changed observable
+invariant (boundary inputs, identity/account switches, invalid encodings,
+timeout vs recoverable error, unavailable cache paths), derived directly from
+the contract.
+
+### Deliberate differences
+
+When two implementations intentionally diverge, record the reason in
+`engine/tooling/parity/deliberate-diffs.json` and pair it with a bounded
+executable comparator expectation that pins both replies and side effects:
+
+- `engine/tooling/parity/twin/rows/select-short-ref.ts` pins Python's
+  dispatch/ledger append and the engine's hold with zero writes for
+  `D-3391-short-ref`.
+- `engine/tooling/parity/observation-exception.ts` defines the executable rule
+  for `D-908-observation-only`.
+
+*Done when*: shared vectors match the interface format (JSON, JSONL, raw
+bytes, or executable sequences), every new or changed observable invariant has
+a counterexample case, and each deliberate divergence has both a
+`deliberate-diffs.json` entry and a bounded executable comparator expectation.
