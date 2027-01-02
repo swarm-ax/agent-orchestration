@@ -78,6 +78,20 @@ export type RoutingEnv = {
   lockBudget?: ReviewsLockBudget | undefined;
 };
 
+/** What the commands an escalation prints repeat: its `--repo` directory, and the ledger as typed. */
+export type GivenPlace = { checkout?: string | undefined; ledger: string | undefined };
+
+/** Where an escalation runs, and the repository name it was given. */
+export type EscalationPlace = {
+  env: RoutingEnv;
+  repo: string;
+  /** Whether each `--repo` value still names a directory, or still does not. */
+  unchanged: () => boolean;
+  given: GivenPlace;
+  /** `--repo` names a directory in another user's home. */
+  foreign?: true;
+};
+
 /** The ledger of a call whose assets are in `folder`. */
 export const ledgerFile = (env: RoutingEnv, folder: string): string =>
   env.ledgerPath === undefined ? join(folder, "ledger.jsonl") : resolve(env.cwd, env.ledgerPath);

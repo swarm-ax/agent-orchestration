@@ -41,6 +41,12 @@ export function selectRef(ref: string, repo: string, where: Where): SelectRef {
   return githubClaim(claim, item, where);
 }
 
+/** The claim of `github.com/owner/name#N` in a checkout where no remote proves it. */
+export function unprovenPull(path: string, number: string, where: Where): SelectRef | undefined {
+  const claim = githubClaim(`github.com/${path}`, number, where);
+  return claim.identity["kind"] === "unverified" ? claim : undefined;
+}
+
 function githubClaim(claim: string, item: string, where: Where, route?: string): SelectRef {
   const endpoint = claim.toLowerCase();
   const kind = route === "issues" ? "issue" : "pr";

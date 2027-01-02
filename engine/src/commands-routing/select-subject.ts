@@ -15,7 +15,7 @@ import { strip, type YamlMap } from "../core/yaml.ts";
 import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { selectRef } from "./select-claim.ts";
+import { selectRef, unprovenPull } from "./select-claim.ts";
 import { deferNow, type RoutingEnv, transfersSet } from "./types.ts";
 
 // The refs Python reads a number from: `7`, `#7`, `pr-7` and `name#7`.
@@ -24,6 +24,8 @@ const CLAIM = pythonRegex(String.raw`^(?:pr[-_ #]*|#|[\w./-]+#)?0*([0-9]+)\Z`, "
 // `pr7` and `007` name a number to the claim rules and not to the rows' readers; `item` is what an
 // empty ref cleans to.
 const ODD = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)`, "i");
+
+const DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
 
 type Where = Parameters<typeof git>[0];
 
@@ -54,7 +56,8 @@ function checkoutRemotes(where: Where): ReadonlySet<string> | undefined {
   return remotes;
 }
 
-/** A pull request a remote proves, or a local ref of a ported form. */
+/** A pull request a remote proves, or a local ref of a ported form. In a `given` checkout, also a
+ * pull request no remote proves. */
 export function itemOf(
   ref: string,
   repo: string,
@@ -62,15 +65,18 @@ export function itemOf(
   where: Where,
   env: RoutingEnv,
   evidence: OtherItemEvidence,
+  given = false,
 ): Item {
   // A transfer lets another repository's rows count for this one.
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   const pull = PULL.exec(ref);
-  if (pull !== null) {
+  const unproven =
+    given && pull !== null ? unprovenPull(pull[1] ?? "", pull[2] ?? "", where) : undefined;
+  if (pull !== null && unproven === undefined) {
     const subject = subjectOf(ref, repo, assets, { ...env, cwd: where.cwd }, evidence);
     return { ...subject, number: pull[2] };
   }
-  const { identity, claimItem } = selectRef(ref, repo, where);
+  const { identity, claimItem } = unproven ?? selectRef(ref, repo, where);
   const aliases = repoAliases(assets);
   if (claimItem !== undefined) {
     const label = claimItem.toLowerCase();
@@ -82,7 +88,10 @@ export function itemOf(
       claimItem,
       aliases,
       identity,
-      names: (held) => held.toLowerCase().includes(label),
+      names:
+        given && DIGITS.test(claimItem)
+          ? numbered(claimItem)
+          : (held) => held.toLowerCase().includes(label),
       elsewhere: (row, selecting = false) => {
         // The scan reads the rows of a pull request its URL proves; its cap decisions stay out.
         if (selecting && provenUrl && row["event"] !== "review-cap") return undefined;
