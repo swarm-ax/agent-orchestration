@@ -79,6 +79,8 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
 }
 const allowAutomatic = (rc: RC) =>
   rc.mergeHistory?.active === true || rc.pol.lp.options["chain_automatic_merges"] === false;
+const ownMerge = (chained: unknown, git: Git, rows: Rows, head: string) =>
+  chained !== false && deltas.ownMerge(git, rows, head);
 function matcher(git: Git, paths: string[], automaticAllowed: boolean, probe: boolean) {
   return (old: Range, next: Range) => {
     const text =
@@ -362,8 +364,7 @@ export function checkRanges(ctx: CheckCtx, rows: Row[], a: Row, moved?: () => bo
     const sealed = () => deltas.matcherGit(rc.git, rows, history?.active === true);
     rc.git = sealed();
     const checked = classify(rc, rows);
-    if (history && chained !== false && deltas.ownMerge(rc.git, checked, head))
-      history.active = true;
+    if (history && ownMerge(chained, rc.git, checked, head)) history.active = true;
     rc.git = sealed();
     const ch: Record<string, unknown> = {};
     const m = fullRanges({ ...rc }, checked, base, head, true, w.enter, ch);
