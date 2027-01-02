@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,11 +10,13 @@ import {
   beforeBatch,
   checkStored,
   effectCount,
+  foreseeing,
   markAtomicWrite,
   markWrite,
   newRowId,
   recordedOutputs,
   refreshCache,
+  rehearse,
   resetWrite,
   runInBatch,
   savesNoCache,
@@ -91,6 +93,32 @@ void test("the check of a stored result writes nothing but the caches it refresh
     () => refreshCache(() => markWrite("cache")),
   );
   assert.deepEqual(first, ["reserved"]);
+});
+
+void test("a landing rehearsed past its forge finds its answer and leaves no state file", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "wrote-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  writeFileSync(join(root, "old"), "");
+  const files = nodeStateFiles(root);
+  const staged: string[] = [];
+  const landing = () => {
+    files.makedirs(join(root, "a/b"));
+    files.atomicText("new", "{}");
+    files.unlink("old");
+    // What a landing does before its file is in place is rehearsed too.
+    files.stageText("new", "{}", () => void staged.push("new"));
+    return foreseeing();
+  };
+  assert.equal(rehearse(landing, true), true);
+  assert.deepEqual(staged, ["new"]);
+  assert.equal(foreseeing(), false);
+  // Without a forge to go past, the rehearsal ends at the first state file.
+  const clearing = () => {
+    files.unlink("old");
+    return true;
+  };
+  assert.equal(rehearse(clearing), undefined);
+  assert.deepEqual(readdirSync(root), ["old"]);
 });
 
 void test("a receipt names a state file once it is in place, and not one that failed", (t) => {

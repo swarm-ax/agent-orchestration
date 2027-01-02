@@ -16,6 +16,7 @@ import {
   DEFERRED,
   env,
   FOUR,
+  fresh,
   fx,
   keyed,
   ledger,
@@ -26,7 +27,6 @@ import {
   pick,
   range,
   receipt,
-  receipts,
   REF,
   reviewer,
   round,
@@ -37,7 +37,7 @@ import {
   written,
 } from "./keyed-gates-fixture.test.ts";
 import { gateCall } from "./keyed-gates.ts";
-import { markWrite } from "./wrote.ts";
+import { markWrite, recordForgeRange } from "./wrote.ts";
 
 // What a keyed gate records, and when a stored success may be returned again (#618 B2c).
 const recorded = "review-round --ref beds --run-id rev-1 --result clean --evidence diff-ok"
@@ -227,6 +227,19 @@ void test("a write while a stored success is checked aborts before it lands", ()
   }
 });
 
+void test("the forge range of one call is not in the next call's receipt", () => {
+  const ranges = [{ head: "a" }, undefined];
+  const seen = ranges.map((read) => {
+    const gate = gateCall(pick[0] ?? "", pick.slice(1), { cwd: fx.repo, env }, () => {
+      if (read !== undefined) recordForgeRange(read);
+      return { status: "handled", exitCode: 0, stdout: "", stderr: "" };
+    });
+    const done = gate?.run("ledger", "k");
+    return done && "forge_range" in done ? done.forge_range : undefined;
+  });
+  assert.deepEqual(seen, ranges);
+});
+
 void test("a review-round replay stands below the cap and defers on a cap decision", () => {
   const args = keyed(pass);
   const first = call(false, args);
@@ -258,8 +271,6 @@ void test("land-check: a settled effect stands only for its recorded forge range
   const pr = join(state, "pr.json");
   assert.equal(call(true, [...adapted, "--write-receipt", pr]).status, 0);
   const args = keyed([...adapted, "--receipt", pr, "--operation", "queue"]);
-  assert.deepEqual(call(false, args), DEFERRED);
-  assert.deepEqual(receipts(), []);
   const first = call(true, args);
   assert.equal(first.status, 0, first.stdout);
   assert.ok(receipt().forge_range !== undefined);
@@ -279,7 +290,6 @@ void test("land-check: a settled effect stands only for its recorded forge range
 void test("land-check: an adapter preflight replays only over its approved range", () => {
   approve();
   const args = keyed([...adapted, "--write-receipt", join(state, "pr.json")]);
-  assert.deepEqual(call(false, args), DEFERRED);
   const first = call(true, args);
   assert.equal(first.status, 0, first.stdout);
   assert.deepEqual(call(false, args), first);
@@ -297,9 +307,11 @@ void test("land-check: a keyed plan transfer is always left to Python", () => {
   add(reviewed);
   const args = keyed([...adapted, "--write-receipt", join(state, "pr.json"), "--plan-ref=beds"]);
   assert.deepEqual(call(false, args), DEFERRED);
+  assert.deepEqual(operations(), []);
   const first = call(true, args);
   assert.equal(first.status, 0, first.stdout + first.stderr);
   assert.deepEqual(call(false, args), DEFERRED);
+  assert.deepEqual(operations(), ["read"]);
   assert.deepEqual(call(true, args), first);
 });
 
@@ -323,6 +335,18 @@ void test("both engines record the same outputs for a round over a range and for
     assert.equal(seen[0]?.status, 0);
     assert.deepEqual(seen[1], seen[0]);
   }
+});
+
+void test("a receipt written over the ledger is an output file on both engines", () => {
+  const seen = [true, false].map((python) => {
+    fresh();
+    approve();
+    const first = call(python, keyed([...adapted, "--write-receipt", ledger]));
+    const { streams, files } = receipt();
+    return { first, streams, files };
+  });
+  assert.deepEqual(seen[0]?.files, [{ path: ledger, transient: true }]);
+  assert.deepEqual(seen[1], seen[0]);
 });
 
 void test("land-check: a held first run completes its receipt with the gate index", () => {

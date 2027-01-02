@@ -65,7 +65,7 @@ export function runKeyed(
   const admit =
     gate &&
     (() => {
-      // A fresh forge call belongs to Python, which then finds the store as it was.
+      // This first run is Python's, which then finds the store as it was.
       if (!gate.probe) return false;
       const seen = gate.probe();
       if (!unkeyed(seen)) return true;

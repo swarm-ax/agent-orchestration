@@ -148,7 +148,7 @@ export function nodeCompositorPorts(
     // One-call landing buffers output. Pass its emitter explicitly so scriptc can type the receiver.
     reportGithubCi(_r, pr, dl, emit) {
       const ev = (it: ld.ForgeItem, h: string, d: number | undefined) =>
-        f.githubCheckEvidence(nf.p9a.nodeGhContext({ ...envO }), it, h, d);
+        f.githubCheckEvidence(nf.p9a.landingGhContext({ ...envO }), it, h, d);
       f.reportGithubLandingCi(ev, ghCache, pr.item, pr.state.head, dl, emit ?? o.out);
     },
     prepareReviewsLockDir: (p) => files.makedirs(f.pySplit(lockPath(p))[0]),

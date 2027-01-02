@@ -70,7 +70,8 @@ export const PLAN = `# Demo
 /** A high-risk landing then needs a reviewer from another family. */
 export const crossFamily = (): void =>
   writeFileSync(fx.assets, ASSETS.replace("risk: false", "risk: true"));
-beforeEach(() => {
+/** The host as every test finds it: no ledger rows, receipts or forge calls. */
+export function fresh(): void {
   rmSync(state, { recursive: true, force: true });
   mkdirSync(state);
   writeFileSync(fx.assets, ASSETS);
@@ -78,7 +79,8 @@ beforeEach(() => {
   writeFileSync(live, JSON.stringify(range()));
   rmSync(calls, { force: true });
   git(fx.repo, ["checkout", "-q", "-B", "feat", fx.head]);
-});
+}
+beforeEach(fresh);
 
 export const env: Record<string, string> = {
   ...fx.env,
@@ -92,7 +94,10 @@ export function call(
   args: readonly string[],
   extra: Record<string, string> = {},
 ): Answer {
-  const vars = { ...env, ...extra, PATH: `${python ? "" : `${stub}:`}${fx.env.PATH}` };
+  // `BIN` holds a caller's own `gh`, or the Python the engine may hand over to.
+  const { BIN = "", ...more } = extra;
+  const path = [BIN, python ? "" : stub, fx.env.PATH].filter(Boolean).join(":");
+  const vars = { ...env, ...more, PATH: path };
   const done = spawnSync(
     python ? "python3" : process.execPath,
     python ? ["-IB", bridge, "--cli", ...args] : [cli, ...args],
@@ -114,7 +119,11 @@ export const rows = (): Record<string, unknown>[] =>
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 export const add = (row: Record<string, unknown>): void =>
   writeFileSync(ledger, JSON.stringify(row) + "\n", { flag: "a" });
-type Receipt = { streams?: string[]; files?: { path: string }[]; forge_range?: unknown };
+type Receipt = {
+  streams?: string[];
+  files?: { path: string; transient: boolean }[];
+  forge_range?: unknown;
+};
 export const receipts = (): string[] =>
   existsSync(store) ? readdirSync(store).filter((name) => name.endsWith(".json")) : [];
 export const receipt = (): Receipt =>

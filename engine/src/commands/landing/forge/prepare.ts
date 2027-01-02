@@ -1,9 +1,9 @@
 // F9.11-F9.15 (P10), the rest of `orch_landing_preflight._prepare_landing` after the live range read:
 // the approved range, the coordinates, the missing commits fetched, the receipt checked, the review
 // base and the supplied `--base`/`--head`. It updates the namespace record as Python updates `a`.
-import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
+import { recordForgeRange } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
-import { given, landCheckCommand, optStr } from "../command.ts";
+import { given, landCheckCommand, optStr, shellLine } from "../command.ts";
 import { forgeRef } from "../forge-item.ts";
 import type { ForgeItem } from "../forge-item.ts";
 import { landingMergeBase } from "./base-invariant.ts";
@@ -69,7 +69,7 @@ function fetchRecovery(ports: PreparePorts, a: Record<string, unknown>, input: P
   const observed = a["adapter"] === "github" && given(a, "_observed_landing");
   const refs = observed ? [field(current, "base"), `refs/pull/${item.itemId}/head`] : [];
   const argv = ["git", "-C", repoDir, "fetch", remote, ...refs];
-  a["_landing_recovery"] = argv.map(shellQuote).join(" ");
+  a["_landing_recovery"] = shellLine(argv);
 }
 
 /** What P10 reads from `a` and the receipt, read before the fetch so that a defer comes first: a
@@ -118,6 +118,7 @@ export function prepareRange(
   const observed = effectCoordinates(current);
   const read = early(a, input);
   a["_observed_range"] = observed;
+  recordForgeRange(observed);
   if (read.approved !== undefined && !sameItem(read.approved, observed))
     throw new PyValueError(`forge range changed since approval; run ${read.unapproved}`);
   const [base, head] = [field(current, "base"), field(current, "head")];

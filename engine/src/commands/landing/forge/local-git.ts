@@ -12,6 +12,7 @@ import { runGit } from "../../../core/entry.ts";
 import type { Exec, GitOptions, GitResult } from "../../../core/entry.ts";
 import { splitLines } from "../../../core/yaml.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
+import { markForge } from "../../../slice-router/wrote.ts";
 import { isCommitSha, reviewCommit } from "../../review/refs.ts";
 import type { Git } from "../../review/refs.ts";
 import { Defer } from "../../review/report-text.ts";
@@ -165,6 +166,7 @@ export function ensureCommitsLocal(
       if (error instanceof DeadlineExpired) return false;
       throw error;
     }
+    markForge();
     const run = runGit(ports.exec, [...FETCH, remote, what], {
       cwd: repoDir,
       env,

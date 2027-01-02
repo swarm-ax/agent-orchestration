@@ -32,12 +32,14 @@ export type Receipt = {
   result: Output | undefined;
   /** Undefined when the recorded outputs have a shape only a durable replay refuses. */
   outputs: RecordedOutputs | undefined;
-  /** `forge_range`, which only Python records. */
+  /** `forge_range`, which a landing over a live range records. */
   range: PyJson | undefined;
 };
 /** `message` is the text Python's CLI prints after `action: `. */
 export type Outcome = { result: Output } | { code: -32000 | -32603; message: string } | undefined;
-export type Completion = { result: Output } & Outputs;
+export type Completion = { forge_range?: unknown; result: Output } & Outputs;
+/** A call that stopped once its key was reserved, with the text that replaces `INTERRUPTED`. */
+export type Stopped = { stopped: string };
 /** Whether a stored result still stands: it, the hold that replaces it, or `undefined` for Python. */
 export type Revalidate = (previous: Output, range: unknown) => Output | undefined;
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
@@ -56,7 +58,7 @@ export type IdempotencyBackend = (
   key: string,
   days: number,
   reservation: Reservation,
-  invoke: () => Completion | undefined,
+  invoke: () => Completion | Stopped | undefined,
   options?: Options,
 ) => Outcome;
 /** One key's receipt in a store, used while the store's lock is held. */
@@ -204,7 +206,7 @@ export function settle(
   slot: Slot,
   expiry: number,
   reservation: Reservation,
-  invoke: () => Completion | undefined,
+  invoke: () => Completion | Stopped | undefined,
   { durable, revalidate }: Options,
   state: { published: boolean },
 ): Outcome {
@@ -232,7 +234,8 @@ export function settle(
     invoke,
     durable !== undefined,
   );
-  if (!output) return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
+  if (!output || !("result" in output))
+    return state.published ? { code: -32603, message: output?.stopped ?? INTERRUPTED } : undefined;
   slot.write(receiptText({ ...reservation, ...output }), true);
   state.published = true;
   const { streams, files } = output;

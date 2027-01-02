@@ -204,11 +204,13 @@ void test("F4: absent --state-db is not created when a step is refused", (t) => 
   }
 });
 
-void test("R2-F3: keyed gate without admit callback does not invoke generic non-gate dispatch probe", (t) => {
-  for (const argv of [
-    ["--status", "--ref", "item-1", "--risk", "low"],
-    ["--operation", "merge", "--ref", "item-1", "--risk", "low"],
-  ]) {
+void test("R2-F3: a keyed forge gate runs its own probe once and names its defer, where Python may not run", (t) => {
+  const handler = { status: "defer", reason: "fixture handler" } as const;
+  for (const [argv, allowPython] of [
+    [["--status", "--ref", "item-1", "--risk", "low"], false],
+    [["--operation", "merge", "--ref", "item-1", "--risk", "low"], false],
+    [["--operation", "merge", "--ref", "item-1", "--risk", "low"], true],
+  ] as const) {
     const fx = pipeFixture(t);
     let calls = 0;
     const ctx = {
@@ -220,6 +222,7 @@ void test("R2-F3: keyed gate without admit callback does not invoke generic non-
           AGENT_ORCHESTRATION_ASSETS: join(fx.home, "assets.yaml"),
         },
         assets: { preferences: { runtime: { engine: "ts" } } },
+        allowPython,
         nativeAvailable: false,
         nodeAvailable: true,
       },
@@ -229,13 +232,14 @@ void test("R2-F3: keyed gate without admit callback does not invoke generic non-
       [...argv, "--idempotency-key", "sample"],
       () => {
         calls++;
-        return { status: "defer", reason: "fixture handler" };
+        return handler;
       },
       ctx,
       fileFlock,
     );
-    assert.equal(out, undefined, JSON.stringify(argv));
-    assert.equal(calls, 0, JSON.stringify(argv));
+    assert.deepEqual(out, allowPython ? undefined : handler, JSON.stringify(argv));
+    assert.equal(calls, 1, JSON.stringify(argv));
+    assert.equal(existsSync(join(fx.home, ".idempotency")), false, JSON.stringify(argv));
   }
 });
 

@@ -177,7 +177,7 @@ export function precheckLandBeforeWrite(
     readonly record: Readonly<Record<string, unknown>>;
     readonly assets: rh.RoundAssets["map"];
   },
-  opts: Pick<nf.p9a.NodeLandingEnv, "env">,
+  opts: Pick<nf.p9a.NodeLandingEnv, "cwd" | "env">,
 ): void {
   const { a, path, repoDir, ref, record, assets } = ctx;
   if (a.merge_from !== undefined && a.merge_from !== null) rh.defer("review scope");
@@ -196,5 +196,7 @@ export function precheckLandBeforeWrite(
   if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
   nf.checkGlobalPools(assets, ld.optStr(a, "available"));
   nr.watchInputs(repoDir, [], opts.env, true)();
+  if (ld.named(a, "adapter"))
+    nf.p9a.foreseeForge({ cwd: opts.cwd, env: opts.env, out: () => undefined }, a);
   precheckPriorLedgerRows(path, ref, record);
 }

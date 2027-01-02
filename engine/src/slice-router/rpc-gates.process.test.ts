@@ -135,28 +135,33 @@ void test("caller assets and explicit assets can each veto a gate before receipt
   assert.equal(existsSync(store), false);
 });
 
-void test("explicit harness and a first forge call defer without a gate effect", async () => {
+void test("an explicit harness defers and a first forge call runs behind its receipt", async () => {
   const req = request("review-round", gates["review-round"]);
   const params = { ...req.params, harness: "t3" };
   assert.equal(await rpc({ ...req, params }), undefined);
   const adapter = join(fx.dir, "adapter");
   const called = join(state, "called");
   writeFileSync(adapter, "#!/bin/sh\ntouch '" + called + "'\nexit 1\n", { mode: 0o755 });
-  assert.equal(
-    await rpc(
-      request("land-check", [
-        ...gates["land-check"],
-        "--target",
-        "github.com/org/demo#15",
-        "--adapter",
-        adapter,
-      ]),
-    ),
-    undefined,
-  );
+  const forge = [...gates["land-check"], "--target", "github.com/org/demo#15"];
+  forge.push("--adapter", adapter);
+  for (const left of [
+    ["--clear-followup", "fu-1"],
+    ["--plan-ref", "beds"],
+  ])
+    assert.equal(await rpc(request("land-check", [...forge, ...left])), undefined);
   assert.equal(existsSync(called), false);
   assert.equal(read(ledger), "");
   assert.equal(existsSync(store), false);
+  const landing = request("land-check", [...forge, "--write-receipt", join(state, "pr.json")]);
+  const first = await rpc(landing);
+  const { result } = first as { result: { status: number; stdout: string } };
+  assert.equal(result.status, 3, result.stdout);
+  assert.ok(result.stdout.startsWith("action: hold landing; check the forge adapter's read"));
+  assert.ok(existsSync(called));
+  // Both engines give that answer again and ask nobody.
+  rmSync(called);
+  assert.deepEqual([child(landing, true), await rpc(landing)], [first, first]);
+  assert.equal(existsSync(called), false);
 });
 
 void test("RPC keeps gate argument boundaries and validates required groups before keys", async () => {

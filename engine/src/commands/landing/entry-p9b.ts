@@ -75,7 +75,7 @@ export function landCheckNamespace(
   };
   if (opts.closing) co.closing = opts.closing;
   const env: Env = Object.assign({}, opts, { out: print });
-  return withReplay(
+  const landed = withReplay(
     opts,
     co,
     (exec) => {
@@ -99,6 +99,20 @@ export function landCheckNamespace(
       return { rc: 1, lastReason: "landing-check" };
     },
   );
+  // Python keeps this range on the landing's own namespace, not on the review's.
+  nf.p9a.recordForgeRange(undefined);
+  return landed;
+}
+
+/** A plain answer would skip the receipt of the key. argparse also takes a prefix such as
+ * `--idempotency` for it. */
+function parseUnkeyed(
+  ...args: Parameters<typeof parseLandCheck>
+): ReturnType<typeof parseLandCheck> {
+  const parsed = parseLandCheck(...args);
+  return parsed.status === "ok" && "idempotency_key" in parsed.namespace
+    ? { status: "defer", reason: "--idempotency-key" }
+    : parsed;
 }
 
 export function landCheckCmd(
@@ -114,7 +128,7 @@ export function landCheckCmd(
   if (argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")))
     return { status: "defer", reason: "--idempotency-key" };
   const home = opts.home ?? opts.env["HOME"];
-  const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
+  const p = parseUnkeyed(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
   if (p.status !== "ok") return p;
   const lines: string[] = [];
   const co: NodeCompositorOptions = {

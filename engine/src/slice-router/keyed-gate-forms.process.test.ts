@@ -176,8 +176,7 @@ void test("land-check answers --status and --queue-confirmation as before withou
     // An empty key is still a key, which Python refuses.
     assert.deepEqual(call(false, [...args, "--idempotency-key="]), DEFERRED, name);
     const leading = [args[0] ?? "", "--idempotency-key", "k", ...args.slice(1)];
-    if (args.includes("--status")) assert.deepEqual(call(false, leading), DEFERRED);
-    else assert.deepEqual(both(leading, false, written), call(true, leading));
+    assert.deepEqual(both(leading, false, written), call(true, leading));
     rmSync(store, { recursive: true, force: true });
   }
 });

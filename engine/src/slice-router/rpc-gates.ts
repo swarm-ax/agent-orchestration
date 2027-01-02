@@ -68,7 +68,7 @@ export function rpcMutation(
     !nodeRoute(command, argv, { ...env, AGENT_ORCHESTRATION_ASSETS: assets }, pipe)
   )
     return;
-  // A fresh forge call belongs to Python. For other fresh keys, check for a
+  // Without a probe a fresh key belongs to Python. For any other, check for a
   // defer up to the first effect, before the store creates its lock directory.
   // Existing keys still go through conflict detection and revalidation.
   const { probe } = gate;

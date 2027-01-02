@@ -12,6 +12,7 @@ import {
   isDurableFailure,
   type Completion,
   type Revalidate,
+  type Stopped,
 } from "./idempotency-receipt.ts";
 import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-key-validation.ts";
 import { dispatchSliceC } from "./slice-router/slice-c.ts";
@@ -40,7 +41,7 @@ export type KeyedRun = (command: string, args: readonly string[], caller: Caller
 /** A gate command: its `vars(args)`, its run behind the reservation and its check of a stored result. */
 export type KeyedGate = {
   ns: Record<string, unknown>;
-  run: (ledger: string) => Completion | undefined;
+  run: (ledger: string, key: string) => Completion | Stopped | undefined;
   revalidate: Revalidate;
   admit?: (() => boolean) | undefined;
 };
@@ -119,10 +120,13 @@ function syncsAlone(
   return durable;
 }
 
-/** A stored queue operation is checked at the forge and writes nothing beside the store. A first one
- * is Python's anyway, and `operator-turn` also names an operation. */
-const besideOf = (command: string, ns: KeyedArgs["ns"]) =>
-  (ns.operation ?? ns.clear_followup ?? null) === null ? BESIDE[command] : undefined;
+/** A stored queue operation is checked at the forge and writes nothing beside the store. A first
+ * `--clear-followup` is Python's anyway. */
+function besideOf(command: string, ns: KeyedArgs["ns"]) {
+  if ((ns.clear_followup ?? null) !== null) return undefined;
+  const beside = BESIDE[command];
+  return beside === "always" && (ns.operation ?? null) !== null ? "run" : beside;
+}
 
 const runSliceC: KeyedRun = (command, args, { cwd, env }) =>
   dispatchSliceC(command, args, {
@@ -197,7 +201,8 @@ export function keyedMutation(
       key,
       Number(days),
       { fingerprint, ledger },
-      () => (gate ? gate.run(ledger) : capture(command, parsed, { ...caller, env }, ledger, run)),
+      () =>
+        gate ? gate.run(ledger, key) : capture(command, parsed, { ...caller, env }, ledger, run),
       {
         durable: durable ? { cwd: caller.cwd, env: caller.env } : undefined,
         revalidate: gate?.revalidate,

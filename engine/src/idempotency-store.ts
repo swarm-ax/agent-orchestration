@@ -23,6 +23,7 @@ import {
   type Completion,
   type IdempotencyBackend,
   type Outcome,
+  type Stopped,
 } from "./idempotency-receipt.ts";
 import { BACKEND_ENV, sqliteReceipts } from "./idempotency-sqlite.ts";
 
@@ -133,7 +134,7 @@ export const fileFlock: IdempotencyBackend = (
       }
     },
   };
-  const use = (run: () => Completion | undefined, cleaned: boolean) =>
+  const use = (run: () => Completion | Stopped | undefined, cleaned: boolean) =>
     attempt((state) => {
       try {
         return locked(own, true, () => settle(slot, expiry, reservation, run, options, state));

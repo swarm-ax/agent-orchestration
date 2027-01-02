@@ -3,3 +3,5 @@ export * from "./node-execution.ts";
 export * from "./node-forge.ts";
 export { unnamedAdmission } from "./landing-admission.ts";
 export * from "./node-preflight.ts";
+export { foreseen, likelyRange } from "./likely-range.ts";
+export { orLikely, recordForgeRange } from "../../slice-router/wrote.ts";

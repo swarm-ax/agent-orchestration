@@ -94,12 +94,13 @@ void test("a store that refuses a key before Python writes gives Python's refusa
   assert.deepEqual(files(), [".sweep.lock"]);
 });
 
-void test("a first forge call leaves no store and no lock behind", () => {
+void test("a first forge call that is Python's leaves no store and no lock behind", () => {
   approve();
-  for (const args of [preflight, queue]) untouched(args);
+  const python = [preflight, queue].map((args) => [...args, "--plan-ref", "beds"]);
+  for (const args of python) untouched(args);
   assert.equal(files(), undefined);
   mkdirSync(store);
-  for (const args of [preflight, queue]) untouched(args);
+  for (const args of python) untouched(args);
 });
 
 void test("an item whose plan directory is closed is Python's before the store exists", () => {

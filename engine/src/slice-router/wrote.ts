@@ -88,6 +88,12 @@ export function newRowId(): string {
 let target = "";
 let created = new Map<string, boolean>();
 let targets = new Set<string>();
+/** The forge range a landing read (`vars(a)["_observed_range"]`), which a keyed receipt keeps. */
+let forgeRange: unknown;
+export function recordForgeRange(range: unknown): void {
+  forgeRange = range;
+}
+export const recordedForgeRange = (): unknown => forgeRange;
 
 const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage", "review-round"]);
 const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
@@ -135,15 +141,44 @@ export function markLock(): void {
 /** Inside `rehearse` a lock is only assumed and no cache is written, so nothing is created. */
 export const rehearsing = (): boolean => rehearsed;
 
+let foresees = false;
+/** Whether a landing is rehearsed past its forge: then it writes no state file either. */
+export const foreseeing = (): boolean => foresees;
+
 /** `beforeEffects` past the locks: what `work` answers before its first write. A handler that will leave
- * a call to Python says so here, even when it would hold a lock by then. */
-export function rehearse<T>(work: () => T): T | undefined {
+ * a call to Python says so here, even when it would hold a lock by then. With `landing` it also goes
+ * past the state files and past each forge read that `orLikely` can foresee. */
+export function rehearse<T>(work: () => T, landing = false): T | undefined {
   rehearsed = true;
+  foresees = landing;
   try {
     return beforeEffects(work);
   } finally {
     rehearsed = false;
+    foresees = false;
   }
+}
+
+/** What `ask` reads from a forge. A rehearsed landing asks nothing and takes the `likely` answer, so that
+ * it finds what comes after the read. Without one the rehearsal ends there. */
+export function orLikely<T>(ask: () => T, likely: () => T | undefined): T {
+  if (!foresees) return ask();
+  const seen = trips;
+  try {
+    return ask();
+  } catch (error) {
+    const answer = trips === seen ? undefined : likely();
+    if (answer === undefined) throw error;
+    trips = seen;
+    return answer;
+  }
+}
+
+/** Called before a landing starts a forge or a fetch: a keyed call reserves its key first. Only the
+ * check of a stored result asks without one. */
+export function markForge(): void {
+  if (barred || rehearsed) trip();
+  if (!checking) beforeWrite?.();
 }
 
 /**
@@ -210,6 +245,7 @@ export function resetWrite(): void {
   target = "";
   created = new Map();
   targets = new Set();
+  forgeRange = undefined;
 }
 
 function quote(value: string): string {

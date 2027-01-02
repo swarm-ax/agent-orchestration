@@ -101,7 +101,7 @@ export function runReviewRoundCommand(
           cwd: ctx.cwd,
           print: (l) => void out.push(l),
           warn: (l) => void err.push(l),
-          precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { env }),
+          precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { cwd: ctx.cwd, env }),
           landCheck: (landArgs, print) =>
             landCheckNamespace(
               landArgs,

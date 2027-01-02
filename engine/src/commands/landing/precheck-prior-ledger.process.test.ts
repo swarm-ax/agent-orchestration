@@ -142,7 +142,7 @@ function runPrecheck(
   try {
     precheckLandBeforeWrite(
       { a: { target: ref }, path, repoDir: repo, ref, record, assets: new Map() },
-      { env: READ_ENV },
+      { cwd: repo, env: READ_ENV },
     );
     return null;
   } catch (err) {

@@ -77,8 +77,9 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
   const range = (a: ld.LandArgs): f.RangeReadPorts => {
     const [adm, dl] = [p9a.nodeAdmissionPorts(o, a, dec), a["_wait_checks_deadline"]];
     const ad = { raw: a, ledgerRealpath: files.realpath(lp) };
-    const opt = { deadline: typeof dl === "number" ? dl : undefined };
-    return {
+    const likely = () => p9a.likelyRange(a, files, () => readLedger(lp));
+    const opt = { deadline: typeof dl === "number" ? dl : undefined, likely };
+    const ports: f.RangeReadPorts = {
       read: (x) => {
         const raw = p9a.nodeForgeCall(o, x, "read", null, opt) as f.PyObject;
         if (ld.optStr(a, "plan_ref") !== undefined) {
@@ -96,13 +97,18 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
       adapterAdmission: (x, c) => f.adapterAdmission(adm, x, ad, c, opt),
       closingIssues: p9a.f1ClosingIssues(o),
     };
+    return p9a.foreseen(ports, likely);
   };
   const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1]);
   const st = (a: ld.LandArgs) =>
     p9a.nodeStatusPorts(o, a, opts.closing ?? receiptClosing(o, lp, d));
   return {
     target: nodeTargetReader(o, d, as, out),
-    reconcileMergedReceipt: (a) => f.reconcileMergedGithubReceipt(st(a), a, d),
+    reconcileMergedReceipt: (a) =>
+      p9a.orLikely(
+        () => f.reconcileMergedGithubReceipt(st(a), a, d),
+        () => null,
+      ),
     prepare: (a, once, saved) => {
       const local: f.PreparePorts = {
         ...prepGit,

@@ -336,7 +336,6 @@ void test("unverified forms and gates defer whole batches including notification
     ]),
     request("dispatch-check", ["--ref", "item-7", "--expected", "codex:sorrel@medium"]),
     request("review-round", ["--ref", "item-7", "--dirty"]),
-    request("land-check", ["--ref", "item-7", "--risk", "low", "--adapter", join(home, "gh")]),
   ];
   const lines = [];
   for (const call of cases) {

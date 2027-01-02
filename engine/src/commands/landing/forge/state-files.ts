@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 
 import { pyRepr } from "../../../core/policy-text.ts";
 import { readRegularFile } from "../../../regular-file.ts";
-import { markWrite, recordOutput } from "../../../slice-router/wrote.ts";
+import { foreseeing, markWrite, recordOutput } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../../shared/paths.ts";
 import { PyOSError } from "./errors.ts";
@@ -190,6 +190,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles & { stag
     return resolved;
   };
   const makedirs = (name: string): void => {
+    if (foreseeing()) return;
     let [head, tail] = pySplit(name);
     if (tail === "") [head, tail] = pySplit(head);
     if (head !== "" && tail !== "" && !fs.existsSync(at(head))) {
@@ -207,6 +208,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles & { stag
     }
   };
   const stageText: StageText = (path, text, commit, kept = false) => {
+    if (foreseeing()) return commit(() => undefined);
     const temp = pyJoin(pySplit(abspath(path))[0], `.orch-${randomBytes(6).toString("hex")}`);
     const fd = fsCall(() => fs.openSync(temp, "wx", 0o600), temp);
     try {
@@ -232,6 +234,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles & { stag
     stageText,
     atomicText: (path, text, kept) => stageText(path, text, (replace) => replace(), kept),
     unlink: (path) => {
+      if (foreseeing()) return;
       markWrite(at(path));
       return fsCall(() => fs.unlinkSync(at(path)), path);
     },
