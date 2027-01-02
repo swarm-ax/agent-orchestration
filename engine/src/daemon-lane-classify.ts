@@ -2,10 +2,10 @@ import { record } from "./contracts.ts";
 
 export type Lane = "query-fast" | "mutate-fast" | "slow-io";
 
-export const defaultLane2TimeoutMs = 30_000;
+const defaultLane2TimeoutMs = 30_000;
 const minLane2TimeoutMs = 1_000;
 const maxLane2TimeoutMs = 300_000;
-export const slowIoClientHeadroomMs = 5_000;
+const slowIoClientHeadroomMs = 5_000;
 
 const slowCommands = new Set([
   "land-check",
@@ -178,18 +178,4 @@ export function resolveSlowIoDeadline(
     if (isValidLane2TimeoutMs(parsed)) effective = parsed;
   }
   return Math.max(fastDeadlineMs, effective + slowIoClientHeadroomMs);
-}
-
-export function defaultRequestDeadlineMs(
-  raw: string,
-  fastDeadlineMs: number,
-  options?: {
-    explicitTimeout?: number | undefined;
-    serverTimeoutMs?: number | undefined;
-    envTimeoutRaw?: string | undefined;
-  },
-): number {
-  if (options?.explicitTimeout !== undefined) return options.explicitTimeout;
-  if (!isSlowIoRaw(raw)) return fastDeadlineMs;
-  return resolveSlowIoDeadline(options?.serverTimeoutMs, options?.envTimeoutRaw, fastDeadlineMs);
 }
