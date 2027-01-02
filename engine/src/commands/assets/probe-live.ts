@@ -223,15 +223,8 @@ function persistBatch(
   });
 }
 
-function readProbeAssets(
-  raw: string,
-  real: string,
-  ops: tx.AssetsFileOps,
-  init: boolean,
-  requireExisting: boolean,
-): string | undefined {
+function readProbeAssets(real: string, ops: tx.AssetsFileOps, init: boolean): string | undefined {
   try {
-    if (requireExisting) return dec(defaults.readCapabilityAssets(raw));
     const snap = ops.readFile(real);
     if (init || snap !== undefined) h.checkProbeAccess(real);
     return snap === undefined ? undefined : dec(snap.bytes);
@@ -253,14 +246,13 @@ function loadPreflight(p: h.ParsedLiveProbe, o?: LiveProbeOptions) {
   const raw = readPath(cwd, given);
   const ledger = p.ledger === undefined ? undefined : readPath(cwd, p.ledger);
   const catalog = p.catalog === undefined ? undefined : h.catalogPathFromCwd(cwd, p.catalog);
-  const kind = p.capabilities ? p.discovery.kind : undefined;
   const real = h.resolveProbeTarget(raw, ops, "assets");
   const missing = !p.capabilities && h.missingDotAssets(cwd, given, p.init);
-  const text = missing ? undefined : readProbeAssets(raw, real, ops, p.init, kind === "omitted");
+  const text = missing ? undefined : readProbeAssets(real, ops, p.init);
   const loadedCatalog = defaults.loadCatalogOrEmpty(catalog, raw, text !== undefined || p.init);
   if (loadedCatalog === undefined) res.deferNow("catalog");
   const doc = h.probeDocument(text, harness);
-  defaults.checkCapabilityConfiguration(kind, doc.a, { env, home, cwd, raw, ledger });
+  defaults.checkCapabilityConfiguration(p.capabilities, doc.a, { raw, ledger });
   return {
     env,
     home,
@@ -335,6 +327,7 @@ export function runLiveProbeCommand(
       live ? undefined : known.rows,
       options?.onQuotaSamples,
     );
+    defaults.checkFreshCapabilityCache(p, env, history.kind);
     return defaults
       .readyProbe(pre.raw, live, (mark) => {
         const state = { ...initial, ...known, history };

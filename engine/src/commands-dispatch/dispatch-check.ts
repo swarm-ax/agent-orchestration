@@ -214,6 +214,7 @@ function expectedCheck(
     // Python supplies the retry command for a final review without any turn evidence.
     if (
       args.flags.has("--final-review") &&
+      (flagValue(args, "--role") ?? "implementer") === "reviewer" &&
       !args.flags.has("--worker-run") &&
       !args.flags.has("--observed")
     )

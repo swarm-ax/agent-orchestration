@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
 import {
   chmodSync,
   cpSync,
@@ -14,15 +13,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import process from "node:process";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 import { bundleSource } from "../tooling/build-node-bundle.ts";
 import { call, log, setup, tree, type Reply } from "../tooling/daemon-durable.fixture.ts";
 
-const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
+const repoRoot = resolve(import.meta.dirname, "../..");
 const engineRoot = join(repoRoot, "engine");
 const isRoot = process.getuid?.() === 0;
 const pythonUnavailable =
@@ -213,7 +212,6 @@ await test("R3: LanePool.blockPython rejects missing or unreadable bridge.py or 
 await test("R4: bundled daemon skips watching unreadable or absent bridge.py and runs embedded -I -c loader", async (t) => {
   const bundledCode = await bundleSource(engineRoot, {
     engineVersion: "0.0.0-test",
-    sourceHash: "a".repeat(64),
     sourceTree: "b".repeat(40),
   });
   const modes: ("chmod" | "absent")[] = isRoot ? ["absent"] : ["chmod", "absent"];
@@ -255,7 +253,13 @@ await test("R4: bundled daemon skips watching unreadable or absent bridge.py and
       st.after(async () => {
         if (daemon.exitCode === null && daemon.signalCode === null) {
           daemon.kill("SIGTERM");
-          await once(daemon, "close", { signal: AbortSignal.timeout(5_000) });
+          await new Promise<void>((done) => {
+            const timer = setTimeout(done, 5_000);
+            daemon.once("close", () => {
+              clearTimeout(timer);
+              done();
+            });
+          });
         }
       });
       await new Promise<void>((resolveReady, rejectReady) => {

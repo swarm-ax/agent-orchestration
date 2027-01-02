@@ -27,6 +27,7 @@ export type ProbeSample =
       readonly pid: string;
       readonly cfg: Readonly<Record<string, unknown>>;
       readonly result: ProbeRecord;
+      readonly windowKeyOrders?: readonly (readonly string[])[];
     };
 
 export type ProbeTarget =
@@ -60,7 +61,15 @@ export function collectProbeResults(samples: readonly ProbeSample[]): Execution 
       case "verified":
         observed.add(pid);
         rows.push(...quotaSamples(pid, sample.result));
-        acts.push({ ok: true, pid, cfg: sample.cfg, res: sample.result });
+        acts.push({
+          ok: true,
+          pid,
+          cfg: sample.cfg,
+          res: sample.result,
+          ...(sample.windowKeyOrders === undefined
+            ? {}
+            : { windowKeyOrders: sample.windowKeyOrders }),
+        });
         break;
       default:
         sample satisfies never;

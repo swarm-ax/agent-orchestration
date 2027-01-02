@@ -129,7 +129,7 @@ const locked: Row[] = [
           assets.replace("preferences:\n", "preferences:\n  dispatch:\n    verify: off\n"),
         ),
     },
-    expect: "deferred",
+    expect: "answered",
     exit: 0,
   },
 ];

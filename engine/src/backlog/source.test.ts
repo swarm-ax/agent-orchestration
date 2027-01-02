@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { Deferral } from "../commands/shared/result.ts";
 import source from "./fixtures/source.json" with { type: "json" };
 import { decodeForgeCache } from "./forge-cache.ts";
 import { UnsupportedBacklog } from "./identity.ts";
@@ -182,12 +183,20 @@ void test("timestamp offsets are applied before microsecond arithmetic at the sa
   );
 });
 
-void test("unsafe JSON integers cannot become retained evidence or cache observations", () => {
+void test("unsafe JSON integers are rejected in ledger evidence and defer past Python's digit limit in forge cache", () => {
   for (const integer of ["9007199254740993", "-9007199254740993", "9".repeat(4301)]) {
     const evidence = utf8.encode(`{"event":"gate","value":${integer}}\n`);
     assert.throws(() => readBacklogLedger(ledger(new Map([["", evidence]]))), UnsupportedBacklog);
     const cache = utf8.encode(`{"example/widget":{"8":{"state":"closed","value":${integer}}}}`);
-    assert.throws(() => decodeForgeCache(cache, source.nowMicros, 1800), UnsupportedBacklog);
+    if (integer.length > 4300)
+      assert.throws(() => decodeForgeCache(cache, source.nowMicros, 1800), Deferral);
+    else assert.equal(decodeForgeCache(cache, source.nowMicros, 1800).states.length, 1);
+  }
+  for (const depth of [50_300, 60_000]) {
+    const deep = utf8.encode(
+      `{"example/widget":{"8":{"state":"closed"}},"d":${"[".repeat(depth)}${"]".repeat(depth)}}`,
+    );
+    assert.throws(() => decodeForgeCache(deep, source.nowMicros, 1800), Deferral);
   }
 });
 

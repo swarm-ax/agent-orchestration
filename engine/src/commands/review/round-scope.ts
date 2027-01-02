@@ -6,6 +6,7 @@ import { repository } from "../ledger/forge-ref.ts";
 import { complete, derive, type Decoded, type SourceRow } from "../shared/identity-sources.ts";
 import { foreignEvidence, recordedCommits, type Evidence } from "./foreign-rows.ts";
 import { localPr, ownLabel } from "./identity-witnesses.ts";
+import { matchMixed, mixedPre } from "./mixed-ref-spellings.ts";
 import * as ad from "./round-adapters.ts";
 import { rawClaim } from "./round-claim.ts";
 
@@ -274,7 +275,7 @@ function preGitCheck(q: Req, d: Deps, scan: ScopeScan, isPr: boolean, forge: boo
   for (const e of scan.hits) {
     const cc = canonProj(e.proj ?? e.source.project, d.aliases);
     if (isPr) checkLocalPr(e, cc, q, d);
-    else if ((cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases) && !ownForge(e, q)) {
+    else if ((cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases) && !mixedPre(e, q)) {
       if (e.hit[1] || !complete(e.source.derivation) || routeBad(e.source) || isLocalClash(e, q))
         d.defer(deferWhy(q, e.rv, forge));
     }
@@ -323,7 +324,8 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     if (own && !(same && sameDecoded(reqDec, e.decoded))) d.defer(deferWhy(q, e.rv, forge));
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
     const hitSame = own || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
-    const res = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
+    const hit = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
+    const res = hit ?? matchMixed(reqSrc, e, same, reqDec);
     if (res === undefined) d.defer(deferWhy(q, e.rv, forge));
     if (res === "same" && e.rv !== q.label) hasMixed = true;
     return res;

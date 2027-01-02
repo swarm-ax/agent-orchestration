@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { LanePool, classifyLane, parseDaemonLimits, shouldSplitLaneBatch } from "./daemon-lanes.ts";
-import { interpreter } from "./daemon-path.ts";
-import { canUsePython } from "./daemon-worker.ts";
+import { canUsePython, interpreter } from "./daemon-path.ts";
 
 type LaneWorker = ReturnType<NonNullable<ConstructorParameters<typeof LanePool>[0]["spawnWorker"]>>;
 

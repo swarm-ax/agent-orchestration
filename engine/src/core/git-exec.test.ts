@@ -118,10 +118,31 @@ void test("maps spawnSync results to outcomes", () => {
   });
   const timeout = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
   const missing = Object.assign(new Error("spawnSync git ENOENT"), { code: "ENOENT" });
+  const epipe = Object.assign(new Error("spawnSync git EPIPE"), { code: "EPIPE" });
   assert.deepEqual(spawnOutcome(result({ error: timeout })), { kind: "timeout" });
   assert.deepEqual(spawnOutcome(result({ error: missing })), {
     kind: "error",
     message: "spawnSync git ENOENT",
+  });
+  assert.deepEqual(spawnOutcome(result({ error: epipe, status: 129 })), {
+    kind: "exit",
+    status: 129,
+    stdout: base.stdout,
+    stderr: base.stderr,
+  });
+  assert.deepEqual(spawnOutcome(result({ error: epipe, status: 0 })), {
+    kind: "exit",
+    status: 0,
+    stdout: base.stdout,
+    stderr: base.stderr,
+  });
+  assert.deepEqual(spawnOutcome(result({ error: epipe, status: null, signal: null })), {
+    kind: "error",
+    message: "spawnSync git EPIPE",
+  });
+  assert.deepEqual(spawnOutcome(result({ error: epipe, status: null, signal: "SIGTERM" })), {
+    kind: "error",
+    message: "spawnSync git EPIPE",
   });
   assert.deepEqual(spawnOutcome(result({ signal: "SIGTERM" })), {
     kind: "exit",

@@ -40,6 +40,8 @@ const cases: [string, string[], number][] = [
   ["probe", ["--init"], 0],
   ["probe", ["--fresh"], 0],
   ["probe", ["--capabilities"], 0],
+  ["probe", ["--capabilities", "--provider", "claude"], 0],
+  ["probe", ["--capabilities", "--fresh"], 0],
   ["probe", ["--provider", "alpha"], 0],
   ["probe", ["--available", "alpha"], 0],
   ["exhaust", ["alpha", "limit", "--run-id", "fixed"], 0],
@@ -60,7 +62,9 @@ for (const [command, args, code] of cases) {
         fs.writeFileSync(
           assets,
           empty +
-            (args.includes("--fresh") ? "  - id: claude\n" : "  - id: alpha\n    status: ok\n"),
+            (args.includes("--fresh") || args.includes("claude")
+              ? "  - id: claude\n"
+              : "  - id: alpha\n    status: ok\n"),
         );
       if (command === "failure" || command === "exhaust") {
         execFileSync("git", ["init", "-q"], { env });
@@ -119,12 +123,7 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
   const deferrals: [string, string[], string][] = [
     ["exhaust", ["alpha", "limit", "--unknown"], "flag --unknown"],
     ["followups", ["--unknown"], "unsupported flag --unknown"],
-    [
-      "probe",
-      ["--capabilities", "--provider", "claude"],
-      "probe option needs argparse or the Python probe",
-    ],
-    ["probe", ["--capabilities", "--fr"], "provider sampling needs Python"],
+    ["probe", ["--capabilities", "--idempotency-key=test"], "probe --idempotency-key needs Python"],
   ];
   for (const [command, argv, reason] of deferrals) {
     const result = guardDefer([command, ...argv], () => dispatchSliceC(command, argv, ctx));
