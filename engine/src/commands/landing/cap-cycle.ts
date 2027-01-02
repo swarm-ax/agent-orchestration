@@ -34,7 +34,8 @@ function nonblocking(row: Row, options: Row) {
 function cycleOf({ rc, seen, ref }: Input, spend: Row) {
   const env = rc.o.env;
   const git = rev.reviewGit(rc.exec, { cwd: rc.pre.repoDir, env, keepEnv: Object.keys(env) });
-  const target = { ...rc.pre.li.target };
+  const { branch, remote, tip } = rc.pre.li.target;
+  const target = { branch, remote, tip };
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, target, { env });
   const patchChanged: PatchChanged = (prior, base, head) => {
     const { kind, error } = observation.transition(prior, base, head, { allowUnionConflict: true });
