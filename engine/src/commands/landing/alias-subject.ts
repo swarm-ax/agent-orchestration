@@ -2,7 +2,6 @@ import { presentCommits } from "../review/entry.ts";
 import { committedRepoHistory, recordedCommits } from "../review/foreign-rows.ts";
 import { aliasRepo, fetchRepositories, forgeIdentity } from "../review/round-adapters.ts";
 import { asPyRow } from "../review/round-scope.ts";
-import { corrections } from "../review/subject-corrections.ts";
 import { classifySubject } from "../review/subject-identity.ts";
 import type { AliasRequest, Subject } from "./alias-request.ts";
 import {
@@ -43,9 +42,11 @@ export function aliasRequest(
   const [, repo = "", itemId] = pull.exec(raw) ?? [];
   const item = prepared?.item ?? (itemId === undefined ? undefined : { repo, itemId });
   if (item === undefined) return undefined;
-  const [plan, entries] = [ctx.planned(), ctx.load()];
+  const entries = ctx.load();
+  // A correction can change what any row proves, and this port does not read them yet.
+  if (entries.some(([, row]) => row.get("event") === "identity-correction")) return undefined;
   return {
-    ...plan,
+    ...ctx.planned(),
     a,
     given: a["plan"] === true ? replay : a,
     assets,
@@ -60,7 +61,6 @@ export function aliasRequest(
     tip: prepared && { branch: prepared.state.base_ref, sha: prepared.state.base },
     links: prepared?.state.linked_issues ?? [],
     entries,
-    corrected: corrections(entries, plan.aliases),
   };
 }
 
@@ -88,7 +88,6 @@ export function acquireSubject(
     aliases,
     fetched,
     linked,
-    decoded: request.corrected.decoded,
     identity: asPyRow(proof),
     base: { ...at, current: true, name: past?.current ?? null },
     present: ids.size > 0 ? presentCommits(git, ids) : new Set<string>(),

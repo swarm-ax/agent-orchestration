@@ -1,6 +1,5 @@
 import type { YamlMap } from "../../core/yaml.ts";
 import type { Entry } from "../review/entry.ts";
-import type { Corrected } from "../review/subject-corrections.ts";
 import type { classifySubject } from "../review/subject-identity.ts";
 import type { LandArgs } from "./command.ts";
 import type { ForgeItem } from "./forge-item.ts";
@@ -30,6 +29,5 @@ export type AliasRequest = Readonly<
     links: readonly string[];
     owners: readonly LegacyOwner[];
     entries: readonly Entry[];
-    corrected: Corrected;
   }
 >;

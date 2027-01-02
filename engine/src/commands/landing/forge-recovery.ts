@@ -6,7 +6,7 @@ import { scopedEdges } from "./alias-edges.ts";
 import { planEdge } from "./alias-plans.ts";
 import type { AliasRequest, Subject } from "./alias-request.ts";
 import { acquireSubject, aliasRequest, type Context } from "./alias-subject.ts";
-import { needsCorrection, unsettled } from "./correction-needs.ts";
+import { needsCorrection } from "./correction-needs.ts";
 import {
   correctionEdge,
   landCheckCommand,
@@ -62,8 +62,6 @@ function admission(request: AliasRequest, ctx: Context): LandingStop | undefined
   const reasons = view.controllingReasons;
   const tag = subject.rows.some((r) => r.reason === "label_conflict" && r.component === "project");
   const end = (action: string): LandingStop => stop(action, a["plan"] !== true ? 3 : tag ? 0 : 1);
-  const correction = (): LandingStop => end("hold landing; " + correctionEdge(ctx.replay));
-  if (unsettled(request, subject)) return correction();
   const moved = subject.rows.find((r) => r.reason === "move");
   if (moved !== undefined) return end(moveAction(subject, moved, ctx));
   const proven = raw.startsWith("github.com/") || subject.rows.some((r) => r.relation === "same");
@@ -75,7 +73,8 @@ function admission(request: AliasRequest, ctx: Context): LandingStop | undefined
   if (plan.action !== null) return end(plan.action);
   const spent = view.possibleSpend >= view.spendLimit || reasons.includes("cap_decision");
   if (reasons.includes("label_conflict")) return end(conflictAction(request, subject, spent, ctx));
-  return needsCorrection(view, subject) ? correction() : undefined;
+  if (!needsCorrection(view, subject)) return undefined;
+  return end("hold landing; " + correctionEdge(ctx.replay));
 }
 
 type History = {

@@ -1,10 +1,9 @@
 // Whether the ledger leaves open which project owns the request, so an identity must be corrected.
 import { cleanRef } from "../review/node-round-adapters.ts";
 import { isEligibleReview, type possibleReviewSpend } from "../review/possible-spend.ts";
-import { Defer } from "../review/report-text.ts";
 import { pyTruthy } from "../review/round-adapters.ts";
 import { rawClaim } from "../review/round-claim.ts";
-import type { AliasRequest, Subject } from "./alias-request.ts";
+import type { Subject } from "./alias-request.ts";
 
 type View = ReturnType<typeof possibleReviewSpend>;
 const nonblank = (value: unknown): string =>
@@ -60,14 +59,4 @@ export function needsCorrection(view: View, { raw, rows }: Subject): boolean {
         ))
     );
   });
-}
-
-/**
- * Whether a correction this port does not settle can change the identity of a row that counts.
- * Before any forge read Python still answers it.
- */
-export function unsettled({ corrected, source }: AliasRequest, { rows }: Subject): boolean {
-  const open = rows.some((r) => corrected.unproven.has(r.digest) && r.reason !== "no_candidate");
-  if (open && source !== "live") throw new Defer("landing identity correction");
-  return open;
 }
