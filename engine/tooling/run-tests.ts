@@ -356,7 +356,7 @@ async function runTests(values: GroupArgs) {
         }
         if (process.exitCode !== undefined || (!sampler && failed.length > 0)) break;
       }
-      if (stopState.unrecoverable !== null) {
+      if (stopState.unrecoverable !== null && process.exitCode === 1) {
         console.error(`test recovery: ${stopState.unrecoverable}`);
       } else if (failed.length > 0 && process.exitCode === undefined) {
         const recovered =

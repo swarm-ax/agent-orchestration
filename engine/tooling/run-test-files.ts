@@ -234,17 +234,24 @@ export class TestFiles {
     stopOnResult?: (result: FileResult) => string | undefined,
   ): Promise<FileResult[]> {
     const results: FileResult[] = [];
+    let draining = false;
     const runFile = async (file: string) => {
       const result = await this.#runFile(file, logDuration, capture, collectSummary, isolate);
       results.push(result);
-      if (!this.#stopping) {
+      if (!this.#stopping && !draining) {
         const reason = stopOnResult?.(result);
-        if (reason !== undefined) this.stop(1, reason);
+        if (reason !== undefined) {
+          draining = true;
+          process.exitCode ??= 1;
+          console.error(
+            `${reason}; draining in-flight files: ${JSON.stringify([...this.#active.keys()])}`,
+          );
+        }
       }
     };
     const files = paths.values();
     const worker = async () => {
-      while (!this.#stopping) {
+      while (!this.#stopping && !draining) {
         const next = files.next();
         if (next.done === true) return;
         await runFile(next.value);
