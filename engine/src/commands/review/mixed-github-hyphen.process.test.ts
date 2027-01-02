@@ -426,6 +426,35 @@ void test("R1 follow-up: GitHub kind=unknown + proof.fetch vs URL /pull/42 and c
   );
 });
 
+void test("P2: foreign-project and foreign-authority contradictions do not defer proven matches", (t) => {
+  const base = roundRow("github.com/acme/widget#42", { ref_identity: ghUnk("acme/widget", "42") });
+  const otherProj = row("friction", "github.com/other/repo#42", {
+    repo: "other-proj",
+    ref_identity: ghUnk("other/repo", "99"),
+  });
+  const otherAuth = row("friction", "gitlab.example/acme/widget#42", {
+    repo: "other-proj",
+    ref_identity: fgId("gitlab.example", "acme/widget", "99"),
+  });
+  for (const foreign of [otherProj, otherAuth]) {
+    expectParity(t, gh([base, foreign], "github.com/acme/widget#42", ["round"]), (_m, out, rc) => {
+      assert.equal(rc, 0, out);
+      assert.ok(out.includes("round: 2/3"), out);
+    });
+  }
+  // Distinct non-GitHub request vs GitHub candidate returns distinct before cohort checks (never merges).
+  expectParity(
+    t,
+    {
+      remote: FG,
+      seed: [base, otherProj],
+      reqRef: "forge.example/acme/widget#42",
+      modes: ["round"],
+    },
+    (_m, out, rc) => (assert.equal(rc, 0, out), assert.ok(out.includes("round: 1/3"), out)),
+  );
+});
+
 // --- Mandatory negative controls: NEVER merge distinct PRs, zero writes on defer ---
 
 void test("Negative controls: distinct PRs, hyphen-ambiguous slugs, non-GH, 64-char, bad ref_identity", (t) => {
