@@ -46,7 +46,13 @@ function python(argv: readonly string[]): string {
   const [file, lead] = oracle !== "" ? [oracle, []] : ["python3", [skill]];
   const found = spawnSync(file, [...lead, ...argv], {
     cwd: box,
-    env: { ...env, PATH: process.env.PATH, AO_NATIVE: "0", PYTHONDONTWRITEBYTECODE: "1" },
+    env: {
+      ...env,
+      PATH: process.env.PATH,
+      AO_NATIVE: "0",
+      _AO_HANDED_OFF: "1",
+      PYTHONDONTWRITEBYTECODE: "1",
+    },
     encoding: "utf8",
   });
   assert.deepEqual([found.status, found.stderr], [0, ""]);

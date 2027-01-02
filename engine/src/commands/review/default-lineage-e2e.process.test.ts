@@ -449,7 +449,7 @@ void test("C12: Python and TS writes respect the review lock", { timeout: 60000 
       [ORCH_PY, "review-round", ...cleanArgs(ref, repo.base, repo.head1, repo.cwd)],
       {
         cwd: repo.cwd,
-        env: { ...cleanEnv, AO_ENGINE: "python" },
+        env: { ...cleanEnv, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
         encoding: "utf8",
         timeout: 30_000,
       },

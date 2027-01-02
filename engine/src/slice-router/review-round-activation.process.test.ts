@@ -96,7 +96,7 @@ const readRows = (ledger: string): Record<string, unknown>[] =>
         .filter((l) => l !== "")
         .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-void test("review-round routes natively by default and remains outside hybrid activation", () => {
+void test("review-round routes natively by default and stays out of shadow FORMS", () => {
   assert.ok(PORTED_COMMANDS.includes("review-round"), "PORTED_COMMANDS must include review-round");
   assert.ok(
     (SLICE_B_COMMANDS as readonly string[]).includes("review-round"),
@@ -201,7 +201,7 @@ void test("dispatchSliceB runs review-round natively under ts and respects pytho
   assert.equal(readRows(sb.ledger).length, 1);
 });
 
-await test("runNodePorted handles review-round natively under ts and falls back to follow on defer", async () => {
+void test("runNodePorted handles review-round natively under ts and falls back to follow on defer", async () => {
   const repo = makeRepo("wire-node-rr");
   const sb = makeSandbox("wire-node-rr");
   let followCalls = 0;
@@ -263,25 +263,26 @@ await test("runNodePorted handles review-round natively under ts and falls back 
   assert.equal(readRows(sb.ledger).length, 1);
 });
 
-await test("hybrid call NEVER writes review-round with both engines", async () => {
+void test("hybrid call NEVER writes review-round with both engines", async () => {
   const repo = makeRepo("hybrid-no-double");
   const sb = makeSandbox("hybrid-no-double", "version: 1\n");
-  const argv = [
+  const makeArgv = (ledger: string) => [
     "review-round",
     "--self",
     "--ref",
-    "PR-12",
+    "item-12",
     "--run-id",
     "s1",
     "--repo-dir",
     repo.dir,
     "--ledger",
-    sb.ledger,
+    ledger,
     "--now",
     "2026-12-25T10:00:00Z",
   ];
   let pythonCalled = 0;
-  const routerRc = await runNodePorted(argv, {
+  let stdout = "";
+  const routerRc = await runNodePorted(makeArgv(sb.ledger), {
     env: { ...sb.env, AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "1" },
     cwd: repo.dir,
     random: () => 0,
@@ -289,42 +290,35 @@ await test("hybrid call NEVER writes review-round with both engines", async () =
       pythonCalled += 1;
       return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
     },
-    stdout: () => undefined,
+    stdout: (text) => (stdout += text),
     stderr: () => undefined,
   });
-  assert.equal(routerRc, undefined, "hybrid must defer review-round to Python");
+  assert.equal(routerRc, 0, "hybrid must answer non---land review-round natively");
   assert.equal(pythonCalled, 0, "hybrid must not shadow-compare review-round");
-  assert.equal(readRows(sb.ledger).length, 0, "TS engine must write 0 rows under hybrid");
+  assert.ok(stdout.includes("self-review: 1/2 for item-12"), stdout);
+  assert.equal(readRows(sb.ledger).length, 1, "TS engine must write 1 row under hybrid");
 
-  const done = spawnSync(process.execPath, [cli, ...argv], {
+  const sb2 = makeSandbox("hybrid-no-double-cli", "version: 1\n");
+  const done = spawnSync(process.execPath, [cli, ...makeArgv(sb2.ledger)], {
     cwd: repo.dir,
     encoding: "utf8",
     timeout: 60_000,
-    env: { ...sb.env, AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "1" },
+    env: { ...sb2.env, AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "1" },
   });
   assert.equal(done.status, 0, done.stderr);
-  assert.ok(done.stdout.includes("self-review: 1/2 for PR-12"), done.stdout);
-  const rows = readRows(sb.ledger);
-  assert.equal(
-    rows.length,
-    1,
-    `expected exactly 1 row, got ${rows.length}: ${JSON.stringify(rows)}`,
-  );
-  const [first] = rows;
-  assert.ok(first !== undefined);
-  assert.equal(first.event, "self-review");
-  assert.equal(first.run_id, "s1");
+  assert.ok(done.stdout.includes("self-review: 1/2 for item-12"), done.stdout);
+  const rows = readRows(sb2.ledger);
+  assert.equal(rows.length, 1, `expected 1 row, got ${rows.length}: ${JSON.stringify(rows)}`);
+  assert.equal(rows[0]?.event, "self-review");
+  assert.equal(rows[0].run_id, "s1");
 
-  const { records } = readRecords(sb.env);
-  const rr = records.filter((r) => r.command === "review-round");
-  assert.ok(rr.length >= 1, "hybrid must record the deferred review-round call");
-  for (const row of rr) {
-    assert.equal(row.defer, "stage not approved");
-    assert.equal(row.shadow, undefined);
-  }
+  const rr = readRecords(sb2.env).records.filter((r) => r.command === "review-round");
+  assert.ok(rr.length >= 1, "hybrid must record the review-round call");
+  for (const row of rr)
+    assert.deepEqual([row.stage, row.exit, row.defer, row.shadow], [1, 0, undefined, undefined]);
 });
 
-await test("Architect Check #66: two-write fail-closed guard stops after ledger.jsonl and after .gates.json without starting Python", () => {
+void test("Architect Check #66: two-write fail-closed guard stops after ledger.jsonl and after .gates.json without starting Python", () => {
   const repo = makeRepo("two-write-guard");
   const bin = join(box, "py-spy-bin");
   mkdirSync(bin, { recursive: true });
@@ -446,7 +440,7 @@ if (mode === "post-gates") {
   }
 });
 
-await test("review-round exhausts its 30 s budget without Python or ledger writes", async (t) => {
+void test("review-round exhausts its 30 s budget without Python or ledger writes", async (t) => {
   const repo = makeRepo("lock-budget");
   const sb = makeSandbox("lock-budget");
   const lock = sb.ledger + ".reviews.lock.sqlite";

@@ -28,7 +28,7 @@
       "id": "D-3391-review-round-short-ref",
       "ref": "#3391",
       "commands": ["review-round"],
-      "difference": "When a native review-round write that would otherwise exit 0 names no verified repository and this repository has no prior unverified review-round or review-cap rows for that item, Python exits 0 and appends an unverified row. The engine holds (exit 3), prints the exact repair command on stdout with empty stderr, and writes nothing (no ledger bytes, lock files, gate index, or lineage store). Parse errors, unrelated earlier holds (cap, skill version, admission, author conflict, mandatory verification hold), already-started unverified items, and verified or local refs use ordinary comparison.",
+      "difference": "When a native review-round write that would otherwise exit 0 names no verified repository and this repository has no prior unverified review-round or review-cap rows for that item, Python exits 0 and appends an unverified row. The engine holds (exit 3), prints the exact repair command on stdout with empty stderr, and writes nothing (no ledger bytes, lock files, gate index, or lineage store). Parse errors, unrelated earlier holds (cap, skill version, admission, author conflict, mandatory verification hold), already-started unverified items, amendments inheriting a verified ref_identity, and verified or local refs use ordinary comparison.",
       "rule": "r4a-exceptions.ts (isReviewRoundShortRefException) pins the Python oracle reply, writes, and unverified append alongside the exact engine repair command and zero effects; any altered oracle line or extra effect fails."
     },
     {
@@ -51,6 +51,13 @@
       "commands": ["review-round"],
       "difference": "Native review-round writes fixed-format best-effort `lineage:` notices or failure warnings on stderr (lineage-round.ts:56, redesign-close.ts:47-50, round-lineage.ts:165,192, state-store/path.ts:20) only for declared disablement, proven lineage failure, or already-closed-head skip. Successful or rangeless/inapplicable closures emit no warning. Exit code, stdout, ledger rows, and file/forge effects match Python byte-for-byte.",
       "rule": "r4a-exceptions.ts (isLineageStderrException) binds exact stderr lines and cardinality to explicit condition(s) (rejecting duplicates, mismatched causes, and spurious warnings), and requires exact oracle match on exit/stdout/rows/writes/files/forge."
+    },
+    {
+      "id": "D-certified-blobs-warning",
+      "ref": "#617",
+      "commands": ["review-round"],
+      "difference": "When native review-round fails best-effort certified-blob recording on an eligible clean round (lineage-round.ts:32-75,256-293; round-lineage.ts:188-200), it prints one fixed-format `certified blobs not recorded (<cause>); ...` warning on stderr for the closed set of 11 causes only, never for the 3 QUIET intentional-off reasons (`AO_NO_DAEMON=1`, `AO_ENGINE=python`, no state store) or ineligible rounds (`replayed`, `findings`). Exit code, stdout, written ledger row bytes, and auxiliary files match Python byte-for-byte.",
+      "rule": "certified-blobs-warning.process.test.ts runs real `orch.py review-round` vs real TS `review-round` and pins byte-for-byte exit code, stdout, empty Python stderr, exact closed TS stderr warning, ledger row bytes, and files across broken/unreadable/locked stores, all 3 QUIET modes, ineligible rounds, and negative controls; any other difference fails."
     }
   ]
 }

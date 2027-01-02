@@ -203,7 +203,7 @@ function makeFixture(name: string, policy = ""): Fixture {
       AO_ALLOW_PYTHON: "0",
       PATH: `${stubBin}:${BASE_ENV.PATH}`,
     },
-    pyEnv: { ...commonEnv, AO_ENGINE: "python" },
+    pyEnv: { ...commonEnv, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
     setForge,
   };
 }

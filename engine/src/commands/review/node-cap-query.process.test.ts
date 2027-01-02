@@ -152,7 +152,7 @@ function run(name: string, b: string, hd: string, pin: boolean, expected: string
   writeFileSync(ledger, original);
   const py = spawnSync("python3", [orch, "review-round", ...args], {
     cwd,
-    env: { ...options, AO_ENGINE: "python" },
+    env: { ...options, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
     encoding: "utf8",
   });
   const calls = () => readFileSync(trace, "utf8").trim().split("\n");

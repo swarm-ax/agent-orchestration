@@ -11,6 +11,9 @@ const every: Accepts = () => true;
 export const noCheck: Accepts = (argv) =>
   argv.every((arg) => !(arg.startsWith("--c") && "--check".startsWith(arg.split("=")[0] ?? "")));
 
+const noLand: Accepts = (argv) =>
+  argv.every((arg) => !(arg.startsWith("--la") && "--land".startsWith(arg.split("=")[0] ?? "")));
+
 const STAGE_1: ReadonlyMap<string, Accepts> = new Map([
   ["classify", every],
   ["policy", noCheck],
@@ -23,6 +26,7 @@ const STAGE_1: ReadonlyMap<string, Accepts> = new Map([
   ["snapshot", every],
   ["select", every],
   ["scope", every],
+  ["review-round", noLand],
 ]);
 
 /**
@@ -41,6 +45,7 @@ export const PROVEN: ReadonlySet<string> = new Set([
   "snapshot",
   "select",
   "scope",
+  "review-round",
 ]);
 
 /** Is this command line (command first) a form of an approved stage? */

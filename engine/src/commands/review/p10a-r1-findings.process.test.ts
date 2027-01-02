@@ -97,7 +97,12 @@ function runPy(cwd: string, ledger: string, env: Record<string, string>, args: r
       "--now",
       "2026-12-25T10:00:00Z",
     ],
-    { cwd, env: { ...env, AO_ENGINE: "python" }, encoding: "utf8", timeout: 60_000 },
+    {
+      cwd,
+      env: { ...env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
+      encoding: "utf8",
+      timeout: 60_000,
+    },
   );
 }
 

@@ -153,7 +153,7 @@ function comparePair(repoDir: string, sb: ReturnType<typeof makeTwin>, argv: rea
   const common = [...argv, "--repo-dir", repoDir, "--assets", sb.assets, "--now", NOW];
   const py = spawnSync("python3", [ORCH_PY, "review-round", ...common, "--ledger", sb.pyLedger], {
     cwd: repoDir,
-    env: { ...sb.env, AO_ENGINE: "python" },
+    env: { ...sb.env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
     encoding: "utf8",
   });
   const ts = runReviewRoundCommand([...common, "--ledger", sb.tsLedger], {
@@ -535,7 +535,7 @@ for (const mode of cases.split(" ")) {
       const py = spawnSync(
         "python3",
         [ORCH_PY, "review-round", ...common, "--ledger", sb.pyLedger],
-        { cwd, env: { ...sb.env, AO_ENGINE: "python" }, encoding: "utf8" },
+        { cwd, env: { ...sb.env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" }, encoding: "utf8" },
       );
       assert.equal(
         py.status,

@@ -239,7 +239,7 @@ function runPy(argv: readonly string[], cwd: string, sb: Sandbox) {
   const r = spawnSync(
     "python3",
     ["-B", ORCH, "review-round", ...argv, "--repo-dir", cwd, "--ledger", sb.ledger],
-    { cwd, env: { ...sb.env, AO_ENGINE: "python" }, encoding: "utf8" },
+    { cwd, env: { ...sb.env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" }, encoding: "utf8" },
   );
   return { rc: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
 }

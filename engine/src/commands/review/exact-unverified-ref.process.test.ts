@@ -148,7 +148,7 @@ const readRows = (file: string) =>
 function runPy(side: ReturnType<typeof copySide>, args: readonly string[]) {
   const res = spawnSync("python3", ["-IB", ORCH, "review-round", ...args], {
     cwd: side.work,
-    env: side.env,
+    env: { ...side.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
   });
   return { rc: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };

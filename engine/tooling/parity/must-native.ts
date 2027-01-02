@@ -58,7 +58,7 @@ export type Row = {
   expect: string;
   exitCode?: number;
   stage?: number;
-  launcher?: true | "handled";
+  launcher?: true | "handled" | "fallback";
   freshHost?: true;
 };
 export type Gap = { args: string[]; reason: string; owner: string };
@@ -80,8 +80,9 @@ export function readGaps(): Gap[] {
   return JSON.parse(readFileSync(join(shape, "native-gaps.json"), "utf8")) as Gap[];
 }
 
-// CLI-level help can answer before the dispatcher that must-answer.process.test.ts calls.
-const expected = (row: Row): string => (row.launcher === "handled" ? "handled" : row.expect);
+const LAUNCHER_EXPECT = { handled: "handled", fallback: "deferred: launcher" } as const;
+const expected = (row: Row): string =>
+  typeof row.launcher === "string" ? LAUNCHER_EXPECT[row.launcher] : row.expect;
 const expectsFallback = (row: Row): boolean => expected(row).startsWith("deferred: ");
 const covered = (row: Row): boolean =>
   expected(row).startsWith("handled") || row.launcher !== undefined;

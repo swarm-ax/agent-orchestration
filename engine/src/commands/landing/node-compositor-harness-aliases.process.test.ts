@@ -243,7 +243,7 @@ void test("--status reads the aliases of --harness before the environment's", (t
   const named = ["--harness", "t3", "land-check", ...args];
   const py = spawnSync("python3", [ORCH, ...named], {
     cwd: fx.repo,
-    env: { ...env, AO_ENGINE: "python" },
+    env: { ...env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
     encoding: "utf8",
   });
   assert.equal(py.status, 0, py.stderr);
@@ -284,7 +284,7 @@ for (const [name, env, assets] of VALID) {
     const python = spawnSync("python3", [ORCH, "review-round", ...args], {
       cwd: fx.repo,
       encoding: "utf8",
-      env: { ...all, AO_ENGINE: "python" },
+      env: { ...all, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
     });
     assert.equal(python.status, 0, python.stdout + python.stderr);
     const expected = rows(fx.ledger);

@@ -6,7 +6,7 @@ import { repository } from "../ledger/forge-ref.ts";
 import { complete, derive, type Decoded, type SourceRow } from "../shared/identity-sources.ts";
 import { exactUnverified } from "./exact-unverified-ref.ts";
 import { foreignEvidence, recordedCommits, type Evidence } from "./foreign-rows.ts";
-import { localPr, ownLabel } from "./identity-witnesses.ts";
+import { localPr, ownLabel, readerTarget } from "./identity-witnesses.ts";
 import * as mx from "./mixed-ref-spellings.ts";
 import * as ad from "./round-adapters.ts";
 
@@ -365,14 +365,13 @@ export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
     if (["rounds", "finding_total"].includes(reader)) return allowed;
     // #618: reconcile missing checkout advisories on newly admitted foreign rows.
     if (reader === "checkout" && ev.foreign.has(() => rowDigest(r))) return allowed;
-    const prior = decodeRow(r);
-    const ans = compareRefs(prior, ev.reqDec, mergeAliases(d.aliases, prior, ev.reqDec, ns));
+    const [prior, dec] = [decodeRow(r), readerTarget(ev.reqDec, str(r, "repo"), reader)];
+    const ans = compareRefs(prior, dec, mergeAliases(d.aliases, prior, dec, ns));
     const [old, item] = [ok ? "same" : "distinct", claim?.[2]];
     if (ans === "unresolved" && !ok && (!ne(item) || item !== candidateNumber(r))) return allowed;
     const eq = (x: Mark) => x.reader === reader && x.current === old && x.shadow === ans;
     if (ans !== old && !differences.some(eq)) {
-      const rep =
-        prior?.[0] === "claim" && ev.reqDec?.[1] === prior[1] && ev.reqDec[2] === prior[2];
+      const rep = prior?.[0] === "claim" && dec?.[1] === prior[1] && dec[2] === prior[2];
       if (!reported && !rep) {
         reported = true;
         const lbl = advisoryLabel(q.raw, claim);

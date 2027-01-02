@@ -231,6 +231,7 @@ export const nodeCapHooks = (
     assets,
     env,
     ...(cwd === undefined ? {} : { cwd }),
+    ...(shadowMatch === undefined ? {} : { shadowMatch }),
     ...(inp.target === undefined ? {} : { initialTarget: inp.target }),
   });
   const roundPolicy = () => {
