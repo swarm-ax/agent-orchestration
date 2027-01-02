@@ -185,7 +185,7 @@ export function collectLinkedIssueBlockers(r: Rows, ts: Ts, p: string, a?: Alias
   return [...new Set(r.flatMap((e, i) => (hit(e) ? [tagOf(e, i)] : [])))];
 }
 function parseLinks(raw: Links) {
-  const all = (raw ?? []).map(parseCanonicalIssueTarget);
+  const all = Array.from(raw ?? [], parseCanonicalIssueTarget);
   const [parsed, seen] = [[] as T[], new Set<string>()];
   for (const t of all) {
     const k = t === undefined ? "" : `${t.policyRepo}\0${t.policyItem}`;

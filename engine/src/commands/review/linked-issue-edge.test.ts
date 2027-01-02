@@ -338,3 +338,53 @@ void test("legacy flattened URLs, alias resolution, blocker collection, and inva
     PyValueError,
   );
 });
+
+void test("sparse liveLinks arrays reject missing holes as malformed_link on both evaluate and recheck", () => {
+  const sparse: string[] = [];
+  sparse[0] = `${GITHUB}#17`;
+  sparse.length = 2;
+  const ev = evaluateLinkedIssueEdge({
+    prTarget: `${GITHUB}#41`,
+    prProject: "checkout",
+    verifiedBase: BASE,
+    verifiedHead: HEAD,
+    liveLinks: sparse,
+    liveSource: classifyLiveSource("github"),
+    rows: [],
+  });
+  assert.equal(ev.granted, false);
+  assert.equal(ev.reasonCode, "malformed_link");
+
+  const valid = evaluateLinkedIssueEdge({
+    prTarget: `${GITHUB}#41`,
+    prProject: "checkout",
+    verifiedBase: BASE,
+    verifiedHead: HEAD,
+    liveLinks: [`${GITHUB}#17`],
+    liveSource: classifyLiveSource("github"),
+    rows: [
+      legacyRow("https:-github.com-Team-Example-issues-17", {
+        event: "implementation",
+        project: "checkout",
+        digest: "d-i",
+      }),
+      legacyRow("https:-github.com-Team-Example-issues-17", {
+        event: "review-round",
+        project: "checkout",
+        digest: "d-r",
+      }),
+    ],
+  });
+  assert.equal(valid.granted, true);
+  const rc = recheckLinkedIssueEdge({
+    initial: valid,
+    executionTarget: `${GITHUB}#41`,
+    executionBase: BASE,
+    executionHead: HEAD,
+    executionLiveLinks: sparse,
+    executionSource: classifyLiveSource("github"),
+    rows: [],
+  });
+  assert.equal(rc.granted, false);
+  assert.equal(rc.reasonCode, "malformed_link");
+});
