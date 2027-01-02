@@ -163,7 +163,9 @@ void test("overlap skips own ancestors and descendants but checks sibling branch
 void test("overlap distinguishes empty results, truncated data, and a head changed between pages", async () => {
   const clean = fixture([page([pull(5, ["ours"]), pull(6, ["theirs"])])]);
   assert.equal(await clean.run(), 0);
-  assert.deepEqual(clean.lines, ["overlap: no overlaps for #5"]);
+  assert.equal(clean.lines.length, 2);
+  assert.equal(clean.lines[0], "overlap: no overlaps for #5");
+  assert.match(clean.lines[1] ?? "", /^stale-main: unavailable \(/u);
   for (const pages of [
     [page([pull(5, ["ours"]), pull(6, ["theirs"], { changedFiles: 2 })])],
     [page([pull(5, ["ours"])], "next"), new Response("forbidden", { status: 403 })],
