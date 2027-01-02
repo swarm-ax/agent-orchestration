@@ -8,7 +8,7 @@ import { shellQuote as quoted } from "../commands-dispatch/pycompat.ts";
 import { shortRef, startedShort, type ShortRef } from "../commands/review/short-ref.ts";
 import { echoed, rerunArgs } from "../commands/shared/flat-ref.ts";
 import { expandUser } from "../commands/shared/paths.ts";
-import { acceptsSelectArgv } from "./argv.ts";
+import { acceptsSelectArgv, isOptionToken } from "./argv.ts";
 import { SELECT } from "./select-options.ts";
 import { runSelect } from "./select.ts";
 import {
@@ -41,7 +41,7 @@ function readOptions(argv: readonly string[]): Map<string, Option> {
       continue;
     }
     const value = argv[at + 1];
-    if (value === undefined || value.startsWith("-")) continue;
+    if (value === undefined || isOptionToken(value, NAMES)) continue;
     found.set(name, { name, value, at: ++at, prefix: "" });
   }
   return found;
@@ -72,7 +72,7 @@ function shortRefHold(
   const assets = resolve(env.cwd, text("--assets") || env.assetsPath);
   const ledger = resolve(env.cwd, text("--ledger") || join(dirname(assets), "ledger.jsonl"));
   if (startedShort(ref, { where, repo, assets, ledger })) return undefined;
-  if (!acceptsSelectArgv(SELECT, argv)) {
+  if (!acceptsSelectArgv(SELECT, argv, prefix.includes("--"))) {
     if (env.selectCapture !== undefined) env.selectCapture.argvRejected = true;
     deferNow("flag needs argparse");
   }

@@ -29,7 +29,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 type Mode = "python" | "hybrid" | "ts";
 let made = 0;
 // What follows a command that is not the last one.
-const TAIL = pythonRegex(String.raw` or(?:, .*)?\Z`);
+const TAIL = pythonRegex(String.raw` or(?:, .*)? \Z`);
 const SETS = pythonRegex(
   String.raw`set (ARG[0-9]+) to argument ([0-9]+) after orch\.py select`,
   "g",
@@ -497,6 +497,21 @@ void test("prefixed select argument errors, full refs and started rounds keep Py
       "--not-a-real-option",
     ],
     ["--", ...REVIEW, "--ref", "#7", "--risk", "lowest"],
+    [
+      "--",
+      "select",
+      "--implementer",
+      "claude:claude-opus-5-5",
+      "--ref",
+      "#7",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--run-id",
+      "auto",
+    ],
+    ["--harness", "-=a b", ...REVIEW, "--ref", "#7"],
     ["--harness", "--role", ...REVIEW, "--ref", "#7"],
     ["--h", "codex", ...REVIEW, "--ref", "#7"],
   ];
@@ -506,6 +521,47 @@ void test("prefixed select argument errors, full refs and started rounds keep Py
     assert.deepEqual(hy, py, argv.join(" "));
     assert.equal(at.rows(), "", argv.join(" "));
   }
+  for (const refArgs of [
+    ["--ref", "-1#7"],
+    ["--ref", FULL, "--ref", "-1#7"],
+  ] as const) {
+    const box = fixture();
+    const res = box.run("hybrid", ["--harness", "codex", ...REVIEW, ...refArgs]);
+    assert.equal(res.rc, 3, `${refArgs.join(" ")}: ${res.out}${res.err}`);
+    assert.equal(box.rows(), "", refArgs.join(" "));
+  }
+  const cached = fixture();
+  const cache = join(cached.home, "discovery.json");
+  const assets = parseYaml(readFileSync(join(cached.home, "assets.yaml"), "utf8")) as YamlMap;
+  writeDiscoveryCache(
+    cache,
+    buildDiscoveryCache({
+      harness: "codex",
+      source: "cli",
+      assets,
+      now: new Date(),
+      providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+    }),
+  );
+  cached.env.AO_DISCOVERY_FILE = cache;
+  const omitted = [
+    "--harness",
+    "codex",
+    "select",
+    "--role",
+    "reviewer",
+    ...PICK.slice(0, -2),
+    "--run-id",
+    "auto",
+    "--ref",
+    "#7",
+  ];
+  const heldCached = cached.run("hybrid", omitted);
+  assert.equal(heldCached.rc, 3, heldCached.out + heldCached.err);
+  assert.equal(cached.rows(), "");
+  const rerunCached = cached.run("hybrid", printed(heldCached.out));
+  assert.equal(rerunCached.rc, 0, rerunCached.out + rerunCached.err);
+  assert.notEqual(cached.rows(), "");
   for (const prefix of [["--harness", "codex"], ["--ha=codex"], ["--"]] as const) {
     const args = [...prefix, ...REVIEW, "--ref", FULL];
     const answers = (["python", "hybrid"] as const).map((mode) => {
