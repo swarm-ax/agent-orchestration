@@ -243,7 +243,7 @@ function sandbox(layout: Layout): string {
   chmodSync(join(dir, `${STATE}host-id`), 0o600);
   if (layout.git !== undefined) {
     const repo = join(dir, layout.git);
-    const setupEnv = {
+    const setupEnv: NodeJS.ProcessEnv = {
       ...process.env,
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
@@ -253,6 +253,10 @@ function sandbox(layout: Layout): string {
       GIT_CONFIG_KEY_1: "gc.auto",
       GIT_CONFIG_VALUE_1: "0",
     };
+    delete setupEnv["GIT_DIR"];
+    delete setupEnv["GIT_WORK_TREE"];
+    delete setupEnv["GIT_COMMON_DIR"];
+    delete setupEnv["GIT_INDEX_FILE"];
     assert.equal(
       spawnSync(
         "git",
@@ -510,5 +514,44 @@ await test("encoded IDs preserve raw keys and invalid IDs leave no state", () =>
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("sandbox git setup isolates maintenance.auto and gc.auto from parent GIT_DIR", () => {
+  const cleanEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    LANG: "C.UTF-8",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+  const decoy = mkdtempSync(join(tmpdir(), "usage-active-decoy-"));
+  const savedGitDir = process.env["GIT_DIR"];
+  let dir = "";
+  try {
+    assert.equal(spawnSync("git", ["init", "-q", decoy], { env: cleanEnv }).status, 0);
+    process.env["GIT_DIR"] = join(decoy, ".git");
+    dir = sandbox({ git: "work" });
+    for (const [key, expected] of [
+      ["maintenance.auto", "false"],
+      ["gc.auto", "0"],
+    ] as const) {
+      const decoyCfg = spawnSync("git", ["-C", decoy, "config", "--local", "--get", key], {
+        env: cleanEnv,
+        encoding: "utf8",
+      });
+      assert.notEqual(decoyCfg.status, 0, `decoy ${key} must not be modified`);
+      const fixtureCfg = spawnSync(
+        "git",
+        ["-C", join(dir, "work"), "config", "--local", "--get", key],
+        { env: cleanEnv, encoding: "utf8" },
+      );
+      assert.equal(fixtureCfg.status, 0, fixtureCfg.stderr);
+      assert.equal(fixtureCfg.stdout.trim(), expected, `fixture ${key}`);
+    }
+  } finally {
+    if (savedGitDir === undefined) delete process.env["GIT_DIR"];
+    else process.env["GIT_DIR"] = savedGitDir;
+    if (dir !== "") rmSync(dir, { recursive: true, force: true });
+    rmSync(decoy, { recursive: true, force: true });
   }
 });
