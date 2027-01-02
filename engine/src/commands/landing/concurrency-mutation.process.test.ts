@@ -381,7 +381,12 @@ for (const phase of ["before lock", "under lock", "receipt"]) {
     assert.ok(injected, JSON.stringify(result));
     assert.equal(fs.existsSync(receipt), false, JSON.stringify(result));
     if (phase === "receipt")
-      assert.ok(expectResult(f, result, 3).includes(identity), JSON.stringify(result));
+      assert.ok(
+        expectResult(f, result, 3).includes(
+          "landing inputs changed before writing the landing receipt; retry with",
+        ),
+        JSON.stringify(result),
+      );
     else {
       if (phase === "under lock")
         assert.deepEqual(result, {
