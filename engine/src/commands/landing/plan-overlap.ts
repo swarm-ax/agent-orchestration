@@ -86,10 +86,10 @@ function index(entries: readonly Entry[], target: string, ctx: PlanContext) {
   return { implementations, reviews, boundaries, extended };
 }
 
-function ancestor(git: Git, older: string, newer: string) {
+function ancestor(git: Git, older: string, newer: string, lenient = false) {
   if (older === newer) return true;
   const result = git(["merge-base", "--is-ancestor", older, newer]);
-  if (result.code !== 0 && result.code !== 1) throw new Defer("plan transfer lineage");
+  if (!lenient && result.code !== 0 && result.code !== 1) throw new Defer("plan transfer lineage");
   return result.code === 0;
 }
 
@@ -97,17 +97,19 @@ const same = (a: Local, b: Local) =>
   a.label === b.label && a.project === b.project && a.base === b.base;
 
 /** Each plan that `match` accepts for its own last review. */
-function reviewed(rows: ReturnType<typeof index>, git: Git) {
+function reviewed(rows: ReturnType<typeof index>, git: Git, request?: PlanContext["request"]) {
+  const ctx: Matcher = request === undefined ? { git } : { git, request };
   return rows.implementations.filter((plan) => {
     const head = rows.reviews.findLast((r) => r.position > plan.position && same(plan, r))?.head;
     const alone = { ...rows, implementations: [plan], boundaries: [] };
-    return head !== undefined && match(alone, { ...plan, head }, { git }) !== undefined;
+    return head !== undefined && match(alone, { ...plan, head }, ctx) !== undefined;
   });
 }
 
-type Matcher = Pick<PlanContext, "git" | "plans">;
+type Matcher = Pick<PlanContext, "git" | "plans" | "request">;
 function match(rows: ReturnType<typeof index>, request: Request, ctx: Matcher): Scope | undefined {
   const { git } = ctx;
+  const lenient = ctx.request !== undefined;
   let found: Scope | undefined;
   for (const plan of rows.implementations) {
     if (plan.base !== request.base) continue;
@@ -115,24 +117,28 @@ function match(rows: ReturnType<typeof index>, request: Request, ctx: Matcher): 
     if (!chain.length) continue;
     let cursor = plan.head;
     const valid = chain.every((r) => {
-      const follows = ancestor(git, cursor, r.head);
+      const follows = ancestor(git, cursor, r.head, lenient);
       cursor = r.head;
       return follows;
     });
-    if (!valid || !ancestor(git, cursor, request.head)) continue;
+    if (!valid || !ancestor(git, cursor, request.head, lenient)) continue;
     if (
       rows.boundaries.some(
         (b) =>
           b.project === request.project &&
-          (b.position < plan.position || b.base !== plan.base || !ancestor(git, plan.head, b.head)),
+          (b.position < plan.position ||
+            b.base !== plan.base ||
+            !ancestor(git, plan.head, b.head, lenient)),
       )
     )
       continue;
     if (
       found &&
-      (!same(found, plan) || found.head === plan.head || !ancestor(git, found.head, plan.head))
+      (!same(found, plan) ||
+        found.head === plan.head ||
+        !ancestor(git, found.head, plan.head, lenient))
     ) {
-      ctx.plans?.push(...reviewed(rows, git));
+      ctx.plans?.push(...reviewed(rows, git, ctx.request));
       return undefined;
     }
     found = { ...plan, tip: cursor };

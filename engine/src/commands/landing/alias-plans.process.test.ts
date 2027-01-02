@@ -233,3 +233,70 @@ for (const [title, extra] of [
     assert.equal(readFileSync(ledger, "utf8"), data);
     assert.equal(native.status, "defer", JSON.stringify(native));
   });
+
+const missing = "1".repeat(40);
+const len64 = "x".repeat(64);
+const len65 = "x".repeat(65);
+const r1r2Exact: [title: string, rows: Call["rows"]][] = [
+  [
+    "R1 valid then stale missing-commit plan",
+    (k) => [...k.plan(), ...k.plan("stale", { head: missing })],
+  ],
+  [
+    "R1 stale missing-commit then valid plan",
+    (k) => [...k.plan("stale", { head: missing }), ...k.plan()],
+  ],
+  ["R2 64-char explicit local identity", (k) => k.plan(len64)],
+];
+
+for (const [title, rows] of r1r2Exact)
+  for (const source of ["live", "saved"] as const)
+    void test(`1c ${title}: ${source}`, (t) => {
+      const { python, native } = answers(t, { host: "github", source, rows });
+      assert.equal(python.wrote, false);
+      assert.equal(native.wrote, false);
+      assert.equal(native.reply.status, "handled", JSON.stringify(native.reply));
+      assert.equal(native.reply.exitCode, python.reply.exitCode);
+      assert.equal(actionOf(native.reply.stdout), actionOf(python.reply.stdout));
+      assert.ok(
+        actionOf(native.reply.stdout).includes(
+          source === "live" ? "--plan-ref" : "review-round --cap",
+        ),
+        native.reply.stdout,
+      );
+    });
+
+const r1r2Controls: [title: string, rows: Call["rows"]][] = [
+  ["R1 stale missing-commit plan only", (k) => k.plan("stale", { head: missing })],
+  [
+    "R2 64-char ref without ref_identity",
+    (k) => k.plan(len64).map((row) => ({ ...row, ref_identity: undefined })),
+  ],
+  [
+    "R2 64-char ref with empty namespace",
+    (k) =>
+      k.plan(len64).map((row) => ({
+        ...row,
+        ref_identity: { version: 1, kind: "local", namespace: "", local_id: len64 },
+      })),
+  ],
+  [
+    "R2 64-char ref with invalid ref_identity version",
+    (k) =>
+      k.plan(len64).map((row) => ({
+        ...row,
+        ref_identity: { version: 2, kind: "local", namespace: "candidate", local_id: len64 },
+      })),
+  ],
+  ["R2 65-char ref", (k) => k.plan(len65)],
+];
+
+for (const [title, rows] of r1r2Controls)
+  for (const source of ["live", "saved"] as const)
+    void test(`1c control ${title}: ${source}`, (t) => {
+      const { python, native } = answers(t, { host: "github", source, rows });
+      assert.equal(native.reply.status, "handled", JSON.stringify(native.reply));
+      assert.equal(native.reply.exitCode, python.reply.exitCode);
+      assert.equal(actionOf(native.reply.stdout), actionOf(python.reply.stdout));
+      assert.equal(native.wrote, python.wrote);
+    });

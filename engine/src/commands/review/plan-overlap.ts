@@ -118,7 +118,7 @@ const spellings = (row: SourceRow) =>
   row.keys.filter((key) => key.startsWith("spelling:") && !SHORT.test(key.slice(9)));
 
 /** `_plan_same_forge_request`. */
-function sameRequest(request: SourceRow, entry: SourceRow, aliases: ad.Aliases): boolean {
+export function sameRequest(request: SourceRow, entry: SourceRow, aliases: ad.Aliases): boolean {
   const [r, e] = [request.derivation, entry.derivation];
   if (!r.project.ok || !e.project.ok) return false;
   if (canonProj(r.project.value, aliases) !== canonProj(e.project.value, aliases)) return false;
