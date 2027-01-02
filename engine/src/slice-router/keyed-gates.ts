@@ -6,7 +6,7 @@
 import { landCheckCmd, type NodeLandingEnv } from "../commands/landing/entry-p9b.ts";
 import * as facts from "../commands/landing/node-facts.ts";
 import { forge as f } from "../commands/review/node-round-io.ts";
-import { parseGate } from "../commands/shared/namespace.ts";
+import { parseGate, parseScope } from "../commands/shared/namespace.ts";
 import { detectDiscoveryHarness } from "../host/discovery.ts";
 import { opaqueArgument } from "../host/text.ts";
 import { askNewKey, type KeyedGate, type KeyedRun } from "../rpc-idempotency.ts";
@@ -15,10 +15,10 @@ import { recordedOutputs, rehearse, resetWrite, withBeforeWrite, writeTargets } 
 
 type Ns = Readonly<Record<string, unknown>>;
 type Caller = Parameters<KeyedRun>[2];
-type Revalidate = KeyedGate["revalidate"];
+type Revalidate = NonNullable<KeyedGate["revalidate"]>;
 
 export const keyedGates: ReadonlySet<string> = new Set(
-  "select dispatch-check review-round land-check".split(" "),
+  "select dispatch-check review-round land-check scope".split(" "),
 );
 /** A first run with these reads or changes a forge, or clears a follow-up: Python's. */
 const FORGE = "adapter forge_state operation receipt write_receipt clear_followup".split(" ");
@@ -96,7 +96,10 @@ export function gateCall(
   caller: Caller,
   run: KeyedRun,
 ): (KeyedGate & { probe?: () => ReturnType<KeyedRun> | undefined }) | undefined {
-  const parsed = parseGate(command, [command, ...argv], { cwd: caller.cwd, home: caller.env.HOME });
+  const parsed =
+    command === "scope"
+      ? parseScope([command, ...argv], { cwd: caller.cwd, home: caller.env.HOME })
+      : parseGate(command, [command, ...argv], { cwd: caller.cwd, home: caller.env.HOME });
   if (parsed.status !== "ok" || hiddenHarness(parsed.namespace, caller)) return undefined;
   for (const value of argv) opaqueArgument(value, caller.env);
   const ns = parsed.namespace;
@@ -116,9 +119,13 @@ export function gateCall(
     run: (ledger) => (forge ? undefined : first(() => run(command, argv, caller), ledger)),
     // A forge call is Python's, and none of it may be tried ahead of the store.
     ...(forge ? {} : { probe }),
-    revalidate: (previous, range) =>
-      previous.status !== 0 || !given(ns.ref)
-        ? previous
-        : withBeforeWrite(refuse, () => check(previous, range)),
+    ...(command === "scope"
+      ? {}
+      : {
+          revalidate: (previous, range) =>
+            previous.status !== 0 || !given(ns.ref)
+              ? previous
+              : withBeforeWrite(refuse, () => check(previous, range)),
+        }),
   };
 }
