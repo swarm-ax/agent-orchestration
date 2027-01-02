@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -23,16 +23,24 @@ const ARGV = [
 ];
 const NO_OFFERS = "action: discover a model in a pool exposed by this harness and rerun\n";
 
-type Run = { status: number | null; stdout: string; stderr: string; files: string[] };
+type Snapshot = [string, Buffer][];
+type Run = {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  before: Snapshot;
+  after: Snapshot;
+};
 
-function listFiles(dir: string, prefix = ""): string[] {
-  const found: string[] = [];
+function snapshotTree(dir: string, prefix = ""): Snapshot {
+  const found: Snapshot = [];
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
   )) {
     const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) found.push(...listFiles(join(dir, entry.name), rel));
-    else found.push(rel);
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...snapshotTree(full, rel));
+    else found.push([rel, readFileSync(full)]);
   }
   return found;
 }
@@ -48,6 +56,7 @@ function runEscalate(assets: string, engine: "ts" | "python"): Run {
     mkdirSync(state, { recursive: true });
     mkdirSync(work, { recursive: true });
     writeFileSync(join(cfg, "assets.yaml"), `version: 1\n${assets}\n`);
+    const before = snapshotTree(dir);
     const env: NodeJS.ProcessEnv = {
       PATH: process.env.PATH,
       HOME: home,
@@ -66,7 +75,8 @@ function runEscalate(assets: string, engine: "ts" | "python"): Run {
       status: result.status,
       stdout: result.stdout,
       stderr: result.stderr,
-      files: listFiles(dir),
+      before,
+      after: snapshotTree(dir),
     };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -97,7 +107,9 @@ void test("escalate matches Python on valid service_tier and approval lists", ()
     assert.equal(ts.status, py.status, name);
     assert.equal(ts.stdout, py.stdout, name);
     assert.equal(ts.stderr, py.stderr, name);
-    assert.deepEqual(ts.files, py.files, name);
+    assert.deepEqual(py.after, py.before, name);
+    assert.deepEqual(ts.after, ts.before, name);
+    assert.deepEqual(ts.after, py.after, name);
   }
 });
 
@@ -143,6 +155,8 @@ void test("escalate defers invalid service_tier and non-list approvals before si
     assert.equal(ts.status, 1, name);
     assert.equal(ts.stdout, "", name);
     assert.equal(ts.stderr, expectedDefer, name);
-    assert.deepEqual(ts.files, py.files, name);
+    assert.deepEqual(py.after, py.before, name);
+    assert.deepEqual(ts.after, ts.before, name);
+    assert.deepEqual(ts.after, py.after, name);
   }
 });
