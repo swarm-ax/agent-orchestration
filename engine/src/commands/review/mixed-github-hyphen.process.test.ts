@@ -15,6 +15,7 @@ type Obj = Record<string, unknown>;
 type CaseOpts = {
   remote: string;
   extraRemotes?: readonly [string, string][];
+  assets?: string;
   maxRounds?: number;
   agentsMd?: string;
   omitRepoDir?: boolean;
@@ -119,7 +120,9 @@ function runDiff(t: TestContext, opts: CaseOpts) {
     git("commit", "-m", "change");
     effHead = git("rev-parse", "HEAD");
   }
-  const assetsText = `preferences:\n  review:\n    max_rounds: ${opts.maxRounds ?? 3}\n    on_cap: ask\n`;
+  const assetsText =
+    opts.assets ??
+    `preferences:\n  review:\n    max_rounds: ${opts.maxRounds ?? 3}\n    on_cap: ask\n`;
   const seedText =
     opts.seed
       .map((r) =>
@@ -340,6 +343,30 @@ void test("Group B: --ref short-hyphen#N matches Python rc=0 (2240), rc=1 (2164/
   ]) {
     expectParity(t, opts, expectHold);
   }
+});
+
+void test("Group B ord=2240: default assets (no max_rounds) allows round 3/3 and holds at 3 prior rounds", (t) => {
+  const id = ghId("acme/widget", "42");
+  const prior2 = [
+    roundRow("github.com/acme/widget#42", { ref_identity: id, run_id: "r1", patch_id: "p1" }),
+    roundRow("github.com/acme/widget#42", { ref_identity: id, run_id: "r2", patch_id: "p2" }),
+  ];
+  const o2240 = gh(prior2, "acme-widget#42", ["round"], { assets: "", runId: "r3" });
+  expectParity(t, o2240, (_m, out, rc) => {
+    assert.equal(rc, 0, out);
+    assert.ok(
+      out.includes("advisory: acme-widget#42 (checkout) current=distinct shadow=unresolved"),
+      out,
+    );
+    assert.ok(out.includes("round: 3/3 for acme-widget#42"), out);
+    assert.ok(out.includes("action: review complete"), out);
+  });
+  // True rc=3 hold control: 3 prior rounds hits default spend_limit=3.
+  const prior3 = [
+    ...prior2,
+    roundRow("github.com/acme/widget#42", { ref_identity: id, run_id: "r3", patch_id: "p3" }),
+  ];
+  expectParity(t, gh(prior3, "acme-widget#42", ["round"], { assets: "", runId: "r4" }), expectHold);
 });
 
 // --- Group C: --ref github.com/owner/repo#N + url-cleaned proof=('fetch','route') + bare #N ---

@@ -201,7 +201,7 @@ export function allowRow(
   );
 }
 
-/** Assets-scoped budget inputs (`orch_identity_shadow_router.py:194-201`). */
+/** Assets-scoped budget inputs (`orch_identity_shadow_router.py:194-201`, `orch_review_policy.py:99`). */
 export function mixedBudget(
   map: YamlMap,
   a: Readonly<Record<string, unknown>>,
@@ -209,7 +209,7 @@ export function mixedBudget(
   path: string,
 ): MixedBudget {
   const lim = ad.preference(map, "review.max_rounds");
-  const spendLimit = typeof lim === "number" && Number.isInteger(lim) && lim >= 1 ? lim : 2;
+  const spendLimit = typeof lim === "number" && Number.isInteger(lim) && lim >= 1 ? lim : 3;
   const roundCounting =
     ad.preference(map, "review.round_counting") === "review" ? "review" : "patch";
   return {
