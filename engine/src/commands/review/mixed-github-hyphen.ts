@@ -11,9 +11,13 @@ import { rawClaim } from "./round-claim.ts";
 
 const NUM = ad.pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const SLUG = ad.pythonRegex(String.raw`^[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)?\Z`);
+const LOCAL_PR = ad.pythonRegex(String.raw`^pr-[1-9][0-9]*\Z`, "i");
+const CLEANED_URL = ad.pythonRegex(String.raw`^https?:-[A-Za-z0-9._#:-]+\Z`, "i");
 const PR_RT = ["pull", "pulls", "pull-requests", "merge_requests"];
 const PROVEN_REPO_SOURCES = new Set(["fetch", "live"]);
 const BLOCKING_RES = new Set(["findings", "blocking", "blocked", "fail", "failed", "redesign"]);
+const EXACT_READERS = new Set(["review-round", "cap"]);
+const LITERAL_OR_BLOCKING = new Set(["finding_total", "rounds", "attempt", "self-review"]);
 const HOLD_FLAGS = ["pin", "pinned", "disputed_authorship", "author_conflict"];
 
 export type MixedRes = "same" | "distinct" | "unresolved";
@@ -128,6 +132,7 @@ function isExact(e: MixedForgeEntry, q: MixedForgeReq): boolean {
 }
 
 function validUnprovenRef(raw: string, it: string, m: 0 | 1 | 2): boolean {
+  if (raw === it) return NUM.test(it);
   const cut = raw.lastIndexOf("#");
   if (!NUM.test(it) || cut < 0 || raw.slice(cut + 1) !== it || Array.from(raw).length >= 64)
     return false;
@@ -140,7 +145,7 @@ function validUnprovenFact(fact: ad.PyJson | undefined, it: string, m: 0 | 1 | 2
   if (fact === undefined) return true;
   if (!ad.isDict(fact) || fact.get("item_id") !== it) return false;
   const cl = fact.get("claim");
-  return typeof cl === "string" && (m === 2 || !cl.includes("/"));
+  return typeof cl === "string" && (m !== 1 || !cl.includes("/"));
 }
 
 // Matches `orch_gate_identity_kind.py:296-305` (`KindClass.UNPROVEN`, `authority=unverified`).
@@ -166,9 +171,48 @@ function isUnproven(
   );
 }
 
+function isUnprovenLocalPr(e: MixedForgeEntry, it: string): boolean {
+  const lid = e.decoded?.[0] === "claim" ? e.decoded[2] : undefined;
+  if (lid === undefined || e.rv !== lid || !LOCAL_PR.test(lid) || lid.slice(3) !== it) return false;
+  const { authority: au, path: pa, item, kind: kd, route: rt, witnesses: ws } = e.source.derivation;
+  return (
+    [au, pa, item, kd].every((f) => !f.ok && f.code === "unverified") &&
+    !kd.ok &&
+    kd.safeHint === "pr" &&
+    !rt.ok &&
+    rt.code === "missing" &&
+    ws.every((w) => w.source.shape.endsWith(".pr") && w.value === it)
+  );
+}
+
+function isMalformedFlattened(e: MixedForgeEntry, it: string): boolean {
+  const { authority: au, path: pa, item, kind: kd, route: rt, witnesses: ws } = e.source.derivation;
+  const f = e.row.get("ref_identity");
+  if (typeof e.rv !== "string" || !CLEANED_URL.test(e.rv)) return false;
+  if (e.decoded !== undefined && e.decoded[0] !== "legacy") return false;
+  if (f !== undefined && (!ad.isDict(f) || (f.get("claim") ?? "") !== "")) return false;
+  return (
+    [au, pa, item, kd].every((x) => !x.ok && x.code === "malformed") &&
+    !kd.ok &&
+    kd.safeHint === undefined &&
+    rt.ok &&
+    rt.value === "pull" &&
+    ws.every((w) => w.source.shape === "legacy.flattened" && w.value === it)
+  );
+}
+
+function isUnprovenNonReview(e: MixedForgeEntry, q: MixedForgeReq, it: string): boolean {
+  const { project: pr, item, witnesses: ws } = e.source.derivation;
+  if (isExact(e, q) || !NUM.test(it) || !pr.ok || item.ok || item.safeHint !== it || !ws.length)
+    return false;
+  return isUnprovenLocalPr(e, it) || isMalformedFlattened(e, it);
+}
+
 export function unprovenStored(e: MixedForgeEntry, q: MixedForgeReq, item: string): boolean {
-  if (e.decoded !== undefined || typeof e.rv !== "string") return false;
+  if (typeof e.rv !== "string") return false;
   const rev = isRev(e.row);
+  if (!rev && isUnprovenNonReview(e, q, item)) return true;
+  if (e.decoded !== undefined) return false;
   if (rev && (!e.row.has("ref_identity") || isExact(e, q))) return false;
   return isUnproven(e.source, e.rv, e.row.get("ref_identity"), item, rev ? 1 : 0);
 }
@@ -183,9 +227,13 @@ export function matchGhUnproven(
   const reqGh = ghPrItem(reqSrc);
   if (reqGh !== undefined) return unprovenStored(e, extra.q, reqGh) ? "unresolved" : undefined;
   const candGh = ghPrItem(e.source);
-  if (candGh === undefined || reqDec !== undefined || (isRev(e.row) && isExact(e, extra.q)))
-    return undefined;
+  if (candGh === undefined || reqDec !== undefined) return undefined;
   return isUnproven(reqSrc, extra.q.trimmed, extra.reqId, candGh, 2) ? "unresolved" : undefined;
+}
+
+export function isExactUnresolved(e: MixedForgeEntry, q: MixedForgeReq): boolean {
+  const { route: rt } = e.source.derivation;
+  return !e.hit[1] && !badRoute(e.source) && (rt.ok || rt.code === "missing") && isExact(e, q);
 }
 
 /** Matches Python `orch_identity_admission.eligible` (:92-137) for `same` and `unresolved` rows. */
@@ -194,11 +242,16 @@ export function allowRow(
   same: ReadonlySet<string>,
   r: ad.PyObject,
   rd: string,
+  exactRef?: string,
 ): boolean {
   if (res === "same") return same.has(ne(r.get("ref")) ?? "");
   if (res !== "unresolved") return false;
   if (rd === "peers" || rd === "author") return true;
-  if (rd !== "finding_total" && rd !== "rounds") return false;
+  const lit = exactRef !== undefined && ne(r.get("ref")) === exactRef;
+  if (rd === "moved") return lit;
+  if (exactRef !== undefined && EXACT_READERS.has(rd)) return true;
+  if (!LITERAL_OR_BLOCKING.has(rd)) return false;
+  if (lit) return true;
   const [rv, fd] = [r.get("result"), r.get("findings")];
   return (
     r.get("blocking") === true ||

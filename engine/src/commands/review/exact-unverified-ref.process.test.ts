@@ -476,12 +476,12 @@ void test("mandatory negative controls defer with zero writes", (t) => {
     ],
     [
       "--cap mode",
-      (c) => [priorRound(c, ref, { ref_identity: prId("42") })],
+      (c) => [priorRound(c, ref, { ref_identity: unvId("short-hyphen", "42") })],
       () => ["--ref", ref, "--cap"],
     ],
     [
       "--self mode",
-      (c) => [priorRound(c, ref, { ref_identity: prId("42") })],
+      (c) => [priorRound(c, ref, { ref_identity: unvId("short-hyphen", "42") })],
       () => ["--ref", ref, "--self", "--run-id", "s2"],
     ],
     [
@@ -539,7 +539,7 @@ void test("mandatory negative controls defer with zero writes", (t) => {
     ],
     [
       "--land mode",
-      (c) => [priorRound(c, ref, { ref_identity: prId("42") })],
+      (c) => [priorRound(c, ref, { ref_identity: unvId("short-hyphen", "42") })],
       (c) => cleanArgs(c, ref, { risk: "low" }, ["--land"]),
     ],
   ];
