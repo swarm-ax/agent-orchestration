@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 const engine = join(import.meta.dirname, "..");
 export const guard = join(engine, "tooling/oxlint-config-guard.ts");
-export const ratchet = join(
+const ratchet = join(
   engine,
   "node_modules/@swarm-ax/swarmready-tools/bin/swarmready-config-ratchet",
 );
@@ -104,7 +104,7 @@ export function runNode(root: string, script: string, ...args: string[]): Promis
   return execAsync(process.execPath, [script, ...args], join(root, "engine"));
 }
 
-export function runBin(root: string, bin: string, ...args: string[]): Promise<CmdResult> {
+function runBin(root: string, bin: string, ...args: string[]): Promise<CmdResult> {
   return execAsync(bin, args, join(root, "engine"));
 }
 
@@ -141,6 +141,16 @@ export async function assertGuardRejects(
   assert.equal(result.status, 1, `${label} should fail: ${result.stderr}`);
   for (const text of typeof expected === "string" ? [expected] : expected)
     assert.ok(result.stderr.includes(text), `${label} expected ${text}: ${result.stderr}`);
+}
+
+export async function assertRatchetRejects(
+  root: string,
+  base: string,
+  expected: readonly string[],
+): Promise<void> {
+  const result = await runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
+  assert.equal(result.status, 1, result.stderr);
+  for (const text of expected) assert.ok(result.stderr.includes(text), text);
 }
 
 export async function lintRuleCodes(
@@ -210,4 +220,65 @@ export function withPresetOverride(
   });
   writeFileSync(join(root, "engine", sourcePath), sourceContent);
   commit(root);
+}
+
+function withLocalOverride(
+  root: string,
+  config: Config,
+  override: Override,
+  sourcePath: string,
+  sourceContent: string,
+): void {
+  const next = structuredClone(config);
+  next.overrides.push(override);
+  writeJson(join(root, "engine/.oxlintrc.json"), next);
+  writeFileSync(join(root, "engine", sourcePath), sourceContent);
+  commit(root);
+}
+
+export async function assertPresetAliasRejected(
+  root: string,
+  config: Config,
+  override: Override,
+  sourcePath: string,
+  sourceContent: string,
+  oxlintCode: string,
+  expectedRule: string,
+  label: string,
+): Promise<void> {
+  withPresetOverride(root, config, override, sourcePath, sourceContent);
+  assert.ok(!(await lintRuleCodes(root, sourcePath)).includes(oxlintCode));
+  await assertGuardRejects(root, expectedRule, label);
+}
+
+export async function assertLocalAliasRejected(
+  root: string,
+  config: Config,
+  override: Override,
+  sourcePath: string,
+  sourceContent: string,
+  oxlintCode: string,
+  expectedRule: string,
+  label: string,
+): Promise<void> {
+  withLocalOverride(root, config, override, sourcePath, sourceContent);
+  assert.ok(!(await lintRuleCodes(root, sourcePath)).includes(oxlintCode));
+  await assertGuardRejects(root, expectedRule, label);
+}
+
+export function withPresetTestFiles(
+  root: string,
+  config: Config,
+  mutate: (entry: Override) => void,
+): void {
+  const preset = readJson<Config>(presetPath);
+  const testOverride = preset.overrides.find((entry) =>
+    entry.files.some((glob) => glob.includes("{test,spec}")),
+  );
+  assert.ok(testOverride, "expected preset test override with {test,spec}");
+  mutate(testOverride);
+  writeJson(join(root, "engine/.oxlintrc.json"), {
+    ...structuredClone(config),
+    extends: [writeTempPreset(root, preset)],
+  });
 }

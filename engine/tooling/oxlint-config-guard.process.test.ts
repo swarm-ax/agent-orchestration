@@ -6,6 +6,9 @@ import { describe, test } from "node:test";
 
 import {
   assertGuardRejects,
+  assertLocalAliasRejected,
+  assertPresetAliasRejected,
+  assertRatchetRejects,
   commit,
   fixture,
   git,
@@ -15,13 +18,12 @@ import {
   presetAssumedRoot,
   presetPath,
   printConfig,
-  ratchet,
   readJson,
   readProtectedRules,
   retained,
-  runBin,
   runNode,
   withPresetOverride,
+  withPresetTestFiles,
   writeJson,
   writeTempPreset,
   type Config,
@@ -76,19 +78,18 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     ];
     writeJson(cfgPath, withoutBoth);
     commit(root);
-    let result = await runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
-    assert.equal(result.status, 1, result.stderr);
-    assert.ok(result.stderr.includes("swarmready/no-policy-suppression"), result.stderr);
+    await assertRatchetRejects(root, base, ["swarmready/no-policy-suppression"]);
 
     git(root, "reset", "--hard", "-q", base);
     const deletedAll = structuredClone(config);
     for (const rule of retained) delete deletedAll.rules[rule];
     writeJson(cfgPath, deletedAll);
     commit(root);
-    result = await runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
-    assert.equal(result.status, 1, result.stderr);
-    for (const rule of nonPresetRetained)
-      assert.ok(result.stderr.includes(`rules["${rule}"]`), rule);
+    await assertRatchetRejects(
+      root,
+      base,
+      nonPresetRetained.map((rule) => `rules["${rule}"]`),
+    );
     assert.equal(
       (await printConfig(root, "src/main.ts")).rules["typescript/await-thenable"],
       "warn",
@@ -104,9 +105,11 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     for (const rule of retained) rootOff.rules[rule] = "off";
     writeJson(cfgPath, rootOff);
     commit(root);
-    result = await runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
-    assert.equal(result.status, 1, result.stderr);
-    for (const rule of retained) assert.ok(result.stderr.includes(`rules["${rule}"]`), rule);
+    await assertRatchetRejects(
+      root,
+      base,
+      retained.map((rule) => `rules["${rule}"]`),
+    );
     await assertGuardRejects(root, retained, "C4 root-off");
 
     git(root, "reset", "--hard", "-q", base);
@@ -117,10 +120,11 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     });
     writeJson(cfgPath, overrideOff);
     commit(root);
-    result = await runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
-    assert.equal(result.status, 1, result.stderr);
-    for (const rule of retained)
-      assert.ok(result.stderr.includes(`overrides sets "${rule}"`), rule);
+    await assertRatchetRejects(
+      root,
+      base,
+      retained.map((rule) => `overrides sets "${rule}"`),
+    );
   });
 
   void test("C6-C7: guard rejects narrowing global root rules into local overrides", async (t) => {
@@ -228,9 +232,7 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     for (const key of ["typeAware", "typeCheck"] as const) {
       config.options[key] = false;
       writeJson(path, config);
-      const result = await runNode(root, guard);
-      assert.equal(result.status, 1);
-      assert.ok(result.stderr.includes(`options.${key}`));
+      await assertGuardRejects(root, `options.${key}`, key);
       config.options[key] = true;
     }
     writeJson(path, config);
@@ -238,9 +240,7 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     const content = '{"rules":{"import/no-cycle":"off"}}';
     mkdirSync(join(root, "engine/src/nested"), { recursive: true });
     writeFileSync(join(root, nested), content);
-    let result = await runNode(root, guard);
-    assert.equal(result.status, 1);
-    assert.ok(result.stderr.includes(nested));
+    await assertGuardRejects(root, nested, "unapproved nested");
     const dir = join(root, ".swarmready/oxlint-nested");
     mkdirSync(dir, { recursive: true });
     writeJson(join(dir, "fixture.json"), {
@@ -250,9 +250,7 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     });
     assert.equal((await runNode(root, guard)).status, 0);
     writeFileSync(join(root, nested), "{}");
-    result = await runNode(root, guard);
-    assert.equal(result.status, 1);
-    assert.ok(result.stderr.includes(nested));
+    await assertGuardRejects(root, nested, "mutated nested");
   });
 
   void test("guard rejects anything that hides a tracked source from oxlint type-checking", async (t) => {
@@ -263,9 +261,7 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     commit(root);
     assert.equal((await runNode(root, guard)).status, 0);
     writeJson(path, { ...config, ignorePatterns: ["knip.config.ts"] });
-    let result = await runNode(root, guard);
-    assert.equal(result.status, 1);
-    assert.ok(result.stderr.includes("set ignorePatterns"), result.stderr);
+    await assertGuardRejects(root, "set ignorePatterns", "ignorePatterns");
     writeJson(path, config);
     const ignores = [
       [".gitignore", `/${source}`],
@@ -277,9 +273,7 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     ] as const;
     for (const [file, pattern] of ignores) {
       writeFileSync(join(root, file), `${pattern}\n`);
-      result = await runNode(root, guard);
-      assert.equal(result.status, 1, pattern);
-      assert.ok(result.stderr.includes("Oxlint skips") && result.stderr.includes(source), pattern);
+      await assertGuardRejects(root, ["Oxlint skips", source], pattern);
       rmSync(join(root, file));
     }
   });
@@ -299,15 +293,10 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
 
   void test("F1a: guard rejects narrowing extended preset test override glob or excludeFiles", async (t) => {
     const { root, config } = fixture(t);
-    const cfgPath = join(root, "engine/.oxlintrc.json");
     const base = git(root, "rev-parse", "HEAD");
-    const preset = readJson<Config>(presetPath);
-    const testOverride = preset.overrides.find((entry) =>
-      entry.files.some((glob) => glob.includes("{test,spec}")),
-    );
-    assert.ok(testOverride, "expected preset test override with {test,spec}");
-    testOverride.files = testOverride.files.map((glob) => glob.replace("{test,spec}", "{spec}"));
-    writeJson(cfgPath, { ...structuredClone(config), extends: [writeTempPreset(root, preset)] });
+    withPresetTestFiles(root, config, (entry) => {
+      entry.files = entry.files.map((glob) => glob.replace("{test,spec}", "{spec}"));
+    });
     writeFileSync(
       join(root, "engine/src/main.test.ts"),
       'import test from "node:test";\ntest.skip("x", () => {});\n',
@@ -321,15 +310,8 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     await assertGuardRejects(root, "swarmready/no-skipped-node-tests", "F1a");
 
     git(root, "reset", "--hard", "-q", base);
-    const excludedPreset = readJson<Config>(presetPath);
-    const excludedOverride = excludedPreset.overrides.find((entry) =>
-      entry.files.some((glob) => glob.includes("{test,spec}")),
-    );
-    assert.ok(excludedOverride);
-    excludedOverride.excludeFiles = ["tooling/**"];
-    writeJson(cfgPath, {
-      ...structuredClone(config),
-      extends: [writeTempPreset(root, excludedPreset)],
+    withPresetTestFiles(root, config, (entry) => {
+      entry.excludeFiles = ["tooling/**"];
     });
     commit(root);
     await assertGuardRejects(root, "swarmready/no-skipped-node-tests", "F1a excludeFiles");
@@ -385,17 +367,10 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
 
   void test("R2-F1: guard rejects narrowing preset test glob to src/ (missing tooling/ and tracked tests)", async (t) => {
     const { root, config } = fixture(t);
-    const cfgPath = join(root, "engine/.oxlintrc.json");
     const base = git(root, "rev-parse", "HEAD");
-    const preset = readJson<Config>(presetPath);
-    const testOverride = preset.overrides.find((entry) =>
-      entry.files.some((glob) => glob.includes("{test,spec}")),
-    );
-    assert.ok(testOverride);
-    testOverride.files = testOverride.files.map((glob) =>
-      glob.startsWith("**/") ? `src/${glob}` : glob,
-    );
-    writeJson(cfgPath, { ...structuredClone(config), extends: [writeTempPreset(root, preset)] });
+    withPresetTestFiles(root, config, (entry) => {
+      entry.files = entry.files.map((glob) => (glob.startsWith("**/") ? `src/${glob}` : glob));
+    });
     writeFileSync(
       join(root, "engine/tooling/check-runtime.test.ts"),
       'import test from "node:test";\ntest.skip("x", () => {});\n',
@@ -409,19 +384,12 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
     await assertGuardRejects(root, "swarmready/no-skipped-node-tests", "R2-F1 src-only");
 
     git(root, "reset", "--hard", "-q", base);
-    const syntheticOnly = readJson<Config>(presetPath);
-    const syntheticOverride = syntheticOnly.overrides.find((entry) =>
-      entry.files.some((glob) => glob.includes("{test,spec}")),
-    );
-    assert.ok(syntheticOverride);
-    syntheticOverride.files = [
-      "main.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
-      "src/**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
-      "tooling/main.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
-    ];
-    writeJson(cfgPath, {
-      ...structuredClone(config),
-      extends: [writeTempPreset(root, syntheticOnly)],
+    withPresetTestFiles(root, config, (entry) => {
+      entry.files = [
+        "main.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
+        "src/**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
+        "tooling/main.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
+      ];
     });
     mkdirSync(join(root, "engine/other"), { recursive: true });
     writeFileSync(join(root, "engine/other/extra.test.ts"), "export const extra = 1;\n");
@@ -453,78 +421,120 @@ void describe("oxlint-config-guard", { concurrency: 4 }, () => {
 
   void test("Cap-F1a: guard rejects preset override using @typescript-eslint alias to disable typescript rule", async (t) => {
     const { root, config } = fixture(t);
-    withPresetOverride(
+    await assertPresetAliasRejected(
       root,
       config,
       { files: ["src/**/*.ts"], rules: { "@typescript-eslint/no-explicit-any": "off" } },
       "src/main.ts",
       "export const value: any = 1;\n",
+      "typescript(no-explicit-any)",
+      "typescript/no-explicit-any",
+      "Cap-F1a",
     );
-    assert.ok(!(await lintRuleCodes(root, "src/main.ts")).includes("typescript(no-explicit-any)"));
-    await assertGuardRejects(root, "typescript/no-explicit-any", "Cap-F1a");
   });
 
   void test("Cap-F1b: guard rejects preset override using typescript/no-shadow alias to disable eslint/no-shadow", async (t) => {
     const { root, config } = fixture(t);
-    withPresetOverride(
+    await assertPresetAliasRejected(
       root,
       config,
       { files: ["src/**/*.ts"], rules: { "typescript/no-shadow": "off" } },
       "src/main.ts",
       "const x = 1;\nexport function f(): number {\n  const x = 2;\n  return x;\n}\n",
+      "eslint(no-shadow)",
+      "eslint/no-shadow",
+      "Cap-F1b",
     );
-    assert.ok(!(await lintRuleCodes(root, "src/main.ts")).includes("eslint(no-shadow)"));
-    await assertGuardRejects(root, "eslint/no-shadow", "Cap-F1b");
   });
 
   void test("Cap-F2: guard rejects preset override disabling swarmready/no-policy-suppression", async (t) => {
     const { root, config } = fixture(t);
-    withPresetOverride(
+    await assertPresetAliasRejected(
       root,
       config,
       { files: ["src/**/*.ts"], rules: { "swarmready/no-policy-suppression": "off" } },
       "src/main.ts",
       "// oxlint-disable-next-line eslint/no-empty -- fixture\nexport function f(): void {}\n",
+      "swarmready(no-policy-suppression)",
+      "swarmready/no-policy-suppression",
+      "Cap-F2",
     );
-    assert.ok(
-      !(await lintRuleCodes(root, "src/main.ts")).includes("swarmready(no-policy-suppression)"),
-    );
-    await assertGuardRejects(root, "swarmready/no-policy-suppression", "Cap-F2");
   });
 
   void test("Cap-F3: guard rejects preset or local override shrinking swarmready/no-policy-suppression options", async (t) => {
     const { root, config } = fixture(t);
-    const cfgPath = join(root, "engine/.oxlintrc.json");
     const base = git(root, "rev-parse", "HEAD");
     const code =
       "// oxlint-disable-next-line eslint/eqeqeq -- fixture\nexport const eq = (1 as number) == (2 as number);\n";
-    withPresetOverride(
-      root,
-      config,
-      {
-        files: ["src/**/*.ts"],
-        rules: { "swarmready/no-policy-suppression": ["error", { rules: ["eslint/no-empty"] }] },
-      },
-      "src/main.ts",
-      code,
-    );
-    assert.ok(
-      !(await lintRuleCodes(root, "src/main.ts")).includes("swarmready(no-policy-suppression)"),
-    );
-    await assertGuardRejects(root, "swarmready/no-policy-suppression", "Cap-F3 preset");
-
-    git(root, "reset", "--hard", "-q", base);
-    const localShrink = structuredClone(config);
-    localShrink.overrides.push({
+    const shrink: Override = {
       files: ["src/**/*.ts"],
       rules: { "swarmready/no-policy-suppression": ["error", { rules: ["eslint/no-empty"] }] },
-    });
-    writeJson(cfgPath, localShrink);
-    writeFileSync(join(root, "engine/src/main.ts"), code);
-    commit(root);
-    assert.ok(
-      !(await lintRuleCodes(root, "src/main.ts")).includes("swarmready(no-policy-suppression)"),
+    };
+    await assertPresetAliasRejected(
+      root,
+      config,
+      shrink,
+      "src/main.ts",
+      code,
+      "swarmready(no-policy-suppression)",
+      "swarmready/no-policy-suppression",
+      "Cap-F3 preset",
     );
-    await assertGuardRejects(root, "swarmready/no-policy-suppression", "Cap-F3 local");
+    git(root, "reset", "--hard", "-q", base);
+    await assertLocalAliasRejected(
+      root,
+      config,
+      shrink,
+      "src/main.ts",
+      code,
+      "swarmready(no-policy-suppression)",
+      "swarmready/no-policy-suppression",
+      "Cap-F3 local",
+    );
+  });
+
+  void test("R1-F1a: guard rejects broad local override disabling protected rule via alias (off/allow)", async (t) => {
+    const { root, config } = fixture(t);
+    const base = git(root, "rev-parse", "HEAD");
+    const shadow = "const x = 1;\nexport function f(): number {\n  const x = 2;\n  return x;\n}\n";
+    for (const severity of ["off", "allow"] as const) {
+      git(root, "reset", "--hard", "-q", base);
+      await assertLocalAliasRejected(
+        root,
+        config,
+        { files: ["src/**/*.ts"], rules: { "typescript/no-shadow": severity } },
+        "src/main.ts",
+        shadow,
+        "eslint(no-shadow)",
+        "eslint/no-shadow",
+        `R1-F1a ${severity}`,
+      );
+    }
+  });
+
+  void test("R1-F1b: guard rejects single-file local override disabling protected rule via alias", async (t) => {
+    const { root, config } = fixture(t);
+    const base = git(root, "rev-parse", "HEAD");
+    await assertLocalAliasRejected(
+      root,
+      config,
+      { files: ["src/foo.ts"], rules: { "typescript/no-shadow": "off" } },
+      "src/foo.ts",
+      "const x = 1;\nexport function f(): number {\n  const x = 2;\n  return x;\n}\n",
+      "eslint(no-shadow)",
+      "eslint/no-shadow",
+      "R1-F1b typescript/no-shadow",
+    );
+    git(root, "reset", "--hard", "-q", base);
+    await assertLocalAliasRejected(
+      root,
+      config,
+      { files: ["src/foo.ts"], rules: { "@typescript-eslint/no-explicit-any": "off" } },
+      "src/foo.ts",
+      "export const value: any = 1;\n",
+      "typescript(no-explicit-any)",
+      "typescript/no-explicit-any",
+      "R1-F1b @typescript-eslint",
+    );
   });
 });
