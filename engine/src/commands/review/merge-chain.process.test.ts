@@ -116,7 +116,7 @@ function runBoth(
   const py = spawnSync(
     "python3",
     ["-B", ORCH, "review-round", ...argv, "--repo-dir", cwd, "--ledger", sbPy.ledger],
-    { cwd, env: { ...sbPy.env, AO_ENGINE: "python" }, encoding: "utf8" },
+    { cwd, env: { ...sbPy.env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" }, encoding: "utf8" },
   );
   const tsNorm = ts.stdout.replaceAll(sbTs.ledger, "<L>");
   const pyNorm = py.stdout.replaceAll(sbPy.ledger, "<L>");

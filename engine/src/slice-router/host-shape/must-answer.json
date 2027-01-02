@@ -2173,7 +2173,8 @@
   {
     "args": ["review-round", "--help"],
     "expect": "handled",
-    "stage": 4
+    "stage": 4,
+    "launcher": true
   },
   {
     "args": ["review-round", "--brief", "--ref", "item-7", "--repo-dir", ".", "--head", "{head}"],
@@ -2219,7 +2220,22 @@
   {
     "args": ["review-round", "--self", "--ref", "item-7", "--run-id", "pass-1"],
     "expect": "handled",
-    "stage": 4
+    "stage": 4,
+    "launcher": true
+  },
+  {
+    "args": ["review-round", "--ref", "item-7", "--land"],
+    "expect": "handled",
+    "exitCode": 3,
+    "stage": 4,
+    "launcher": "fallback"
+  },
+  {
+    "args": ["review-round", "--ref", "item-7", "--la=1"],
+    "expect": "handled: refusal",
+    "exitCode": 2,
+    "stage": 4,
+    "launcher": "fallback"
   },
   {
     "args": ["review-round", "--cap", "--ref", "item-7"],

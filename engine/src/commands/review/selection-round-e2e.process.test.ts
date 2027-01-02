@@ -134,7 +134,10 @@ function bothSides(
     "--now",
     NOW,
   ];
-  const done = spawnSync("python3", all, { encoding: "utf8", env: rangeEnv(state) });
+  const done = spawnSync("python3", all, {
+    encoding: "utf8",
+    env: { ...rangeEnv(state), _AO_HANDED_OFF: "1" },
+  });
   assert.equal(done.status, rc, `${done.stdout}${done.stderr}`);
   const db = v4(`${name}-py.sqlite`);
   const warned: string[] = [];

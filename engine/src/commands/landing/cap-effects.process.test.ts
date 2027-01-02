@@ -231,7 +231,7 @@ function prepare(t: TestContext, route: Route, scenario: Scenario) {
     python: () => {
       const result = spawnSync("python3", [orch, command, ...args], {
         cwd: repo,
-        env: { ...isolatedEnv, AO_ENGINE: "python" },
+        env: { ...isolatedEnv, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
         encoding: "utf8",
         timeout: 35000,
       });

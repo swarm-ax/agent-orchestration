@@ -42,7 +42,7 @@ function runPyRound(
   const res = spawnSync("python3", [ORCH, "review-round", ...args], {
     cwd,
     encoding: "utf8",
-    env: { ...env, AO_ENGINE: "python" },
+    env: { ...env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
   });
   return { exitCode: res.status ?? -1, stdout: res.stdout, stderr: res.stderr };
 }

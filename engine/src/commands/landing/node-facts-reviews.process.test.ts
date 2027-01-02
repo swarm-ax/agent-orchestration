@@ -98,7 +98,7 @@ function runPy(args: readonly string[], cwd: string, env: Readonly<Record<string
   const res = spawnSync("python3", [ORCH, "land-check", ...args], {
     cwd,
     encoding: "utf8",
-    env: { ...env, AO_ENGINE: "python" },
+    env: { ...env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
   });
   return { exitCode: res.status ?? -1, stdout: res.stdout, stderr: res.stderr };
 }
@@ -353,7 +353,11 @@ function assertDeferVsPyHold(
         "--ledger",
         sL,
       ],
-      { cwd: fx.repo, encoding: "utf8", env: { ...fx.env, AO_ENGINE: "python" } },
+      {
+        cwd: fx.repo,
+        encoding: "utf8",
+        env: { ...fx.env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
+      },
     );
     assert.equal(rr.status, 0, `${label} review-round failed: ${rr.stdout}\n${rr.stderr}`);
     content = readFileSync(sL, "utf8");

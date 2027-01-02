@@ -7,7 +7,7 @@ import { fileFlock, receiptBackend } from "../idempotency-store.ts";
 import { approved, PROVEN } from "./stages.ts";
 import { invocation } from "./wire-root.ts";
 
-type Form = { args: string[]; stage?: number };
+type Form = { args: string[]; stage?: number; launcher?: true | "handled" | "fallback" };
 const fixture = new URL("./host-shape/must-answer.json", import.meta.url);
 
 await test("hybrid approves exactly stage 1 and proven commands", () => {
@@ -22,8 +22,12 @@ await test("hybrid approves exactly stage 1 and proven commands", () => {
     "scope",
     "review-round",
   ]);
-  for (const { args, stage } of forms)
-    assert.equal(approved(args), stage === 1 || proven.has(args[0] ?? ""), args.join(" "));
+  for (const { args, stage, launcher } of forms)
+    assert.equal(
+      approved(args),
+      stage === 1 || (proven.has(args[0] ?? "") && launcher !== "fallback"),
+      args.join(" "),
+    );
   for (const args of [
     ["check"],
     ["check", "--full"],

@@ -180,7 +180,7 @@ function runBoth(
   }
   const py = spawnSync("python3", ["-B", ORCH, "review-round", ...tail(sbPy)], {
     cwd,
-    env: { ...sbPy.env, AO_ENGINE: "python" },
+    env: { ...sbPy.env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
     encoding: "utf8",
   });
   const norm = (s: string, sb: ReturnType<typeof makeSandbox>) =>

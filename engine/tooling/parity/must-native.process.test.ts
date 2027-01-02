@@ -366,6 +366,7 @@ log) ${fallsBack} ;;`,
   const releaseRows: Row[] = [
     { args: ["snapshot"], expect: "handled", launcher: true },
     { args: ["log"], expect: "deferred: flag needs argparse", launcher: true },
+    { args: ["log", "--land"], expect: "handled", launcher: "fallback" },
   ];
   assert.deepEqual(check(installed, releaseRows, [], same(installed)), []);
   const unexpectedFallback = binary("unexpected-fallback", `snapshot) ${fallsBack} ;;`);
@@ -376,8 +377,11 @@ log) ${fallsBack} ;;`,
     /RELEASED in orch-launcher\.sh.*update the row in must-answer\.json/u,
   );
   const writesThenDefers = binary("writes-before-defer", `log) touch unwanted; ${fallsBack} ;;`);
-  const [problem] = check(writesThenDefers, releaseRows.slice(1), [], same(installed));
+  const [problem] = check(writesThenDefers, releaseRows.slice(1, 2), [], same(installed));
   assert.match(problem ?? "", /Python fallback changed the host/u);
+  const answeredFallback = binary("answered-fallback", `log) echo native ;;`);
+  const [fallbackProblem] = check(answeredFallback, releaseRows.slice(2), [], same(installed));
+  assert.match(fallbackProblem ?? "", /expected Python fallback \(exit 97\), got 0/u);
 });
 
 void test("the sandbox hides the checkout and runs the requested entry point", () => {

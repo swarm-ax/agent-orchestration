@@ -45,6 +45,7 @@ class ReleasedCommands(unittest.TestCase):
                 ["snapshot", "--from", "t3", "page.json", "--out", "snapshot.json"],
                 ["select", "--help"],
                 ["scope", "--base", "main"],
+                ["review-round", "--self", "--ref", "item-7", "--run-id", "pass-1"],
             ):
                 with self.subTest(shell=name, argv=argv):
                     result = self.call(*argv)
@@ -134,7 +135,7 @@ class ReleasedCommands(unittest.TestCase):
         probe_py.write_text(
             'import os, sys\nprint(f"python|released={os.environ.get(\'_AO_RELEASED\', \'\')}|{sys.argv[1:]}")\n'
         )
-        for command in ("check", "item", "log", "snapshot", "select", "scope"):
+        for command in ("check", "item", "log", "snapshot", "select", "scope", "review-round"):
             for extra in (
                 {"AO_ENGINE": "python"},
                 {"AO_ENGINE": "python", "_AO_RELEASED": "1"},
@@ -176,7 +177,7 @@ class ReleasedCommands(unittest.TestCase):
             re.sub(r"(?m)^RELEASED=.*$", "RELEASED='check'", original),
             encoding="utf-8",
         )
-        for command in ("item", "log", "snapshot", "select", "scope"):
+        for command in ("item", "log", "snapshot", "select", "scope", "review-round"):
             with self.subTest("single rollback", command=command):
                 result = self.call(command)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -188,7 +189,17 @@ class ReleasedCommands(unittest.TestCase):
         )
         for name, shell in base.SHELLS.items():
             self.shell = shell
-            for argv in (["check"], ["item"], ["log"], ["snapshot"], ["select"], ["scope"], ["dispatch-check"], []):
+            for argv in (
+                ["check"],
+                ["item"],
+                ["log"],
+                ["snapshot"],
+                ["select"],
+                ["scope"],
+                ["review-round"],
+                ["dispatch-check"],
+                [],
+            ):
                 with self.subTest(shell=name, argv=argv):
                     result = self.call(*argv)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -196,7 +207,7 @@ class ReleasedCommands(unittest.TestCase):
 
     def test_direct_orch_py_hands_off_released_commands_but_keeps_unreleased_in_python(self):
         (self.scripts / "orch_core.py").write_text("import sys\ndef main():\n    print('py', *sys.argv[1:])\n    return 0\n")
-        for command in ("check", "item", "log", "snapshot", "select", "scope"):
+        for command in ("check", "item", "log", "snapshot", "select", "scope", "review-round"):
             with self.subTest("released direct", command=command):
                 direct = subprocess.run(
                     [sys.executable, self.scripts / "orch.py", command, "--help"],
@@ -290,6 +301,39 @@ class ReleasedCommands(unittest.TestCase):
                 via_hybrid = self.call("check", AO_ENGINE="hybrid")
                 self.assertEqual((via_hybrid.returncode, via_hybrid.stdout), (0, b"py check\n"))
                 self.assertIn(b"no engine build", via_hybrid.stderr)
+
+
+    def test_released_review_round_launcher_hands_land_forms_to_engine_for_python_fallback(self):
+        probe_py = self.scripts / "orch.py"
+        probe_py.write_text(
+            'import os, sys\nprint(f"python|released={os.environ.get(\'_AO_RELEASED\', \'\')}|{sys.argv[1:]}")\n'
+        )
+        self.payload.write_text(
+            '#!/bin/sh\n[ "$1" != --self-check ] || exit 0\n'
+            'for arg in "$@"; do\n'
+            '  case $arg in\n'
+            '    --la|--lan|--land|--la=*|--lan=*|--land=*) exec python3 "${AO_PYTHON_CLI}" "$@" ;;\n'
+            '  esac\n'
+            'done\n'
+            'printf "engine|released=%s|engine=%s|%s\\n" "${_AO_RELEASED:-}" "${AO_ENGINE:-}" "$*"\n'
+        )
+        sha = hashlib.sha256(self.payload.read_bytes()).hexdigest()
+        (self.scripts / "engine.txt").write_text(f"1.2.3 {base.TARGET} {sha}\n")
+        self.assertEqual(base.Launcher.call(self, "install").returncode, 0)
+        for name, shell in base.SHELLS.items():
+            self.shell = shell
+            native = self.call("review-round", "--self", "--ref", "item-7", "--run-id", "pass-1")
+            self.assertEqual(native.returncode, 0, native.stderr)
+            self.assertEqual(
+                native.stdout,
+                b"engine|released=1|engine=|review-round --self --ref item-7 --run-id pass-1\n",
+            )
+            for flag in ("--la", "--lan", "--land", "--la=1", "--land=true"):
+                argv = ["review-round", "--ref", "item-7", flag]
+                with self.subTest(shell=name, flag=flag):
+                    fb = self.call(*argv)
+                    self.assertEqual(fb.returncode, 0, fb.stderr)
+                    self.assertEqual(fb.stdout, f"python|released=1|{argv}\n".encode())
 
 
 if __name__ == "__main__":

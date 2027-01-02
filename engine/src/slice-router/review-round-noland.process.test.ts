@@ -474,3 +474,105 @@ void test("CRA R4a Control 7: land-check stays out of hybrid and defers to Pytho
   assert.equal(lc[0]?.stage, null);
   assert.equal(lc[0].defer, "stage not approved");
 });
+
+void test("installed launcher routes released review-round natively without AO_ENGINE and defers --land via noLand", () => {
+  const launcher = new URL("../../../skills/agent-orchestration/scripts/orch", import.meta.url)
+    .pathname;
+  const repo = makeRepo("released-launcher");
+  const wrapper = join(box, "released-engine-wrapper.sh");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh\nexec "${process.execPath}" --import "${landSpyHook}" "${cli}" "$@"\n`,
+    { mode: 0o755 },
+  );
+  const runLauncher = (sb: ReturnType<typeof makeSandbox>, args: string[], extra = {}) => {
+    const env: Record<string, string> = {
+      ...sb.env,
+      AO_OFFLINE: "1",
+      AO_BIN_PATH: wrapper,
+      ...extra,
+    };
+    delete env.AO_ENGINE;
+    delete env.AO_ENGINE_SHADOW;
+    return spawnSync("/bin/sh", [launcher, ...args], {
+      cwd: repo.dir,
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+      env,
+    });
+  };
+  const sbNative = makeSandbox("launcher-native");
+  const pyNative = join(sbNative.home, "py-native.txt");
+  const markNative = join(sbNative.home, "land-native.mark");
+  const nativeDone = runLauncher(
+    sbNative,
+    [
+      "review-round",
+      "--self",
+      "--ref",
+      "PR-rel-1",
+      "--run-id",
+      "s1",
+      "--repo-dir",
+      repo.dir,
+      "--ledger",
+      sbNative.ledger,
+      "--now",
+      "2026-12-25T10:00:00Z",
+    ],
+    {
+      PATH: `${spyBin}:${sbNative.env.PATH ?? ""}`,
+      AO_PY_ARGS_FILE: pyNative,
+      AO_LAND_SPY_MARK: markNative,
+    },
+  );
+  assert.equal(nativeDone.status, 0, nativeDone.stderr);
+  assert.ok(nativeDone.stdout.includes("self-review: 1/2 for PR-rel-1"), nativeDone.stdout);
+  assert.equal(existsSync(pyNative), false, "released review-round must not invoke Python");
+  assert.equal(existsSync(markNative), false);
+  for (const [idx, flag] of ["--land", "--la", "--la=1"].entries()) {
+    const sbLand = makeSandbox(`launcher-land-${idx}`);
+    const pyLand = join(sbLand.home, "py-land.txt");
+    const markLand = join(sbLand.home, "land.mark");
+    const done = runLauncher(
+      sbLand,
+      [
+        "review-round",
+        flag,
+        "--ref",
+        "PR-rel-land",
+        "--run-id",
+        "r1",
+        "--base",
+        repo.base,
+        "--head",
+        repo.head,
+        "--result",
+        "clean",
+        "--risk",
+        "low",
+        "--adapter",
+        fakeAdapter,
+        "--evidence",
+        "unit:passed",
+        "--repo-dir",
+        repo.dir,
+        "--ledger",
+        sbLand.ledger,
+        "--now",
+        "2026-12-25T10:00:00Z",
+      ],
+      {
+        PATH: `${spyBin}:${sbLand.env.PATH ?? ""}`,
+        AO_PY_ARGS_FILE: pyLand,
+        AO_LAND_SPY_MARK: markLand,
+        AO_EXPECT_UNTOUCHED_LEDGER: sbLand.ledger,
+        AO_EXPECT_UNTOUCHED_LINEAGE: sbLand.lineageDb,
+      },
+    );
+    assert.equal(done.status, 0, `${flag}: ${done.stderr}`);
+    assert.equal(done.stdout, "bridge-ran\n", `${flag}: launcher must defer --land to Python`);
+    assert.equal(existsSync(markLand), false, `${flag}: 0 landCheckNamespace calls`);
+    assertNoWrites(sbLand, `launcher ${flag}`);
+  }
+});
