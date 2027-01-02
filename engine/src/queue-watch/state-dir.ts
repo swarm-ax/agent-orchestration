@@ -37,27 +37,15 @@ function realUserHome(): string {
   }
 }
 
-const POSIX_TEMP_ROOTS = [
+const POSIX_TEMP_ROOTS: readonly string[] = [
   "/tmp",
   "/var/tmp",
   "/private/tmp",
   "/private/var/folders",
   "/run/agent-test-tmp",
   "/dev/shm",
-] as const;
-const STATE_CHILDREN = ["watches", "service.lock", "enabled"] as const;
-
-function rawAllowedTempRoots(env: Env): string[] {
-  if (process.platform === "win32") return [resolve(tmpdir())];
-  const roots: string[] = [...POSIX_TEMP_ROOTS];
-  const runnerTemp = env["RUNNER_TEMP"] ?? process.env["RUNNER_TEMP"] ?? "";
-  if (isAbsolute(runnerTemp)) roots.push(resolve(runnerTemp));
-  return roots;
-}
-
-function allowedTempRoots(env: Env): string[] {
-  return rawAllowedTempRoots(env).map((root) => canonical(root));
-}
+];
+const STATE_CHILDREN: readonly string[] = ["watches", "service.lock", "enabled"];
 
 function forbiddenHostPaths(userHome: string): string[] {
   if (!isAbsolute(userHome)) return [];
@@ -68,10 +56,6 @@ function forbiddenHostPaths(userHome: string): string[] {
   ];
 }
 
-function inTestMode(env: Env): boolean {
-  return (env["NODE_TEST_CONTEXT"] ?? "") !== "" || (process.env["NODE_TEST_CONTEXT"] ?? "") !== "";
-}
-
 function isWithin(target: string, root: string): boolean {
   const rel = relative(root, target);
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
@@ -80,6 +64,39 @@ function isWithin(target: string, root: string): boolean {
 function isWithinOrEqual(target: string, root: string): boolean {
   const rel = relative(root, target);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function rawAllowedTempRoots(userHome: string, forbidden: string[]): string[] {
+  if (process.platform === "win32") return [resolve(tmpdir())];
+  const roots: string[] = [];
+  for (const root of POSIX_TEMP_ROOTS) roots.push(root);
+  if (process.env["GITHUB_ACTIONS"] === "true") {
+    const runnerTemp = process.env["RUNNER_TEMP"] ?? "";
+    if (isAbsolute(runnerTemp)) {
+      const candidate = canonical(runnerTemp);
+      const canonicalHome = isAbsolute(userHome) ? canonical(userHome) : "";
+      if (
+        candidate !== "/" &&
+        candidate !== canonicalHome &&
+        !forbidden.some(
+          (host) => isWithinOrEqual(host, candidate) || isWithinOrEqual(candidate, host),
+        )
+      ) {
+        roots.push(resolve(runnerTemp));
+      }
+    }
+  }
+  return roots;
+}
+
+function allowedTempRoots(rawRoots: string[]): string[] {
+  const roots: string[] = [];
+  for (const root of rawRoots) roots.push(canonical(root));
+  return roots;
+}
+
+function inTestMode(env: Env): boolean {
+  return (env["NODE_TEST_CONTEXT"] ?? "") !== "" || (process.env["NODE_TEST_CONTEXT"] ?? "") !== "";
 }
 
 function isUnsafeTarget(target: string, forbidden: string[], roots: string[]): boolean {
@@ -130,12 +147,9 @@ export function isBlockedTestPath(
   userHome = realUserHome(),
 ): boolean {
   if (!inTestMode(env)) return false;
-  return isUnsafePath(
-    targetPath,
-    forbiddenHostPaths(userHome),
-    allowedTempRoots(env),
-    rawAllowedTempRoots(env),
-  );
+  const forbidden = forbiddenHostPaths(userHome);
+  const rawRoots = rawAllowedTempRoots(userHome, forbidden);
+  return isUnsafePath(targetPath, forbidden, allowedTempRoots(rawRoots), rawRoots);
 }
 
 export function assertIsolatedTestPath(
@@ -157,9 +171,9 @@ export function isBlockedTestStateDir(
   userHome = realUserHome(),
 ): boolean {
   if (!inTestMode(env)) return false;
-  const rawRoots = rawAllowedTempRoots(env);
-  const roots = allowedTempRoots(env);
   const forbidden = forbiddenHostPaths(userHome);
+  const rawRoots = rawAllowedTempRoots(userHome, forbidden);
+  const roots = allowedTempRoots(rawRoots);
   const target = canonical(dir);
   if (isUnsafePath(dir, forbidden, roots, rawRoots)) return true;
   for (const child of STATE_CHILDREN) {

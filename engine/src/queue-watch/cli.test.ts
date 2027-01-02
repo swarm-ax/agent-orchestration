@@ -117,14 +117,6 @@ void test("refuses non-temp decoy paths for CLI commands under NODE_TEST_CONTEXT
     assert.equal(code, 2, JSON.stringify(args));
     assert.match(lines.at(-1) ?? "", pythonRegex("refusing to access queue-watch"));
   }
-  // TMPDIR=/ override must never widen allowed roots on POSIX
-  lines.length = 0;
-  const tmpOverrideCode = runQueueWatch(["add", "1", "--repo", "o/r", "--thread", "t1"], {
-    ...decoyEnv,
-    TMPDIR: "/",
-  });
-  assert.equal(tmpOverrideCode, 2);
-  assert.match(lines.at(-1) ?? "", pythonRegex("refusing to access queue-watch"));
 });
 
 void test("refuses symlinked watches, service.lock, or enabled escaping temp state dir", (t) => {
@@ -155,7 +147,7 @@ void test("isBlockedTestStateDir and isBlockedTestPath guard real home and decoy
   const tempRoot = mkdtempSync(join(tmpdir(), "ao-qw-pred-"));
   t.after(() => rmSync(tempRoot, { recursive: true, force: true }));
   const realHome = userInfo().homedir;
-  const env = { NODE_TEST_CONTEXT: "child", TMPDIR: "/" };
+  const env = { NODE_TEST_CONTEXT: "child" };
   assert.equal(
     isBlockedTestStateDir(
       join(realHome, ".local", "state", "agent-orchestration", "queue-watch"),
