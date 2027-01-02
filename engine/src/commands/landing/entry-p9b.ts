@@ -11,7 +11,7 @@ import { nodeCompositorPorts, type NodeCompositorOptions } from "./node-composit
 import * as nf from "./node-facts.ts";
 
 export * from "./node-compositor.ts";
-export { precheckLandBeforeWrite } from "./precheck-land.ts";
+export { precheckLandBeforeWrite, precheckMergeGit } from "./precheck-land.ts";
 export { missingTarget, nodePolicyFacts, nodePreflightFacts } from "./node-facts.ts";
 export { nodeReadJson, nodeTargetReader } from "./node-facts.ts";
 export type { NodePolicyFactsOptions, NodePreflightFactsOptions } from "./node-facts.ts";

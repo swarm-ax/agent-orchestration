@@ -1,5 +1,9 @@
 // #617 B7a P10a: CLI adapter for `orch.py review-round` wired through Slice B (under `ts` only).
-import { landCheckNamespace, precheckLandBeforeWrite } from "../landing/entry-p9b.ts";
+import {
+  landCheckNamespace,
+  precheckLandBeforeWrite,
+  precheckMergeGit,
+} from "../landing/entry-p9b.ts";
 import { helpText, reviewRoundReplayHelp } from "../shared/help.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import {
@@ -75,6 +79,7 @@ export function runReviewRoundCommand(
       if ("status" in offered) return offered;
       const { env } = offered;
       deferCapFlags(parsed.namespace, true);
+      precheckMergeGit(parsed.namespace, ctx.cwd, env);
       let admission;
       try {
         admission = admitRound(parsed.namespace, ctx.cwd, env, typedDir);
@@ -102,16 +107,13 @@ export function runReviewRoundCommand(
           print: (l) => void out.push(l),
           warn: (l) => void err.push(l),
           precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { env }),
-          landCheck: (landArgs, print) => {
-            if (typeof parsed.namespace.merge_from === "string")
-              landArgs["_merge_run"] = parsed.namespace.run_id;
-            return landCheckNamespace(
+          landCheck: (landArgs, print) =>
+            landCheckNamespace(
               landArgs,
               { cwd: ctx.cwd, env, ...(ctx.home === undefined ? {} : { home: ctx.home }) },
               print,
               { meter: ctx.lockMeter },
-            );
-          },
+            ),
         }),
       );
       return {

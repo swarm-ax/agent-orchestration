@@ -4,9 +4,10 @@ import { reviewJson } from "../review/ledger-read.ts";
 import * as rh from "../review/node-round-helpers.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
+import { mergeHistory, precheckMergeRange } from "./merge-admission.ts";
 import * as nf from "./node-facts.ts";
 import * as nr from "./node-reviews.ts";
-
+export { precheckMergeGit } from "./merge-admission.ts";
 interface PriorRowView {
   get(key: string): unknown;
   has(key: string): boolean;
@@ -126,12 +127,14 @@ function priorRowDeferReason(
     readonly head: string | undefined;
     readonly checkCorrection: boolean;
     readonly mergeRun: unknown;
+    readonly history: ReturnType<typeof mergeHistory>;
   },
 ): string | undefined {
   const event = raw.get("event");
   if (event === "identity-correction" && ctx.checkCorrection) return "identity-correction";
   const rowRef = raw.get("ref");
   if (!sameLandRef(rowRef, ctx.ref, ctx.targetKey, ctx.targetNum)) return undefined;
+  if (ctx.history && !ctx.history.accept(raw)) return "review scope";
   if (event === "review-cap" && rowRef !== ctx.ref) return "review-cap label";
   if (event === "scope") return "scope event";
   if (
@@ -149,6 +152,7 @@ function precheckPriorLedgerRows(
   ref: string,
   record: Readonly<Record<string, unknown>>,
   mergeRun: unknown,
+  history: ReturnType<typeof mergeHistory>,
 ): void {
   const checkCorrection = !rh.withoutPython();
   const parsedRef = ld.parseForgeItem(ref);
@@ -160,6 +164,7 @@ function precheckPriorLedgerRows(
     base: typeof record.base === "string" ? record.base : undefined,
     head: typeof record.head === "string" ? record.head : undefined,
     checkCorrection,
+    history,
     mergeRun,
   };
   const events = checkCorrection ? PRIOR_LAND_EVENTS_WITH_CORRECTION : PRIOR_LAND_EVENTS;
@@ -170,8 +175,10 @@ function precheckPriorLedgerRows(
       if (row !== undefined) deferWhy ??= priorRowDeferReason(row, ctx);
     }
   } catch {
+    if (history) rh.defer("review scope");
     return;
   }
+  if (history && !history.complete()) rh.defer("review scope");
   if (deferWhy !== undefined) rh.defer(deferWhy);
 }
 
@@ -187,13 +194,11 @@ export function precheckLandBeforeWrite(
   opts: Pick<nf.p9a.NodeLandingEnv, "env">,
 ): void {
   const { a, path, repoDir, ref, record, assets } = ctx;
+  const signal = rh.preference(assets, "review.signal");
+  if (typeof a.merge_from === "string" && signal !== undefined && signal !== "none")
+    rh.defer("review scope");
+  precheckMergeRange(a, repoDir, opts.env);
   const mergeRun = typeof a.merge_from === "string" ? a.run_id : undefined;
-  if (mergeRun !== undefined) {
-    if (!ld.parseForgeItem(ref)) rh.defer("review scope");
-    const git = nf.nodeCheckoutGit({ ...opts, cwd: repoDir, out: () => undefined }, repoDir);
-    const shallow = git(["rev-parse", "--is-shallow-repository"]);
-    if (shallow.code !== 0 || shallow.text.trim() !== "false") rh.defer("shallow history");
-  }
   for (const field of nr.deferredFields)
     if (Object.hasOwn(record, field)) rh.defer("review " + field);
   if (rh.isSet(a.rebase_from)) rh.defer("--rebase-from --land");
@@ -209,5 +214,5 @@ export function precheckLandBeforeWrite(
   if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
   nf.checkGlobalPools(assets, ld.optStr(a, "available"));
   nr.watchInputs(repoDir, [], opts.env, true)();
-  precheckPriorLedgerRows(path, ref, record, mergeRun);
+  precheckPriorLedgerRows(path, ref, record, mergeRun, mergeHistory(a, record));
 }

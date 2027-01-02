@@ -395,3 +395,5 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   if (s.passed) remind(em);
   return s.rc === 0 && !s.passed ? 0 : stopHold(a, gate, s, "landing", em);
 }
+
+export { appendChain } from "./merge-resolution.ts";

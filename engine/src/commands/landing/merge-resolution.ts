@@ -4,6 +4,7 @@ import { checkedRangeDiffs } from "../review/mixed-history.ts";
 import { defer } from "./complex-ref.ts";
 import type { ScopeContext } from "./contributing-scope.ts";
 import * as ld from "./entry.ts";
+import { isolatedGit } from "./merge-admission.ts";
 import { sameFamily } from "./merge-chain.ts";
 import { loadCat, type RC } from "./node-review-context.ts";
 type Row = rev.Row;
@@ -20,6 +21,8 @@ export function checkedMerge(rc: RC, rows: Rows, ctx: ScopeContext): ReadonlyMap
     resolution.head !== rc.a["head"]
   )
     return defer("range-diff");
+  // The adapter ran since admission. Do not remerge after a configuration change.
+  isolatedGit(rc.pre.repoDir, rc.o.env);
   const options = rc.pol.lp.options as unknown as rev.ReviewOptions;
   const authorFor = (base: string, head: string) => ctx.authorFor(base, head) ?? {};
   const { errors } = checkedRangeDiffs(
@@ -44,23 +47,33 @@ export function checkedMerge(rc: RC, rows: Rows, ctx: ScopeContext): ReadonlyMap
   return errors;
 }
 
-// The reviews lock covers this comparison and the append. Python deduplicates on the
-// chain fields before adding the identity, timestamp and storage envelope.
 export function identified(append: RC["appendMC"], id: Row | null | undefined): RC["appendMC"] {
-  return (path, entry, keys) => {
-    if (typeof entry["resolution_run"] === "string") {
-      for (const [, row] of rev.ledgerEntries(path, { strict: true, validate: false })) {
-        if (row.get("event") !== "merge-review-chain") continue;
-        if (
-          keys.every((k) =>
-            k === "merges"
-              ? JSON.stringify(row.get(k)) === JSON.stringify(entry[k])
-              : row.get(k) === entry[k],
-          )
+  return id ? (l, e, k) => append(l, { ...e, ref_identity: id }, k) : append;
+}
+
+// reviewWriter calls admit under the ledger writer lock, before rotation. Match
+// Python's keys, which exclude the timestamp, ref identity and storage envelope.
+export function appendChain(
+  write: import("../review/review-append.ts").ReviewWrite,
+  path: string,
+  entry: Row,
+  keys: readonly string[],
+): string | undefined {
+  const duplicate = "duplicate resolution chain";
+  const hold = write(entry, () => {
+    if (typeof entry.resolution_run !== "string") return undefined;
+    const options = { strict: true, validate: false, events: ["merge-review-chain"] };
+    for (const [, row] of rev.reviewEntries(path, options)) {
+      if (
+        keys.every((k) =>
+          k === "merges"
+            ? JSON.stringify(row.get(k)) === JSON.stringify(entry[k])
+            : row.get(k) === entry[k],
         )
-          return;
-      }
+      )
+        return duplicate;
     }
-    append(path, id ? { ...entry, ref_identity: id } : entry, keys);
-  };
+    return undefined;
+  });
+  return hold === duplicate ? undefined : hold;
 }

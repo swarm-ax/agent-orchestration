@@ -16,8 +16,9 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { runReviewRoundCommand } from "./review-round-cli.ts";
 import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
+import { checkMergeDeferrals } from "./merge-land-guard-fixture.test.ts";
+import { runReviewRoundCommand } from "./review-round-cli.ts";
 
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const NATIVE = fileURLToPath(new URL("../../native.ts", import.meta.url));
@@ -541,6 +542,8 @@ void test("--merge-from with --land matches Python on first attempt and retry", 
     assert.equal(result.rows.filter((r) => r.event === "merge-review-chain").length, 1);
     assert.equal(result.stdout.trim().split("\n").at(-1), "queued");
   }
+  rmSync(calls, { force: true });
+  checkMergeDeferrals(fx, git, r2Args, seed);
   const held = trace(false, true);
   assert.deepEqual(held, trace(true, true));
   for (const result of held) {

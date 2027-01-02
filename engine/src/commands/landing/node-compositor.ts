@@ -67,8 +67,8 @@ export function nodeCompositorPorts(
   };
   const ctxOf = (c: Ctx): nr.RC => {
     const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
-    const defMC = (_: string, e: Ns, _keys: readonly string[], key?: string) => {
-      const h = writer(pol.ledgerPath, pre, key)(e, () => undefined);
+    const defMC = (_: string, e: Ns, keys: readonly string[], key?: string) => {
+      const h = nr.appendChain(writer(pol.ledgerPath, pre, key), pol.ledgerPath, e, keys);
       if (h !== undefined) throw new f.PyOSError(h);
     };
     const rawMC = opts.mergeChainAppend ?? defMC;

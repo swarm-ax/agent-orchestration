@@ -200,6 +200,7 @@ function buildLandArgs(finish: LandFinishInput["finish"]): Record<string, unknow
     entry: null,
     full: a.full === true,
     current_harness: optOrNull(a, "current_harness"),
+    ...(typeof a.merge_from === "string" ? { _merge_run: recorded.run_id } : {}),
     _checkout_option: true,
     _identity_checkout: root,
     _repo_spelling: root,
