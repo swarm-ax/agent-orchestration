@@ -107,6 +107,8 @@ export function runQueueWatch(args: string[], env: Env, platform?: string): numb
         out(USAGE);
         return 0;
       }
+      const dir = stateDir(env);
+      if (dir !== undefined) assertIsolatedTestState(dir, env);
       return runServiceInstall(route, values.apply === true, env, platform);
     }
     return dispatch(args, env);

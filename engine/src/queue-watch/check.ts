@@ -17,10 +17,13 @@ const MISSING_RETRY = 10 * 60_000;
 const FAILED = "queue watch check failed; action: check gh auth status and queue-watch status";
 const UNREADABLE = "a queue watch record cannot be read; action: run queue-watch status";
 
-const missingWarning = (watch: Watch, finalized: boolean): string =>
-  finalized
+type CheckWarning = { id: string; message: string };
+const missingWarning = (watch: Watch, finalized: boolean): CheckWarning => ({
+  id: finalized ? `${watch.id}:final` : watch.id,
+  message: finalized
     ? `warning: queue-watch ${watch.repo}#${watch.pr} not found on GitHub after retry; marking unavailable; action: check gh auth status and PR access`
-    : `warning: queue-watch ${watch.repo}#${watch.pr} not found on GitHub; retrying in ${MISSING_RETRY / 60_000}m before marking unavailable; action: check gh auth status and PR access, or run orch queue-watch remove ${watch.pr} --repo ${watch.repo}`;
+    : `warning: queue-watch ${watch.repo}#${watch.pr} not found on GitHub; retrying in ${MISSING_RETRY / 60_000}m before marking unavailable; action: check gh auth status and PR access, or run orch queue-watch remove ${watch.pr} --repo ${watch.repo}`,
+});
 
 type Pull = {
   number: number;
@@ -33,7 +36,7 @@ type Pull = {
 };
 const stopped = (signal: AbortSignal): boolean => signal.aborted;
 type Cached = { pulls: Pull[]; etag: string };
-type Check = { error: string; warnings: string[]; pauseMs: number; retry: boolean };
+type Check = { error: string; warnings: CheckWarning[]; pauseMs: number; retry: boolean };
 
 function isPull(value: unknown): value is Pull {
   if (typeof value !== "object" || value === null) return false;

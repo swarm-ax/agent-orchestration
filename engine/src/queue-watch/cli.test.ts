@@ -116,18 +116,40 @@ void test("test context blocks the decoy host queue-watch state dir even through
     isBlockedTestStateDir(tempState, { NODE_TEST_CONTEXT: "child-v8" }, decoyHome),
     false,
   );
-  assert.throws(
-    () => assertIsolatedTestState(linkState, { NODE_TEST_CONTEXT: "child-v8" }, decoyHome),
-    pythonRegex("refusing to access the host queue-watch state directory"),
-  );
   const errors: string[] = [];
   t.mock.method(console, "error", (line: string) => void errors.push(line));
+  const blocked = pythonRegex("refusing to access queue-watch state outside a temporary directory");
+  assert.throws(
+    () => assertIsolatedTestState(linkState, { NODE_TEST_CONTEXT: "child-v8" }, decoyHome),
+    blocked,
+  );
+  // Default host home, custom non-temp XDG_STATE_HOME, install, and uninstall are all blocked.
+  const customXdg = "/nonexistent-ao-custom-xdg-state";
   assert.equal(
-    runQueueWatch(["status"], { HOME: userInfo().homedir, NODE_TEST_CONTEXT: "child-v8" }),
-    2,
+    isBlockedTestStateDir(customXdg, { NODE_TEST_CONTEXT: "child-v8" }, decoyHome),
+    true,
   );
-  assert.match(
-    errors[0] ?? "",
-    pythonRegex("refusing to access the host queue-watch state directory"),
-  );
+  for (const args of [
+    ["status"],
+    ["add", "1", "--repo", "o/r", "--thread", "t1"],
+    ["remove", "1", "--repo", "o/r"],
+    ["install"],
+    ["uninstall"],
+  ]) {
+    errors.length = 0;
+    assert.equal(
+      runQueueWatch(args, { HOME: userInfo().homedir, NODE_TEST_CONTEXT: "child-v8" }),
+      2,
+      JSON.stringify(args),
+    );
+    assert.match(errors[0] ?? "", blocked, JSON.stringify(args));
+
+    errors.length = 0;
+    assert.equal(
+      runQueueWatch(args, { XDG_STATE_HOME: customXdg, NODE_TEST_CONTEXT: "child-v8" }),
+      2,
+      JSON.stringify(args),
+    );
+    assert.match(errors[0] ?? "", blocked, JSON.stringify(args));
+  }
 });

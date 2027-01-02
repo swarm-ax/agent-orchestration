@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { USAGE } from "./cli.ts";
 import { serve } from "./daemon.ts";
 import { dropTokens, ghTransport } from "./github.ts";
+import { assertIsolatedTestState } from "./state-dir.ts";
 import { stateDir, type Env } from "./store.ts";
 
 async function serviceExitCode(args: string[], env: Env): Promise<number> {
@@ -24,6 +25,7 @@ async function serviceExitCode(args: string[], env: Env): Promise<number> {
     const dir = stateDir(env);
     if (dir === undefined)
       throw new Error("action: set HOME or XDG_STATE_HOME to an absolute path");
+    assertIsolatedTestState(dir, env);
     const seconds = Number(values.interval ?? "30");
     if (!Number.isInteger(seconds) || seconds < 5 || seconds > 120)
       throw new Error("action: pass --interval as whole seconds from 5 to 120");

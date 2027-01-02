@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -521,3 +522,74 @@ esac`;
     "closed",
   );
 });
+
+void test("serve refuses to run against a non-temp state dir under NODE_TEST_CONTEXT", (t) => {
+  const f = fixture(t, "exit 99");
+  const customXdg = "/nonexistent-ao-custom-xdg-serve";
+  const result = f.run(["serve", "--once"]);
+  assert.equal(result.status, 0, result.stderr);
+  const blocked = spawnSync(process.execPath, [CLI, "queue-watch", "serve", "--once"], {
+    env: {
+      XDG_STATE_HOME: customXdg,
+      NODE_TEST_CONTEXT: "child-v8",
+      PATH: f.env["PATH"],
+    },
+    encoding: "utf8",
+    timeout: 4000,
+  });
+  assert.equal(blocked.status, 2, blocked.stderr);
+  assert.ok(
+    blocked.stderr.includes("refusing to access queue-watch state outside a temporary directory"),
+    blocked.stderr,
+  );
+  assert.equal(existsSync(join(customXdg, "agent-orchestration", "queue-watch")), false);
+});
+
+void test(
+  "daemon deduplicates 404 warnings by watch id across 500 cycles and re-registration",
+  { timeout: 8000 },
+  async (t) => {
+    const f = fixture(t, "exit 99");
+    const daemonUrl = new URL("./daemon.ts", import.meta.url).href;
+    const storeUrl = new URL("./store.ts", import.meta.url).href;
+    const script = `
+      import { serve } from ${JSON.stringify(daemonUrl)};
+      import { addWatch } from ${JSON.stringify(storeUrl)};
+      const dir = process.argv[1];
+      const watch = { repo: "o/r", pr: 1, head: "a".repeat(40), thread: "t1", labels: ["land"], inspect: "" };
+      addWatch(dir, watch, Date.now());
+      let step = 0;
+      const github = {
+        cancel() {},
+        async get(path) {
+          if (path.includes("state=open")) {
+            step++;
+            if (step === 2) return { status: 500, body: "", etag: "", error: "boom", pauseMs: undefined };
+            if (step === 4) {
+              addWatch(dir, watch, Date.now());
+            }
+            if (step >= 6) process.kill(process.pid, "SIGTERM");
+            return { status: 200, body: "[]", etag: '"e"', error: "", pauseMs: undefined };
+          }
+          return { status: 404, body: "{}", etag: "", error: "", pauseMs: undefined };
+        },
+      };
+      process.exitCode = await serve(dir, github, 20, false, { HOME: process.env.HOME });
+    `;
+    const stderr: string[] = [];
+    const child = spawn(process.execPath, ["--input-type=module", "--eval", script, f.dir], {
+      env: f.env,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk.toString("utf8")));
+    t.after(() => {
+      child.kill("SIGKILL");
+    });
+    assert.deepEqual(await once(child, "close"), [0, null]);
+    const warnings = stderr
+      .join("")
+      .split("\n")
+      .filter((line) => line.startsWith("warning: queue-watch o/r#1 not found on GitHub"));
+    assert.equal(warnings.length, 2, stderr.join(""));
+  },
+);

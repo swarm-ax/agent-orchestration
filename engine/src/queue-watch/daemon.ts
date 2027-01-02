@@ -148,7 +148,7 @@ export async function serve(
     const stopped = () => stop.signal.aborted;
     let errors = 0;
     let reported = "";
-    let reportedWarnings = new Set<string>();
+    const reportedWarnings = new Set<string>();
     let deliveryReported = "";
     try {
       while (!stopped()) {
@@ -170,9 +170,17 @@ export async function serve(
           console.error(delivery.error);
         deliveryReported = delivery.error;
         for (const warning of warnings) {
-          if (!reportedWarnings.has(warning)) console.error(warning);
+          if (!reportedWarnings.has(warning.id)) {
+            console.error(warning.message);
+            reportedWarnings.add(warning.id);
+          }
         }
-        reportedWarnings = new Set(warnings);
+        if (error === "" && reader.pause() === 0) {
+          const activeIds = new Set(warnings.map(({ id }) => id));
+          for (const id of reportedWarnings) {
+            if (!activeIds.has(id)) reportedWarnings.delete(id);
+          }
+        }
         errors = error === "" ? 0 : errors + 1;
         if (error !== "" && error !== reported) console.error(error);
         reported = error;
