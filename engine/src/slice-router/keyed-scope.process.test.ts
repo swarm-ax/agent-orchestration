@@ -114,13 +114,7 @@ const receiptArgs = [
   base,
   "--head",
   head,
-  "--ref",
-  "item-1",
-  "--author",
-  "codex:gpt-6-2-sol@medium",
-  "--author-role",
-  "implementer",
-  "--now",
+  ..."--ref item-1 --author codex:gpt-6-2-sol@medium --author-role implementer --now".split(" "),
   NOW,
 ];
 
@@ -539,33 +533,51 @@ void test("C17: admission probe creates zero files/dirs and invokes zero flock; 
   assert.equal(effectCount(), effectsBefore);
   assert.equal(beforeEffects(() => run("scope", ["--base", base], caller))?.status, "handled");
 
-  // Strace check (when available & permitted): deferred keyed scope admission issues 0 flock & 0 mkdir.
+  // Strace check on the VALID admission probe (gate.probe() reaching withScopeLock) AND on a
+  // deferred keyed scope reaching scope-store.ts (ledger inside checkout): 0 flock & 0 mkdir.
   const tracer = "/usr/bin/strace";
-  const deferArgs = keyed([
-    "scope",
-    "--base=-bad",
-    "--ledger",
-    join(root, "never-dir", "ledger.jsonl"),
-  ]);
   if (existsSync(tracer)) {
-    const traced = spawnSync(
-      tracer,
-      ["-f", "-e", "trace=flock,mkdir,mkdirat", process.execPath, cli, ...deferArgs],
-      {
+    const checkTraced = (
+      args: string[],
+      trEnv: Record<string, string>,
+      code: number,
+      out?: string,
+    ) => {
+      const tr = spawnSync(tracer, ["-f", "-e", "trace=flock,mkdir,mkdirat", ...args], {
         cwd: repo,
-        env: baseEnv({ AO_ENGINE: "ts", PATH: `${stub}:${process.env.PATH ?? ""}` }),
+        env: trEnv,
         encoding: "utf8",
         timeout: PROCESS_HANG_TIMEOUT_MS,
-      },
-    );
-    if (traced.error === undefined && !traced.stderr.includes("Operation not permitted")) {
-      const hits = traced.stderr
+      });
+      if (tr.error !== undefined || tr.stderr.includes("Operation not permitted")) return;
+      assert.equal(tr.status, code, tr.stderr);
+      if (out !== undefined) assert.equal(tr.stdout.trim(), out);
+      const hits = tr.stderr
         .split("\n")
-        .filter(
-          (line) => line.includes("flock(") || (line.includes("mkdir") && line.includes(root)),
-        );
-      assert.deepEqual(hits, [], traced.stderr);
-    }
+        .filter((l) => l.includes("flock(") || (l.includes("mkdir") && l.includes(root)));
+      assert.deepEqual(hits, [], tr.stderr);
+    };
+    const probeDir = join(root, "never-dir");
+    const probeArgs = [...receiptArgs.slice(1), "--ledger", join(probeDir, "ledger.jsonl")];
+    const probeCode =
+      `import { gateCall } from ${JSON.stringify(join(import.meta.dirname, "keyed-gates.ts"))};` +
+      `import { rpcHandler } from ${JSON.stringify(join(import.meta.dirname, "rpc-gates.ts"))};` +
+      `const env = process.env, route = { env, assets: { preferences: { runtime: { engine: "ts" } } }, nativeAvailable: false, nodeAvailable: true };` +
+      `const run = (cmd, a, c) => rpcHandler(cmd)(cmd, a, { cwd: c.cwd, route: { ...route, env: c.env } });` +
+      `const g = gateCall("scope", ${JSON.stringify(probeArgs)}, { cwd: ${JSON.stringify(repo)}, env }, run);` +
+      `console.log("PROBE_OK:" + String(g?.probe?.()));`;
+    checkTraced(
+      [process.execPath, "--input-type=module", "-e", probeCode],
+      baseEnv(),
+      0,
+      "PROBE_OK:undefined",
+    );
+    assert.equal(existsSync(probeDir), false);
+    checkTraced(
+      [process.execPath, cli, ...keyed([...receiptArgs, "--ledger", join(repo, "inside.jsonl")])],
+      baseEnv({ AO_ENGINE: "ts", PATH: `${stub}:${process.env.PATH ?? ""}` }),
+      97,
+    );
+    assert.equal(existsSync(join(repo, "inside.jsonl")), false);
   }
-  assert.equal(existsSync(join(root, "never-dir")), false);
 });

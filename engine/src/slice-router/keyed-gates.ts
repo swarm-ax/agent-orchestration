@@ -10,7 +10,7 @@ import { parseGate, parseScope } from "../commands/shared/namespace.ts";
 import { detectDiscoveryHarness } from "../host/discovery.ts";
 import { opaqueArgument } from "../host/text.ts";
 import { askNewKey, type KeyedGate, type KeyedRun } from "../rpc-idempotency.ts";
-import { given, stands } from "./keyed-stands.ts";
+import { given, scopeStoreInCheckout, stands } from "./keyed-stands.ts";
 import { recordedOutputs, rehearse, resetWrite, withBeforeWrite, writeTargets } from "./wrote.ts";
 
 type Ns = Readonly<Record<string, unknown>>;
@@ -101,7 +101,12 @@ export function gateCall(
       ? parseScope([command, ...argv], { cwd: caller.cwd, home: caller.env.HOME })
       : parseGate(command, [command, ...argv], { cwd: caller.cwd, home: caller.env.HOME });
   if (parsed.status !== "ok" || hiddenHarness(parsed.namespace, caller)) return undefined;
-  for (const value of argv) opaqueArgument(value, caller.env);
+  try {
+    for (const value of argv) opaqueArgument(value, caller.env);
+  } catch {
+    return undefined;
+  }
+  if (command === "scope" && scopeStoreInCheckout(parsed.namespace, caller)) return undefined;
   const ns = parsed.namespace;
   const forge = ns.status === true || FORGE.some((name) => (ns[name] ?? null) !== null);
   const check: Revalidate =

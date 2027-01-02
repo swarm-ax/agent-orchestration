@@ -9,6 +9,7 @@ export {
   effectCount,
   resetWrite,
   runInBatch,
+  withKeyedArgv,
   withSyncMode,
   writeGuard,
 } from "./slice-router/wrote.ts";

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, relative } from "node:path";
 
-import { markWrite } from "../../slice-router/wrote.ts";
+import { activeKeyedArgv, markWrite } from "../../slice-router/wrote.ts";
 import { reviewsLockPath } from "../landing/forge/state-files.ts";
 import { toplevel, type Where } from "../ledger/log-repo.ts";
 import { archivesOf, withLedgerSnapshot } from "../ledger/reader.ts";
@@ -24,6 +24,8 @@ export function checkLocks(real: string): void {
   deferOnUnsafeLock(reviewsLockPath(real));
   deferOnUnsafeLock(real + ".write.lock.sqlite");
 }
+
+export const retryArgv = (argv: readonly string[]): readonly string[] => activeKeyedArgv() ?? argv;
 
 /** Only after the read-only checks: create the ledger directory and take the reviews lock before writer admission. */
 export function withScopeLock<T>(real: string, locks: ReviewsLock | undefined, work: () => T): T {
