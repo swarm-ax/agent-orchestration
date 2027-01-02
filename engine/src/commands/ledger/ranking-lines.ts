@@ -35,7 +35,7 @@ const changed = (): never => deferNow("ledger changed while reading evidence");
 const revision = (s: BigIntStats): string =>
   `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.mode}`;
 
-function statUnlisted(real: string, suffix: string): SegmentState | undefined {
+function statUnlisted(real: string, suffix: string, fail: Fail): SegmentState | undefined {
   let info: BigIntStats | undefined;
   try {
     info = lstatSync(real + suffix, { bigint: true, throwIfNoEntry: false });
@@ -45,24 +45,27 @@ function statUnlisted(real: string, suffix: string): SegmentState | undefined {
     throw error;
   }
   if (!info) return undefined;
-  if (!info.isFile() && !info.isDirectory()) deferNow("unsafe ledger segment");
+  if (info.isDirectory()) return fail("access", "ledger segment is not a plain file");
+  if (!info.isFile()) deferNow("unsafe ledger segment");
   return { revision: revision(info), size: Number(info.size) };
 }
 
 function checkUnlistedStructure(real: string, fail: Fail): void {
-  const active = statUnlisted(real, "");
+  const active = statUnlisted(real, "", fail);
+  const index = statUnlisted(real, ".rollup", fail);
+  if (index !== undefined) {
+    const published = readIndex(real, index, fail);
+    if (published.through) {
+      const bundle = ".rollup-" + published.through;
+      const bState = statUnlisted(real, bundle, fail);
+      if (!bState) return fail("access", "published ledger rollup is missing");
+      const data = published.data;
+      if (data !== undefined && (!Array.isArray(data) || data[2] !== bState.size))
+        deferNow("ledger rollup size does not match its index");
+      closeSync(openVersion(real + bundle, bState, fail));
+    }
+  }
   if (active !== undefined) closeSync(openVersion(real, active, fail));
-  const index = statUnlisted(real, ".rollup");
-  if (index === undefined) return;
-  const published = readIndex(real, index, fail);
-  if (!published.through) return;
-  const bundle = ".rollup-" + published.through;
-  const bState = statUnlisted(real, bundle);
-  if (!bState) return fail("access", "published ledger rollup is missing");
-  const data = published.data;
-  if (data !== undefined && (!Array.isArray(data) || data[2] !== bState.size))
-    deferNow("ledger rollup size does not match its index");
-  closeSync(openVersion(real + bundle, bState, fail));
 }
 
 function inventory(real: string, request: Request): Map<string, SegmentState> {
@@ -90,7 +93,11 @@ function inventory(real: string, request: Request): Map<string, SegmentState> {
       if (suffix) changed();
       continue;
     }
-    if (!info.isFile() && (sidecar || !info.isDirectory())) deferNow("unsafe ledger segment");
+    if (!info.isFile()) {
+      if (info.isDirectory() && !sidecar)
+        return request.fail("access", "ledger segment is not a plain file");
+      deferNow("unsafe ledger segment");
+    }
     files.set(suffix, { revision: revision(info), size: Number(info.size) });
   }
   return files;

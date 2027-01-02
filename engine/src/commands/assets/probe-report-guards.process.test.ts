@@ -327,3 +327,111 @@ void test("F1+F2: dir-0300 still rejects structural failures in active ledger an
     }
   }
 });
+
+void test("F1 R3: unreadable active file with invalid .rollup and 0000 active directory reject pre-effect and post-publish", (t) => {
+  if (process.geteuid?.() === 0) return;
+  const setup = (
+    kind: "unreadable-with-bad-rollup" | "dir-0000",
+    ledger: string,
+    parentMode: number,
+  ) => {
+    const parent = join(ledger, "..");
+    if (kind === "unreadable-with-bad-rollup") {
+      writeFileSync(ledger + ".rollup", "{}");
+      chmodSync(ledger, 0o000);
+    } else {
+      rmSync(ledger, { force: true });
+      mkdirSync(ledger, { mode: 0o000 });
+    }
+    chmodSync(parent, parentMode);
+  };
+  const restore = (ledger: string) => {
+    chmodSync(join(ledger, ".."), 0o700);
+    if (existsSync(ledger)) chmodSync(ledger, 0o700);
+  };
+
+  for (const [kind, modes] of [
+    ["unreadable-with-bad-rollup", [0o300, 0o700]],
+    ["dir-0000", [0o300, 0o700]],
+  ] as const) {
+    for (const mode of modes) {
+      const box = fixture(t, EMPTY_ASSETS + FAST_EXPIRED);
+      const sub = join(box.cwd, "sub");
+      mkdirSync(sub);
+      const ledger = join(sub, "ledger.jsonl");
+      writeFileSync(ledger, "");
+      setup(kind, ledger, mode);
+      try {
+        const beforeAssets = readFileSync(join(box.cwd, "assets.yaml"));
+        const res = node(
+          [
+            "probe",
+            "--assets",
+            "assets.yaml",
+            "--ledger",
+            "sub/ledger.jsonl",
+            "--now",
+            NOW,
+            "--capabilities",
+          ],
+          box.cwd,
+          cliEnv(box, { AO_LEDGER_CACHE: "0" }),
+        );
+        assert.equal(res.status, 1, `pre/${kind}/${mode.toString(8)}: ${res.stdout}${res.stderr}`);
+        assert.ok(!res.stdout.includes(READ_ADV), `pre/${kind}/${mode.toString(8)}: ${res.stdout}`);
+        assert.deepEqual(readFileSync(join(box.cwd, "assets.yaml")), beforeAssets);
+        assert.ok(!existsSync(join(box.cwd, "assets.yaml.lock.sqlite")));
+      } finally {
+        restore(ledger);
+      }
+
+      const lateBox = fixture(t, EMPTY_ASSETS + "  - id: claude\n");
+      mkdirSync(join(lateBox.cwd, ".claude"));
+      const lateSub = join(lateBox.cwd, "sub");
+      mkdirSync(lateSub);
+      const lateLedger = join(lateSub, "ledger.jsonl");
+      writeFileSync(lateLedger, "");
+      try {
+        const out = runProbeCommand(
+          [
+            "--assets",
+            "assets.yaml",
+            "--ledger",
+            "sub/ledger.jsonl",
+            "--now",
+            NOW,
+            "--capabilities",
+            "--available",
+            "claude:m",
+          ],
+          {
+            cwd: lateBox.cwd,
+            env: {
+              ...lateBox.env,
+              AGENT_ORCHESTRATION_HARNESS: "t3",
+              AO_HOST_ID: "p17-guards",
+              AO_LEDGER_CACHE: "0",
+            },
+            samplers: { claude: () => ({ ok: true as const, result: SAMPLE_OK }) },
+            onQuotaSamples: () => setup(kind, lateLedger, mode),
+          },
+        );
+        assert.equal(out.status, "handled", `late/${kind}/${mode.toString(8)}`);
+        assert.equal(
+          out.exitCode,
+          1,
+          `late/${kind}/${mode.toString(8)}: ${out.stdout}${out.stderr}`,
+        );
+        assert.ok(
+          !out.stdout.includes(READ_ADV),
+          `late/${kind}/${mode.toString(8)}: ${out.stdout}`,
+        );
+        assert.ok(
+          readFileSync(join(lateBox.cwd, "assets.yaml"), "utf8").includes("used_percent: 42"),
+        );
+      } finally {
+        restore(lateLedger);
+      }
+    }
+  }
+});
