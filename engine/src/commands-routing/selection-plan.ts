@@ -1,8 +1,9 @@
 import { basename, dirname, resolve } from "node:path";
 
 import { ITEM_ID } from "../commands/plans/item-meta.ts";
-import { locateNamed, rstrip, scanPlan, type Plan } from "../commands/plans/plan-file.ts";
+import { locateNamed, scanPlan, type Plan } from "../commands/plans/plan-file.ts";
 import { itemsLayout, type Layout } from "../commands/plans/table.ts";
+import { rstrip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import type { Early } from "./select-host.ts";
@@ -77,8 +78,9 @@ const UNBLOCKED = pythonRegex(String.raw`^<!-- orch:unblocked (.+) -->\Z`);
 function hasUnsupportedMetadata(file: Plan): boolean {
   if (file.span === undefined) return false;
   for (let index = file.span[0] + 1; index < file.span[1]; index++) {
-    const line = rstrip(file.plain[index] ?? "");
-    if (!line.includes("<!-- orch:")) continue;
+    const raw = file.plain[index] ?? "";
+    if (!raw.includes("<!-- orch:")) continue;
+    const line = rstrip(raw);
     if (!UNBLOCKED.test(line) || line.includes("<!-- orch:", 1)) return true;
   }
   return false;

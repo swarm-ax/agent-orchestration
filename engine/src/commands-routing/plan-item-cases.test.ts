@@ -79,6 +79,16 @@ export const planAnswers: Case[] = [
     args: [...review, ...run],
   },
   {
+    name: "plan item unblocked marker trailing whitespace",
+    plan: plan + '\n<!-- orch:unblocked {"seed":"2026-01-01T00:00:00Z"} -->   \t\n',
+    args: [...review, ...run],
+  },
+  {
+    name: "plan item 32k spaces line",
+    plan: plan + "\n" + " ".repeat(32_000) + "note\n",
+    args: [...review, ...run],
+  },
+  {
     name: "plan item fenced marker",
     plan: plan + "\n~~~\n<!-- orch:closed date -->\n~~~\n",
     args: [...review, ...run],
