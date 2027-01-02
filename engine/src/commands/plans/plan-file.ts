@@ -114,8 +114,11 @@ export function plansDirectory(env: PlansEnv, plansDir?: string): string {
     : resolve(env.cwd, plansDir);
 }
 
-const isOsError = (error: unknown): boolean =>
-  typeof (error as NodeJS.ErrnoException | undefined)?.code === "string";
+const isOsError = (error: unknown): boolean => {
+  if (!(error instanceof Error) || error instanceof TypeError) return false;
+  const e = error as NodeJS.ErrnoException;
+  return typeof e.errno === "number" && typeof e.code === "string" && !e.code.startsWith("ERR_");
+};
 
 /** Matches Python `os.path.exists` during candidate probing; non-OS errors still throw. */
 function pathExists(path: string): boolean {

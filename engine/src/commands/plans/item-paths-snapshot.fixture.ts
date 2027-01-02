@@ -10,10 +10,22 @@ import {
   readFileSync,
   readlinkSync,
 } from "node:fs";
-import { join } from "node:path";
 
-const isLock = (n: string): boolean =>
-  [".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal"].some((s) => n.endsWith(`.lock${s}`));
+const SEP = Buffer.from("/");
+const LOCK_SUFFIXES = [
+  ".lock.sqlite",
+  ".lock.sqlite-wal",
+  ".lock.sqlite-shm",
+  ".lock.sqlite-journal",
+].map((s) => Buffer.from(s));
+
+const isLockBuf = (n: Buffer): boolean =>
+  LOCK_SUFFIXES.some((s) => n.length >= s.length && n.subarray(n.length - s.length).equals(s));
+
+const joinBuf = (dir: Buffer, name: Buffer): Buffer =>
+  dir.length > 0 && dir[dir.length - 1] === 0x2f
+    ? Buffer.concat([dir, name])
+    : Buffer.concat([dir, SEP, name]);
 
 function header(tag: number, mode: number): Buffer {
   const buf = Buffer.allocUnsafe(5);
@@ -22,31 +34,33 @@ function header(tag: number, mode: number): Buffer {
   return buf;
 }
 
-/** Snapshots every entry under `dir` (files, symlinks, dirs, specials) with type tag, mode, and raw bytes. */
+/** Snapshots every entry under `dir` using raw Buffer paths (hex-keyed), type tag, mode, and raw bytes. */
 export function snapshotOthers(dir: string, origReal: string): Record<string, Buffer> {
   const out: Record<string, Buffer> = {};
-  const walk = (cur: string): void => {
-    for (const name of readdirSync(cur)) {
-      const full = join(cur, name);
+  const origBuf = Buffer.from(origReal, "utf8");
+  const walk = (cur: Buffer): void => {
+    for (const name of readdirSync(cur, { encoding: "buffer" })) {
+      const full = joinBuf(cur, name);
+      const key = full.toString("hex");
       const st = lstatSync(full);
       if (st.isDirectory()) {
-        out[full] = header(2, st.mode & 0o7777);
+        out[key] = header(2, st.mode & 0o7777);
         walk(full);
       } else if (st.isSymbolicLink()) {
-        if (full !== origReal)
-          out[full] = Buffer.concat([
+        if (!full.equals(origBuf))
+          out[key] = Buffer.concat([
             header(1, st.mode & 0o7777),
             readlinkSync(full, { encoding: "buffer" }),
           ]);
       } else if (st.isFile()) {
-        if (!isLock(name) && full !== origReal)
-          out[full] = Buffer.concat([header(0, st.mode & 0o7777), readFileSync(full)]);
+        if (!isLockBuf(name) && !full.equals(origBuf))
+          out[key] = Buffer.concat([header(0, st.mode & 0o7777), readFileSync(full)]);
       } else {
-        out[full] = header(3, st.mode & 0o177777);
+        out[key] = header(3, st.mode & 0o177777);
       }
     }
   };
-  walk(dir);
+  walk(Buffer.from(dir, "utf8"));
   return out;
 }
 
@@ -76,20 +90,17 @@ export function captureLockedGuard(dir: string, origReal: string, locked: string
   let fd: number | undefined;
   try {
     fd = openSync(locked, constants.O_RDONLY | constants.O_DIRECTORY);
-    return {
-      path: locked,
-      fd,
-      ino: st.ino,
-      dev: st.dev,
-      mode,
-      snap: snapshotOthers(dir, origReal),
-      closed: false,
-    };
+    const snap = snapshotOthers(dir, origReal);
+    chmodSync(locked, mode);
+    return { path: locked, fd, ino: st.ino, dev: st.dev, mode, snap, closed: false };
   } catch (error) {
     if (fd !== undefined) closeSync(fd);
+    try {
+      chmodSync(locked, mode);
+    } catch {
+      // preserve original error while ensuring fd is already closed
+    }
     throw error;
-  } finally {
-    chmodSync(locked, mode);
   }
 }
 

@@ -560,7 +560,7 @@ void test("F3: realpathLoose ignores EIO on fault segment in ./fault/../p.md", (
     const hook = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
 const orig = fs.lstatSync;
 fs.lstatSync = (p, ...r) => {
-  if (String(p) === ${JSON.stringify(fault)}) throw Object.assign(new Error("EIO"), { code: "EIO" });
+  if (String(p) === ${JSON.stringify(fault)}) throw Object.assign(new Error("EIO"), { code: "EIO", errno: -5 });
   return orig(p, ...r);
 };
 syncBuiltinESMExports();`;

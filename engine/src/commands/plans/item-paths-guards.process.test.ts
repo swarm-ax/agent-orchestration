@@ -4,6 +4,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmdirSync,
@@ -19,6 +20,7 @@ import test from "node:test";
 import { NOW, plan, row } from "./item-harness.process.test.ts";
 import {
   captureLockedGuard,
+  closeLockedGuard,
   snapshotOthers,
   verifyLockedGuard,
 } from "./item-paths-snapshot.fixture.ts";
@@ -27,6 +29,7 @@ const ASSETS = "providers: []\n";
 const PLAN = plan([row("a", "First")]);
 const repoRoot = new URL("../../../../", import.meta.url).pathname;
 const cliTs = join(repoRoot, "engine/src/cli.ts");
+const fixtureTs = join(repoRoot, "engine/src/commands/plans/item-paths-snapshot.fixture.ts");
 
 function makeBox() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "item-paths-guards-")));
@@ -45,49 +48,79 @@ function makeBox() {
   };
 }
 
-void test("F4: pathExists ignores EIO when probing cwd/garden and updates state/plans/garden.md", () => {
+function runCliWithHook(box: ReturnType<typeof makeBox>, hook: string, args: string[]) {
+  const flag = `--import=data:text/javascript,${encodeURIComponent(hook)}`;
+  return spawnSync(process.execPath, [flag, "--experimental-strip-types", cliTs, "item", ...args], {
+    cwd: box.work,
+    env: {
+      PATH: `${process.execPath.slice(0, process.execPath.lastIndexOf("/"))}:/bin`,
+      HOME: box.home,
+      CODEX_HOME: join(box.dir, "codex"),
+      CLAUDE_CONFIG_DIR: join(box.dir, "claude"),
+      AGENT_ORCHESTRATION_ASSETS: box.stateAssets,
+      AO_ALLOW_PYTHON: "0",
+      AO_ENGINE: "ts",
+      AO_NO_DAEMON: "1",
+    },
+    encoding: "utf8",
+  });
+}
+
+void test("F4: pathExists ignores real EIO but propagates ERR_INVALID_URL_SCHEME TypeError", () => {
   const box = makeBox();
   try {
     const planFile = join(box.work, "state", "plans", "garden.md");
     writeFileSync(planFile, PLAN);
     const probe = join(box.work, "garden");
-    const hook = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+    const eioHook = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
 const orig = fs.statSync;
 fs.statSync = (p, ...r) => {
-  if (String(p) === ${JSON.stringify(probe)}) throw Object.assign(new Error("EIO"), { code: "EIO" });
+  if (String(p) === ${JSON.stringify(probe)}) throw Object.assign(new Error("EIO"), { code: "EIO", errno: -5 });
   return orig(p, ...r);
 };
 syncBuiltinESMExports();`;
-    const flag = `--import=data:text/javascript,${encodeURIComponent(hook)}`;
-    const res = spawnSync(
-      process.execPath,
-      [flag, "--experimental-strip-types", cliTs, "item", "garden", "a", "--state", "done", ...NOW],
-      {
-        cwd: box.work,
-        env: {
-          PATH: `${process.execPath.slice(0, process.execPath.lastIndexOf("/"))}:/bin`,
-          HOME: box.home,
-          CODEX_HOME: join(box.dir, "codex"),
-          CLAUDE_CONFIG_DIR: join(box.dir, "claude"),
-          AGENT_ORCHESTRATION_ASSETS: box.stateAssets,
-          AO_ALLOW_PYTHON: "0",
-          AO_ENGINE: "ts",
-          AO_NO_DAEMON: "1",
-        },
-        encoding: "utf8",
-      },
-    );
-    assert.equal(res.status, 0, `${res.stdout}${res.stderr}`);
+    const ok = runCliWithHook(box, eioHook, ["garden", "a", "--state", "done", ...NOW]);
+    assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
     assert.ok(readFileSync(planFile, "utf8").includes("done"));
+
+    const typeHook = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+const orig = fs.statSync;
+fs.statSync = (p, ...r) => {
+  if (String(p) === ${JSON.stringify(probe)}) throw Object.assign(new TypeError("bad url"), { code: "ERR_INVALID_URL_SCHEME" });
+  return orig(p, ...r);
+};
+syncBuiltinESMExports();`;
+    const bad = runCliWithHook(box, typeHook, ["garden", "a", "--state", "done", ...NOW]);
+    assert.equal(bad.status, 1);
+    assert.ok(bad.stderr.includes("bad url"), bad.stderr);
   } finally {
     box.cleanup();
   }
 });
 
-void test("F2 adversarial checks: files, binary, symlinks, empty dirs, FIFOs, and EACCES", () => {
+void test("F1/F2/F3: snapshotOthers handles raw Buffer names, mutations, specials, and EACCES", () => {
   const box = makeBox();
   try {
     const orig = realpathSync(join(box.work, "state", "plans"));
+    // Non-UTF-8 0xff filename and literal U+FFFD filename must both appear distinctly.
+    const fffdPath = join(box.work, "\ufffd.md");
+    const ffPath = Buffer.concat([
+      Buffer.from(box.work, "utf8"),
+      Buffer.from("/"),
+      Buffer.from([0xff]),
+      Buffer.from(".md"),
+    ]);
+    writeFileSync(fffdPath, PLAN);
+    writeFileSync(ffPath, PLAN);
+    const snapBefore = snapshotOthers(box.dir, orig);
+    assert.ok(Buffer.from(fffdPath, "utf8").toString("hex") in snapBefore);
+    assert.ok(ffPath.toString("hex") in snapBefore);
+    writeFileSync(ffPath, `${PLAN}\nt-9`);
+    assert.notDeepEqual(snapshotOthers(box.dir, orig), snapBefore, "0xff file mutation");
+    unlinkSync(fffdPath);
+    unlinkSync(ffPath);
+
+    // Compute before & after outside assertions so any read error fails loudly.
     const probes: [string, Buffer, Buffer][] = [
       [join(box.home, "rival.md"), Buffer.from(PLAN), Buffer.from(`${PLAN}\nt-9`)],
       [join(box.work, "garden.lock.md"), Buffer.from(PLAN), Buffer.from(`${PLAN}\nt-9`)],
@@ -97,53 +130,43 @@ void test("F2 adversarial checks: files, binary, symlinks, empty dirs, FIFOs, an
       writeFileSync(p, a);
       const before = snapshotOthers(box.dir, orig);
       writeFileSync(p, b);
-      assert.throws(() => assert.deepEqual(snapshotOthers(box.dir, orig), before), p);
+      assert.notDeepEqual(snapshotOthers(box.dir, orig), before, p);
     }
-    // Symlink: create, retarget, replace with regular file containing target text, delete
     const sym = join(box.work, "sym.md");
-    const beforeSymCreate = snapshotOthers(box.dir, orig);
+    const bCreate = snapshotOthers(box.dir, orig);
     symlinkSync("target-a.md", sym);
-    assert.throws(
-      () => assert.deepEqual(snapshotOthers(box.dir, orig), beforeSymCreate),
-      "sym create",
-    );
-    const beforeRetarget = snapshotOthers(box.dir, orig);
+    assert.notDeepEqual(snapshotOthers(box.dir, orig), bCreate, "sym create");
+    const bRetarget = snapshotOthers(box.dir, orig);
     unlinkSync(sym);
     symlinkSync("target-b.md", sym);
-    assert.throws(
-      () => assert.deepEqual(snapshotOthers(box.dir, orig), beforeRetarget),
-      "sym retarget",
-    );
-    const beforeType = snapshotOthers(box.dir, orig);
+    assert.notDeepEqual(snapshotOthers(box.dir, orig), bRetarget, "sym retarget");
+    const bType = snapshotOthers(box.dir, orig);
     unlinkSync(sym);
     writeFileSync(sym, "target-b.md");
-    assert.throws(() => assert.deepEqual(snapshotOthers(box.dir, orig), beforeType), "sym type");
+    assert.notDeepEqual(snapshotOthers(box.dir, orig), bType, "sym type");
     unlinkSync(sym);
     symlinkSync("target-b.md", sym);
-    const beforeSymDelete = snapshotOthers(box.dir, orig);
+    const bDel = snapshotOthers(box.dir, orig);
     unlinkSync(sym);
-    assert.throws(
-      () => assert.deepEqual(snapshotOthers(box.dir, orig), beforeSymDelete),
-      "sym delete",
-    );
-    // Empty directory: added and removed
+    assert.notDeepEqual(snapshotOthers(box.dir, orig), bDel, "sym delete");
+
     const emptyDir = join(box.work, "empty");
-    const beforeDirAdd = snapshotOthers(box.dir, orig);
+    const bDirAdd = snapshotOthers(box.dir, orig);
     mkdirSync(emptyDir);
-    assert.throws(() => assert.deepEqual(snapshotOthers(box.dir, orig), beforeDirAdd), "dir add");
-    const beforeDirRm = snapshotOthers(box.dir, orig);
+    assert.notDeepEqual(snapshotOthers(box.dir, orig), bDirAdd, "dir add");
+    const bDirRm = snapshotOthers(box.dir, orig);
     rmdirSync(emptyDir);
-    assert.throws(() => assert.deepEqual(snapshotOthers(box.dir, orig), beforeDirRm), "dir rm");
-    // FIFO: added and removed (Linux mkfifo)
+    assert.notDeepEqual(snapshotOthers(box.dir, orig), bDirRm, "dir rm");
+
     const fifo = join(box.work, "pipe");
-    const beforeFifoAdd = snapshotOthers(box.dir, orig);
+    const bFifoAdd = snapshotOthers(box.dir, orig);
     if (spawnSync("mkfifo", [fifo]).status === 0) {
-      const beforeFifoRm = snapshotOthers(box.dir, orig);
-      assert.throws(() => assert.deepEqual(beforeFifoRm, beforeFifoAdd), "fifo add");
+      const bFifoRm = snapshotOthers(box.dir, orig);
+      assert.notDeepEqual(bFifoRm, bFifoAdd, "fifo add");
       unlinkSync(fifo);
-      assert.throws(() => assert.deepEqual(snapshotOthers(box.dir, orig), beforeFifoRm), "fifo rm");
+      assert.notDeepEqual(snapshotOthers(box.dir, orig), bFifoRm, "fifo rm");
     }
-    // Unreadable directory throws EACCES
+
     const locked = join(box.work, "locked");
     mkdirSync(locked, { recursive: true });
     writeFileSync(join(locked, "hidden.md"), PLAN);
@@ -151,19 +174,18 @@ void test("F2 adversarial checks: files, binary, symlinks, empty dirs, FIFOs, an
     try {
       assert.throws(
         () => snapshotOthers(box.dir, orig),
-        (err: NodeJS.ErrnoException) => err.code === "EACCES",
+        (e: NodeJS.ErrnoException) => e.code === "EACCES",
       );
     } finally {
       chmodSync(locked, 0o755);
     }
-    // Unreadable file throws EACCES
     const secret = join(box.work, "secret.md");
     writeFileSync(secret, PLAN);
     chmodSync(secret, 0);
     try {
       assert.throws(
         () => snapshotOthers(box.dir, orig),
-        (err: NodeJS.ErrnoException) => err.code === "EACCES",
+        (e: NodeJS.ErrnoException) => e.code === "EACCES",
       );
     } finally {
       chmodSync(secret, 0o644);
@@ -173,32 +195,101 @@ void test("F2 adversarial checks: files, binary, symlinks, empty dirs, FIFOs, an
   }
 });
 
-void test("F1 locked guard catches chmod 0700 + rival, and deleting or recreating noaccess", () => {
+void test("F2/F3: captureLockedGuard closes fd on chmod EIO; verifyLockedGuard catches all mutations", () => {
   const box = makeBox();
   const orig = realpathSync(join(box.work, "state", "plans"));
   const locked = join(box.work, "noaccess");
   try {
-    // 1. chmod 0700 + add inner/rival.md fails guard
     mkdirSync(join(locked, "inner"), { recursive: true });
     chmodSync(locked, 0);
+    // chmod EIO in finally must still close pinned fd (zero fd delta).
+    const beforeFds = readdirSync("/proc/self/fd").length;
+    const hook = `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+const orig = fs.chmodSync; let n = 0;
+fs.chmodSync = (p, m) => { if (String(p) === ${JSON.stringify(locked)} && ++n === 2) throw Object.assign(new Error("EIO"), { code: "EIO", errno: -5 }); return orig(p, m); };
+syncBuiltinESMExports();`;
+    const flag = `--import=data:text/javascript,${encodeURIComponent(hook)}`;
+    const fdRes = spawnSync(
+      process.execPath,
+      [
+        flag,
+        "--experimental-strip-types",
+        "-e",
+        `import { readdirSync } from "node:fs";
+import { captureLockedGuard } from ${JSON.stringify(fixtureTs)};
+const b = readdirSync("/proc/self/fd").length;
+try { captureLockedGuard(${JSON.stringify(box.dir)}, ${JSON.stringify(orig)}, ${JSON.stringify(locked)}); } catch {}
+const a = readdirSync("/proc/self/fd").length;
+if (a !== b) throw new Error("fd leak: " + b + " -> " + a);`,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(fdRes.status, 0, fdRes.stderr);
+    assert.equal(readdirSync("/proc/self/fd").length, beforeFds);
+    chmodSync(locked, 0);
+
+    // 1. chmod 0700 + rival fails mode check
     const g1 = captureLockedGuard(box.dir, orig, locked);
-    chmodSync(locked, 0o700);
-    writeFileSync(join(locked, "inner", "rival.md"), PLAN);
-    assert.throws(() => verifyLockedGuard(box.dir, orig, g1), "chmod 0700 + rival");
+    try {
+      chmodSync(locked, 0o700);
+      writeFileSync(join(locked, "inner", "rival.md"), PLAN);
+      assert.throws(
+        () => verifyLockedGuard(box.dir, orig, g1),
+        (e: Error) => e.message.includes("locked dir mode changed"),
+      );
+    } finally {
+      closeLockedGuard(g1);
+    }
     unlinkSync(join(locked, "inner", "rival.md"));
     chmodSync(locked, 0);
-    // 2. Delete + recreate with exact same mode and content fails guard (pinned fd catches inode reuse)
+
+    // 2. add rival AND restore chmod 0o000 fails subtree check
     const g2 = captureLockedGuard(box.dir, orig, locked);
+    try {
+      chmodSync(locked, 0o700);
+      writeFileSync(join(locked, "inner", "rival.md"), PLAN);
+      chmodSync(locked, 0);
+      assert.throws(
+        () => verifyLockedGuard(box.dir, orig, g2),
+        (e: Error) => e.message.includes("subtree changed"),
+      );
+    } finally {
+      closeLockedGuard(g2);
+    }
     chmodSync(locked, 0o700);
-    rmSync(locked, { recursive: true, force: true });
-    mkdirSync(join(locked, "inner"), { recursive: true });
+    unlinkSync(join(locked, "inner", "rival.md"));
     chmodSync(locked, 0);
-    assert.throws(() => verifyLockedGuard(box.dir, orig, g2), "recreated noaccess");
-    // 3. Deleting noaccess fails guard
+
+    // 3. Delete + recreate with exact same mode and content fails pinned fd check
     const g3 = captureLockedGuard(box.dir, orig, locked);
-    chmodSync(locked, 0o700);
-    rmSync(locked, { recursive: true, force: true });
-    assert.throws(() => verifyLockedGuard(box.dir, orig, g3), "deleted noaccess");
+    try {
+      chmodSync(locked, 0o700);
+      rmSync(locked, { recursive: true, force: true });
+      mkdirSync(join(locked, "inner"), { recursive: true });
+      chmodSync(locked, 0);
+      assert.throws(
+        () => verifyLockedGuard(box.dir, orig, g3),
+        (e: Error) =>
+          e.message.includes("was unlinked/recreated") ||
+          e.message.includes("inode changed") ||
+          e.message.includes("device changed"),
+      );
+    } finally {
+      closeLockedGuard(g3);
+    }
+
+    // 4. Deleting noaccess fails with ENOENT
+    const g4 = captureLockedGuard(box.dir, orig, locked);
+    try {
+      chmodSync(locked, 0o700);
+      rmSync(locked, { recursive: true, force: true });
+      assert.throws(
+        () => verifyLockedGuard(box.dir, orig, g4),
+        (e: NodeJS.ErrnoException) => e.code === "ENOENT",
+      );
+    } finally {
+      closeLockedGuard(g4);
+    }
   } finally {
     try {
       chmodSync(locked, 0o700);
