@@ -3,17 +3,15 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, matchesGlob, relative, resolve, sep } from "node:path";
 
-const TEST_EXTENSIONS = ["js", "cjs", "mjs", "jsx", "ts", "cts", "mts", "tsx"];
-const PRESET_TEST_PROBES = ["test", "spec"].flatMap((kind) =>
-  TEST_EXTENSIONS.map((ext) => `src/main.${kind}.${ext}`),
+const EXT_RE = "js|cjs|mjs|jsx|ts|cts|mts|tsx";
+const TEST_FILE_RE = new RegExp(`\\.(?:test|spec)\\.(?:${EXT_RE})$`, "u");
+const FIXTURE_FILE_RE = new RegExp(
+  `(?:^|/)(?:__fixtures__|fixtures|test-fixtures|test-helpers)/.*\\.(?:${EXT_RE})$`,
+  "u",
 );
-const PRESET_FIXTURE_PROBES = [
-  ...PRESET_TEST_PROBES,
-  ...["__fixtures__", "fixtures", "test-fixtures", "test-helpers"].map(
-    (dir) => `src/${dir}/helper.ts`,
-  ),
-];
-const SCOPED_LOCAL_OVERRIDE_PROBES = new Map<string, readonly string[]>([
+const POLICY_RULE = "swarmready/no-policy-suppression";
+const TEST_TIMING_CONFIG = "engine/tooling/test-timing/oxlint.json";
+const LOCAL_SCOPED_PROBES = new Map<string, readonly string[]>([
   ["parity/no-raw-regex", ["src/main.ts", "src/nested/main.ts"]],
   [
     "parity/no-unguarded-write",
@@ -21,23 +19,23 @@ const SCOPED_LOCAL_OVERRIDE_PROBES = new Map<string, readonly string[]>([
   ],
   ["swarmready/no-internal-barrels", ["src/index.ts", "src/mod/index.ts"]],
 ]);
-const SCOPED_PRESET_OVERRIDE_PROBES = new Map<string, readonly string[]>([
-  ["swarmready/no-file-handoff-by-existence", PRESET_TEST_PROBES],
-  ["swarmready/no-fixed-listen-ports", PRESET_FIXTURE_PROBES],
-  ["swarmready/no-long-fixed-sleeps", PRESET_TEST_PROBES],
-  ["swarmready/no-real-time-sleeps", PRESET_TEST_PROBES],
-  ["swarmready/no-short-runtime-timeouts", PRESET_TEST_PROBES],
-  ["swarmready/no-skipped-node-tests", PRESET_TEST_PROBES],
-  ["swarmready/no-unit-child-processes", PRESET_FIXTURE_PROBES],
-  ["swarmready/no-wall-clock-assertions", PRESET_TEST_PROBES],
+const PRESET_FIXTURE_RULES = new Set([
+  "swarmready/no-fixed-listen-ports",
+  "swarmready/no-unit-child-processes",
 ]);
-const POLICY_RULE = "swarmready/no-policy-suppression";
-const TEST_TIMING_CONFIG = "engine/tooling/test-timing/oxlint.json";
-const MAX_BRACE_EXPANSIONS = 1024;
+const PRESET_RULES = new Set([
+  "swarmready/no-file-handoff-by-existence",
+  "swarmready/no-long-fixed-sleeps",
+  "swarmready/no-real-time-sleeps",
+  "swarmready/no-short-runtime-timeouts",
+  "swarmready/no-skipped-node-tests",
+  "swarmready/no-wall-clock-assertions",
+  ...PRESET_FIXTURE_RULES,
+]);
 
 type ParsedOverride = {
-  files: string[];
-  excludeFiles: string[];
+  files: { negated: boolean; match: (file: string) => boolean }[];
+  excludeFiles: ((file: string) => boolean)[];
   rules: Map<string, boolean>;
 };
 type OxlintConfig = {
@@ -50,70 +48,77 @@ type OxlintConfig = {
 
 // Provisional until swarm-ax/swarmready#304 (nested configs) and swarm-ax/swarmready#305 (type options).
 const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-const files = execFileSync(
-  "git",
-  [
-    "-C",
-    root,
-    "ls-files",
-    "-z",
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    "--",
-    "engine/",
-    ".swarmready/oxlint-nested/",
-  ],
-  { encoding: "utf8" },
-)
-  .split("\0")
-  .filter(Boolean);
+const lsArgs = [
+  "-C",
+  root,
+  "ls-files",
+  "-z",
+  "--cached",
+  "--others",
+  "--exclude-standard",
+  "--",
+  "engine/",
+  ".swarmready/oxlint-nested/",
+];
+const files = execFileSync("git", lsArgs, { encoding: "utf8" }).split("\0").filter(Boolean);
+const engineFiles = files
+  .filter((p) => p.startsWith("engine/") && !p.includes("/node_modules/"))
+  .map((p) => p.slice(7));
+const PREFIXES = ["", "src/", "tooling/"];
+const PRESET_TEST_PROBES = [
+  ...new Set([
+    ...PREFIXES.flatMap((d) =>
+      ["test", "spec"].flatMap((k) => EXT_RE.split("|").map((e) => `${d}main.${k}.${e}`)),
+    ),
+    ...engineFiles.filter((p) => TEST_FILE_RE.test(p)),
+  ]),
+];
+const PRESET_FIXTURE_PROBES = [
+  ...new Set([
+    ...PRESET_TEST_PROBES,
+    ...PREFIXES.flatMap((d) =>
+      ["__fixtures__", "fixtures", "test-fixtures", "test-helpers"].map(
+        (s) => `${d}${s}/helper.ts`,
+      ),
+    ),
+    ...engineFiles.filter((p) => FIXTURE_FILE_RE.test(p)),
+  ]),
+];
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-
 function readRegular(file: string): Buffer {
-  const path = join(root, file);
-  if (!lstatSync(path).isFile()) throw new Error(`${file}: use a regular file.`);
-  return readFileSync(path);
+  if (!lstatSync(join(root, file)).isFile()) throw new Error(`${file}: use a regular file.`);
+  return readFileSync(join(root, file));
 }
-
 function parseJsonObject(source: string, label: string): Record<string, unknown> {
   const parsed: unknown = JSON.parse(source);
   if (!isPlainObject(parsed)) throw new Error(`${label}: expected a JSON object.`);
   return parsed;
 }
-
 function normalizeRuleId(name: string): string {
   return name.includes("/") ? name : `eslint/${name}`;
 }
-
 function isRuleActive(entry: unknown, label: string): boolean {
-  const severity: unknown = Array.isArray(entry) ? entry[0] : entry;
-  if (severity === "error" || severity === "deny" || severity === 2) return true;
-  if (severity === "warn" || severity === 1) return true;
-  if (severity === "off" || severity === "allow" || severity === 0) return false;
-  throw new Error(`${label}: invalid rule severity ${JSON.stringify(severity)}.`);
+  const s: unknown = Array.isArray(entry) ? entry[0] : entry;
+  if (s === "error" || s === "deny" || s === 2 || s === "warn" || s === 1) return true;
+  if (s === "off" || s === "allow" || s === 0) return false;
+  throw new Error(`${label}: invalid rule severity ${JSON.stringify(s)}.`);
 }
-
 function readRuleEntries(value: unknown, label: string): [string, unknown][] {
   if (value === undefined) return [];
   if (!isPlainObject(value)) throw new Error(`${label}: rules must be a JSON object.`);
   return Object.entries(value);
 }
-
 function readStringArray(value: unknown, label: string): string[] {
   if (!Array.isArray(value)) throw new Error(`${label}: expected an array of strings.`);
-  const result: string[] = [];
-  for (const item of value) {
+  return value.map((item: unknown) => {
     if (typeof item !== "string" || !item.trim())
       throw new Error(`${label}: entries must be non-empty strings.`);
-    result.push(item);
-  }
-  return result;
+    return item;
+  });
 }
-
 function expandBraces(pattern: string): string[] {
   const expanded = [pattern];
   const output: string[] = [];
@@ -127,44 +132,40 @@ function expandBraces(pattern: string): string[] {
     }
     const [whole, inner = ""] = match;
     const parts = inner.split(",");
-    if (output.length + expanded.length + parts.length > MAX_BRACE_EXPANSIONS)
-      throw new Error(`Glob pattern expands past ${MAX_BRACE_EXPANSIONS} variants: ${pattern}`);
+    if (output.length + expanded.length + parts.length > 1024)
+      throw new Error(`Glob pattern expands past 1024 variants: ${pattern}`);
     const before = current.slice(0, match.index);
     const after = current.slice(match.index + whole.length);
     for (const part of parts) expanded.push(before + part + after);
   }
   return output;
 }
-
-function matchesPattern(file: string, raw: string): boolean {
-  const normalized = raw.startsWith("./") ? raw.slice(2) : raw.includes("/") ? raw : `**/${raw}`;
-  return expandBraces(normalized).some((pattern) => matchesGlob(file, pattern));
+function compileGlob(pattern: string): (file: string) => boolean {
+  if (
+    /[[\]\\?]/u.test(pattern) ||
+    /(?:[^/]\*\*|\*\*[^/])/u.test(pattern) ||
+    /(?:^|\/)\./u.test(pattern)
+  )
+    return (file) => matchesGlob(file, pattern);
+  const body = pattern
+    .replaceAll(/[.+^$|()]/gu, "\\$&")
+    .replace(/\/\*\*$/u, "/.+")
+    .replaceAll(/\*\*\/|\*\*|\*/gu, (t) =>
+      t === "**/" ? "(?:.*/)?" : t === "**" ? ".*" : "[^/]*",
+    );
+  const re = new RegExp(`^${body}$`, "u");
+  return (file) => (/(?:^|\/)\./u.test(file) ? matchesGlob(file, pattern) : re.test(file));
 }
-
+function compilePattern(raw: string): (file: string) => boolean {
+  const normalized = raw.startsWith("./") ? raw.slice(2) : raw.includes("/") ? raw : `**/${raw}`;
+  const matchers = expandBraces(normalized).map(compileGlob);
+  return (file) => matchers.some((match) => match(file));
+}
 function overrideMatches(file: string, entry: ParsedOverride): boolean {
   let matched = false;
-  for (const raw of entry.files) {
-    if (raw.startsWith("!")) {
-      if (matchesPattern(file, raw.slice(1))) matched = false;
-    } else if (matchesPattern(file, raw)) matched = true;
-  }
-  return matched && !entry.excludeFiles.some((raw) => matchesPattern(file, raw));
+  for (const { negated, match } of entry.files) if (match(file)) matched = !negated;
+  return matched && !entry.excludeFiles.some((match) => match(file));
 }
-
-function isRuleActiveForProbe(
-  overrides: ParsedOverride[],
-  ruleId: string,
-  probe: string,
-  initial: boolean,
-): boolean {
-  let active = initial;
-  for (const entry of overrides) {
-    if (overrideMatches(probe, entry) && entry.rules.has(ruleId))
-      active = entry.rules.get(ruleId) === true;
-  }
-  return active;
-}
-
 function readOverrides(layers: OxlintConfig[], label: string): ParsedOverride[] {
   const parsed: ParsedOverride[] = [];
   for (const layer of layers) {
@@ -172,20 +173,20 @@ function readOverrides(layers: OxlintConfig[], label: string): ParsedOverride[] 
     if (!Array.isArray(layer.overrides)) throw new Error(`${label}: overrides must be an array.`);
     for (const entry of layer.overrides) {
       if (!isPlainObject(entry)) throw new Error(`${label}: override entry must be an object.`);
-      const overrideFiles = readStringArray(entry["files"], `${label}.files`);
+      const overrideFiles = readStringArray(entry["files"], `${label}.files`).map((raw) => ({
+        negated: raw.startsWith("!"),
+        match: compilePattern(raw.startsWith("!") ? raw.slice(1) : raw),
+      }));
       const excludeFiles =
         entry["excludeFiles"] === undefined
           ? []
-          : readStringArray(entry["excludeFiles"], `${label}.excludeFiles`);
-      const rules = new Map<string, boolean>();
-      for (const [rule, value] of readRuleEntries(entry["rules"], label))
-        rules.set(normalizeRuleId(rule), isRuleActive(value, `${label}[${rule}]`));
+          : readStringArray(entry["excludeFiles"], `${label}.excludeFiles`).map(compilePattern);
+      const { active: rules } = readMergedRules([{ rules: entry["rules"] }], label);
       parsed.push({ files: overrideFiles, excludeFiles, rules });
     }
   }
   return parsed;
 }
-
 function findDisabledProtected(
   overrides: ParsedOverride[],
   protectedNames: Map<string, string>,
@@ -199,7 +200,6 @@ function findDisabledProtected(
   }
   return [...disabled];
 }
-
 function loadConfigLayers(filePath: string, seen = new Set<string>()): OxlintConfig[] {
   const resolved = resolve(filePath);
   const label = relative(root, resolved) || resolved;
@@ -216,91 +216,99 @@ function loadConfigLayers(filePath: string, seen = new Set<string>()): OxlintCon
   layers.push(config);
   return layers;
 }
-
+function readMergedRules(layers: OxlintConfig[], label: string) {
+  const entries = new Map<string, unknown>();
+  const active = new Map<string, boolean>();
+  for (const layer of layers) {
+    for (const [rule, value] of readRuleEntries(layer.rules, label)) {
+      const id = normalizeRuleId(rule);
+      entries.set(id, value);
+      active.set(id, isRuleActive(value, `${label}[${rule}]`));
+    }
+  }
+  return { entries, active };
+}
 function readTestTimingConfig(): { active: Set<string>; overrides: ParsedOverride[] } {
-  const active = new Set<string>();
   const path = join(root, TEST_TIMING_CONFIG);
   try {
     if (!lstatSync(path).isFile()) throw new Error(`${TEST_TIMING_CONFIG}: use a regular file.`);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { active, overrides: [] };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return { active: new Set(), overrides: [] };
     throw error;
   }
-  const config = parseJsonObject(readFileSync(path, "utf8"), TEST_TIMING_CONFIG) as OxlintConfig;
-  for (const [rule, value] of readRuleEntries(config.rules, TEST_TIMING_CONFIG)) {
-    if (isRuleActive(value, `${TEST_TIMING_CONFIG}[${rule}]`)) active.add(normalizeRuleId(rule));
-  }
-  return { active, overrides: readOverrides([config], `${TEST_TIMING_CONFIG} overrides`) };
+  const layers = loadConfigLayers(path);
+  const merged = readMergedRules(layers, TEST_TIMING_CONFIG);
+  const active = new Set([...merged.active].filter(([, on]) => on).map(([id]) => id));
+  return { active, overrides: readOverrides(layers, `${TEST_TIMING_CONFIG} overrides`) };
 }
-
 function readProtectedRules(rootEntries: Map<string, unknown>): string[] {
   const entry = rootEntries.get(POLICY_RULE);
   const message = `engine/.oxlintrc.json: rules["${POLICY_RULE}"] must be active with a non-empty rules list.`;
   if (!Array.isArray(entry) || !isRuleActive(entry, `rules["${POLICY_RULE}"]`))
     throw new Error(message);
-  const options: unknown = entry[1];
-  const rules = isPlainObject(options) ? options["rules"] : undefined;
+  const rules = isPlainObject(entry[1]) ? entry[1]["rules"] : undefined;
   if (!Array.isArray(rules) || rules.length === 0) throw new Error(message);
   return readStringArray(rules, `rules["${POLICY_RULE}"].rules`);
 }
-
 function checkScopedCoverage(
   rule: string,
   overrides: ParsedOverride[],
   probes: readonly string[],
 ): string | undefined {
-  const missing = probes.filter(
-    (probe) => !isRuleActiveForProbe(overrides, normalizeRuleId(rule), probe, false),
-  );
-  return missing.length ? `${rule} (missing on ${missing[0]})` : undefined;
+  const id = normalizeRuleId(rule);
+  const relevant = overrides.filter((entry) => entry.rules.has(id));
+  for (const probe of probes) {
+    let active = false;
+    for (const entry of relevant) {
+      if (overrideMatches(probe, entry)) active = entry.rules.get(id) === true;
+    }
+    if (!active) return `${rule} (missing on ${probe})`;
+  }
+  return undefined;
 }
-
 function checkProtectedRules(layers: OxlintConfig[]): void {
-  const presetLayers = layers.slice(0, -1);
   const localLayer = layers.at(-1);
   if (localLayer === undefined) throw new Error("engine/.oxlintrc.json: missing config layer.");
-  const rootEntries = new Map<string, unknown>();
-  const rootActive = new Map<string, boolean>();
-  for (const layer of layers) {
-    for (const [rule, value] of readRuleEntries(layer.rules, "engine/.oxlintrc.json")) {
-      const id = normalizeRuleId(rule);
-      rootEntries.set(id, value);
-      rootActive.set(id, isRuleActive(value, `rules["${rule}"]`));
-    }
-  }
+  const { entries: rootEntries, active: rootActive } = readMergedRules(
+    layers,
+    "engine/.oxlintrc.json",
+  );
   const protectedRules = readProtectedRules(rootEntries);
   const protectedNames = new Map(protectedRules.map((rule) => [normalizeRuleId(rule), rule]));
   const localOverrides = readOverrides([localLayer], "engine/.oxlintrc.json overrides");
-  const presetOverrides = readOverrides(presetLayers, "extended preset overrides");
+  const presetOverrides = readOverrides(layers.slice(0, -1), "extended preset overrides");
   const testTiming = readTestTimingConfig();
-  const presetDisabled = findDisabledProtected(presetOverrides, protectedNames);
-  if (presetDisabled.length)
-    throw new Error(
-      `extended preset overrides disable protected rules: ${presetDisabled.join(", ")}. Remove the disabling overrides from the extended preset.`,
-    );
-  const timingDisabled = findDisabledProtected(testTiming.overrides, protectedNames);
-  if (timingDisabled.length)
-    throw new Error(
-      `${TEST_TIMING_CONFIG} overrides disable protected rules: ${timingDisabled.join(", ")}. Remove the disabling overrides from ${TEST_TIMING_CONFIG}.`,
-    );
+  for (const [label, overrides] of [
+    ["extended preset", presetOverrides],
+    [TEST_TIMING_CONFIG, testTiming.overrides],
+  ] as const) {
+    const disabled = findDisabledProtected(overrides, protectedNames);
+    if (disabled.length)
+      throw new Error(
+        `${label} overrides disable protected rules: ${disabled.join(", ")}. Remove the disabling overrides from ${label}.`,
+      );
+  }
   const inactive: string[] = [];
   for (const rule of protectedRules) {
     const id = normalizeRuleId(rule);
     if (rootActive.get(id) === true) continue;
-    const localProbes = SCOPED_LOCAL_OVERRIDE_PROBES.get(id);
-    if (localProbes !== undefined) {
-      const gap = checkScopedCoverage(rule, localOverrides, localProbes);
+    const localProbes = LOCAL_SCOPED_PROBES.get(id);
+    const scope: readonly [ParsedOverride[], readonly string[]] | undefined =
+      localProbes !== undefined
+        ? [localOverrides, localProbes]
+        : PRESET_RULES.has(id)
+          ? [
+              presetOverrides,
+              PRESET_FIXTURE_RULES.has(id) ? PRESET_FIXTURE_PROBES : PRESET_TEST_PROBES,
+            ]
+          : undefined;
+    if (scope !== undefined) {
+      const gap = checkScopedCoverage(rule, scope[0], scope[1]);
       if (gap !== undefined) inactive.push(gap);
-      continue;
+    } else if (!(id.startsWith("test-timing/") && testTiming.active.has(id))) {
+      inactive.push(rule);
     }
-    const presetProbes = SCOPED_PRESET_OVERRIDE_PROBES.get(id);
-    if (presetProbes !== undefined) {
-      const gap = checkScopedCoverage(rule, presetOverrides, presetProbes);
-      if (gap !== undefined) inactive.push(gap);
-      continue;
-    }
-    if (id.startsWith("test-timing/") && testTiming.active.has(id)) continue;
-    inactive.push(rule);
   }
   if (inactive.length)
     throw new Error(
@@ -308,10 +316,10 @@ function checkProtectedRules(layers: OxlintConfig[]): void {
     );
 }
 
-const config = parseJsonObject(
-  readRegular("engine/.oxlintrc.json").toString(),
-  "engine/.oxlintrc.json",
-) as OxlintConfig;
+function readJsonObject(file: string): Record<string, unknown> {
+  return parseJsonObject(readRegular(file).toString(), file);
+}
+const config = readJsonObject("engine/.oxlintrc.json") as OxlintConfig;
 for (const option of ["typeAware", "typeCheck"] as const) {
   if (config.options?.[option] !== true)
     throw new Error(`engine/.oxlintrc.json: set options.${option} to true.`);
@@ -323,63 +331,52 @@ if (JSON.stringify(config.ignorePatterns) !== '["**/node_modules/**"]')
   throw new Error('engine/.oxlintrc.json: set ignorePatterns to ["**/node_modules/**"].');
 // Oxlint names the files it will lint; git's reading of ignore rules differs (e.g. braces).
 const engineDir = join(root, "engine");
-function listFiles(bin: string, ...args: string[]): string[] {
-  return execFileSync(
-    process.execPath,
-    [join(import.meta.dirname, "../node_modules", bin), ...args],
-    { cwd: engineDir, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
-  )
+const listFiles = (bin: string, ...args: string[]): string[] =>
+  execFileSync(process.execPath, [join(import.meta.dirname, "../node_modules", bin), ...args], {
+    cwd: engineDir,
+    encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024,
+  })
     .split(/\r?\n/u)
     .filter(Boolean)
     .map((path) => resolve(engineDir, path));
-}
 const linted = new Set(listFiles("oxlint/bin/oxlint", "--debug=files", "."));
 // The TypeScript program also reaches files outside engine/ through imports.
-const program = listFiles("tsrs/bin/tsrs", "--listFilesOnly").filter(
-  (path) => !path.endsWith(".json"),
-);
-const tracked = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--", "engine/"], {
+const program = listFiles("tsrs/bin/tsrs", "--listFilesOnly").filter((p) => !p.endsWith(".json"));
+const tracked = execFileSync("git", [...lsArgs.slice(0, 4), "--cached", "--", "engine/"], {
   encoding: "utf8",
 })
   .split("\0")
-  .filter((path) => /\.[cm]?[jt]sx?$/u.test(path))
-  .map((path) => join(root, path))
-  .filter((path) => existsSync(path));
+  .filter((p) => /\.[cm]?[jt]sx?$/u.test(p))
+  .map((p) => join(root, p))
+  .filter((p) => existsSync(p));
 const skipped = [...new Set([...tracked, ...program])]
-  .filter((path) => !path.split(sep).includes("node_modules") && !linted.has(path))
-  .map((path) => relative(root, path));
+  .filter((p) => !p.split(sep).includes("node_modules") && !linted.has(p))
+  .map((p) => relative(root, p));
 if (skipped.length)
   throw new Error(
     `Oxlint skips these sources, so it does not type-check them: ${skipped.join(", ")}. Remove the matching .gitignore or .eslintignore rule, or keep imported sources under engine/.`,
   );
 
 const allowed = new Map<string, string>();
-for (const file of files.filter((path) => path.startsWith(".swarmready/oxlint-nested/"))) {
+for (const file of files.filter((p) => p.startsWith(".swarmready/oxlint-nested/"))) {
   if (!file.endsWith(".json")) throw new Error(`${file}: use a JSON allowlist fragment.`);
-  const fragment = parseJsonObject(readRegular(file).toString(), file) as {
-    path?: unknown;
-    sha256?: unknown;
-    reason?: unknown;
-  };
+  const f = readJsonObject(file) as { path?: unknown; sha256?: unknown; reason?: unknown };
   if (
-    typeof fragment.path !== "string" ||
-    typeof fragment.sha256 !== "string" ||
-    !/^[a-f0-9]{64}$/u.test(fragment.sha256) ||
-    typeof fragment.reason !== "string" ||
-    !fragment.reason.trim() ||
-    allowed.has(fragment.path)
+    typeof f.path !== "string" ||
+    typeof f.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(f.sha256) ||
+    typeof f.reason !== "string" ||
+    !f.reason.trim() ||
+    allowed.has(f.path)
   )
     throw new Error(`${file}: provide a unique path, sha256 and nonempty reason.`);
-  allowed.set(fragment.path, fragment.sha256);
+  allowed.set(f.path, f.sha256);
 }
-for (const file of files.filter(
-  (path) => path.startsWith("engine/") && path !== "engine/.oxlintrc.json",
-)) {
-  if (
-    !/^\.oxlintrc(?:\.(?:json|jsonc|js|cjs|mjs|ts|cts|mts))?$/u.test(basename(file)) &&
-    !/^oxlint\.config\.(?:js|cjs|mjs|ts|cts|mts)$/u.test(basename(file))
-  )
-    continue;
+const NESTED_RE =
+  /^(?:\.oxlintrc(?:\.(?:jsonc?|js|cjs|mjs|ts|cts|mts))?|oxlint\.config\.(?:js|cjs|mjs|ts|cts|mts))$/u;
+for (const file of files.filter((p) => p.startsWith("engine/") && p !== "engine/.oxlintrc.json")) {
+  if (!NESTED_RE.test(basename(file))) continue;
   const digest = createHash("sha256").update(readRegular(file)).digest("hex");
   if (allowed.get(file) !== digest)
     throw new Error(

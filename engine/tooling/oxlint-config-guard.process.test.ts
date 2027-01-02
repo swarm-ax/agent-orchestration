@@ -113,6 +113,12 @@ function printConfig(
   };
   return { rules: parsed.rules ?? {}, overrides: parsed.overrides ?? [] };
 }
+function assertGuardRejects(root: string, expected: string | readonly string[], label = ""): void {
+  const result = runNode(root, guard);
+  assert.equal(result.status, 1, `${label} should fail: ${result.stderr}`);
+  for (const text of typeof expected === "string" ? [expected] : expected)
+    assert.ok(result.stderr.includes(text), `${label} expected ${text}: ${result.stderr}`);
+}
 function lintRuleCodes(root: string, file: string): string[] {
   const result = runNode(root, oxlintBin, "-f", "json", file);
   const parsed = JSON.parse(result.stdout) as { diagnostics?: { code?: string }[] };
@@ -166,11 +172,8 @@ void test("C1-C2: guard rejects deleting import/no-commonjs or import/no-cycle a
     delete next.rules[rule];
     writeJson(cfgPath, next);
     commit(root);
-    const printed = printConfig(root, "src/main.ts").rules;
-    assert.equal(printed[rule], undefined, `oxlint should drop ${rule}`);
-    const result = runNode(root, guard);
-    assert.equal(result.status, 1, `guard should reject deleting ${rule}`);
-    assert.ok(result.stderr.includes(rule), `expected stderr to name ${rule}: ${result.stderr}`);
+    assert.equal(printConfig(root, "src/main.ts").rules[rule], undefined, `oxlint drops ${rule}`);
+    assertGuardRejects(root, rule, `delete ${rule}`);
   }
 });
 
@@ -210,10 +213,7 @@ void test("C3-C5: ratchet and guard reject removing or disabling retained rules"
   result = runBin(root, ratchet, "--base", base, "--config", "engine/.oxlintrc.json");
   assert.equal(result.status, 1, result.stderr);
   for (const rule of nonPresetRetained) assert.ok(result.stderr.includes(`rules["${rule}"]`), rule);
-  result = runNode(root, guard);
-  assert.equal(result.status, 1, result.stderr);
-  for (const rule of retained)
-    assert.ok(result.stderr.includes(rule), `guard should name ${rule}: ${result.stderr}`);
+  assertGuardRejects(root, retained, "C4");
 
   git(root, "reset", "--hard", "-q", base);
   const rootOff = structuredClone(config);
@@ -251,12 +251,8 @@ void test("C6-C7: guard rejects narrowing global root rules into local overrides
   writeJson(cfgPath, c6);
   commit(root);
   const printed = printConfig(root, "src/main.ts").rules;
-  for (const rule of presetAssumedRoot)
-    assert.equal(printed[rule], undefined, `oxlint should drop ${rule}`);
-  let result = runNode(root, guard);
-  assert.equal(result.status, 1, result.stderr);
-  for (const rule of presetAssumedRoot)
-    assert.ok(result.stderr.includes(rule), `C6 expected ${rule}: ${result.stderr}`);
+  for (const rule of presetAssumedRoot) assert.equal(printed[rule], undefined, rule);
+  assertGuardRejects(root, presetAssumedRoot, "C6");
 
   git(root, "reset", "--hard", "-q", base);
   const c7 = structuredClone(config);
@@ -264,60 +260,41 @@ void test("C6-C7: guard rejects narrowing global root rules into local overrides
   const srcOverride = c7.overrides.find(
     (entry) => entry.files.length === 1 && entry.files[0] === "src/**/*",
   );
-  assert.ok(srcOverride, "expected existing src/**/* override");
+  assert.ok(srcOverride);
   srcOverride.rules["import/no-cycle"] = "error";
   writeJson(cfgPath, c7);
   commit(root);
-  result = runNode(root, guard);
-  assert.equal(result.status, 1, result.stderr);
-  assert.ok(
-    result.stderr.includes("import/no-cycle"),
-    `C7 expected import/no-cycle: ${result.stderr}`,
-  );
+  assertGuardRejects(root, "import/no-cycle", "C7");
 });
 
 void test("C8-C9: guard rejects satisfying global root rules from preset overrides or test-timing", (t) => {
   const { root, config } = fixture(t);
   const cfgPath = join(root, "engine/.oxlintrc.json");
   const base = git(root, "rev-parse", "HEAD");
-  const basePreset = readJson<Config>(presetPath);
-
-  const c8Preset = structuredClone(basePreset);
+  const c8Preset = readJson<Config>(presetPath);
   c8Preset.overrides.push({
     files: ["**/*.test.ts"],
     rules: Object.fromEntries(presetAssumedRoot.map((rule) => [rule, "error"])),
   });
-  const ext = writeTempPreset(root, c8Preset);
-  const c8 = structuredClone(config);
-  c8.extends = [ext];
+  const c8 = { ...structuredClone(config), extends: [writeTempPreset(root, c8Preset)] };
   for (const rule of presetAssumedRoot) delete c8.rules[rule];
   writeJson(cfgPath, c8);
   commit(root);
   const printed = printConfig(root, "src/main.ts").rules;
-  for (const rule of presetAssumedRoot)
-    assert.equal(printed[rule], undefined, `oxlint should drop ${rule}`);
-  let result = runNode(root, guard);
-  assert.equal(result.status, 1, result.stderr);
-  for (const rule of presetAssumedRoot)
-    assert.ok(result.stderr.includes(rule), `C8 expected ${rule}: ${result.stderr}`);
+  for (const rule of presetAssumedRoot) assert.equal(printed[rule], undefined, rule);
+  assertGuardRejects(root, presetAssumedRoot, "C8");
 
   git(root, "reset", "--hard", "-q", base);
   rmSync(join(root, "engine/presets"), { recursive: true, force: true });
   const c9 = structuredClone(config);
   delete c9.rules["import/no-cycle"];
   writeJson(cfgPath, c9);
-  const timing = readJson<{ rules: Record<string, unknown> }>(
-    join(root, "engine/tooling/test-timing/oxlint.json"),
-  );
+  const timingFile = join(root, "engine/tooling/test-timing/oxlint.json");
+  const timing = readJson<{ rules: Record<string, unknown> }>(timingFile);
   timing.rules["import/no-cycle"] = "error";
-  writeJson(join(root, "engine/tooling/test-timing/oxlint.json"), timing);
+  writeJson(timingFile, timing);
   commit(root);
-  result = runNode(root, guard);
-  assert.equal(result.status, 1, result.stderr);
-  assert.ok(
-    result.stderr.includes("import/no-cycle"),
-    `C9 expected import/no-cycle: ${result.stderr}`,
-  );
+  assertGuardRejects(root, "import/no-cycle", "C9");
 });
 
 void test("C10-C12: guard enforces scoped local rules, rejects empty policy, and allows 0.11.0 preset root", (t) => {
@@ -329,12 +306,7 @@ void test("C10-C12: guard enforces scoped local rules, rejects empty policy, and
   for (const entry of c10.overrides) delete entry.rules["parity/no-raw-regex"];
   writeJson(cfgPath, c10);
   commit(root);
-  let result = runNode(root, guard);
-  assert.equal(result.status, 1, result.stderr);
-  assert.ok(
-    result.stderr.includes("parity/no-raw-regex"),
-    `C10 expected parity/no-raw-regex: ${result.stderr}`,
-  );
+  assertGuardRejects(root, "parity/no-raw-regex", "C10");
 
   for (const value of [undefined, "error", ["error", {}], ["error", { rules: [] }]]) {
     git(root, "reset", "--hard", "-q", base);
@@ -343,12 +315,7 @@ void test("C10-C12: guard enforces scoped local rules, rejects empty policy, and
     else c11.rules["swarmready/no-policy-suppression"] = value;
     writeJson(cfgPath, c11);
     commit(root);
-    result = runNode(root, guard);
-    assert.equal(result.status, 1, `C11 should reject ${JSON.stringify(value)}: ${result.stderr}`);
-    assert.ok(
-      result.stderr.includes("swarmready/no-policy-suppression"),
-      `C11 expected rule name: ${result.stderr}`,
-    );
+    assertGuardRejects(root, "swarmready/no-policy-suppression", `C11 ${JSON.stringify(value)}`);
   }
 
   git(root, "reset", "--hard", "-q", base);
@@ -360,7 +327,7 @@ void test("C10-C12: guard enforces scoped local rules, rejects empty policy, and
   for (const rule of presetAssumedRoot) delete c12.rules[rule];
   writeJson(cfgPath, c12);
   commit(root);
-  result = runNode(root, guard);
+  const result = runNode(root, guard);
   assert.equal(result.status, 0, `C12 should pass with 0.11.0-style preset: ${result.stderr}`);
 });
 
@@ -464,19 +431,9 @@ void test("F1a: guard rejects narrowing extended preset test override glob", (t)
         entry.rules?.["swarmready/no-skipped-node-tests"] === "deny" &&
         (entry.files ?? []).some((glob) => glob.includes("{test,spec}")),
     ),
-    "oxlint --print-config should narrow swarmready/no-skipped-node-tests override",
   );
-  const codes = lintRuleCodes(root, "src/main.test.ts");
-  assert.ok(
-    !codes.includes("swarmready(no-skipped-node-tests)"),
-    `oxlint should miss skipped test after narrowing: ${codes.join(", ")}`,
-  );
-  const result = runNode(root, guard);
-  assert.equal(result.status, 1, `guard should reject narrowed preset glob: ${result.stderr}`);
-  assert.ok(
-    result.stderr.includes("swarmready/no-skipped-node-tests"),
-    `F1a expected swarmready/no-skipped-node-tests: ${result.stderr}`,
-  );
+  assert.ok(!lintRuleCodes(root, "src/main.test.ts").includes("swarmready(no-skipped-node-tests)"));
+  assertGuardRejects(root, "swarmready/no-skipped-node-tests", "F1a");
 });
 
 void test("F1b: guard rejects extended preset override disabling protected root or scoped rules", (t) => {
@@ -484,37 +441,24 @@ void test("F1b: guard rejects extended preset override disabling protected root 
   const cfgPath = join(root, "engine/.oxlintrc.json");
   const base = git(root, "rev-parse", "HEAD");
   const basePreset = readJson<Config>(presetPath);
-
   const presetRootOff = structuredClone(basePreset);
   presetRootOff.overrides.push({
     files: ["src/**/*.ts"],
     rules: { "eslint/require-unicode-regexp": "off" },
   });
-  const nextRootOff = structuredClone(config);
-  nextRootOff.extends = [writeTempPreset(root, presetRootOff)];
-  writeJson(cfgPath, nextRootOff);
+  writeJson(cfgPath, {
+    ...structuredClone(config),
+    extends: [writeTempPreset(root, presetRootOff)],
+  });
   writeFileSync(join(root, "engine/src/main.ts"), "export const re = /a/;\n");
   commit(root);
-  const printedRoot = printConfig(root, "src/main.ts");
   assert.ok(
-    printedRoot.overrides.some((entry) => entry.rules?.["require-unicode-regexp"] === "allow"),
-    "oxlint --print-config should carry require-unicode-regexp override as allow",
+    printConfig(root, "src/main.ts").overrides.some(
+      (entry) => entry.rules?.["require-unicode-regexp"] === "allow",
+    ),
   );
-  const rootCodes = lintRuleCodes(root, "src/main.ts");
-  assert.ok(
-    !rootCodes.includes("eslint(require-unicode-regexp)"),
-    `oxlint should miss missing /u flag: ${rootCodes.join(", ")}`,
-  );
-  let result = runNode(root, guard);
-  assert.equal(
-    result.status,
-    1,
-    `guard should reject preset root-rule off override: ${result.stderr}`,
-  );
-  assert.ok(
-    result.stderr.includes("eslint/require-unicode-regexp"),
-    `F1b expected eslint/require-unicode-regexp: ${result.stderr}`,
-  );
+  assert.ok(!lintRuleCodes(root, "src/main.ts").includes("eslint(require-unicode-regexp)"));
+  assertGuardRejects(root, "eslint/require-unicode-regexp", "F1b root");
 
   git(root, "reset", "--hard", "-q", base);
   const presetScopedOff = structuredClone(basePreset);
@@ -522,29 +466,17 @@ void test("F1b: guard rejects extended preset override disabling protected root 
     files: ["src/main.test.ts"],
     rules: { "swarmready/no-skipped-node-tests": "off" },
   });
-  const nextScopedOff = structuredClone(config);
-  nextScopedOff.extends = [writeTempPreset(root, presetScopedOff)];
-  writeJson(cfgPath, nextScopedOff);
+  writeJson(cfgPath, {
+    ...structuredClone(config),
+    extends: [writeTempPreset(root, presetScopedOff)],
+  });
   writeFileSync(
     join(root, "engine/src/main.test.ts"),
     'import test from "node:test";\ntest.skip("x", () => {});\n',
   );
   commit(root);
-  const scopedCodes = lintRuleCodes(root, "src/main.test.ts");
-  assert.ok(
-    !scopedCodes.includes("swarmready(no-skipped-node-tests)"),
-    `oxlint should miss skipped test: ${scopedCodes.join(", ")}`,
-  );
-  result = runNode(root, guard);
-  assert.equal(
-    result.status,
-    1,
-    `guard should reject preset scoped-rule off override: ${result.stderr}`,
-  );
-  assert.ok(
-    result.stderr.includes("swarmready/no-skipped-node-tests"),
-    `F1b scoped expected swarmready/no-skipped-node-tests: ${result.stderr}`,
-  );
+  assert.ok(!lintRuleCodes(root, "src/main.test.ts").includes("swarmready(no-skipped-node-tests)"));
+  assertGuardRejects(root, "swarmready/no-skipped-node-tests", "F1b scoped");
 });
 
 void test("F2: guard rejects test-timing override disabling protected test-timing rule", (t) => {
@@ -552,17 +484,93 @@ void test("F2: guard rejects test-timing override disabling protected test-timin
   const timingFile = join(root, "engine/tooling/test-timing/oxlint.json");
   const timing = readJson<{ rules: Record<string, unknown>; overrides?: Override[] }>(timingFile);
   timing.overrides = [
-    {
-      files: ["**/src/**/*.test.ts"],
-      rules: { "test-timing/no-real-time-sleeps": "off" },
-    },
+    { files: ["**/src/**/*.test.ts"], rules: { "test-timing/no-real-time-sleeps": "off" } },
   ];
   writeJson(timingFile, timing);
   commit(root);
-  const result = runNode(root, guard);
-  assert.equal(result.status, 1, `guard should reject test-timing off override: ${result.stderr}`);
-  assert.ok(
-    result.stderr.includes("test-timing/no-real-time-sleeps"),
-    `F2 expected test-timing/no-real-time-sleeps: ${result.stderr}`,
+  assertGuardRejects(root, "test-timing/no-real-time-sleeps", "F2");
+});
+
+void test("R2-F1: guard rejects narrowing preset test glob to src/ (missing tooling/ and tracked tests)", (t) => {
+  const { root, config } = fixture(t);
+  const cfgPath = join(root, "engine/.oxlintrc.json");
+  const base = git(root, "rev-parse", "HEAD");
+  const preset = readJson<Config>(presetPath);
+  const testOverride = preset.overrides.find((entry) =>
+    entry.files.some((glob) => glob.includes("{test,spec}")),
   );
+  assert.ok(testOverride);
+  testOverride.files = testOverride.files.map((glob) =>
+    glob.startsWith("**/") ? `src/${glob}` : glob,
+  );
+  writeJson(cfgPath, { ...structuredClone(config), extends: [writeTempPreset(root, preset)] });
+  writeFileSync(
+    join(root, "engine/tooling/check-runtime.test.ts"),
+    'import test from "node:test";\ntest.skip("x", () => {});\n',
+  );
+  commit(root);
+  assert.ok(
+    !lintRuleCodes(root, "tooling/check-runtime.test.ts").includes(
+      "swarmready(no-skipped-node-tests)",
+    ),
+  );
+  assertGuardRejects(root, "swarmready/no-skipped-node-tests", "R2-F1 src-only");
+
+  git(root, "reset", "--hard", "-q", base);
+  const syntheticOnly = readJson<Config>(presetPath);
+  const syntheticOverride = syntheticOnly.overrides.find((entry) =>
+    entry.files.some((glob) => glob.includes("{test,spec}")),
+  );
+  assert.ok(syntheticOverride);
+  syntheticOverride.files = [
+    "main.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
+    "src/**/*.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
+    "tooling/main.{test,spec}.{js,cjs,mjs,jsx,ts,cts,mts,tsx}",
+  ];
+  writeJson(cfgPath, {
+    ...structuredClone(config),
+    extends: [writeTempPreset(root, syntheticOnly)],
+  });
+  mkdirSync(join(root, "engine/other"), { recursive: true });
+  writeFileSync(join(root, "engine/other/extra.test.ts"), "export const extra = 1;\n");
+  commit(root);
+  assertGuardRejects(root, "other/extra.test.ts", "R2-F1 tracked non-src");
+});
+
+void test("R2-F2: guard rejects disabling override inside test-timing extends", (t) => {
+  const { root } = fixture(t);
+  const timingDir = join(root, "engine/tooling/test-timing");
+  const timingFile = join(timingDir, "oxlint.json");
+  const timing = readJson<{ rules: Record<string, unknown>; extends?: string[] }>(timingFile);
+  writeJson(join(timingDir, "extra.json"), {
+    overrides: [
+      { files: ["**/src/**/*.test.ts"], rules: { "test-timing/no-real-time-sleeps": "off" } },
+    ],
+  });
+  timing.extends = ["./extra.json"];
+  writeJson(timingFile, timing);
+  symlinkSync(join(engine, "tooling/test-timing/rules.ts"), join(timingDir, "rules.ts"));
+  writeFileSync(
+    join(root, "engine/src/main.test.ts"),
+    "export const run = () => setTimeout(() => {}, 10);\n",
+  );
+  writeFileSync(
+    join(root, ".git/info/exclude"),
+    "node_modules\ntooling/regex-rule.ts\ntooling/prototype-rule.ts\ntooling/test-timing/rules.ts\n",
+  );
+  commit(root);
+  const timingLint = runNode(
+    root,
+    oxlintBin,
+    "-c",
+    "tooling/test-timing/oxlint.json",
+    "-f",
+    "json",
+    "src/main.test.ts",
+  );
+  const codes = (
+    (JSON.parse(timingLint.stdout) as { diagnostics?: { code?: string }[] }).diagnostics ?? []
+  ).map((entry) => entry.code ?? "");
+  assert.ok(!codes.includes("test-timing(no-real-time-sleeps)"), codes.join(", "));
+  assertGuardRejects(root, "test-timing/no-real-time-sleeps", "R2-F2");
 });
