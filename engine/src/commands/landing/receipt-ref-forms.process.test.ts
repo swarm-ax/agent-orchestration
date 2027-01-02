@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs, { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { cleanRow, git, github, makeRepoFixture } from "./node-compositor-fixture.test.ts";
 
@@ -454,7 +454,7 @@ PATH="\${PATH#*:}" exec git "$@"
     const py = spawnSync("python3", ["-c", PYTHON, SCRIPTS, gitDir, change, ...args], {
       cwd: fx.repo,
       encoding: "utf8",
-      timeout: 40_000,
+      timeout: PROCESS_HANG_TIMEOUT_MS,
       env: { ...env2, AO_ENGINE: "python" },
     });
     assert.equal(py.status, appear ? 3 : 0, py.stdout + py.stderr);

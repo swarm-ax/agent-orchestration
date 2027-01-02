@@ -408,7 +408,15 @@ for (const [name, change, code] of [
     (f: DirectFx) => `printf 'followups:\\n  - text: later\\n' >> '${f.assets}'`,
     0,
   ],
+  ["updated below policy", (f: DirectFx) => `echo updated: 2027-01-02 >> '${f.assets}'`, 0],
+  ["integer to float", (f: DirectFx) => `sed -i 's/version: 1/version: 1.0/' '${f.assets}'`, 3],
+  ["round limit", (f: DirectFx) => `sed -i 's/max_rounds: 3/max_rounds: 4/' '${f.assets}'`, 3],
+  ["signed zero", (f: DirectFx) => `sed -i 's/weight: 0.0/weight: -0.0/' '${f.assets}'`, 3],
   ["AGENTS.md touch", () => "touch AGENTS.md", 0],
+  ["orchestration touch", () => "touch .agents/orchestration.md", 0],
+  ["forge-state touch", (f: DirectFx) => `touch '${f.forgeState}'`, 0],
+  ["orchestration policy", () => "echo '- Land: manual' >> .agents/orchestration.md", 3],
+  ["orchestration deletion", () => "rm .agents/orchestration.md", 3],
   ["assets policy", (f: DirectFx) => `echo 'new_policy: true' >> '${f.assets}'`, 3],
   ["checkout policy", () => "echo '- Land: manual' >> AGENTS.md", 3],
   ["forge-state edit", (f: DirectFx) => `echo ' ' >> '${f.forgeState}'`, 3],
@@ -416,6 +424,13 @@ for (const [name, change, code] of [
   void test(`direct path: ${name} during the final Git read`, (t) => {
     const fx = makeDirectFixture(t, { mode: "forge-state" });
     fx.reset();
+    mkdirSync(join(fx.repo, ".agents"), { recursive: true });
+    writeFileSync(join(fx.repo, ".agents/orchestration.md"), "- Land: squash merge\n");
+    const policy = readFileSync(fx.assets, "utf8").replace(
+      "  review:",
+      "  review:\n    max_rounds: 3",
+    );
+    writeFileSync(fx.assets, "version: 1\nweight: 0.0\n" + policy);
     const done = join(fx.dir, "done");
     writeFileSync(
       join(fx.bin, "git"),
