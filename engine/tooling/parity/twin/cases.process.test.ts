@@ -146,6 +146,48 @@ void test("case table rejects broken candidates on their failing phase", () => {
   }
 });
 
+void test("a case sets its links, its working folder and HOME", () => {
+  if (!bwrapWorks()) return;
+  const tmp = mkdtempSync(join(tmpdir(), "case-table-place-test-"));
+  try {
+    const script = join(tmp, "place.py");
+    writeFileSync(
+      script,
+      `import os, sys
+if os.getenv("MUTATE") == "yes":
+    print(os.getenv("HOME"), os.path.basename(os.getcwd()), os.readlink(sys.argv[1]))
+else:
+    print(sys.argv[2])
+`,
+    );
+    const spec = { command: ["python3", script] };
+    const place = { expected: "answer", links: { "work/link": "docs/gone" } } as const;
+    const inDocs = { ...place, cwd: "docs", files: { "work/docs/guide.md": "x\n" } };
+    const { results } = runCases(
+      [
+        { ...place, name: "own home", argv: ["link", "{home} work docs/gone"] },
+        { ...inDocs, name: "no home", argv: ["../link", "None docs docs/gone"], home: null },
+        { ...inDocs, name: "empty home", argv: ["../link", " docs docs/gone"], home: "" },
+      ],
+      "fixture",
+      { python: spec, base: spec, candidate: { ...spec, env: { MUTATE: "yes" } } },
+    );
+    for (const { name, phases } of results)
+      assert.deepEqual(
+        phases.map(({ failure }) => failure),
+        [undefined, undefined],
+        name,
+      );
+    const outside = { ...place, name: "outside", argv: [], links: { "../link": "x" } };
+    assert.throws(
+      () => runCases([outside], "fixture", { python: spec, base: spec, candidate: spec }),
+      /invalid fixture path/u,
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 void test("setup git ignores inherited settings and hooks", () => {
   if (!bwrapWorks()) return;
   const tmp = mkdtempSync(join(tmpdir(), "case-table-git-test-"));

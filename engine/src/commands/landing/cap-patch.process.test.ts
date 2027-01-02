@@ -1,7 +1,15 @@
 // What a cap update may read, fetch and answer after its range moves (#3497).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { test } from "node:test";
 
 import { capFixture, type Row } from "./cap-landing-fixture.test.ts";
@@ -157,6 +165,17 @@ for (const variant of ["clean", "edited", "octopus", "fetched", "offline"])
         : variant === "edited"
           ? "run orch.py scope --repo"
           : "dispatch the selected reviewer";
+    if (partial) {
+      const before = objects();
+      const { actual } = fx.native(rows, base);
+      assert.deepEqual(actual, { status: "defer", reason: "cap automatic merge" });
+      assert.deepEqual(objects(), before);
+      const { reason, py } = fx.compare(rows, base);
+      assert.equal(reason, "cap automatic merge");
+      assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+      assert.ok(py.stdout.includes(pattern), py.stdout);
+      return;
+    }
     untouched(fx, { rows, base, objects }, pattern);
   });
 
@@ -275,17 +294,13 @@ void test("an author outside the catalog defers before the replay", (t) => {
   assert.deepEqual(actual, { status: "defer", reason: "cap patch range" });
 });
 
-void test("a merge driver is not run to prove an automatic merge", (t) => {
+void test("an unused merge driver does not block a clean automatic merge", (t) => {
   const fx = capFixture(t, { max_rounds: 2 });
   const { rows, base } = editedReadme(fx);
   fx.git("checkout", "-q", "feat");
   fx.git("merge", "-q", "--no-edit", base);
   fx.git("config", "merge.mine.driver", "false");
-  // As on every call that reaches a new merge, the replay has already run in its own store.
-  assert.throws(
-    () => fx.native(rows, base),
-    (e) => String(e).includes("cap automatic merge"),
-  );
+  fx.parity(rows, 3, "dispatch the selected reviewer", base);
 });
 
 void test("a selected review of a new merge keeps the merge proof with Python", (t) => {
@@ -300,15 +315,12 @@ void test("a selected review of a new merge keeps the merge proof with Python", 
   );
 });
 
-void test("a changed patch found after the replay stays with Python under a merge driver", (t) => {
+void test("an unused merge driver does not cause a post-replay defer on a changed patch", (t) => {
   const fx = capFixture(t, { max_rounds: 2 });
   const { rows, base } = editedReadme(fx, 0o755);
   fx.commit("later.ts");
   fx.git("config", "merge.mine.driver", "false");
-  assert.throws(
-    () => fx.native(rows, base),
-    (e) => String(e).includes("cap patch range"),
-  );
+  fx.parity(rows, 3, "the PR patch changed after the cap (later.ts)", base);
 });
 
 void test("a merge driver does not matter on the reviewed base", (t) => {
@@ -319,4 +331,53 @@ void test("a merge driver does not matter on the reviewed base", (t) => {
   fx.git("add", "-A");
   fx.git("commit", "-qm", "menu");
   fx.parity(rows, 3, "the PR patch changed after the cap");
+});
+
+void test("F1: missing promisor blob exclusive to historical base defers before replay with 0 fetches", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const { rows, base } = editedReadme(fx, 0o755);
+  const newHead = fx.commit("later.ts");
+  fx.git("checkout", "-q", "--detach", fx.base);
+  writeFileSync(fx.repo + "/old-only", "exclusive-to-historical-base\n");
+  fx.git("add", "old-only");
+  fx.git("commit", "-qm", "old-only");
+  const histBase = fx.git("rev-parse", "HEAD");
+  for (const row of rows) row.base = histBase;
+  fx.git("checkout", "-q", "--detach", newHead);
+  fx.git("config", "merge.unused.driver", "false");
+  const fsmonLog = fx.ledger + ".fsmon.log";
+  const fsmon = fx.ledger + ".fsmon.sh";
+  writeFileSync(fsmon, `#!/bin/sh\necho hit >> '${fsmonLog}'\nexit 1\n`, { mode: 0o755 });
+  fx.git("config", "core.fsmonitor", fsmon);
+  const remote = fx.ledger.replace("ledger.jsonl", "f1-remote.git");
+  execFileSync("git", ["clone", "-q", "--bare", fx.repo, remote], { env: fx.env });
+  for (const key of ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"])
+    execFileSync("git", ["-C", remote, "config", key, "true"], { env: fx.env });
+  const blob = fx.git("rev-parse", `${histBase}:old-only`);
+  const loose = "/.git/objects/" + blob.slice(0, 2) + "/" + blob.slice(2);
+  renameSync(fx.repo + loose, fx.ledger + ".old-only.blob");
+  fx.git("config", "core.repositoryformatversion", "1");
+  fx.git("config", "extensions.partialClone", "lazy");
+  fx.git("config", "remote.lazy.url", "file://" + remote);
+  fx.git("config", "remote.lazy.promisor", "true");
+  fx.git("config", "remote.lazy.partialclonefilter", "blob:none");
+  const trace = fx.ledger + ".trace2.jsonl";
+  Object.assign(fx.env, { GIT_TRACE2_EVENT: trace });
+  const { actual } = fx.native(rows, base);
+  const events = existsSync(trace)
+    ? readFileSync(trace, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { event?: string; name?: string; argv?: string[] })
+    : [];
+  const fetches = events.filter(
+    (e) =>
+      (e.event === "cmd_name" && e.name === "fetch") ||
+      (e.event === "child_start" && e.argv?.includes("fetch") === true),
+  );
+  const mergeTrees = events.filter((e) => e.event === "cmd_name" && e.name === "merge-tree");
+  assert.equal(fetches.length, 0, `unexpected fetch events: ${JSON.stringify(fetches)}`);
+  assert.equal(existsSync(fsmonLog), false, "core.fsmonitor executed");
+  assert.equal(mergeTrees.length, 0, "merge-tree ran before deferring");
+  assert.deepEqual(actual, { status: "defer", reason: "cap patch diff" });
 });

@@ -136,13 +136,15 @@ export function numberedHold(
   history: NumberedHistory,
   host: SelectHost,
   env: RoutingEnv,
-  call: { args: LandArgs; repo: string; repoDir: string; ledger: string },
+  call: { args: LandArgs; repo: string; repoDir: string; ledger: string; identityOnly?: boolean },
 ): string | undefined {
   const options = budgetOptions(host.assets, env, false, () => undefined);
   const ordinary = Array.from(history.slots.values()).filter((slot) => slot.ordinary);
   const legacy = ordinary.filter((slot) => slot.legacy);
   const last = legacy.at(-1);
   if (
+    // `escalate` always sends the reader to the identity.
+    call.identityOnly !== true &&
     !history.capped &&
     last !== undefined &&
     displayedRounds(legacy, options.round_counting) >= options.max_rounds

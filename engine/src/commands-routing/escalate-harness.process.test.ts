@@ -22,6 +22,7 @@ export type Case = {
   name: string;
   edit?: Edit;
   flags?: Record<string, string | null>;
+  /** `{box}` in a word is the folder that holds the home and the checkout. */
   append?: readonly string[];
   reason?: string;
   auto?: boolean;
@@ -168,7 +169,7 @@ export function runCases(cases: readonly Case[]): void {
   for (const spec of cases)
     void test(spec.name, (t) => {
       const { box, cwd, path, files, engine, oracle } = sandbox(t, spec.edit, spec.inside);
-      const argv = argsOf(spec);
+      const argv = argsOf(spec).map((word) => word.replaceAll("{box}", box));
       const before = files();
       if (spec.reason === undefined) {
         const actual = observe(box, cwd, path, argv, () => {

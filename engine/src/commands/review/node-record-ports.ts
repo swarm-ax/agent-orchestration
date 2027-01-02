@@ -185,6 +185,7 @@ export function nodeRecordPorts(
 ): Reconciling {
   const { a, repoDir: dir, repo, assets, env, cwd, print, retry } = o;
   const { path, aliases } = inp;
+  const slot = o.admission?.unresolvedSlot;
   const [git, batchGit, files] = [
     io.checkoutGit({ cwd: dir, env }),
     inputGit(dir, env),
@@ -340,7 +341,6 @@ export function nodeRecordPorts(
     historyLines.splice(0).forEach(print);
     o.onReviewWrite?.(repo);
   };
-  const unres = (_active: boolean) => o.admission?.unresolvedLastSlot() === true;
   return {
     reconcile: (dry) =>
       reconcileMergedLineage({
@@ -384,7 +384,7 @@ export function nodeRecordPorts(
     adjudicationHistory: () => ad.readAdjudicationRows(inp.path),
     shadowMatch: match,
     turn,
-    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd, match, unres),
+    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd, match, slot),
     tail,
     redesignRounds: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases, match).rounds,
     decorate: (row) =>

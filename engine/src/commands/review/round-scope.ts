@@ -4,11 +4,11 @@ import { isPrintableText } from "../landing/forge/forge-text.ts";
 import { sortedCompactDigest } from "../landing/forge/markers.ts";
 import { repository } from "../ledger/forge-ref.ts";
 import { complete, derive, type Decoded, type SourceRow } from "../shared/identity-sources.ts";
+import { exactUnverified } from "./exact-unverified-ref.ts";
 import { foreignEvidence, recordedCommits, type Evidence } from "./foreign-rows.ts";
 import { localPr, ownLabel } from "./identity-witnesses.ts";
 import * as mx from "./mixed-ref-spellings.ts";
 import * as ad from "./round-adapters.ts";
-import { rawClaim } from "./round-claim.ts";
 
 export { mixedBudget } from "./mixed-ref-spellings.ts";
 
@@ -102,7 +102,7 @@ export function decodeRow(row: Py): Decoded | undefined {
   if (row.has("ref_identity")) return decodeStored(row.get("ref_identity"));
   const [val, ns] = [str(row, "ref"), str(row, "repo")];
   if (!ne(val)) return undefined;
-  const cl = rawClaim(val);
+  const cl = mx.rawClaim(val);
   if (cl === undefined)
     return Array.from(val).length === 64 || !ne(ns) ? undefined : ["legacy", ns, val];
   const i = cl[0].indexOf("/");
@@ -117,7 +117,7 @@ function candidateNumber(row: ad.PyObject): string | undefined {
   if (row.has("ref_identity") && (!ad.isDict(f) || f.get("external") !== "unverified"))
     return ad.isDict(f) && ne(f.get("item_id")) ? str(f, "item_id") : undefined;
   const lbl = ad.isDict(f) ? f.get("local_id") : row.get("ref");
-  const cl = typeof lbl === "string" ? rawClaim(lbl) : undefined;
+  const cl = typeof lbl === "string" ? mx.rawClaim(lbl) : undefined;
   return cl !== undefined && cl[2] !== "" ? cl[2] : undefined;
 }
 const isForge = (d: string) => d === "pr" || d === "issue" || d === "unknown" || d === "github";
@@ -274,7 +274,8 @@ function preGitCheck(q: Req, d: Deps, scan: ScopeScan, isPr: boolean, forge: boo
 function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
   if (q.raw !== q.trimmed && scan.n > 0) d.defer("unported review history");
   const [forge, isPr] = [Boolean(claim?.[0].includes("/")), localPr.test(q.trimmed)];
-  preGitCheck(q, d, scan, isPr, forge);
+  const unv = exactUnverified(q, d.aliases, scan, isPr, forge, claim);
+  if (!unv) preGitCheck(q, d, scan, isPr, forge);
   const bareReq = new Map<string, ad.PyJson>([["repo", q.repo]]);
   bareReq.set("ref", cleanRef(q.raw) ?? "item");
   const reqId = d.reqId(q.repo);
@@ -313,7 +314,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     const own = ownForge(e, q);
     if (own && !(same && sameDecoded(reqDec, e.decoded))) d.defer(deferWhy(q, e.rv, forge));
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
-    const hitSame = own || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
+    const hitSame = own || unv || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
     const hit = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
     const res = hit ?? mx.matchMixed(reqSrc, e, same, reqDec, { q, reqId, hits: scan.hits });
     return res ?? d.defer(deferWhy(q, e.rv, forge));
@@ -348,7 +349,7 @@ function advisoryLabel(raw: string, claim?: Claim): string {
   return l.length > 160 ? l.slice(0, 159) + "…" : l;
 }
 export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
-  const claim = q.trimmed === "" ? undefined : rawClaim(q.trimmed);
+  const claim = q.trimmed === "" ? undefined : mx.rawClaim(q.trimmed);
   const ev = evalScope(q, d, scan, claim);
   let reported = false;
   const differences: Mark[] = [];

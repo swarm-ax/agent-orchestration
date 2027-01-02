@@ -319,7 +319,7 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
       };
       const cap = {
         ...capFlow(hc, inp, ctx.retry, names, ctx.assets, o.cwd, br.shadowMatch),
-        unresolvedSlot: (_active: boolean) => o.admission?.unresolvedLastSlot() === true,
+        unresolvedSlot: br.cap.unresolvedSlot,
       };
       return runNodeRecord(inp, {
         ...br,

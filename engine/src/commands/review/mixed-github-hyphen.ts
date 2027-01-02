@@ -4,8 +4,7 @@
 import type { YamlMap } from "../../core/yaml.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { complete, type Decoded, type SourceRow } from "../shared/identity-sources.ts";
-import { possibleReviewSpend } from "./possible-spend.ts";
-import type { CapBundle } from "./report-cap.ts";
+import { possibleReviewSpendRows } from "./possible-spend.ts";
 import { sameRun } from "./resolutions.ts";
 import * as ad from "./round-adapters.ts";
 import { rawClaim } from "./round-claim.ts";
@@ -42,8 +41,6 @@ export type MixedBudget = Record<"holdRoot" | "holdLedger", string> &
   };
 export type UnresolvedSummary = {
   readonly inspectHold: string | undefined;
-  readonly capBundle: CapBundle | undefined;
-  readonly unresolvedLastSlot: boolean;
 };
 export type MixedExtra = {
   readonly q: MixedForgeReq;
@@ -234,7 +231,7 @@ const isHeldRow = (e: MixedForgeEntry) =>
   ne(e.row.get("cap_decision")) !== undefined ||
   HOLD_FLAGS.some((k) => ad.pyTruthy(e.row.get(k)));
 
-type SpendRow = Parameters<typeof possibleReviewSpend>[0]["rows"][number];
+type SpendRow = Parameters<typeof possibleReviewSpendRows>[0]["rows"][number];
 
 function collectUnresolvedRows(
   hits: readonly MixedForgeEntry[],
@@ -281,26 +278,14 @@ export function summarizeUnresolved(
   const { aliases, budget: b, defer } = d;
   if (b === undefined) return undefined;
   const { rows, uncertain, replay } = collectUnresolvedRows(hits, byDig, q, b);
-  const sp = possibleReviewSpend({ raw: q.raw, project: q.repo, aliases, rows }, b);
+  const sp = possibleReviewSpendRows({ raw: q.raw, project: q.repo, aliases, rows }, b);
   if (sp.controllingReasons.includes("conflicting_slot_link")) defer("mixed review ref spellings");
   const hold =
     !replay &&
     uncertain.length > 0 &&
     (sp.possibleSpend >= b.spendLimit || uncertain.some(isHeldRow));
   const cmd = `orch.py correct-identity --repo-dir ${ad.shellQuote(b.holdRoot)} --ledger ${ad.shellQuote(b.holdLedger)} --dry-run`;
-  const capBundle: CapBundle | undefined =
-    sp.unresolvedSlotDigests.size > 0
-      ? {
-          slotRuns: sp.slots.map((s) => s.latest.row.get("run_id")),
-          unresolved: true,
-          lowerDisplayCount: sp.lowerDisplayCount,
-          transferred: false,
-          rawRef: q.raw,
-        }
-      : undefined;
   return {
     inspectHold: hold ? `hold review; inspect identity with ${cmd}` : undefined,
-    capBundle,
-    unresolvedLastSlot: sp.slots.at(-1)?.unresolved === true,
   };
 }

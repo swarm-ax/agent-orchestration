@@ -1,9 +1,10 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, symlinkSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { compare, type Case } from "./close-harness.process.test.ts";
+import { assertRetiredDispatch, compare, type Case } from "./close-harness.process.test.ts";
 
 const NOW = ["--now", "2026-02-03T04:05:06+02:00"];
 
@@ -62,6 +63,8 @@ const cases: Case[] = [
     files: { "p.md": base, "p.md.dispatch.json": "{}" },
   }),
   close("settled and unrelated dispatch receipts", [], {
+    retiredThreadKeys: [`launch-${"0".repeat(32)}`],
+    oracleDispatchMode: "unchanged",
     files: {
       "p.md": base,
       "p.md.dispatch.json": JSON.stringify({
@@ -88,6 +91,7 @@ const cases: Case[] = [
     },
   }),
   close("multiple unsettled dispatch receipts sorted", [], {
+    retiredThreadKeys: [`launch-${"5".repeat(32)}`],
     files: {
       "p.md": base,
       "p.md.dispatch.json": JSON.stringify({
@@ -523,3 +527,48 @@ for (const tz of ["Asia/Kolkata", "America/Los_Angeles", "UTC"])
     await test(`TZ ${tz} ${args.length > 4 ? "with" : "without"} --now`, { timeout: 20000 }, () =>
       compare(close("tz", [], { args }), { tz }),
     );
+
+await test("assertRetiredDispatch rejects permissive mode, missing file, non-regular file, and formatting drift", () => {
+  const key = `launch-${"0".repeat(32)}`;
+  const oracle = JSON.stringify(
+    { [key]: { item: "b", step: "review", state: "pending", thread: "t-1" } },
+    null,
+    2,
+  );
+  const expected =
+    JSON.stringify(
+      {
+        [key]: {
+          item: "b",
+          step: "review",
+          state: "pending",
+          thread: "t-1",
+          retired: "item closed",
+        },
+      },
+      null,
+      2,
+    ) + "\n";
+  const withMessage = (text: string) => (err: unknown) =>
+    err instanceof assert.AssertionError && err.message.includes(text);
+  // Counterexample: TS mode 0644 must fail.
+  assert.throws(
+    () => assertRetiredDispatch(`file 644 ${expected}`, `file 644 ${oracle}`, [key], "644"),
+    withMessage("must have mode 600"),
+  );
+  // Missing entries must fail (never silently skip).
+  assert.throws(
+    () => assertRetiredDispatch(undefined, undefined, [key]),
+    withMessage("must exist"),
+  );
+  // Non-regular entry must fail.
+  assert.throws(
+    () => assertRetiredDispatch(`link x`, `file 600 ${oracle}`, [key]),
+    withMessage("must be a regular file"),
+  );
+  // Formatting drift (missing trailing newline) must fail.
+  assert.throws(
+    () => assertRetiredDispatch(`file 600 ${expected.trimEnd()}`, `file 600 ${oracle}`, [key]),
+    assert.AssertionError,
+  );
+});

@@ -26,9 +26,17 @@ export function labelledItem(item: HeldItem["item"], ref: string): HeldItem["ite
   return { ...item, ref, number };
 }
 
-/** A claim on a repository no remote proves is Python's to judge, in the URL forms too. */
-export function requireProvenClaim({ item }: HeldItem): void {
-  if (item.claimItem !== undefined && item.identity.kind === "unverified")
+/** A claim on a repository no remote proves is Python's to judge, in the URL forms too. In a given
+ * checkout it decides nothing while no ledger row names the item. */
+export function requireProvenClaim(
+  { item }: HeldItem,
+  host: SelectHost,
+  checkout: string | undefined,
+): void {
+  if (item.claimItem === undefined || item.identity.kind !== "unverified") return;
+  const named = (row: (typeof host.rows)[number]): boolean =>
+    [row.ref, row.ref_identity].some((value) => item.names(JSON.stringify(value ?? "")));
+  if (checkout === undefined || [...host.rows, ...host.unranked].some(named))
     deferNow("no remote proves the ref");
 }
 

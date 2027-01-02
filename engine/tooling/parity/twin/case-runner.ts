@@ -21,6 +21,12 @@ export interface TwinCase {
   readonly argv: readonly string[];
   readonly expected: Expected;
   readonly files?: Readonly<Record<string, string>>;
+  /** Symbolic links under home/ or work/, each with the target it holds. */
+  readonly links?: Readonly<Record<string, string>>;
+  /** The folder under work/ the call runs in. */
+  readonly cwd?: string;
+  /** HOME, when it is not the fixture's own; `null` leaves it unset. */
+  readonly home?: string | null;
   readonly git?: boolean;
   readonly ledgerLocks?: boolean;
   readonly ledgerCache?: false;
@@ -83,12 +89,16 @@ function fixture(row: TwinCase, dir: string) {
       (text, [key, rendered]) => text.replaceAll(`{${key}}`, rendered),
       value,
     );
-  for (const [path, contents] of Object.entries(row.files ?? {})) {
+  const place = (path: string): string => {
     if (!/^(home|work)\//u.test(path) || path.split("/").some((part) => part === ".."))
       throw new Error(`invalid fixture path ${path}; put files under home/ or work/`);
     fs.mkdirSync(dirname(join(seed, path)), { recursive: true });
-    fs.writeFileSync(join(seed, path), substitute(contents));
-  }
+    return join(seed, path);
+  };
+  for (const [path, contents] of Object.entries(row.files ?? {}))
+    fs.writeFileSync(place(path), substitute(contents));
+  for (const [path, target] of Object.entries(row.links ?? {}))
+    fs.symlinkSync(substitute(target), place(path));
   // Start all sides with the same initialized lock databases. Different SQLite builds
   // stamp different library versions into a newly created file.
   if (row.ledgerLocks === true) {
@@ -104,7 +114,15 @@ function fixture(row: TwinCase, dir: string) {
     join(dir, "bridge.py"),
     'import pathlib, sys\nimport os\npathlib.Path(os.environ["TWIN_BRIDGE"]).touch()\nsys.exit(97)\n',
   );
-  return { seed, home, work, argv: row.argv.map(substitute), ledgerCache: row.ledgerCache };
+  return {
+    seed,
+    home,
+    work,
+    cwd: join(work, row.cwd ?? "."),
+    homeEnv: row.home === undefined ? home : row.home,
+    argv: row.argv.map(substitute),
+    ledgerCache: row.ledgerCache,
+  };
 }
 
 type Fixture = ReturnType<typeof fixture>;
@@ -112,7 +130,7 @@ type Fixture = ReturnType<typeof fixture>;
 function runSide(dir: string, setup: Fixture, label: string, engine: Engine): Pair {
   const root = join(dir, label);
   const tmp = join(dir, `${label}-tmp`);
-  fs.cpSync(setup.seed, root, { recursive: true });
+  fs.cpSync(setup.seed, root, { recursive: true, verbatimSymlinks: true });
   fs.mkdirSync(tmp);
   const log = join(tmp, "forge.jsonl");
   const mark = join(tmp, "bridge");
@@ -122,7 +140,7 @@ function runSide(dir: string, setup: Fixture, label: string, engine: Engine): Pa
       ? pythonVeto(join(dir, `${label}-veto`), mark)
       : undefined;
   const env = {
-    HOME: setup.home,
+    ...(setup.homeEnv === null ? {} : { HOME: setup.homeEnv }),
     PATH: `${veto === undefined ? "" : veto + ":"}${dir}:${PATH}`,
     LANG: "C.UTF-8",
     AO_HOST_ID: "case-fixture",
@@ -137,7 +155,7 @@ function runSide(dir: string, setup: Fixture, label: string, engine: Engine): Pa
     TWIN_BRIDGE: mark,
   };
   const boxed: Boxed = {
-    cwd: setup.work,
+    cwd: setup.cwd,
     env,
     command: [...engine.command, ...setup.argv],
     words: [dir, ...(engine.source === undefined ? [] : [engine.source]), ...setup.argv],

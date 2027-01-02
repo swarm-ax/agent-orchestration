@@ -31,7 +31,12 @@ export function escalationReviewHold(
     env,
     at,
   );
-  if (hold.advisories.length) deferNow("escalation review hold");
+  // Python first prints an advisory for the capped rounds of a label such as `pr-41` (#618).
+  const unsaid =
+    call.given?.checkout !== undefined &&
+    hold.hold !== undefined &&
+    at.item.identity["external"] !== undefined;
+  if (unsaid || hold.advisories.length > 0) deferNow("escalation review hold");
   return hold.hold;
 }
 

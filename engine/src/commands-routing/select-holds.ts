@@ -19,7 +19,14 @@ import {
   numberedHold,
 } from "./select-numbered.ts";
 import * as subject from "./select-subject.ts";
-import { deferNow, repeatedFlags, type RoutingEnv, type SelectContext } from "./types.ts";
+import {
+  deferNow,
+  capFlags,
+  type GivenPlace,
+  repeatedFlags,
+  type RoutingEnv,
+  type SelectContext,
+} from "./types.ts";
 
 export type HeldCall = {
   context?: SelectContext;
@@ -29,6 +36,8 @@ export type HeldCall = {
   ref: string;
   repo?: string;
   repoDir?: string;
+  /** Set for an escalation, which already runs in its checkout. Only printed commands read it. */
+  given?: GivenPlace;
   trackedImplementer?: true;
   /** Count adjudicated rounds here; without it they defer to Python. */
   adjudicated?: true;
@@ -164,6 +173,7 @@ function capHold(
     current_harness,
     assets,
     catalog,
+    ledger,
     correction,
     history,
     trackedImplementer,
@@ -171,6 +181,7 @@ function capHold(
     current_harness: string;
     assets: string | undefined;
     catalog: string | undefined;
+    ledger: string | undefined;
     ref: string;
     repo: string;
     own: boolean;
@@ -185,7 +196,7 @@ function capHold(
   requireCapRows(caps, range, ref);
   const options = policyOptions(host, env, own);
   const decision = recordedCap(caps);
-  const actionArgs = { ref, current_harness, assets, catalog, ledger: env.ledgerPath };
+  const actionArgs = { ref, current_harness, assets, catalog, ledger };
   if (decision !== undefined && decision.get("decision") !== "final-review")
     return savedCapAction(actionArgs, decision, repo, checkout);
   const budget = budgetRows(rounds, ref);
@@ -224,6 +235,10 @@ export type HeldItem = {
   own: boolean;
 };
 
+/** Whether the call was given the checkout it reads. */
+const inCheckout = (call: HeldCall): boolean =>
+  (call.repoDir ?? "") !== "" || call.given?.checkout !== undefined;
+
 export function heldItem(
   call: HeldCall,
   host: Pick<SelectHost, "assets" | "plansDir" | "journal">,
@@ -246,13 +261,21 @@ export function heldItem(
     host.journal,
   );
   host.journal.addCheck(ancestors.unchanged);
-  const item = subject.itemOf(ref, repo, host.assets, where, env, ancestors.evidence);
+  const item = subject.itemOf(
+    ref,
+    repo,
+    host.assets,
+    where,
+    env,
+    ancestors.evidence,
+    call.given?.checkout !== undefined,
+  );
   const local = item.number === undefined && item.claimItem === undefined;
   const label = local ? ref : undefined;
   requireNoPause(host.plansDir, ref, item.number, label, call.checkedPlan, host.journal);
   tip = local ? undefined : subject.transferTip(where);
   const implicitRepo = (call.repo ?? "") === "";
-  const own = inside || implicitRepo || repo === named("");
+  const own = inCheckout(call) || implicitRepo || repo === named("");
   // A cap can verify the snapshot even when the checkout watch blocked writes.
   if (checkoutUnwatched && item.identity.kind !== "pr") {
     if (implicitRepo) host.journal.addCheck(() => named("") === repo);
@@ -296,8 +319,9 @@ function numberedHeld(
   const hold = numberedHold(numbered, host, env, {
     args: { ref, ...repeatedFlags(call.context) },
     repo,
-    repoDir: call.repoDir ?? "",
-    ledger: join(dirname(host.plansDir), "ledger.jsonl"),
+    repoDir: call.given?.checkout ?? call.repoDir ?? "",
+    ledger: call.given?.ledger ?? join(dirname(host.plansDir), "ledger.jsonl"),
+    identityOnly: call.given !== undefined,
   });
   return {
     hold,
@@ -317,7 +341,6 @@ function held(
   correction: SelectCorrection | undefined,
 ): SelectHold {
   const { ref } = call;
-  const inside = (call.repoDir ?? "") !== "";
   const { root, repo, item, own } = at;
   subject.requireClaimHistory(item, host.rows, call.rangeFinal);
   subject.deferPlanChain(host.rows, at.tip, at.ancestors.within);
@@ -357,8 +380,8 @@ function held(
     repo,
     own,
     range: hasRange ? { final: call.rangeFinal === true, head: call.rangeHead } : undefined,
-    ...repeatedFlags(call.context),
-    checkout: inside ? root : undefined,
+    ...capFlags(call, env.ledgerPath),
+    checkout: inCheckout(call) ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,
     trackedImplementer: call.trackedImplementer === true,

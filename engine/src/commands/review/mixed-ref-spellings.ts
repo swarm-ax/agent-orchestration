@@ -15,6 +15,7 @@ import {
 import * as ad from "./round-adapters.ts";
 import { rawClaim } from "./round-claim.ts";
 
+export { rawClaim };
 export {
   allowRow,
   mixedBudget,
