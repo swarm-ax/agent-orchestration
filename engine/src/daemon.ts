@@ -31,6 +31,7 @@ import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-led
 import { interpreter, interpreterId, PYTHON_UNAVAILABLE } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
 import {
+  activeBridge,
   canUsePython,
   confine,
   daemonBackend,
@@ -440,6 +441,10 @@ async function listen(args: ListenArgs): Promise<number> {
   pythonState.python = interpreterId(recorded);
   const allowPython = () => canUsePython(recorded, backend);
   const pythonReady = () => allowPython() && hasBridge(scriptsRoot);
+  const pythonPaths = () => {
+    const file = activeBridge();
+    return file === undefined ? [scriptsRoot] : [scriptsRoot, file];
+  };
   const options = {
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
@@ -450,7 +455,7 @@ async function listen(args: ListenArgs): Promise<number> {
     onSpawnPython: () => {
       if (!allowPython()) throw new Error("python3 changed");
       if (pythonState.scriptsId !== undefined) return;
-      watchSources(sources.signal, stop, present([scriptsRoot, engineRoot + "/bridge.py"]), false);
+      watchSources(sources.signal, stop, present(pythonPaths()), false);
       pythonState.scriptsId = directoryId(scriptsRoot);
     },
   };
@@ -496,7 +501,7 @@ async function listen(args: ListenArgs): Promise<number> {
     const dispatcher = await workerProcess(stop, config, backend, recorded?.path);
     try {
       const pyBacked = dispatcher.child !== undefined;
-      const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
+      const pyPaths = pyBacked ? pythonPaths() : [];
       watchSources(sources.signal, stop, present([engineRoot + "/src", ...pyPaths]));
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
       const python = () => (allowPython() ? (recorded?.path ?? "python3") : undefined);

@@ -2,11 +2,11 @@ import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 
-import { bridgeArgs, hasBridge } from "./bridge-script.ts";
+import { activeBridge, bridgeArgs, hasBridge } from "./bridge-script.ts";
 import { lineReader, validContext } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
 import { interpreterAt, type Interpreter } from "./daemon-path.ts";
-export { hasBridge };
+export { activeBridge, hasBridge };
 export { daemonBackend, planLine, type CallPlan, type CallerDurability } from "./rpc-backend.ts";
 
 /** Whether this daemon may spawn or use Python under the current environment and interpreter identity. */

@@ -62,6 +62,30 @@ await test("planLine resolves durability from env when callerDurability has no a
   assert.ok(bad.error?.includes("Cannot verify durability") === true, String(bad.error));
 });
 
+await test("R5: planLine prefers Cannot verify durability for ts and This call requires Python for python", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-r5-"));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const path = join(dir, "assets.yaml");
+  writeFileSync(path, "- a\n");
+  const req = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: { command: "log", argv: ["--idempotency-key=k1"] },
+  };
+  const ctx = {
+    env: { HOME: dir, AGENT_ORCHESTRATION_ASSETS: path, AO_ALLOW_PYTHON: "0" },
+    cwd: dir,
+  };
+  const line = `${JSON.stringify(ctx)}\t${JSON.stringify(req)}`;
+  const tsPlan = planLine(line, req, { backend: "ts", pins: true, durable: false });
+  assert.ok(tsPlan.error?.includes("Cannot verify durability") === true, String(tsPlan.error));
+  const pyPlan = planLine(line, req, { backend: "python", pins: false, durable: false });
+  assert.ok(pyPlan.error?.includes("This call requires Python") === true, String(pyPlan.error));
+});
+
 await test("assets() treats empty AGENT_ORCHESTRATION_ASSETS the same as unset", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "ao-"));
   const saved = { ...process.env };
