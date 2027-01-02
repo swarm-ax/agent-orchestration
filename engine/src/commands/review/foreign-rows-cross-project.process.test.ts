@@ -211,7 +211,8 @@ function runParity(
   const py = runPython(dir, argvFor(dir, ref, modeArgs, sb.assets, sb.pyLedger), sb.env);
   assert.equal(py.rc, opts.expectedRc, py.stdout + py.stderr);
   const beforeFiles = readdirSync(dirname(sb.tsLedger));
-  const ts = runReviewRoundCommand(argvFor(dir, ref, modeArgs, sb.assets, sb.tsLedger), {
+  const tsArgv = argvFor(dir, ref, modeArgs, sb.assets, sb.tsLedger);
+  const ts = runReviewRoundCommand(tsArgv, {
     cwd: dir,
     home: sb.home,
     env: { ...sb.env, AO_ALLOW_PYTHON: "0" },
@@ -220,12 +221,11 @@ function runParity(
   const hold = opts.holdRef;
   if (hold !== undefined) {
     assert.deepEqual([ts.exitCode, ts.stderr], [3, ""], ts.stdout);
-    assert.ok(
-      ts.stdout.startsWith(`action: hold review-round; '${ref}' names no verified repository`) &&
-        ts.stdout.includes("nothing was written;") &&
-        ts.stdout.includes(`use ${hold} in select, dispatch-check and land-check too;`) &&
-        ts.stdout.includes(`run orch.py review-round --ref '${hold}' `),
+    assert.equal(
       ts.stdout,
+      `action: hold review-round; '${ref}' names no verified repository, so no later command could match its review rows; ` +
+        `nothing was written; use ${hold} in select, dispatch-check and land-check too; ` +
+        `run orch.py review-round --ref '${hold}' ${tsArgv.slice(2).join(" ")}\n`,
     );
     assert.equal(readFileSync(sb.tsLedger, "utf8"), sb.content);
     assert.deepEqual(readdirSync(dirname(sb.tsLedger)), beforeFiles);
