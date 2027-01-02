@@ -1,4 +1,4 @@
-import { basename, join, relative } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 
 import { utf8Io } from "../../host/text.ts";
 import type { Flags, Rules } from "../shared/argv.ts";
@@ -133,8 +133,12 @@ export function itemTarget(plan: Plan, env: PlansEnv): string {
   return quoted(target);
 }
 
-export function inProgressAction(plan: Plan, env: PlansEnv, id: string): string {
-  return `fill <id> and <harness> from the dispatch and run orch.py item ${itemTarget(plan, env)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
+export function inProgressAction(plan: Plan, env: PlansEnv, id: string, repoDir?: string): string {
+  const repoArg =
+    repoDir === undefined
+      ? ""
+      : ` --repo ${quoted(relative(env.cwd, resolve(env.cwd, repoDir)) || ".")}`;
+  return `fill <id> and <harness> from the dispatch and run orch.py item ${itemTarget(plan, env)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'${repoArg}`;
 }
 
 /** Plain words no flag takes as its value (a `valued` flag takes the next): argparse's leftovers. */
