@@ -39,6 +39,7 @@ import {
   type Subject,
 } from "./verdict-subject.ts";
 
+export { cleanRef };
 export { observedIdentity } from "./observed-identity.ts";
 export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";

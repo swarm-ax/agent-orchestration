@@ -49,6 +49,7 @@ const SPEC: Spec = {
   },
   switches: ["--abandon-dispatch"],
   required: [],
+  dash: ["--observed"],
   // `--thread` is `action="append"` in Python argparse, so it must not use `lastWins`.
   lastWins: [
     "--dispatch",
