@@ -117,8 +117,12 @@ function observedWeight(file: string): number | undefined {
 
 function processWeight(path: string): number {
   const file = normalizeEnginePath(path);
-  if (!file.endsWith(".process.test.ts")) return DEFAULT_UNIT_WEIGHT;
   return observedWeight(file) ?? processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT;
+}
+
+function shardWeight(path: string): number {
+  const file = normalizeEnginePath(path);
+  return file.endsWith(".process.test.ts") ? processWeight(path) : DEFAULT_UNIT_WEIGHT;
 }
 
 export function fileTimeoutMs(path: string): number {
@@ -162,7 +166,7 @@ export function processShard(paths: string[], shard: string | undefined): string
   const buckets = Array.from({ length: count }, () => ({ paths: [] as string[], weight: 0 }));
   const weighted = paths.map((path) => ({
     path,
-    weight: processWeight(path),
+    weight: shardWeight(path),
   }));
   // Workers start the supplied files in order, longest first.
   // The input is sorted by path; stable sorting and first-bucket ties keep the split repeatable.

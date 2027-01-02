@@ -8,6 +8,7 @@ import {
   DEFAULT_PROCESS_WEIGHT,
   isExclusiveTest,
   NATIVE_TESTS,
+  processShard,
   processWeights,
   selectTestGroups,
 } from "./run-tests.ts";
@@ -162,6 +163,23 @@ void test("sharded references partition parallel and exclusive readers without l
     () => selectTestGroups({ group: "references", shard: "1/99" }, cwd),
     /--shard must be a 1-based index\/count/u,
   );
+});
+
+void test("processShard weights unit files at 1s when balancing mixed process and unit tests", () => {
+  const mixed = [
+    "unweighted.process.test.ts",
+    "u1.test.ts",
+    "u2.test.ts",
+    "u3.test.ts",
+    "u4.test.ts",
+  ].sort();
+  assert.deepEqual(processShard(mixed, "1/2"), ["unweighted.process.test.ts"]);
+  assert.deepEqual(processShard(mixed, "2/2"), [
+    "u1.test.ts",
+    "u2.test.ts",
+    "u3.test.ts",
+    "u4.test.ts",
+  ]);
 });
 
 void test("workflow ts-references shards cover every repo reference reader and stay balanced", () => {
