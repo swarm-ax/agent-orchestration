@@ -36,19 +36,8 @@ function validRecord(key: string, record: unknown): record is Record {
   );
 }
 
-/** Python `_dispatch_receipts`: no file means no receipts; anything unreadable or malformed fails closed. */
-export function readReceipts(planPath: string): Map<string, Record> {
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(
-      readFileSync(planPath + ".dispatch.json"),
-    );
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return new Map();
-    throw new Error(
-      "Invalid dispatch receipts: restore the plan's dispatch receipts before retrying",
-    );
-  }
+/** Validate decoded dispatch receipts JSON; throws on malformed input. */
+export function parseReceipts(text: string): Map<string, Record> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -62,6 +51,22 @@ export function readReceipts(planPath: string): Map<string, Record> {
     );
   }
   return new Map(entries as [string, Record][]);
+}
+
+/** Python `_dispatch_receipts`: no file means no receipts; anything unreadable or malformed fails closed. */
+export function readReceipts(planPath: string): Map<string, Record> {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(
+      readFileSync(planPath + ".dispatch.json"),
+    );
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return new Map();
+    throw new Error(
+      "Invalid dispatch receipts: restore the plan's dispatch receipts before retrying",
+    );
+  }
+  return parseReceipts(text);
 }
 
 /** Python `_pending_dispatch`: unsettled receipts whose item is neither finished nor held. */

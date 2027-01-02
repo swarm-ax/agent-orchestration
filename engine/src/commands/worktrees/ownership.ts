@@ -261,6 +261,7 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
     mentions: checkoutMentions(dir, repo),
     ids: live?.ids,
     named: new Set<string>(),
+    orphanThreads: new Map<string, string[]>(),
     ...(live !== undefined && sessions === undefined ? { request } : {}),
   };
   collect("plans", () => {
@@ -291,15 +292,33 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
       before = reread([]);
       live = reread(threads);
       if (changed(live)) {
-        failure = new Error("sessions changed during thread lookup; retry ownership");
+        const orphanChanged = threads.filter((id) => before?.rows.get(id) !== live?.rows.get(id));
+        const orphanErrors = orphanChanged.flatMap((id) => host.orphanThreads.get(id) ?? []);
+        const suffix =
+          orphanErrors.length > 0
+            ? `\nownership: plans: ${orphanErrors.join("\nownership: plans: ")}`
+            : "";
+        failure = new Error(`sessions changed during thread lookup; retry ownership${suffix}`);
         live = undefined;
         throw failure;
       }
     }
     const listed = live.ids;
     const missing = threads.filter((id) => !listed.has(id));
-    if (missing.length > 0)
+    if (missing.length > 0) {
+      const ordinary = missing.filter((id) => !host.orphanThreads.has(id));
+      const orphanErrors = missing.flatMap((id) => host.orphanThreads.get(id) ?? []);
+      if (orphanErrors.length > 0) {
+        const parts = [
+          ...(ordinary.length > 0
+            ? [`fix missing plan threads in sessions export: ${ordinary.join(", ")}`]
+            : []),
+          ...orphanErrors,
+        ];
+        throw new Error(parts.join("\nownership: plans: "));
+      }
       throw new Error("fix missing plan threads in sessions export: " + missing.join(", "));
+    }
     return plans;
   });
   collect("ledger", () => ledgerClaims(file, repo, config));
