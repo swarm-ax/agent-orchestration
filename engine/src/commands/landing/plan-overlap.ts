@@ -19,10 +19,18 @@ export type PlanContext = {
   links: unknown;
   /** Keep the evidence of every plan, and the rounds without a range, for `projectPlan`. */
   fresh?: boolean;
+  /** Implementations of the requested PR that `index` cannot read from local rows. */
+  ownWork?: readonly Range[];
+  /** Collects the plan that matches, or every reviewed plan at any base when several do. */
+  plans?: Local[];
+  /** The arguments to repeat and the item, as the request names them; `live` with a forge read. */
+  request?: { given: LandArgs; raw: string; live: boolean };
+  /** Accept any non-empty `ref_identity.namespace` on local rows, matching Python's plan index. */
+  anyNamespace?: boolean;
 };
 type Request = { project: string; base: string; head: string };
-type Range = Request & { position: number };
-type Local = Range & { label: string };
+export type Range = Request & { position: number };
+export type Local = Range & { label: string };
 type Scope = Local & { tip: string };
 
 function sha(value: unknown) {
@@ -31,16 +39,22 @@ function sha(value: unknown) {
   return text;
 }
 
+const text = (a: LandArgs, key: string) => optStr(a, key) ?? "";
+const projectOf = (repo: string | null, ctx: PlanContext) => aliasRepo(repo, ctx.aliases) ?? "";
+const ownWork = (ctx: PlanContext): Range[] => [...(ctx.ownWork ?? [])];
+const canonicalLinks = (links: unknown): links is unknown[] =>
+  Array.isArray(links) && links.every((link) => normalizeCanonicalTarget(link) !== null);
+
 function index(entries: readonly Entry[], target: string, ctx: PlanContext) {
   let extended = false;
   const implementations: Local[] = [];
   const reviews: Local[] = [];
-  const boundaries: Range[] = [];
+  const boundaries = ownWork(ctx);
   for (const [position, row] of entries) {
     const event = row.get("event");
     if (event === "identity-correction") throw new Defer("plan transfer correction");
     if (outsidePlan(row, target)) continue;
-    const id = identity(row, target);
+    const id = identity(row, target, ctx.anyNamespace);
     if (unboundCap(row) && id.kind === "local") continue;
     const extra = evidenceEvent(event) || (ctx.fresh === true && unboundRound(row));
     if (extra && id.kind !== "unknown") {
@@ -72,17 +86,30 @@ function index(entries: readonly Entry[], target: string, ctx: PlanContext) {
   return { implementations, reviews, boundaries, extended };
 }
 
-function ancestor(git: Git, older: string, newer: string) {
+function ancestor(git: Git, older: string, newer: string, lenient = false) {
   if (older === newer) return true;
   const result = git(["merge-base", "--is-ancestor", older, newer]);
-  if (result.code !== 0 && result.code !== 1) throw new Defer("plan transfer lineage");
+  if (!lenient && result.code !== 0 && result.code !== 1) throw new Defer("plan transfer lineage");
   return result.code === 0;
 }
 
 const same = (a: Local, b: Local) =>
   a.label === b.label && a.project === b.project && a.base === b.base;
 
-function match(rows: ReturnType<typeof index>, request: Request, git: Git): Scope | undefined {
+/** Each plan that `match` accepts for its own last review. */
+function reviewed(rows: ReturnType<typeof index>, git: Git, request?: PlanContext["request"]) {
+  const ctx: Matcher = request === undefined ? { git } : { git, request };
+  return rows.implementations.filter((plan) => {
+    const head = rows.reviews.findLast((r) => r.position > plan.position && same(plan, r))?.head;
+    const alone = { ...rows, implementations: [plan], boundaries: [] };
+    return head !== undefined && match(alone, { ...plan, head }, ctx) !== undefined;
+  });
+}
+
+type Matcher = Pick<PlanContext, "git" | "plans" | "request">;
+function match(rows: ReturnType<typeof index>, request: Request, ctx: Matcher): Scope | undefined {
+  const { git } = ctx;
+  const lenient = ctx.request !== undefined;
   let found: Scope | undefined;
   for (const plan of rows.implementations) {
     if (plan.base !== request.base) continue;
@@ -90,26 +117,33 @@ function match(rows: ReturnType<typeof index>, request: Request, git: Git): Scop
     if (!chain.length) continue;
     let cursor = plan.head;
     const valid = chain.every((r) => {
-      const follows = ancestor(git, cursor, r.head);
+      const follows = ancestor(git, cursor, r.head, lenient);
       cursor = r.head;
       return follows;
     });
-    if (!valid || !ancestor(git, cursor, request.head)) continue;
+    if (!valid || !ancestor(git, cursor, request.head, lenient)) continue;
     if (
       rows.boundaries.some(
         (b) =>
           b.project === request.project &&
-          (b.position < plan.position || b.base !== plan.base || !ancestor(git, plan.head, b.head)),
+          (b.position < plan.position ||
+            b.base !== plan.base ||
+            !ancestor(git, plan.head, b.head, lenient)),
       )
     )
       continue;
     if (
       found &&
-      (!same(found, plan) || found.head === plan.head || !ancestor(git, found.head, plan.head))
-    )
+      (!same(found, plan) ||
+        found.head === plan.head ||
+        !ancestor(git, found.head, plan.head, lenient))
+    ) {
+      ctx.plans?.push(...reviewed(rows, git, ctx.request));
       return undefined;
+    }
     found = { ...plan, tip: cursor };
   }
+  if (found) ctx.plans?.push(found);
   return found;
 }
 
@@ -124,7 +158,7 @@ function projection(
   return {
     ...evidence,
     replay: (next) => {
-      const found = match(index(next, target, ctx), { project, base, head }, ctx.git);
+      const found = match(index(next, target, ctx), { project, base, head }, ctx);
       if (!found || found.label !== label || found.project !== project || found.tip !== head)
         throw new Defer("plan transfer changed scope");
       const fresh = projection(next, found, target, ctx);
@@ -166,25 +200,20 @@ export function planRefusal(
   entries: readonly Entry[],
   ctx: PlanContext,
 ): string | null | PlanEvidence {
-  const target = optStr(a, "target") ?? "";
-  const label = optStr(a, "plan_ref") ?? "";
-  const project = aliasRepo(repo, ctx.aliases);
+  const target = text(a, "target");
+  const label = text(a, "plan_ref");
+  const project = projectOf(repo, ctx);
   const [base, head] = [sha(a["base"]), sha(a["head"])];
-  if (
-    project === null ||
-    project === "" ||
-    base === head ||
-    !Array.isArray(ctx.links) ||
-    ctx.links.some((link) => normalizeCanonicalTarget(link) === null)
-  )
+  if (project === "" || base === head || !canonicalLinks(ctx.links))
     throw new Defer("plan transfer live proof");
   const rows = index(entries, target, ctx);
-  const plan = match(rows, { project, base, head }, ctx.git);
+  const plan = match(rows, { project, base, head }, ctx);
   if (
     rows.extended &&
     (!plan || plan.project !== project || plan.tip !== head || plan.label !== label)
   )
     throw new Defer("plan transfer ledger history");
+  if (!plan && !label) return null;
   if (!plan)
     return (
       "hold landing; --plan-ref " +
@@ -196,9 +225,11 @@ export function planRefusal(
         "operation receipt write_receipt adapter forge_state target merge_method".split(" "),
       )
     );
-  const prefix = `hold landing; local plan ${shellQuote(plan.label)} overlaps ${shellQuote(target)}; run `;
-  const retry = landCheckCommand(a, ["--plan-ref", plan.label], ["plan_ref"]);
-  if (plan.project === project && plan.tip === head) {
+  const { given, raw, live } = ctx.request ?? { given: a, raw: target, live: true };
+  const prefix = `hold landing; local plan ${shellQuote(plan.label)} overlaps ${shellQuote(raw)}; run `;
+  const retry = landCheckCommand(given, ["--plan-ref", plan.label], ["plan_ref"]);
+  const own = live && plan.project === project;
+  if (own && plan.tip === head) {
     if (plan.label === label) {
       if (!existingTransfer(entries, plan, target, ctx, rows.extended || ctx.links.length !== 0))
         return projection(entries, plan, target, ctx);
@@ -206,8 +237,8 @@ export function planRefusal(
     }
     return prefix + retry;
   }
-  const cap = formatRefswHoldAction(a, plan.label, target, base, head, ctx);
-  return plan.project === project ? cap + "; then run " + retry : cap;
+  const cap = formatRefswHoldAction(a, plan.label, raw, base, head, ctx);
+  return own ? cap + "; then run " + retry : cap;
 }
 
 function formatRefswHoldAction(
