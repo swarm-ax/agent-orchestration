@@ -75,7 +75,7 @@ function bounded(path: string, limit: number): Uint8Array {
   }
 }
 
-export function optional(path: string): Uint8Array | undefined {
+function optional(path: string): Uint8Array | undefined {
   return isAbsent(path) ? undefined : bounded(path, RETAINED);
 }
 
