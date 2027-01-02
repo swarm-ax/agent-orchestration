@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { signalGroup } from "../src/lifecycle-supervisor.ts";
 import { readFailures, readSummary, type FileResult } from "./test-recovery.ts";
+import { createCpuAdvisoryReporter, type CpuAdvisoryReporter } from "./test-timing/cpu-advisory.ts";
 import {
   CPU_HOOK_FLAG,
   formatTestFileTiming,
@@ -216,18 +217,25 @@ export class TestFiles {
   readonly #scratch: string;
   readonly #fileTimeoutMs: (file: string) => number;
   readonly #clkTck: number | undefined;
+  readonly #cpuAdvisory: CpuAdvisoryReporter;
   #reports = 0;
   #cpuFiles = 0;
   #scratchReady = false;
   #stopping = false;
 
-  constructor(env: NodeJS.ProcessEnv, scratch: string, fileTimeoutMs: (file: string) => number) {
+  constructor(
+    env: NodeJS.ProcessEnv,
+    scratch: string,
+    fileTimeoutMs: (file: string) => number,
+    cpuAdvisory?: CpuAdvisoryReporter,
+  ) {
     this.#env = Object.hasOwn(env, "NODE_COMPILE_CACHE")
       ? env
       : { ...env, NODE_COMPILE_CACHE: join(scratch, "node-compile-cache") };
     this.#scratch = scratch;
     this.#fileTimeoutMs = fileTimeoutMs;
     this.#clkTck = process.platform === "linux" ? resolveClkTck() : undefined;
+    this.#cpuAdvisory = cpuAdvisory ?? createCpuAdvisoryReporter(env);
   }
 
   stop(code: number, reason: string): void {
@@ -310,7 +318,10 @@ export class TestFiles {
     const cpuMs = timedOut ? null : rawCpuMs;
     if (this.#stopping && !timedOut) return cpuMs;
     if (logDuration && !this.#stopping) console.log(`process-file-duration ${file} ${duration}ms`);
-    if (timingGroup !== null) console.log(formatTestFileTiming(timingGroup, file, duration, cpuMs));
+    if (timingGroup !== null) {
+      console.log(formatTestFileTiming(timingGroup, file, duration, cpuMs));
+      if (!timedOut) this.#cpuAdvisory(timingGroup, normalizeEnginePath(file), cpuMs);
+    }
     return cpuMs;
   }
 

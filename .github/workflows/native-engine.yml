@@ -421,6 +421,7 @@ jobs:
                 engine/tooling/run-tests.ts \
                 engine/tooling/run-test-files.ts \
                 engine/tooling/test-timing/cpu-hook.ts \
+                engine/tooling/test-timing/cpu-advisory.ts \
                 engine/src/commands/board/tick-runs-native.process.test.ts \
                 engine/src/commands/review/git-watch-native.process.test.ts \
                 engine/src/commands/review/manifest-native.process.test.ts \

@@ -13,6 +13,7 @@ const REQUIRED_RUNNER_HOST_PATHS = [
   "engine/tooling/run-tests.ts",
   "engine/tooling/run-test-files.ts",
   "engine/tooling/test-timing/cpu-hook.ts",
+  "engine/tooling/test-timing/cpu-advisory.ts",
 ] as const;
 
 function parseRunHostPaths(workflowYaml: string): {

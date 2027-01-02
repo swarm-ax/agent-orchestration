@@ -142,6 +142,7 @@ class NativePullRequestSelection(unittest.TestCase):
                 "tooling/run-tests.ts",
                 "tooling/run-test-files.ts",
                 "tooling/test-timing/cpu-hook.ts",
+                "tooling/test-timing/cpu-advisory.ts",
             )
         ]
         host_block = self.script.split('HEAD -- "${native_build[@]}"; then\n', 1)[1].split("exit 0", 1)[0]
