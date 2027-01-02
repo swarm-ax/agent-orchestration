@@ -31,6 +31,8 @@ export type Call = {
   rows: (kit: Kit) => Row[];
   linked?: boolean;
   ref?: (kit: Kit) => string;
+  /** The `--target` as typed; the forge answers with the canonical one. */
+  target?: (kit: Kit) => string;
   more?: string[];
   renamed?: string[];
   /** The policy of the head: `example`, unless this names another or deletes it. */
@@ -164,7 +166,8 @@ export function answers(
     writeFileSync(join(dir, "forge.json"), state);
     args.push("--forge-state", join(dir, "forge.json"));
   }
-  if (call.source !== "absent") args.push("--target", target, "--write-receipt", files.receipt);
+  if (call.source !== "absent")
+    args.push("--target", call.target?.(kit) ?? target, "--write-receipt", files.receipt);
   args.push(...(call.more ?? []));
   const settings =
     readFileSync(assets, "utf8") +
