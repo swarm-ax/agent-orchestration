@@ -273,10 +273,22 @@ const LINKS: Readonly<Record<string, string>> = {
   "home/to-nothing": "gone",
 };
 type Pin = Partial<Spec>;
-/** A form, with the defer it gets at the cap of the label and of the pull request, or always. */
-type Form = Pick<Spec, "repo" | "cwd" | "home"> & { label?: Pin; pulls?: Pin; always?: Pin };
+/** A form, with the defer it gets at the cap of the label and of the pull request, or always, and
+ * whether only its calls at the cap are asked. */
+type Form = Pick<Spec, "repo" | "cwd" | "home"> & {
+  label?: Pin;
+  pulls?: Pin;
+  always?: Pin;
+  capped?: true;
+};
 /** The fixture's rows are another repository's here, and no remote proves its pull request. */
 const LOOSE = { label: OTHER_ROWS, pulls: UNPROVEN };
+/** With an empty HOME the home is `/`, which has no name: Python records nothing there, and only its
+ * dry run without rows answers, as main's did by chance. The process suite checks that one defers. */
+const NAMELESS = {
+  expected: { exit: 1, reason: "selection requires a repository identity" },
+} satisfies Pin;
+const ROOT = { label: NAMELESS, pulls: NAMELESS, capped: true } as const;
 /** The value is the repository's name, in the working directory's own checkout. */
 const NAMED = { label: OTHER_ROWS, pulls: OTHER_ROWS };
 const FORMS: Readonly<Record<string, Form>> = {
@@ -285,8 +297,8 @@ const FORMS: Readonly<Record<string, Form>> = {
   "the home, attached": { repo: ["--repo=~"], ...LOOSE },
   "the home, HOME unset": { repo: ["--repo", "~"], home: null, ...LOOSE },
   "the home, trailing slash, HOME unset": { repo: ["--repo", "~/"], home: null, ...LOOSE },
-  "the home, HOME empty": { repo: ["--repo", "~"], home: "", ...LOOSE },
-  "the home, trailing slash, HOME empty": { repo: ["--repo", "~/"], home: "", ...LOOSE },
+  "the home, HOME empty": { repo: ["--repo", "~"], home: "", ...ROOT },
+  "the home, trailing slash, HOME empty": { repo: ["--repo", "~/"], home: "", ...ROOT },
   "own folder, HOME unset": { repo: ["--repo", "."], home: null },
   "own folder, HOME empty": { repo: ["--repo", "."], home: "" },
   "a user without a home": { repo: ["--repo", "~nobody"], ...NAMED },
@@ -321,23 +333,28 @@ const FORMS: Readonly<Record<string, Form>> = {
   "empty, attached": { repo: ["--repo="] },
   "a directory, then empty": { repo: ["--repo", "~/other", "--repo", ""], ...LOOSE },
 };
-const forms = Object.entries(FORMS).flatMap(([name, { label, pulls, always, ...form }]): Spec[] => {
-  // Without the fixture's HOME, the default assets file would be the one of the user's own home.
-  const extra = form.home === undefined ? [] : ["--assets", "{config}/assets.yaml"];
-  const call = { ...form, extra, ...always };
-  return [
-    { ...call, name: `${name}: no history` },
-    { ...call, name: `${name}: label at its cap`, ledger: rounds(local("item-70")), ...label },
-    { ...call, name: `${name}: number`, ref: "#41" },
-    {
-      ...call,
-      name: `${name}: pull request at its cap`,
-      ref: PULL,
-      ledger: rounds(pull),
-      ...pulls,
-    },
-  ];
-});
+const forms = Object.entries(FORMS).flatMap(
+  ([name, { label, pulls, always, capped, ...form }]): Spec[] => {
+    // Without the fixture's HOME, the default assets file would be the one of the user's own home.
+    const extra = form.home === undefined ? [] : ["--assets", "{config}/assets.yaml"];
+    const call = { ...form, extra, ...always };
+    const open: Spec[] = [
+      { ...call, name: `${name}: no history` },
+      { ...call, name: `${name}: number`, ref: "#41" },
+    ];
+    return [
+      ...(capped === true ? [] : open),
+      { ...call, name: `${name}: label at its cap`, ledger: rounds(local("item-70")), ...label },
+      {
+        ...call,
+        name: `${name}: pull request at its cap`,
+        ref: PULL,
+        ledger: rounds(pull),
+        ...pulls,
+      },
+    ];
+  },
+);
 
 /** The places every item and option form below is asked about. */
 const ASKED: Readonly<Record<string, readonly string[]>> = {

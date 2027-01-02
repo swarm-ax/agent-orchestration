@@ -474,6 +474,13 @@ runCases([
     append: ["--repo", "~root"],
     reason: "--repo in another user's home",
   },
+  {
+    // Python refuses to record there: the root folder gives the repository no name.
+    name: "--repo / needs Python",
+    flags: fresh,
+    append: ["--repo", "/"],
+    reason: "selection requires a repository identity",
+  },
 ]);
 
 const place = (value: string, env: Record<string, string | undefined>) =>
