@@ -230,7 +230,7 @@ class RotatedLedgerWithoutActiveFileTests(unittest.TestCase):
         )
         if ver.returncode != 0 or int(ver.stdout.strip().split(".")[0]) < 24:
             self.skipTest(f"node >= 24 required for native TS execution (found {ver.stdout.strip()!r})")
-        cli_ts = Path(__file__).resolve().parents[1] / "engine" / "src" / "cli.ts"
+        cli_ts = Path(__file__).resolve().parents[1] / "engine/src/cli.ts"
         with tempfile.TemporaryDirectory() as tmp_py, tempfile.TemporaryDirectory() as tmp_ts:
             _, repo_py, base_py, head_py, assets_py, ledger_py, env_py = self._make_workspace(tmp_py)
             ref_py = self._seed_rotated_rows(ledger_py, base_py, head_py, mode="archive")

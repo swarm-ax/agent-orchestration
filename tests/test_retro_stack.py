@@ -96,7 +96,8 @@ class LedgerAndSupervisionTests(RetroWorkspace):
         self.assertTrue(self.ledger.exists())
         self.assets.write_text("preferences:\n  ledger:\n    rotate_bytes: 1\n", encoding="utf-8")
         self.assertIn("rotated:", audit())
-        self.assertFalse(self.ledger.exists())
+        self.assertTrue(self.ledger.exists())
+        self.assertEqual(self.ledger.stat().st_size, 0)
         self.assertNotIn("rotated:", audit())
         second = {**first, "ref": "second", "note": "second note"}
         self.ledger.write_text(json.dumps(second) + "\n", encoding="utf-8")
