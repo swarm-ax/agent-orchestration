@@ -180,10 +180,9 @@ export function recordScope(
           throw cause;
         }
         if (answer !== undefined) return answer;
-        return ok(
-          (early.advisory ?? "") +
-            (allowUnverified && argv !== undefined ? inputAdvisory(resolved, argv) : ""),
-        );
+        const retry =
+          allowUnverified && argv !== undefined ? inputAdvisory(resolved, pre.retryArgv(argv)) : "";
+        return ok((early.advisory ?? "") + retry);
       });
     } catch (cause) {
       if (deferralReason(cause) !== undefined) throw cause;

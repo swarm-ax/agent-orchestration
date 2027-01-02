@@ -150,6 +150,18 @@ jobs:
       base_sha: ${{ needs.plan.outputs.base_sha }}
       head_sha: ${{ needs.plan.outputs.candidate_sha }}
 
+  typescript-unit:
+    needs: [plan, preflight]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
+      (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/typescript.yml # zizmor: ignore[self-repository]
+    with:
+      base_sha: ${{ needs.plan.outputs.base_sha }}
+      head_sha: ${{ needs.plan.outputs.candidate_sha }}
+      queue_part: unit
+
   typescript:
     needs: [plan, preflight]
     if: >-
@@ -157,7 +169,10 @@ jobs:
       (needs.preflight.result == 'success' || needs.preflight.result == 'skipped') }}
     permissions: { actions: read, contents: read }
     uses: ./.github/workflows/typescript.yml # zizmor: ignore[self-repository]
-    with: *batch
+    with:
+      base_sha: ${{ needs.plan.outputs.base_sha }}
+      head_sha: ${{ needs.plan.outputs.candidate_sha }}
+      queue_part: heavy
 
   native-engine:
     needs: [plan, preflight]
@@ -229,6 +244,20 @@ jobs:
           --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
           --lane="$LANE" --failed-suite="${FAILED_JOB#on-fail-}"
 
+  on-fail-typescript-unit:
+    needs: [plan, typescript-unit]
+    if: >-
+      failure() && needs.typescript-unit.result == 'failure' &&
+      needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' && vars.LAND_QUEUE_PAUSED != 'true' &&
+      (needs.plan.outputs.mode == 'live') == (vars.LAND_QUEUE_LIVE == 'true')
+    concurrency: { group: ao-land-queue-state, queue: max }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: land-queue-publisher
+    permissions: { actions: read, checks: read, contents: read }
+    outputs: *early-outputs
+    steps: *early-verdict
+
   on-fail-typescript:
     needs: [plan, typescript]
     if: >-
@@ -272,12 +301,12 @@ jobs:
     steps: *early-verdict
 
   finalize:
-    needs: [plan, preflight, preflight-base-check, validate, typescript, native-engine, on-fail-validate, on-fail-typescript, on-fail-native-engine]
+    needs: [plan, preflight, preflight-base-check, validate, typescript-unit, typescript, native-engine, on-fail-validate, on-fail-typescript-unit, on-fail-typescript, on-fail-native-engine]
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
       needs.plan.outputs.mode == 'shadow' && vars.LAND_QUEUE_LIVE != 'true' && vars.LAND_QUEUE_PAUSED != 'true' &&
-      needs.on-fail-validate.outputs.handled != 'true' && needs.on-fail-typescript.outputs.handled != 'true' &&
-      needs.on-fail-native-engine.outputs.handled != 'true'
+      needs.on-fail-validate.outputs.handled != 'true' && needs.on-fail-typescript-unit.outputs.handled != 'true' &&
+      needs.on-fail-typescript.outputs.handled != 'true' && needs.on-fail-native-engine.outputs.handled != 'true'
     concurrency: { group: ao-land-queue-state, queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -306,6 +335,7 @@ jobs:
           PR_NUMBERS: ${{ inputs.pr_numbers }}
           BISECT_DEPTH: ${{ inputs.bisect_depth || '0' }}
           VALIDATE_RESULT: ${{ needs.validate.result == 'success' && needs.validate.outputs.behaviour_verified != 'true' && 'failure' || needs.validate.result }}
+          TYPESCRIPT_UNIT_RESULT: ${{ needs.typescript-unit.result }}
           TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
           NATIVE_ENGINE_RESULT: ${{ needs.native-engine.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
@@ -314,17 +344,18 @@ jobs:
         run: >-
           node engine/tooling/land-queue/coordinator.ts finalize --mode=shadow --batch-id="$BATCH_ID"
           --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
-          --validate="$VALIDATE_RESULT" --typescript="$TYPESCRIPT_RESULT" --native-engine="$NATIVE_ENGINE_RESULT"
-          --preflight="$PREFLIGHT_RESULT" --preflight-base="$PREFLIGHT_BASE_RESULT"
-          --lane="$LANE"
+          --validate="$VALIDATE_RESULT" --typescript-unit="$TYPESCRIPT_UNIT_RESULT" --typescript="$TYPESCRIPT_RESULT"
+          --native-engine="$NATIVE_ENGINE_RESULT" --preflight="$PREFLIGHT_RESULT"
+          --preflight-base="$PREFLIGHT_BASE_RESULT" --lane="$LANE"
 
   certify-and-land:
-    needs: [plan, preflight, preflight-base-check, validate, typescript, native-engine, engine-build, on-fail-validate, on-fail-typescript, on-fail-native-engine, on-fail-engine-build]
+    needs: [plan, preflight, preflight-base-check, validate, typescript-unit, typescript, native-engine, engine-build, on-fail-validate, on-fail-typescript-unit, on-fail-typescript, on-fail-native-engine, on-fail-engine-build]
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
       needs.plan.outputs.mode == 'live' && vars.LAND_QUEUE_LIVE == 'true' && vars.LAND_QUEUE_PAUSED != 'true' &&
-      needs.on-fail-validate.outputs.handled != 'true' && needs.on-fail-typescript.outputs.handled != 'true' &&
-      needs.on-fail-native-engine.outputs.handled != 'true' && needs.on-fail-engine-build.outputs.handled != 'true'
+      needs.on-fail-validate.outputs.handled != 'true' && needs.on-fail-typescript-unit.outputs.handled != 'true' &&
+      needs.on-fail-typescript.outputs.handled != 'true' && needs.on-fail-native-engine.outputs.handled != 'true' &&
+      needs.on-fail-engine-build.outputs.handled != 'true'
     concurrency: { group: ao-land-queue-state, queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 15 # the pre-land engine publication is awaited here
@@ -358,9 +389,9 @@ jobs:
         run: >-
           node engine/tooling/land-queue/coordinator.ts finalize --mode=live --batch-id="$BATCH_ID"
           --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
-          --validate="$VALIDATE_RESULT" --typescript="$TYPESCRIPT_RESULT" --native-engine="$NATIVE_ENGINE_RESULT"
-          --preflight="$PREFLIGHT_RESULT" --preflight-base="$PREFLIGHT_BASE_RESULT"
-          --lane="$LANE" --engine-build="$ENGINE_BUILD_RESULT" --engine-publish="$ENGINE_PUBLISH"
+          --validate="$VALIDATE_RESULT" --typescript-unit="$TYPESCRIPT_UNIT_RESULT" --typescript="$TYPESCRIPT_RESULT"
+          --native-engine="$NATIVE_ENGINE_RESULT" --preflight="$PREFLIGHT_RESULT"
+          --preflight-base="$PREFLIGHT_BASE_RESULT" --lane="$LANE" --engine-build="$ENGINE_BUILD_RESULT" --engine-publish="$ENGINE_PUBLISH"
           --source-hash="$SOURCE_HASH" --hash-defect="$HASH_DEFECT"
           --prebuilt-artifact="$PREBUILT_ARTIFACT" --prebuilt-digest="$PREBUILT_DIGEST"
       - name: Dispatch flaky test evidence recording

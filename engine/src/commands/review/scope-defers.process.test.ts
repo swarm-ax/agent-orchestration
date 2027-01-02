@@ -33,7 +33,9 @@ function repository(name: string, policy?: string): string {
   const dir = join(box, name);
   mkdirSync(dir);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" });
-  git("init", "-q", "-b", "main", "--template=");
+  git("-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "-b", "main", "--template=");
+  git("config", "--local", "maintenance.auto", "false");
+  git("config", "--local", "gc.auto", "0");
   if (policy !== undefined) {
     mkdirSync(join(dir, ".agents"));
     writeFileSync(join(dir, ".agents/orchestration.md"), `# Orchestration policy\n\n${policy}\n`);

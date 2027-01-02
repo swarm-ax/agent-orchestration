@@ -1,15 +1,15 @@
 // The repository a landing records under: `_landing_repo_identity` and the identity steps of
 // `_landing_policy_body` up to the repository identity hold (cases L3.3-L3.9, L3.N1-L3.N5).
-import { strip, type YamlMap } from "../../core/yaml.ts";
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { runGit, spawnUtf8Exec, strip, type YamlMap } from "../../core/entry.ts";
 import type { Now } from "../../reviewer-selection/quota.ts";
-import { optStr, type LandArgs } from "./command.ts";
+import { committedRepoHistory } from "../review/foreign-rows.ts";
+import { landCheckCommand, optStr, type LandArgs } from "./command.ts";
 import { forgeRef } from "./forge-item.ts";
-import { aliasRepo, repoAliases, repoKey, validRepoName } from "./identity.ts";
-import type { Aliases } from "./identity.ts";
-import type { LandingAdapter, PolicyFacts, Prepared, ReadJson } from "./ports.ts";
+import { aliasRepo, repoAliases, repoKey, validRepoName, type Aliases } from "./identity.ts";
+import type { LandingAdapter, PolicyFacts, Prepared, ReadJson, Target } from "./ports.ts";
 import type { PolicyFields, Signal } from "./signal.ts";
-import { HOLD, hold, stop } from "./stop.ts";
-import type { LandingStop } from "./stop.ts";
+import { HOLD, hold, stop, type LandingStop } from "./stop.ts";
 
 /** The signal and queue inputs with what `_landing_inputs` hands the policy; one shape, as scriptc needs. */
 export type PolicyInput = {
@@ -26,6 +26,10 @@ export type PolicyInput = {
   readonly localTip: string | null;
   /** `loaded`: the target policy is `policy`; `identity` is the policy at the identity tip. */
   readonly loaded: { readonly invalid: boolean; readonly identity: PolicyFields };
+  /** A direct forge request with a different project label, before checkout or gate writes. */
+  projectConflict?(requested: string): LandingStop | undefined;
+  /** Present when called from `landingInputs` / real checkout (absent in faked policy oracle tests). */
+  readonly target?: Target;
   readonly facts: PolicyFacts;
 };
 
@@ -60,6 +64,10 @@ export function landingRepoIdentity(input: PolicyInput): readonly [string | null
 function admittedName(input: PolicyInput, requested: string | null, aliases: Aliases) {
   const { a, facts } = input;
   let [name] = landingRepoIdentity(input);
+  if (requested !== null && !blank(name) && requested !== aliasRepo(name, aliases)) {
+    const conflict = input.projectConflict?.(requested);
+    if (conflict !== undefined) return conflict;
+  }
   const held = facts.router.admissionHold(requested ?? name);
   if (held !== null && held !== "") {
     const conflict = a["plan"] === true && facts.router.bundle()?.labelConflict === true;
@@ -93,6 +101,62 @@ function checkoutNames(input: PolicyInput, ref: string, signal: Signal, expected
   return { names, trustedNames };
 }
 
+const GIT_PREFIX = [
+  "--no-replace-objects",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.hooksPath=/dev/null",
+];
+
+function checkoutGit(cwd: string): Parameters<typeof committedRepoHistory>[1] {
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+  };
+  return (args, input) =>
+    runGit(spawnUtf8Exec, [...GIT_PREFIX, ...args], {
+      cwd,
+      env,
+      keepEnv: Object.keys(env),
+      ...(input ? { input } : {}),
+    });
+}
+
+function incompleteHistoryHold(input: PolicyInput, aliases: Aliases): LandingStop | undefined {
+  const root = optStr(input.a, "repo");
+  if (input.target === undefined || root === undefined) return undefined;
+  const baseTip = input.prepared === null ? input.localTip : input.prepared.state.base;
+  const history = committedRepoHistory(root, checkoutGit(root), baseTip, aliases);
+  if (history.complete) return undefined;
+  const isPlan = input.a["plan"] === true;
+  const rc = isPlan ? 1 : 3;
+  if (history.shallow) {
+    const repoArg = shellQuote(optStr(input.a, "_repo_spelling") ?? root);
+    const retry = landCheckCommand(input.replay, isPlan ? ["--plan"] : []);
+    return stop(
+      `${HOLD}cannot verify Repo-name history in a shallow clone; run git -C ${repoArg} fetch --unshallow && ${retry}`,
+      rc,
+    );
+  }
+  if (history.ambiguousRepoName) {
+    const where = history.ambiguousCommit ?? "HEAD";
+    return stop(
+      `${HOLD}ambiguous Repo-name in policy history at commit ${where}; fix the duplicate or invalid Repo-name declaration or use the canonical project name`,
+      rc,
+    );
+  }
+  const where = history.unreadableCommit;
+  const detail = where === null ? "policy history" : `policy at commit ${where}`;
+  return stop(
+    `${HOLD}unreadable ${detail}; restore readable Repo-name history or use the canonical project name`,
+    rc,
+  );
+}
+
 /** The identity steps of `_landing_policy_body`, through the `repo-identity` hold. */
 export function repoIdentity(input: PolicyInput, signal: Signal): RepoIdentity | LandingStop {
   const { a, facts } = input;
@@ -110,6 +174,8 @@ export function repoIdentity(input: PolicyInput, signal: Signal): RepoIdentity |
   const known: Names | LandingStop = checkoutNames(input, ref, signal, expected);
   if ("rc" in known) return known;
   if (requested !== null && !blank(expected) && requested !== expected) {
+    const incomplete = incompleteHistoryHold(input, aliases);
+    if (incomplete !== undefined) return incomplete;
     const action = `ask the owner to decide whether to map ${strip(explicit ?? "")} to ${expected ?? ""} in preferences.ledger.repo_aliases`;
     return Object.assign({}, hold("repo-identity", action), {
       gate: { repo: expected, now: now.ms, grants: {} },

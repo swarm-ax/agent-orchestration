@@ -107,6 +107,52 @@ void test("records a distinct batch despite a recent recovery, then deduplicates
   assert.doesNotMatch(comments[0]?.body ?? "", /same base/u);
 });
 
+void test("records log-only test failures from typescript-unit jobs", async (t) => {
+  const { repo, commit } = fixture(t);
+  const base = commit("export {};\n");
+  const comments: (typeof issue)[] = [];
+  const fetchedLogs: string[] = [];
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+    const path = apiPath(url);
+    if (path === "actions/runs/13")
+      return Promise.resolve(
+        Response.json({ status: "completed", run_attempt: 1, conclusion: "failure" }),
+      );
+    if (path === "actions/runs/13/jobs")
+      return Promise.resolve(
+        Response.json({
+          total_count: 1,
+          jobs: [
+            {
+              id: 9,
+              name: "typescript-unit / ts-unit-and-gates",
+              conclusion: "failure",
+              steps: [{ name: "Run unit tests", conclusion: "failure" }],
+            },
+          ],
+        }),
+      );
+    if (path === "check-runs/9/annotations") return Promise.resolve(Response.json([]));
+    if (path === "actions/jobs/9/logs") {
+      fetchedLogs.push(path);
+      return Promise.resolve(new Response("test file failed: engine/driver.test.ts\n"));
+    }
+    if (path === "issues") return Promise.resolve(Response.json([issue]));
+    assert.equal(path, "issues/5/comments");
+    if (init.method === "POST") {
+      const { body } = JSON.parse(typeof init.body === "string" ? init.body : "") as {
+        body: string;
+      };
+      comments.push({ ...issue, body });
+    }
+    return Promise.resolve(Response.json(comments));
+  });
+  await record("o/r", "test-token", { run: "13", attempt: "1", base }, repo);
+  assert.deepEqual(fetchedLogs, ["actions/jobs/9/logs"]);
+  assert.equal(comments.length, 1);
+  assert.match(comments[0]?.body ?? "", /^<!-- bisect-both-halves-green:13:1 -->/u);
+});
+
 void test("a push promotes a recent rejected batch and leaves a retry idempotent", async (t) => {
   const { repo, commit } = fixture(t);
   const before = commit("export {};\n");

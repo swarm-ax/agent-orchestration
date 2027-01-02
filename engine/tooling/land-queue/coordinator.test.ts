@@ -8,7 +8,7 @@ import { finalizeFailedBatch } from "./judge.ts";
 import type { ActiveWal } from "./state.ts";
 
 const SHA = "c".repeat(40);
-const NONE = { validate: "", typescript: "", "native-engine": "" };
+const NONE = { validate: "", "typescript-unit": "", typescript: "", "native-engine": "" };
 
 void test("parses the workflow command lines", () => {
   const empty = ["plan", "--mode=shadow", "--batch-id=", "--pr-numbers=", "--bisect-depth=0"];
@@ -28,7 +28,12 @@ void test("parses the workflow command lines", () => {
   const pins = [`--expected-base-sha=${SHA}`, `--expected-probe-tree=${"d".repeat(40)}`];
   const pinned = parseCommand([...empty, ...pins], 9, "2");
   assert.deepEqual([pinned.expectedBaseSha, pinned.expectedProbeTree], [SHA, "d".repeat(40)]);
-  const results = ["--validate=success", "--typescript=failure", "--native-engine=cancelled"];
+  const results = [
+    "--validate=success",
+    "--typescript-unit=success",
+    "--typescript=failure",
+    "--native-engine=cancelled",
+  ];
   const args = ["--mode=shadow", "--batch-id=s1", "--pr-numbers=101, 102", "--bisect-depth=1"];
   const finalize = ["finalize", ...args, `--candidate-sha=${SHA}`];
   assert.deepEqual(parseCommand([...finalize, ...results], 9, "1"), {
@@ -42,7 +47,12 @@ void test("parses the workflow command lines", () => {
     candidateSha: SHA,
     expectedBaseSha: "",
     expectedProbeTree: "",
-    results: { validate: "success", typescript: "failure", "native-engine": "cancelled" },
+    results: {
+      validate: "success",
+      "typescript-unit": "success",
+      typescript: "failure",
+      "native-engine": "cancelled",
+    },
   });
   assert.equal(parseCommand([...empty, "--lane=1"], 9, "2").lane, 1);
   assert.equal(parseCommand([...empty, "--bisect-depth=5"], 9, "2").bisectDepth, 5);
@@ -50,9 +60,46 @@ void test("parses the workflow command lines", () => {
   assert.throws(() => parseCommand(["finalize", ...args, ...results], 9, "1"), /candidate-sha/u);
 });
 
+void test("transitional legacy finalize omits --typescript-unit while explicit flags fail closed", async () => {
+  const base = ["finalize", "--mode=live", "--batch-id=s1", `--candidate-sha=${SHA}`];
+  const three = ["--validate=success", "--typescript=success", "--native-engine=success"];
+  const legacy = parseCommand([...base, ...three], 9, "1", "live");
+  assert.deepEqual(legacy.results, {
+    validate: "success",
+    typescript: "success",
+    "native-engine": "success",
+  });
+  const deps = {
+    now: () => 0,
+    actions: { run: () => Promise.resolve(undefined), badJobs: () => Promise.resolve([]) },
+  };
+  assert.deepEqual((await sharedSteps.judge(deps, wal, legacy)).decision, { action: "pass" });
+  for (const invalid of ["", "bogus"]) {
+    assert.throws(
+      () => parseCommand([...base, ...three, `--typescript-unit=${invalid}`], 9, "1", "live"),
+      /typescript-unit/u,
+    );
+  }
+  for (const nonSuccess of ["skipped", "cancelled"]) {
+    const parsed = parseCommand(
+      [...base, ...three, `--typescript-unit=${nonSuccess}`],
+      9,
+      "1",
+      "live",
+    );
+    assert.notEqual((await sharedSteps.judge(deps, wal, parsed)).decision.action, "pass");
+  }
+});
+
 void test("early verdicts accept only the named failed suite, including engine-build", () => {
   const command = ["finalize", "--mode=shadow", `--candidate-sha=${SHA}`];
-  for (const suite of ["validate", "typescript", "native-engine", "engine-build"]) {
+  for (const suite of [
+    "validate",
+    "typescript-unit",
+    "typescript",
+    "native-engine",
+    "engine-build",
+  ]) {
     const parsed = parseCommand([...command, `--failed-suite=${suite}`], 9, "1");
     assert.deepEqual(parsed.results, { [suite]: "failure" });
     assert.equal(parsed.failedSuite, suite);
@@ -310,8 +357,10 @@ void test("hasActiveSiblings returns false only when every sibling hook finished
     row(4, "native-engine / Native engine (ubuntu-22.04)", "success"),
     row(5, "on-fail-native-engine", "skipped"),
     row(6, "on-fail-engine-build", "skipped"),
-    row(7, "typescript / typescript", "failure"),
-    row(8, "on-fail-typescript", null),
+    row(7, "typescript-unit / ts-unit-and-gates", "success"),
+    row(8, "on-fail-typescript-unit", "skipped"),
+    row(9, "typescript / typescript", "failure"),
+    row(10, "on-fail-typescript", null),
   ];
   const check = (reply: () => Promise<Response>) =>
     createActions("o/r", "token", reply).hasActiveSiblings?.(7, "typescript");

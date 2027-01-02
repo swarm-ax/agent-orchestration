@@ -653,7 +653,37 @@ function checkoutFixture(
     const result = spawnSync("git", args, { cwd: work, env, encoding: "utf8", timeout: 5000 });
     assert.equal(result.status, 0, result.stderr);
   };
-  git("init", "-q");
+  const setupEnv: NodeJS.ProcessEnv = {
+    ...env,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+  delete setupEnv["GIT_DIR"];
+  delete setupEnv["GIT_WORK_TREE"];
+  delete setupEnv["GIT_COMMON_DIR"];
+  delete setupEnv["GIT_INDEX_FILE"];
+  assert.equal(
+    spawnSync(
+      "git",
+      ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "--template=", work],
+      { env: setupEnv, encoding: "utf8" },
+    ).status,
+    0,
+  );
+  assert.equal(
+    spawnSync("git", ["-C", work, "config", "--local", "maintenance.auto", "false"], {
+      env: setupEnv,
+      encoding: "utf8",
+    }).status,
+    0,
+  );
+  assert.equal(
+    spawnSync("git", ["-C", work, "config", "--local", "gc.auto", "0"], {
+      env: setupEnv,
+      encoding: "utf8",
+    }).status,
+    0,
+  );
   git("config", "branch.main.worktree", "ordinary branch setting");
   git(
     "remote",

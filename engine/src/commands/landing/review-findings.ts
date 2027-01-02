@@ -45,7 +45,7 @@ export interface HoldFindingsInput {
     rows: readonly Row[],
   ) => string;
   readonly recoveryCommands: (req: RecReq) => readonly RecoveryCommand[];
-  readonly reviewAdvisory?: (action: string, steps: readonly string[]) => void;
+  readonly reviewAdvisory?: (action: string, steps: readonly string[], replan?: boolean) => void;
 }
 export interface LinkedGateInput {
   readonly a: LandArgs;

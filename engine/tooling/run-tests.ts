@@ -70,6 +70,7 @@ function testConcurrency(setting: string, isLocal = local): number {
 export const NATIVE_TESTS = new Set([
   "src/commands/board/tick-runs-native.process.test.ts",
   "src/commands/review/git-watch-native.process.test.ts",
+  "src/commands/review/manifest-native.process.test.ts",
   "src/commands/review/read-journal-host-native.process.test.ts",
   "src/commands/review/read-journal-ledger-native.process.test.ts",
   "src/core/policy-native.process.test.ts",
@@ -390,6 +391,7 @@ async function runTests(values: GroupArgs) {
           false,
           label !== "unit",
           sampler !== null ? stopOnUnrecoverable : undefined,
+          label,
         );
         failed.push(...results.filter((result) => result.failed));
         warnSlowShard(group, label, Date.now() - started);

@@ -41,7 +41,7 @@ function store(fx: Fixture) {
       insert.run(
         id,
         project,
-        closed ? "2025-01-01T00:00:00.000Z" : null,
+        closed ? new Date().toISOString() : null,
         JSON.stringify({ worktreePath, branch }),
       );
     },

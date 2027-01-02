@@ -53,14 +53,18 @@ def expression(source, context):
         word = match[0]
         if word in operators or word.startswith("'"):
             return operators.get(word, word)
-        if word in ("contains", "cancelled"):
+        if word in ("contains", "cancelled", "format"):
             return word
         if not word.startswith(("github.", "inputs.", "steps.", "needs.", "runner.")):
             raise AssertionError(f"unsupported symbol {word!r} in {source!r}")
         return repr(context.get(word, ""))
 
     python = re.sub(r"'[^']*'|&&|\|\||==|!=|[!(),]|[\w.-]+", token, source)
-    return eval(python, {"contains": lambda whole, part: part in whole, "cancelled": lambda: False})
+    return eval(python, {
+        "contains": lambda whole, part: part in whole,
+        "cancelled": lambda: False,
+        "format": lambda template, *args: template.format(*args),
+    })
 
 
 def context(name, event, *, batch=False, **extra):
@@ -114,10 +118,14 @@ class Contract(unittest.TestCase):
             with self.subTest(workflow=name):
                 call = text(name).split("\n  workflow_call:\n", 1)[1].split("\n\n", 1)[0]
                 inputs = dict(re.findall(r"(?m)^      (\w+):\n((?:        .+(?:\n|\Z))+)", call))
-                self.assertEqual(list(inputs), ["base_sha", "head_sha"])
-                for body in inputs.values():
-                    self.assertIn("        required: true\n        type: string", body)
-                    self.assertNotIn("default:", body)
+                expected = ["base_sha", "head_sha", "queue_part"] if name == "typescript" else ["base_sha", "head_sha"]
+                self.assertEqual(list(inputs), expected)
+                for key in ("base_sha", "head_sha"):
+                    self.assertIn("        required: true\n        type: string", inputs[key])
+                    self.assertNotIn("default:", inputs[key])
+                if name == "typescript":
+                    self.assertIn("        required: false\n        type: string", inputs["queue_part"])
+                    self.assertNotIn("default:", inputs["queue_part"])
 
     def test_land_queue_requires_positive_behaviour_proof_for_successful_validation(self):
         validate = text("validate")
@@ -163,13 +171,27 @@ class Contract(unittest.TestCase):
                         self.assertTrue(expression(guard, context(name, event, batch=True, **missing)))
 
     def test_concurrency_separates_batches_and_keeps_existing_groups(self):
+        def render(template, ctx):
+            return re.sub(r"\$\{\{.*?\}\}", lambda match: str(expression(match[0], ctx)), template)
+
         for name in FIRST_JOBS:
-            tail = re.search(r"(?m)^  group: .*-(\$\{\{ [^}]+ \}\})$", text(name))[1]
+            group = re.search(r"(?m)^  group: (.+)$", text(name))[1]
             for event, values in EVENTS.items():
                 with self.subTest(workflow=name, event=event):
-                    self.assertEqual(expression(tail, context(name, event)), values.get(
-                        "github.event.pull_request.number", values["github.ref"]))
-                    self.assertEqual(expression(tail, context(name, event, batch=True)), HEAD)
+                    expected_tail = values.get("github.event.pull_request.number", values["github.ref"])
+                    self.assertTrue(render(group, context(name, event)).endswith(f"-{expected_tail}"))
+                    self.assertTrue(render(group, context(name, event, batch=True)).endswith(f"-{HEAD}"))
+        ts_group = re.search(r"(?m)^  group: (.+)$", text("typescript"))[1]
+        for event in BATCH_CALLERS:
+            with self.subTest(workflow="typescript", event=event):
+                keys = {
+                    part: render(ts_group, context("typescript", event, batch=True, **{"inputs.queue_part": part}))
+                    for part in ("", "unit", "heavy")
+                }
+                self.assertEqual(len(set(keys.values())), 3, keys)
+                self.assertTrue(keys[""].endswith(f"-{HEAD}"))
+                self.assertTrue(keys["unit"].endswith(f"-{HEAD}-unit"))
+                self.assertTrue(keys["heavy"].endswith(f"-{HEAD}-heavy"))
 
     def test_batch_takes_the_merge_group_route_and_other_events_keep_theirs(self):
         places = (
@@ -254,6 +276,17 @@ class Contract(unittest.TestCase):
             started = {name for name, guard in guards.items()
                        if expression(guard, context("typescript", event, batch=True, **needs))}
             self.assertEqual(started, {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process-queue", "typescript"})
+            unit_started = {
+                name for name, guard in guards.items()
+                if expression(guard, context("typescript", event, batch=True, **needs, **{"inputs.queue_part": "unit"}))
+            }
+            self.assertEqual(unit_started, {"ts-selection", "ts-unit-and-gates"})
+            heavy_started = {
+                name for name, guard in guards.items()
+                if expression(guard, context("typescript", event, batch=True, **needs, **{"inputs.queue_part": "heavy"}))
+            }
+            self.assertEqual(heavy_started, {"ts-selection", "ts-bridge", "ts-process-queue", "ts-queue-verify"})
+            self.assertEqual(unit_started & heavy_started, {"ts-selection"})
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "requires bash and git from the workflow runner")
@@ -302,6 +335,13 @@ class Scripts(unittest.TestCase):
                 env = {"BATCH_BASE": self.base, "GITHUB_EVENT_NAME": "schedule", "SOURCE": ".validation-source"}
                 self.assertEqual(run(command, self.root, env | {"BATCH_HEAD": self.base}).returncode, 0)
                 self.assertEqual(run(command, self.root, env | {"BATCH_HEAD": self.head}).returncode, 1)
+            if name == "typescript":
+                for part, allowed in (("", True), ("unit", True), ("heavy", True), ("fast", False), ("unit\n", False)):
+                    with self.subTest(queue_part=part):
+                        env = {"BATCH_BASE": self.base, "BATCH_HEAD": self.head, "GITHUB_EVENT_NAME": "workflow_dispatch",
+                               "SOURCE": ".", "QUEUE_PART": part}
+                        checked = run(command, self.root, env)
+                        self.assertEqual(checked.returncode, 0 if allowed else 1, checked.stdout + checked.stderr)
 
     def test_oxlint_never_compares_a_batch_with_the_previous_commit(self):
         command = script(job("typescript", "ts-unit-and-gates")[0]["oxlint"])

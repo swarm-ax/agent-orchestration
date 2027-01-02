@@ -127,3 +127,29 @@ class NativePullRequestSelection(unittest.TestCase):
                 self.assertTrue(tracked, spec)
                 self.assertEqual(self.select("pull_request", tracked[0]), ["true"])
                 self.assertEqual(self.select("pull_request", tracked[-1]), ["true"])
+
+    def test_run_host_stays_in_sync_with_run_tests_and_native_tests(self):
+        run_tests = (ROOT / "engine/tooling/run-tests.ts").read_text()
+        match = re.search(r"(?s)export const NATIVE_TESTS = new Set\(\[(.*?)\]\);", run_tests)
+        self.assertIsNotNone(match, "NATIVE_TESTS not found in run-tests.ts")
+        native_tests = [
+            f"engine/{item}" for item in re.findall(r'"([^"]+\.test\.ts)"', match[1])
+        ]
+        self.assertTrue(native_tests, "NATIVE_TESTS list must not be empty")
+        runner_paths = [
+            "engine/" + rel
+            for rel in (
+                "tooling/run-tests.ts",
+                "tooling/run-test-files.ts",
+                "tooling/test-timing/cpu-hook.ts",
+            )
+        ]
+        host_block = self.script.split('HEAD -- "${native_build[@]}"; then\n', 1)[1].split("exit 0", 1)[0]
+        for path in [*runner_paths, *native_tests]:
+            with self.subTest(path=path):
+                self.assertNotIn(path, self.native_build)
+                self.assertIn(path, host_block)
+                self.assertEqual(
+                    self.select("pull_request", path, details=True),
+                    {"run_suite": "false", "run_host": "true", "run_cross": "false"},
+                )

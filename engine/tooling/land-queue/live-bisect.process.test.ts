@@ -597,3 +597,61 @@ void test("a green pair emits evidence once for the failed parent and shared bas
   await f.finalize(12, undefined, right);
   assert.deepEqual(evidence, [{ run: "10", attempt: "1", base }]);
 });
+
+void test("bisects a mixed urgent stack prefix without invalidating the probe", async (t) => {
+  const f = liveFixture(t);
+  f.open(7, { labels: ["land-urgent"], queuedAt: 1 });
+  f.open(1, { labels: ["land"], queuedAt: 2 });
+  f.open(2, { labels: ["land-urgent"], baseRef: "b1", queuedAt: 3 });
+  f.open(3, { labels: ["land-urgent"], queuedAt: 4 });
+  await f.plan(10);
+  assert.deepEqual(
+    f.active().pulls.map(({ number }) => number),
+    [7, 1, 2, 3],
+  );
+  f.fail(job());
+  await f.finalize(10, RED);
+  assert.deepEqual(probesOf(f), [["n10-1", "0", "7,1"]]);
+  f.runs.set(11, RUNNING);
+  const { outputs, lines } = await f.planProbe(11, 0);
+  assert.equal(outputs["has_batch"], "true", lines.join("\n"));
+  assert.deepEqual(numbers(f, 0), [7, 1]);
+  assertBlameless(f);
+});
+
+void test("re-bisects an urgent stack on moved main without dropping the normal parent", async (t) => {
+  const f = liveFixture(t);
+  f.open(7, { labels: ["land-urgent"], queuedAt: 1 });
+  f.open(1, { labels: ["land"], queuedAt: 2 });
+  f.open(2, { labels: ["land-urgent"], baseRef: "b1", queuedAt: 3 });
+  f.open(3, { labels: ["land-urgent"], queuedAt: 4 });
+  f.open(4, { labels: ["land-urgent"], queuedAt: 5 });
+  f.open(5, { labels: ["land-urgent"], queuedAt: 6 });
+  await f.plan(10);
+  f.fail(job());
+  await f.finalize(10, RED);
+  assert.deepEqual(probesOf(f), [
+    ["n10-1-L", "0", "7,1,2"],
+    ["n10-1-R", "1", "3,4,5"],
+  ]);
+  f.runs.set(11, RUNNING);
+  const probe = await attach(f, 11, 0);
+  assert.deepEqual(numbers(f, 0), [7, 1, 2]);
+  f.dispatches.length = 0;
+  f.moveMain("moved");
+  f.fail(job());
+  await f.finalize(11, RED, probe);
+  assert.deepEqual(probesOf(f), [
+    ["n11-1-L", "0", "7"],
+    ["n11-1-R", "1", "1,2"],
+  ]);
+  f.runs.set(12, RUNNING);
+  f.runs.set(13, RUNNING);
+  const left = await f.planProbe(12, 0);
+  const right = await f.planProbe(13, 1);
+  assert.equal(left.outputs["has_batch"], "true", left.lines.join("\n"));
+  assert.equal(right.outputs["has_batch"], "true", right.lines.join("\n"));
+  assert.deepEqual(numbers(f, 0), [7]);
+  assert.deepEqual(numbers(f, 1), [1, 2]);
+  assertBlameless(f);
+});

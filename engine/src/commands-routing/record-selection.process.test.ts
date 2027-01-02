@@ -85,7 +85,38 @@ function sandbox(spec: Case): Sandbox {
     TZ: process.env.TZ,
     AO_HOST_ID: "h",
   };
-  spawnSync("git", ["init", "-q"], { cwd: work, env });
+  const gitSetupEnv = {
+    ...env,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_COUNT: "2",
+    GIT_CONFIG_KEY_0: "maintenance.auto",
+    GIT_CONFIG_VALUE_0: "false",
+    GIT_CONFIG_KEY_1: "gc.auto",
+    GIT_CONFIG_VALUE_1: "0",
+  };
+  const initRepo = (dir: string) => {
+    assert.equal(
+      spawnSync(
+        "git",
+        ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "--template=", dir],
+        { env: gitSetupEnv },
+      ).status,
+      0,
+    );
+    assert.equal(
+      spawnSync("git", ["-C", dir, "config", "--local", "maintenance.auto", "false"], {
+        env: gitSetupEnv,
+      }).status,
+      0,
+    );
+    assert.equal(
+      spawnSync("git", ["-C", dir, "config", "--local", "gc.auto", "0"], { env: gitSetupEnv })
+        .status,
+      0,
+    );
+  };
+  initRepo(work);
   spawnSync("git", ["remote", "add", "origin", "https://github.com/acme/orchard.git"], {
     cwd: work,
     env,
@@ -103,7 +134,7 @@ function sandbox(spec: Case): Sandbox {
   }
   if (spec.other !== undefined) {
     const other = join(root, "other");
-    spawnSync("git", ["init", "-q", other], { env });
+    initRepo(other);
     writeFileSync(join(other, "AGENTS.md"), `## Orchestration\n\n- Repo-name: ${spec.other}\n`);
   }
   return {

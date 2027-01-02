@@ -11,10 +11,12 @@ import type { RC } from "./node-reviews.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 export { byAuthor } from "./delta-ranges-walk.ts";
 export { watchRecovery } from "./delta-recovery.ts";
+export { landingMergeChain } from "./merge-chain.ts";
 export { automatic, preserves } from "./replay-probe.ts";
 export {
   classifyRows,
-  directMerge,
+  hasMerge,
+  ownMerge,
   hasEvidence,
   matcherGit,
   strict,
@@ -105,6 +107,7 @@ export function landing(
   lines: string[],
   _probe: boolean,
   ledgerChanged?: () => boolean,
+  mergeRange?: readonly [string, string],
 ): { reviews: Pair[]; inheritedFindings: Row[]; head: string; lines: string[] } {
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
@@ -112,7 +115,8 @@ export function landing(
   const c = { rc, lines, walk };
   const authorPass = checkAuthors({ ...rc }, c.walk, matching, lines);
   if (matching.length === 0) defer("stale delta history");
-  const findings = checkOpen(c.walk, matching, authorPass);
+  const mergeBase = mergeRange ? { base: mergeRange[0], head: mergeRange[1] } : undefined;
+  const findings = checkOpen(c.walk, matching, authorPass, mergeBase);
   const reviews = deltaReviews(c, matching);
   const mayPass = () => {
     if (reviews.every(([, row]) => c.walk.ready(row))) authorPass.check(reviews);

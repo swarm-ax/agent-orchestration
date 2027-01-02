@@ -1,11 +1,11 @@
 import { lstatSync, statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 
-import { signal } from "../commands/board/friction-signal.ts";
 import { AppendFailed, ledgerPath, LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter, type ReviewWrite } from "../commands/review/review-append.ts";
 import { evidenceChanged, watchEffect } from "./escalate-effect.ts";
+import { capRow, type Cap } from "./escalate-marks.ts";
 import {
   escalationFollow,
   escalationRows,
@@ -36,20 +36,8 @@ export function recordEscalation(
   return { refused: written === "changed" ? evidenceChanged : writeError };
 }
 
-export function recordCap(
-  host: SelectHost,
-  env: RoutingEnv,
-  repo: string,
-  ref: string,
-  role: string,
-): boolean {
-  const row = signal("escalate", ["cap", "escalate", role], escalationStamp(host, env), {
-    repo,
-    ref,
-    component: "skill:agent-orchestration",
-  });
-  return appendEscalation(host, env, row) === "written";
-}
+export const recordCap = (host: SelectHost, env: RoutingEnv, cap: Cap): boolean =>
+  appendEscalation(host, env, capRow(cap, escalationStamp(host, env))) === "written";
 
 function appendEscalation(
   host: SelectHost,
@@ -60,15 +48,13 @@ function appendEscalation(
   const ledger = ledgerOf(host);
   const assets = resolve(env.cwd, env.assetsPath);
   const file = host.journal.readFile(assets);
-  if (file.kind !== "file") deferNow("escalation ledger or assets need Python");
-  if (lstatSync(dirname(ledger), { throwIfNoEntry: false }) === undefined)
-    deferNow("escalation ledger directory does not exist");
+  const source = file.kind === "file" ? file.bytes.toString("utf8") : "";
   if (statSync(ledger + LEDGER_LOCK, { throwIfNoEntry: false })?.isDirectory() === true)
     return "failed";
   if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   const writer = reviewWriter(
     ledger,
-    { map: host.assets, text: file.bytes.toString("utf8") },
+    { map: host.assets, text: source },
     { env: env.env, skillVersion: skillVersion() },
   );
   writer.check();

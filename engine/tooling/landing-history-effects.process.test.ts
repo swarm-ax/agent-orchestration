@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { initHermeticGit } from "./git-hermetic.fixture.ts";
 import { changes, inventory } from "./landing-history-effects.ts";
 
 void test("F10: hash-object -w in either object store and pack-objects fail the differential", (t) => {
@@ -12,7 +13,7 @@ void test("F10: hash-object -w in either object store and pack-objects fail the 
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const repo = join(dir, "repo"),
     shared = join(dir, "objects");
-  execFileSync("git", ["init", "-q", repo]);
+  initHermeticGit(repo);
   mkdirSync(shared);
   const read = () => inventory(repo, [shared]);
   for (const store of [join(repo, ".git/objects"), shared]) {
@@ -67,7 +68,7 @@ void test("a write to an alternate of an alternate fails the first comparison", 
   const dir = mkdtempSync(join(tmpdir(), "chain-"));
   t.after(() => rmSync(dir, { force: true, recursive: true }));
   const repo = join(dir, "repo");
-  execFileSync("git", ["init", "-q", repo]);
+  initHermeticGit(repo);
   const shared = join(dir, "shared");
   const objects = join(dir, "objects");
   mkdirSync(join(shared, "info"), { recursive: true });

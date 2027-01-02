@@ -127,7 +127,7 @@ void test("a batch whose later step could defer after a write is handed on whole
       [snapshot(1), item(2)],
     ],
     "a query after a row": [nothing, [log(1), query(2, "history", "--last", "1")]],
-    "a snapshot last": [nothing, [severity(1), snapshot(2)]],
+    "a snapshot after a row": [nothing, [log(1), snapshot(2)]],
     "a row in a file that a later step reads": [nothing, [log(1, "--ledger", "page.json"), log(2)]],
     "a row of another event": [nothing, [mutate(1, "log", selected), severity(2)]],
     "a row whose event is given twice": [nothing, [log(1, "--event", "select"), severity(2)]],

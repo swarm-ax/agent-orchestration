@@ -13,6 +13,8 @@ import { deferNow } from "../shared/result.ts";
 import { planRepo } from "./plan-fields.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 
+type RepoTarget = { readonly dir: string; readonly root: string };
+
 /** A repository name `shlex.join` leaves bare and `_valid_reminder` finds no path in. */
 const PLAIN = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 /** What `_valid_reminder` takes for a secret: Python then prints that the reminder is unavailable. */
@@ -26,16 +28,23 @@ const SECRET = pythonRegex(
  * `undefined` when Python prints none. Without `named` the repository is the checkout's, else the
  * working folder's (`_log_repo`), and a folder that names none gets no advisory (`retro_advisory`).
  */
-function retroAdvisory(env: PlansEnv, named: string | undefined, now: number): string | undefined {
+function retroAdvisory(
+  env: PlansEnv,
+  named: string | undefined,
+  now: number,
+  target?: RepoTarget,
+): string | undefined {
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
   const given = named ?? "";
-  const repo = given === "" ? itemRepo(env, assets.aliases) : repoOf(given, env, assets.aliases);
+  const where = target === undefined ? env : { cwd: target.dir, env: env.env };
+  const repo =
+    given === "" ? itemRepo(where, assets.aliases) : repoOf(given, where, assets.aliases);
   if (repo === undefined) return undefined;
   const due = retroDue({
     repo,
     option: "advise_on_item_done",
     assets,
-    project: retroOptionsAt(env.repoRoot),
+    project: retroOptionsAt(target === undefined ? env.repoRoot : target.root),
     now,
     state: (routes) => stateOf(ledgerBeside(assets, false).real, repo, routes),
   });
@@ -53,12 +62,13 @@ export function retroAdvisor(
   env: PlansEnv,
   fallback: string | undefined,
   stamp: string,
+  target?: RepoTarget,
 ): (plan: Plan) => string | undefined {
   const advised = new Map<string, string | undefined>();
   return (plan) => {
     const named = planRepo(plan, fallback);
     const key = named ?? "";
-    if (!advised.has(key)) advised.set(key, retroAdvisory(env, named, Date.parse(stamp)));
+    if (!advised.has(key)) advised.set(key, retroAdvisory(env, named, Date.parse(stamp), target));
     return advised.get(key);
   };
 }

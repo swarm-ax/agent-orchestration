@@ -1,4 +1,4 @@
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import * as receipts from "../commands-dispatch/receipt-lookup.ts";
 import { budgetOptions, capped } from "../commands-dispatch/verdict-holds.ts";
@@ -6,6 +6,7 @@ import * as ad from "../commands/review/node-round-adapters.ts";
 import { repoAliases } from "../commands/review/node-round-io.ts";
 import { admitRound } from "../commands/review/round-admission.ts";
 import { assetsPath } from "../core/entry.ts";
+import { physical } from "../idempotency-durable.ts";
 import type { KeyedRun } from "../rpc-idempotency.ts";
 
 type Ns = Readonly<Record<string, unknown>>;
@@ -55,4 +56,27 @@ export function stands(command: string, ns: Ns, caller: Parameters<KeyedRun>[2])
   if (command !== "review-round" && capped(rows, { repo, ref: label }, options)) return false;
   admission.verify();
   return true;
+}
+
+/** Whether a keyed `scope` writes receipts or a fresh host id inside the measured checkout. */
+export function scopeStoreInCheckout(ns: Ns, { cwd, env }: Parameters<KeyedRun>[2]): boolean {
+  const home = env.HOME;
+  const top = given(home) ? ad.toplevel({ cwd: given(ns.repo) ? ns.repo : cwd, env }) : undefined;
+  if (!given(home) || top === undefined) return false;
+  try {
+    const root = physical(top);
+    const inRoot = (path: string) => {
+      const r = relative(root, physical(path));
+      return r === "" || (r !== ".." && !r.startsWith("../") && !isAbsolute(r));
+    };
+    const assets = resolve(cwd, given(ns.assets) ? ns.assets : assetsPath(env, home));
+    if (inRoot(join(dirname(physical(assets)), ".idempotency"))) return true;
+    const host = given(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(home, ".local/state");
+    const writes = ns.head === null && (ns.ref ?? ns.author ?? ns.author_role ?? null) !== null;
+    return (
+      writes && !given(env.AO_HOST_ID) && inRoot(resolve(cwd, host, "agent-orchestration/host-id"))
+    );
+  } catch {
+    return true;
+  }
 }
