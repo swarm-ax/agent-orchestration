@@ -166,7 +166,12 @@ function realpathLoose(filename: string, cwd: string): string {
         path = cached ?? newpath;
         continue;
       }
-      target = readlinkSync(newpath);
+      const raw = readlinkSync(newpath, { encoding: "buffer" });
+      try {
+        target = utf8.decode(raw);
+      } catch {
+        return deferNow("plan path needs Python");
+      }
       resolved = true;
     } catch (error) {
       if (!isAbsentCode(error)) throw error;
@@ -186,8 +191,13 @@ function realpathLoose(filename: string, cwd: string): string {
 }
 
 /** Shared Python `_item_path` helper used by both `locateItem` and `namesPlan`. */
-function resolvedItemPath(env: PlansEnv, name: string, assetsPath = env.assetsPath): string {
-  const expanded = expandUser(name, env.env.HOME);
+function resolvedItemPath(
+  env: PlansEnv,
+  name: string,
+  assetsPath = env.assetsPath,
+  expand = true,
+): string {
+  const expanded = expand ? expandUser(name, env.env.HOME) : name;
   if (expanded === undefined) return deferNow("item path requires a user home lookup");
   let target = expanded;
   if (target !== "" && !target.includes("/") && !pathExists(pyJoin(env.cwd, target))) {
@@ -214,7 +224,7 @@ export const unreadableItem = (): CommandResult =>
  * other name is `<assets dir>/plans/<name>.md`, links followed either way.
  */
 export function namesPlan(env: PlansEnv, assets: string, slug: string, plan: string): boolean {
-  return resolvedItemPath(env, slug, assets) === plan;
+  return resolvedItemPath(env, slug, assets, false) === plan;
 }
 
 /** Bounded, non-blocking read of a plain file: a FIFO, `/dev/zero` or a huge file defers at once. */

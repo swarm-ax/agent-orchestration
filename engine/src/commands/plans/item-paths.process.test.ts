@@ -374,3 +374,76 @@ void test("negative control: directory target defers cleanly without crashing", 
     tsBox.cleanup();
   }
 });
+
+void test("B1: symlink target with invalid UTF-8 bytes defers before .. collapsing and never writes wrong plan", () => {
+  const pyBox = makeBox();
+  const tsBox = makeBox();
+  const setup = (box: FollowUpBox): void => {
+    mkdirSync(join(box.work, "other"), { recursive: true });
+    mkdirSync(join(box.work, "\ufffd"), { recursive: true });
+    writeFileSync(join(box.work, "p.md"), PLAN);
+    writeFileSync(join(box.work, "other", "p.md"), PLAN);
+    symlinkSync("../other/deep/extra", join(box.work, "\ufffd", "hop"));
+    symlinkSync(
+      Buffer.concat([Buffer.from([0xff]), Buffer.from("/hop/../../p.md")]),
+      join(box.work, "alias.md"),
+    );
+  };
+  try {
+    setup(pyBox);
+    setup(tsBox);
+    const args = ["./alias.md", "a", "--state", "done", ...NOW];
+    const py = runPy(pyBox, args);
+    const ts = runTs(tsBox, args);
+    // Must never misroute to ./p.md; must either defer untouched or match Python.
+    assert.equal(readFileSync(join(tsBox.work, "p.md"), "utf8"), PLAN);
+    assert.equal(readFileSync(join(tsBox.work, "other", "p.md"), "utf8"), PLAN);
+    if (ts.status === "defer") {
+      assert.ok(ts.reason.includes("Python"));
+    } else {
+      assert.equal(ts.exitCode, py.rc);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+    }
+  } finally {
+    pyBox.cleanup();
+    tsBox.cleanup();
+  }
+});
+
+assertMatchesAndFollowUp(
+  "B2: literal ./~review-no-account.md transitions to in progress and matches Python follow-up",
+  (box) => {
+    writeFileSync(join(box.work, "~review-no-account.md"), PLAN);
+    return "./~review-no-account.md";
+  },
+  "./~review-no-account.md",
+);
+
+void test("B2: literal state/plans/~review-no-account.md matches Python alias output", () => {
+  const pyBox = makeBox();
+  const tsBox = makeBox();
+  try {
+    writeFileSync(join(pyBox.work, "state", "plans", "~review-no-account.md"), PLAN);
+    writeFileSync(join(tsBox.work, "state", "plans", "~review-no-account.md"), PLAN);
+    const args = ["state/plans/~review-no-account.md", "a", "--state", "in progress", ...NOW];
+    const py1 = runPy(pyBox, args);
+    const ts1 = runTs(tsBox, args);
+    assert.equal(ts1.status, "handled");
+    assert.equal(py1.rc, 0);
+    assert.equal(ts1.exitCode, 0);
+    assert.equal(ts1.stdout, py1.stdout);
+    assert.equal(ts1.stderr, py1.stderr);
+    assert.equal(parseFollowUpTarget(ts1.stdout), "~review-no-account");
+    // Follow-up uses bare `~review-no-account`, which requires a passwd lookup in locateItem.
+    const followUp = ["~review-no-account", "a", "--thread=t-9", "--thread-harness=claude", ...NOW];
+    const py2 = runPy(pyBox, followUp);
+    const ts2 = runTs(tsBox, followUp);
+    assert.equal(py2.rc, 0);
+    assert.equal(ts2.status, "defer");
+    assert.ok(ts2.reason.includes("user home lookup"));
+  } finally {
+    pyBox.cleanup();
+    tsBox.cleanup();
+  }
+});
