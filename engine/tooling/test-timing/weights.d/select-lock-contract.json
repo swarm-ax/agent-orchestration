@@ -1,5 +1,0 @@
-{
-  "src/commands-dispatch/verdict-write-lock.process.test.ts": 0.5,
-  "src/commands-routing/select-lock-contract.process.test.ts": 1.5,
-  "src/commands/review/read-journal-lock-contract.process.test.ts": 1.5
-}

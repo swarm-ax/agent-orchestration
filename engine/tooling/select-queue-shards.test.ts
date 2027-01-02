@@ -79,9 +79,9 @@ void test("runner pool has a closed v1 configuration and does not force full PR 
     schema: "runner-pool-v1",
     poolCapacity: 60,
     burstReserve: 10,
-    maxRunsPerRepo: 15,
+    maxRunsPerRepo: 60,
     requestTimeoutMs: 4000,
-    totalTimeoutMs: 8000,
+    totalTimeoutMs: 16000,
     maxConcurrency: 4,
   });
   assert.equal(repos.length, 2);
