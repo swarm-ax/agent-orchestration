@@ -221,7 +221,7 @@ void test("a single 404 watch quarantines with a warning, keeps check healthy, a
   const first = await f.run(() => reply(200, []), absent);
   assert.equal(first.error, "");
   assert.equal(first.warnings[0]?.id, watching.id);
-  assert.ok((first.warnings[0]?.message ?? "").includes("o/r#1 not found on GitHub"));
+  assert.ok(first.warnings[0].message.includes("o/r#1 not found on GitHub"));
   const during = await f.run(() => reply(304));
   assert.equal(during.error, "");
   assert.deepEqual(during.warnings, first.warnings);
@@ -231,7 +231,7 @@ void test("a single 404 watch quarantines with a warning, keeps check healthy, a
   const final = await f.run(() => reply(304), absent);
   assert.equal(final.error, "");
   assert.equal(final.warnings[0]?.id, `${watching.id}:final`);
-  assert.ok((final.warnings[0]?.message ?? "").includes("marking unavailable"));
+  assert.ok(final.warnings[0].message.includes("marking unavailable"));
   const record = readRecords(f.dir)[0]?.record;
   assert.ok(record !== undefined);
   assert.equal(record.watch, null);
@@ -260,7 +260,7 @@ void test("a 404 watch alongside a healthy watch keeps check healthy while the h
   assert.equal(result.error, "");
   assert.equal(result.warnings.length, 1);
   assert.equal(result.warnings[0]?.id, missingWatch.id);
-  assert.ok((result.warnings[0]?.message ?? "").includes("o/r#3829 not found on GitHub"));
+  assert.ok(result.warnings[0].message.includes("o/r#3829 not found on GitHub"));
   const records = readRecords(f.dir);
   const missingRecord = records.find(({ record }) => record?.watch?.id === missingWatch.id)?.record;
   assert.deepEqual(missingRecord?.watch, missingWatch);
@@ -282,13 +282,13 @@ void test("a list 404 falls through to direct reads and starts no absence window
   const second = await f.run(absent, absent);
   assert.equal(second.error, "");
   assert.equal(second.warnings[0]?.id, watch.id);
-  assert.ok((second.warnings[0]?.message ?? "").includes("o/r#1 not found on GitHub"));
+  assert.ok(second.warnings[0].message.includes("o/r#1 not found on GitHub"));
   assert.deepEqual(readRecords(f.dir)[0]?.record?.pending, []);
   f.advance(10 * 60_000);
   const third = await f.run(absent, absent);
   assert.equal(third.error, "");
   assert.equal(third.warnings[0]?.id, `${watch.id}:final`);
-  assert.ok((third.warnings[0]?.message ?? "").includes("marking unavailable"));
+  assert.ok(third.warnings[0].message.includes("marking unavailable"));
   const record = readRecords(f.dir)[0]?.record;
   assert.ok(record !== undefined);
   assert.equal(record.watch, null);
