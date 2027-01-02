@@ -1,4 +1,3 @@
-import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import {
   linkSync,
@@ -26,7 +25,7 @@ const RETRY = "action: fix the error and rerun";
 
 const absolute = (path = "") => (isAbsolute(path) ? path : "");
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
-const digest = (text: string) => sha256(Buffer.from(text));
+const digest = (text: string) => sha256(new TextEncoder().encode(text));
 
 function plain(value: string): string {
   for (const char of value)

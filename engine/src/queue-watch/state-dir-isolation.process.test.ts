@@ -6,6 +6,8 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { pythonRegex } from "../parity/regex.ts";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENTRY_URL = pathToFileURL(resolve(HERE, "service-entry.ts")).href;
 
@@ -32,7 +34,7 @@ void test("serve --once subprocess refuses non-temp state under NODE_TEST_CONTEX
     XDG_STATE_HOME: "/nonexistent-ao-custom-xdg-state",
   });
   assert.equal(result.status, 2, result.stderr || result.stdout);
-  assert.match(result.stderr, /refusing to access queue-watch/u);
+  assert.match(result.stderr, pythonRegex("refusing to access queue-watch"));
 });
 
 void test("serve --once subprocess refuses symlinked watches escaping temp root", (t) => {
@@ -47,6 +49,6 @@ void test("serve --once subprocess refuses symlinked watches escaping temp root"
     XDG_STATE_HOME: state,
   });
   assert.equal(result.status, 2, result.stderr || result.stdout);
-  assert.match(result.stderr, /refusing to access queue-watch/u);
+  assert.match(result.stderr, pythonRegex("refusing to access queue-watch"));
   assert.equal(existsSync(join(dir, "service.lock")), false);
 });
