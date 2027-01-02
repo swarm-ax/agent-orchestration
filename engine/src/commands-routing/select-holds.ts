@@ -38,6 +38,8 @@ export type HeldCall = {
   repoDir?: string;
   /** Set for an escalation, which already runs in its checkout. Only printed commands read it. */
   given?: GivenPlace;
+  /** The spelling an advisory names, when it is not `ref`. */
+  advised?: string;
   trackedImplementer?: true;
   /** Count adjudicated rounds here; without it they defer to Python. */
   adjudicated?: true;
@@ -46,6 +48,8 @@ export type HeldCall = {
 export type SelectHold = {
   /** The action line; Python prints the advisories, this, and nothing else. */
   hold?: string | undefined;
+  /** The ref of the last round the item's cap counts. */
+  recorded?: string | undefined;
   /** Printed first: before the report contract, and also before `hold`. */
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
@@ -219,8 +223,16 @@ function requireSayableRounds(own: boolean, kind: unknown, other: boolean): void
   if (own && kind === "unverified") deferNow("an unverified number's own rounds print an advisory");
 }
 
-function requireUnmarked(rounds: number): void {
-  if (rounds > 0) deferNow("an unverified number's own rounds mark the row");
+/** Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify. An escalation
+ * marks its own rows. */
+function requireUnmarked(rounds: Scan["rounds"], external: unknown, escalating: boolean): void {
+  if (rounds.length > 0 && external === "unverified" && !escalating)
+    deferNow("an unverified number's own rounds mark the row");
+}
+
+function lastRef(rounds: Scan["rounds"]): string | undefined {
+  const ref = rounds.at(-1)?.get("ref");
+  return typeof ref === "string" ? ref : undefined;
 }
 
 /** What a hold reads of the call before any ledger row: it only defers. */
@@ -372,7 +384,7 @@ function held(
     round,
   );
   const advisories = round
-    ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`]
+    ? [`advisory: ${call.advised ?? ref} (cap) current=distinct shadow=unresolved`]
     : [...aliases];
   const marks = legacyMarks(legacy, caps, rounds, round, advisories, ref);
   const scope = {
@@ -387,14 +399,14 @@ function held(
     trackedImplementer: call.trackedImplementer === true,
   };
   const hold = capHold(rounds, caps, host, { ...env, repoRoot: root }, scope);
-  // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
-  if (hold === undefined && external === "unverified") requireUnmarked(rounds.length);
+  if (hold === undefined) requireUnmarked(rounds, external, call.given !== undefined);
   const roundRuns = rounds
     .map((e) => e.get("run_id"))
     .filter((id): id is string => typeof id === "string" && id !== "");
   const linkedIssues = itemLinkedIssues([...host.rows, ...host.unranked], item);
   return {
     hold,
+    recorded: lastRef(rounds),
     advisories,
     shadowed: round ? true : undefined,
     ...marks,

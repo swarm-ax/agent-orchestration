@@ -10,7 +10,7 @@ import { SLICE_A_COMMANDS, dispatchSliceA, type SliceACommand } from "./entry.ts
 
 // Rolling Slice A soak: every command goes through `dispatchSliceA` with engine `ts` in a
 // throwaway HOME and working directory, next to the real orch.py on the same files. `handled`
-// cases match stdout, stderr and exit code byte for byte and the oracle writes nothing; `defer`
+// cases match stdout, stderr and exit code byte for byte and leave the same files; `defer`
 // cases hand over to Python (some because the oracle would record state).
 const root = new URL("../../../", import.meta.url).pathname;
 const oracle = process.env.ORCH_BIN ?? "";
@@ -32,6 +32,8 @@ type Case = {
   defers?: boolean;
   refusal?: string;
   oracleWrites?: boolean;
+  /** Both engines record state: each starts from the same home and leaves the same files. */
+  writes?: boolean;
 };
 
 const known = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
@@ -119,10 +121,12 @@ const cases: Case[] = [
       "codex:gpt-6-2-sol@medium",
       "--cause",
       "rework",
+      "--run-id",
+      "escalation-1",
       "--available",
       known,
     ],
-    defers: true,
+    writes: true,
   },
   {
     name: "dispatch-check records state",
@@ -237,7 +241,13 @@ for (const spec of cases) {
           },
         }),
       );
-      assert.deepEqual([listing(home), listing(work)], before, "the port must not write");
+      const recorded = [listing(home), listing(work)];
+      if (spec.writes === true) {
+        assert.notDeepEqual(recorded, before, "the port records state");
+        rmSync(home, { recursive: true });
+        mkdirSync(home);
+        lay(home, spec.home ?? {});
+      } else assert.deepEqual(recorded, before, "the port must not write");
       const expected = spawnSync(orch.file, [...orch.lead, spec.command, ...spec.args], {
         cwd,
         encoding: "utf8",
@@ -253,7 +263,7 @@ for (const spec of cases) {
         return;
       }
       assert.equal(actual.status, "handled", JSON.stringify(actual));
-      assert.deepEqual(after, before, "the oracle must not write for a handled case");
+      assert.deepEqual(after, recorded, "the oracle must leave the files the port left");
       assert.equal(actual.stdout, expected.stdout);
       assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
