@@ -49,7 +49,8 @@ void test("direct path: first-attempt gate telemetry and resolution keep base bu
         fx.reset([fx.review, cap]);
         const index = `${fx.ledger}.gates.json`;
         const lockFile = kind === "writer" ? fx.writerLock : `${index}.lock.sqlite`;
-        assert.equal(fx.native({ env: { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" } }).exitCode, 3);
+        const seed = fx.native({ env: { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" } });
+        assert.equal(seed.status === "handled" ? seed.exitCode : -1, 3);
         assert.deepEqual(indexKeys(index), [`land-check:demo/${TARGET}`]);
         writeFileSync(fx.ledger, `${JSON.stringify(fx.review)}\n`);
         writeFileSync(fx.receipt, STALE);
@@ -59,17 +60,18 @@ void test("direct path: first-attempt gate telemetry and resolution keep base bu
           held?.release();
           held = undefined;
         });
-        const { renameSync: origRename } = fs;
+        const { lstatSync: origLstat } = fs;
+        // Acquire writerLock once recordGate starts reading the gate index (after publish unlocks).
         const hooked =
           mode !== "free" && kind === "writer"
-            ? t.mock.method(fs, "renameSync", (...a: Parameters<typeof origRename>) => {
-                origRename(...a);
-                if (!armed && a[1] === fx.receipt) {
+            ? t.mock.method(fs, "lstatSync", (...a: Parameters<typeof origLstat>) => {
+                if (!armed && a[0] === `${index}.lock.sqlite`) {
                   armed = true;
                   writeFileSync(lockFile, "", { mode: 0o600, flag: "a" });
                   held = tryLockDb(lockFile);
                   assert.ok(held);
                 }
+                return origLstat(...a);
               })
             : undefined;
         if (mode !== "free" && kind === "gates") {
@@ -114,16 +116,17 @@ void test("direct path: first-attempt gate telemetry and resolution keep base bu
       writeFileSync(lockFile, "", { mode: 0o600, flag: "a" });
       let held = tryLockDb(lockFile);
       assert.ok(held);
-      const timer = withClock(65, () => {
+      const drop = () => {
         held?.release();
         held = undefined;
-      });
+      };
+      const timer = withClock(65, drop);
       let res: ReturnType<DirectFx["native"]>;
       try {
         res = fx.native({ env: { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" } });
       } finally {
         timer.restore();
-        held?.release();
+        drop();
       }
       assert.ok(res.status === "handled" && res.exitCode === 3, JSON.stringify(res));
       assert.ok(!res.stdout.includes("gate telemetry could not be recorded"), res.stdout);
@@ -201,7 +204,8 @@ void test("direct path: retry telemetry, resolution, deadline, and merge-chain s
       fx.reset([fx.review, cap]);
       const index = `${fx.ledger}.gates.json`;
       const lockFile = `${index}.lock.sqlite`;
-      assert.equal(fx.native({ env: { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" } }).exitCode, 3);
+      const seed = fx.native({ env: { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" } });
+      assert.equal(seed.status === "handled" ? seed.exitCode : -1, 3);
       writeFileSync(fx.ledger, `${JSON.stringify(fx.review)}\n`);
       writeFileSync(fx.receipt, STALE);
       let [fired, held] = [false, undefined as ReturnType<typeof tryLockDb>];
@@ -284,7 +288,7 @@ void test("direct path: retry telemetry, resolution, deadline, and merge-chain s
       assert.ok(res.status === "handled" && res.exitCode === 3, JSON.stringify(res));
       assert.ok(!res.stdout.includes("gate telemetry could not be recorded"), res.stdout);
       assert.deepEqual(indexKeys(index), [`land-check:demo/${TARGET}`]);
-      assert.deepEqual(eventsOf(fx.ledger), ["review-round", "gate", "friction"]);
+      assert.deepEqual(eventsOf(fx.ledger), ["review-round", "gate"]);
     },
   );
 
@@ -327,18 +331,22 @@ void test("plan route: keeps origin/main 30s gate telemetry budget under 65ms co
   fx.reset([]);
   fx.seedGate();
   const index = `${fx.ledger}.gates.json`;
+  const seeded = readFileSync(index, "utf8");
+  fx.reset([]);
+  writeFileSync(index, seeded);
   const lockFile = `${index}.lock.sqlite`;
   assert.ok(indexKeys(index).length > 0);
   writeFileSync(lockFile, "", { mode: 0o600, flag: "a" });
   let [elapsed, held] = [0, tryLockDb(lockFile)];
   assert.ok(held);
+  const drop = () => {
+    held?.release();
+    held = undefined;
+  };
   const clock = t.mock.method(globalThis.performance, "now", () => 100_000 + elapsed);
   const pause = t.mock.method(Atomics, "wait", (...a: Parameters<typeof Atomics.wait>) => {
     elapsed += a[3] ?? 0;
-    if (elapsed >= 65) {
-      held?.release();
-      held = undefined;
-    }
+    if (elapsed >= 65) drop();
     if (elapsed > 1_000) throw new Error("overrun");
     return "timed-out";
   });
@@ -351,7 +359,7 @@ void test("plan route: keeps origin/main 30s gate telemetry budget under 65ms co
   } finally {
     pause.mock.restore();
     clock.mock.restore();
-    held?.release();
+    drop();
   }
   assert.ok(res.status === "handled" && res.exitCode === 0, JSON.stringify(res));
   assert.ok(!res.stdout.includes("gate telemetry could not be recorded"), res.stdout);

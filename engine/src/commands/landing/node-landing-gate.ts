@@ -34,7 +34,7 @@ export function makeLandingGate(
   root: () => string,
   out: Env["out"],
   reportReason?: (reason: string | null) => void,
-  shared?: f.Locks,
+  shared?: () => f.Locks | undefined,
 ): { gate: NodeGate; grants: Map<string, f.PyJson> } {
   const grants = new Map<string, f.PyJson>();
   const { id, ref } = gateKey(a);

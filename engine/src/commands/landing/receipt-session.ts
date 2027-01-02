@@ -15,39 +15,39 @@ type Row = Record<string, unknown>;
 type Out = (l: string) => void;
 type Env = Readonly<Record<string, string | undefined>>;
 type MR = ld.MergedResultCheck;
-type Settle = Readonly<{
-  hold: (reason: string, action: string, rec?: boolean) => number;
+type AppendFn = (p: string, r: Row, k: readonly string[], key?: string) => void;
+type Settle = {
+  hold: (r: string, act: string, rec?: boolean) => number;
   reset: () => void;
   onTimeout: (() => void) | undefined;
   retry: () => string;
-}>;
-type BasePorts = Pick<ReceiptRequest, "locks" | "realpath" | "checkDeadline"> & {
-  readonly stage: NonNullable<ReceiptRequest["output"]>["stage"];
-  readonly deadline: () => number | undefined;
-  readonly realpathOf: (path: string) => string;
 };
-type DirectPorts = BasePorts &
-  Pick<ReceiptRequest, "current" | "inputs" | "finalInputs"> & {
-    readonly entries: () => readonly Entry[];
-    readonly bindOwnChain: (match: ((row: Readonly<Row>) => boolean) | undefined) => void;
+type SessionPorts = Pick<ReceiptRequest, "locks" | "realpath" | "checkDeadline"> & {
+  stage: NonNullable<ReceiptRequest["output"]>["stage"];
+  deadline: () => number | undefined;
+  realpathOf: (path: string) => string;
+  inputs: (final?: boolean) => void;
+  snap: {
+    advanceIfUnaffected: (cur: unknown) => boolean;
+    revision: () => number;
+    entries: () => readonly Entry[] | undefined;
+    setOwnChain: (match: ((row: Readonly<Row>) => boolean) | undefined) => void;
   };
-export type DirectSession = Readonly<{
+};
+export type DirectSession = {
   pin: (probe: () => void) => void;
   invalidated: () => boolean;
   retrying: () => boolean;
   reloading: () => void;
-  append: (
-    w: (p: string, r: Row, k: readonly string[], key?: string) => void,
-    s: boolean,
-  ) => (p: string, r: Row, k: readonly string[]) => void;
+  append: (w: AppendFn, s: boolean) => (p: string, r: Row, k: readonly string[]) => void;
   check: (mk: (o: Out) => MR, o: Out, e: Env, cwd: string) => MR;
   publish: (target: string, bytes: string, validateEffect: () => void) => void;
   settle: (s: Settle, decide: () => number) => number;
-}>;
+};
 class ReceiptChanged extends Defer {}
 class DirectChurn extends Defer {}
-const ENVELOPE: ReadonlySet<string> = new Set(["host_id", "idempotency_key", "skill_version"]);
-const CHECK_ENV: readonly string[] = ["PATH", "LANG", "TMPDIR", "TEMP", "TMP"];
+const ENVELOPE = new Set(["host_id", "idempotency_key", "skill_version"]);
+const CHECK_ENV = ["PATH", "LANG", "TMPDIR", "TEMP", "TMP"];
 
 function asRecord(v: unknown): Row | undefined {
   if (!(v instanceof Map))
@@ -62,37 +62,35 @@ function sameValue(l: unknown, r: unknown): boolean {
     return l.length === r.length && l.every((x, i) => sameValue(x, r[i]));
   const [a, b] = [asRecord(l), asRecord(r)];
   if (!a || !b) return false;
-  const ks = Object.keys(a);
-  return (
-    ks.length === Object.keys(b).length &&
-    ks.every((k) => Object.hasOwn(b, k) && sameValue(a[k], b[k]))
-  );
+  const has = (k: string) => Object.hasOwn(b, k) && sameValue(a[k], b[k]);
+  return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(has);
 }
-function matchesAppended(candidate: unknown, expected: Row, key: string | undefined): boolean {
-  const obj = asRecord(candidate);
+function matchesAppended(cand: unknown, expected: Row, key: string | undefined): boolean {
+  const obj = asRecord(cand);
   if (!obj || (key !== undefined && obj["idempotency_key"] !== key)) return false;
   const stripped: Row = {};
   for (const [k, v] of Object.entries(obj))
     if (!ENVELOPE.has(k) || Object.hasOwn(expected, k)) stripped[k] = v;
   return sameValue(stripped, expected);
 }
-const unwrapLockTimeout = (err: unknown): unknown =>
-  err instanceof Defer && err.cause instanceof ReviewsLockTimeoutError ? err.cause : err;
+const unwrapLock = (e: unknown): unknown =>
+  e instanceof Defer && e.cause instanceof ReviewsLockTimeoutError ? e.cause : e;
 function settled(s: Settle, raw: unknown): number {
   s.reset();
-  const [err, expired] = [unwrapLockTimeout(raw), ld.HOLD + "wait-checks budget expired"];
+  const [err, exp] = [unwrapLock(raw), ld.HOLD + "wait-checks budget expired"];
   if (err instanceof ReviewsLockTimeoutError) {
     s.onTimeout?.();
     const busy = `${ld.HOLD}wait for the orch process holding ${err.path}, then rerun; the lock stayed busy`;
-    const [r, msg] = err.deadlineExpired ? ["checks-pending", expired] : ["review-ledger", busy];
-    return s.hold(r, msg, false);
+    const [r, msg] = err.deadlineExpired ? ["checks-pending", exp] : ["review-ledger", busy];
+    return s.hold(r, msg, err.deadlineExpired);
   }
   if (err instanceof f.PyTimeoutError || err instanceof ld.LandingTimeout)
-    return s.hold("checks-pending", expired);
-  if (err instanceof f.PyValueError) {
-    const r = err instanceof f.PendingRequiredChecks ? "checks-pending" : "receipt-or-forge";
-    return s.hold(r, `${ld.HOLD}${err.message}; rerun ${s.retry()}`);
-  }
+    return s.hold("checks-pending", exp);
+  if (err instanceof f.PyValueError)
+    return s.hold(
+      err instanceof f.PendingRequiredChecks ? "checks-pending" : "receipt-or-forge",
+      `${ld.HOLD}${err.message}; rerun ${s.retry()}`,
+    );
   if (err instanceof f.PyOSError || err instanceof AppendFailed) {
     const bad = err instanceof f.LandingLockUnusable;
     const msg = bad ? err.message : `restore access to the review ledger; rerun ${s.retry()}`;
@@ -107,38 +105,41 @@ function settled(s: Settle, raw: unknown): number {
         : "the review ledger changed during verification";
   return s.hold("review-ledger", `${ld.HOLD}${why}; rerun ${s.retry()}`);
 }
+const CLEAR =
+  "_revalidated_chain_state _landing_recovery _last_hold_reason _landing_evidence_revision";
 export function clearDecisionKeys(a: Row): void {
-  const keys =
-    "_revalidated_chain_state _landing_recovery _last_hold_reason _landing_evidence_revision";
-  for (const k of keys.split(" ")) delete a[k];
+  for (const k of CLEAR.split(" ")) delete a[k];
 }
-export function directSession(
+function directSession(
   a: ld.LandArgs,
   ledger: string,
-  ports: DirectPorts,
+  p: Omit<SessionPorts, "inputs" | "snap" | "realpathOf"> &
+    Pick<ReceiptRequest, "current" | "inputs" | "finalInputs">,
+  snap: SessionPorts["snap"],
+  realpathOf: SessionPorts["realpathOf"],
 ): DirectSession | undefined {
   if (!ld.given(a, "write_receipt") || ld.named(a, "plan_ref")) return undefined;
-  let [invalidated, publishing, attempts] = [false, false, 0];
+  let [invalidated, publishing, retrying, attempts] = [false, false, false, 0];
   let probe: (() => void) | undefined;
-  let appended: { readonly realpath: string; readonly row: Row; readonly key?: string } | undefined;
+  let appended: { realpath: string; row: Row; key?: string } | undefined;
   const [passed, prepareTarget] = [new Map<string, readonly string[]>(), () => () => true];
   return {
     pin: (check) => void (probe ??= check),
     invalidated: () => invalidated,
-    retrying: () => publishing,
+    retrying: () => retrying,
     reloading() {
       if (invalidated) return void (invalidated = false);
       if (++attempts >= f.LANDING_RECHECK_ATTEMPTS) throw new DirectChurn("direct churn");
     },
     append: (write, seal) => (path, row, keys) => {
-      const [real, prev] = [ports.realpathOf(path), appended];
+      const [real, prev] = [realpathOf(path), appended];
       const hit = ([, e]: Entry) => prev !== undefined && matchesAppended(e, prev.row, prev.key);
-      if (prev && prev.realpath === real && sameValue(row, prev.row) && ports.entries().some(hit))
-        return;
+      const same = prev !== undefined && prev.realpath === real && sameValue(row, prev.row);
+      if (same && (snap.entries() ?? []).some(hit)) return;
       const key = seal ? randomUUID().replaceAll("-", "") : undefined;
       write(path, row, keys, key);
       const next = { realpath: real, row: { ...row }, ...(key === undefined ? {} : { key }) };
-      ports.bindOwnChain((c) => matchesAppended(c, next.row, next.key));
+      snap.setOwnChain((c) => matchesAppended(c, next.row, next.key));
       appended = next;
     },
     check: (make, out, env, cwd) => ({
@@ -157,15 +158,16 @@ export function directSession(
     publish(target, bytes, validateEffect) {
       publishing = true;
       if (probe === undefined) throw new Defer(ld.INPUTS_CHANGED);
-      const { stage, deadline, ...rest } = ports;
+      const { stage, deadline, ...rest } = p;
       const output = { target, bytes, stage };
       const req = { ...rest, ledger, prepareTarget, probe, validateEffect, output };
       for (;;) {
-        if (publishReceipt({ ...req, deadline: deadline() }) === "published") return;
-        if (ports.realpath() !== ledger) throw new Defer("review ledger path changed");
+        if (publishReceipt({ ...req, deadline: deadline() }) === "published")
+          return void (publishing = false);
+        if (p.realpath() !== ledger) throw new Defer("review ledger path changed");
         if (++attempts >= f.LANDING_RECHECK_ATTEMPTS) throw new DirectChurn("direct churn");
-        if (ports.current()) continue;
-        invalidated = true;
+        if (p.current()) continue;
+        [invalidated, retrying, publishing] = [true, true, false];
         throw new ReceiptChanged("review ledger changed");
       }
     },
@@ -175,33 +177,22 @@ export function directSession(
           return decide();
         } catch (error) {
           if (error instanceof ReceiptChanged) s.reset();
-          else if (error instanceof DirectChurn || publishing) return settled(s, error);
-          else throw unwrapLockTimeout(error);
+          else if (error instanceof DirectChurn || publishing || retrying) return settled(s, error);
+          else throw unwrapLock(error);
         }
       }
     },
   };
 }
-type SessionPorts = BasePorts & {
-  readonly inputs: (final?: boolean) => void;
-  readonly snap: {
-    readonly advanceIfUnaffected: (current: unknown) => boolean;
-    readonly revision: () => number;
-    readonly entries: () => readonly Entry[] | undefined;
-    readonly setOwnChain: DirectPorts["bindOwnChain"];
-  };
-};
 export function receiptSessions(
   a: ld.LandArgs,
   ledger: string,
-  ports: SessionPorts,
+  { inputs, snap, realpathOf, ...rest }: SessionPorts,
 ): readonly [PlanSession | undefined, DirectSession | undefined, (probe: () => void) => void] {
-  const { inputs, snap, ...rest } = ports;
+  const current = () => snap.advanceIfUnaffected(snap.revision());
   const finalInputs = () => inputs(true);
-  const shared = { ...rest, current: () => snap.advanceIfUnaffected(snap.revision()), finalInputs };
+  const shared = { ...rest, current, finalInputs };
   const plan = planSession(a, { ...shared, inputs: () => inputs(false) });
-  const entries = () => snap.entries() ?? [];
-  const dPorts = { ...shared, inputs: finalInputs, entries, bindOwnChain: snap.setOwnChain };
-  const direct = directSession(a, ledger, dPorts);
+  const direct = directSession(a, ledger, { ...shared, inputs: finalInputs }, snap, realpathOf);
   return [plan, direct, (probe) => (plan ?? direct)?.pin(probe)];
 }

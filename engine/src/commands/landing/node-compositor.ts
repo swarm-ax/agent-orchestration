@@ -58,9 +58,10 @@ export function nodeCompositorPorts(
       (plan ?? direct)?.invalidated() !== true && snap.advanceIfUnaffected(cur),
     reloadUnlocked: () => ((plan ?? direct)?.reloading(), snap.reloadUnlocked()),
   };
+  const retryLock = () => (direct?.retrying() === true ? locks.shared : undefined);
   const writer = (lp: string, pre: NodePre, key?: string) => {
-    const sa = { map: pre.assets, text: pre.decidedAssets.decided };
-    const wEnv = { env: o.env, skillVersion: rh.installedVersion(), locks: locks.shared };
+    const [sa, lk] = [{ map: pre.assets, text: pre.decidedAssets.decided }, retryLock()];
+    const wEnv = { env: o.env, skillVersion: rh.installedVersion(), ...(lk ? { locks: lk } : {}) };
     return reviewWriter(lp, sa, key === undefined ? { ...wEnv } : { ...wEnv, key: () => key });
   };
   const ctxOf = (c: Ctx): nr.RC => {
@@ -189,16 +190,8 @@ export function nodeCompositorPorts(
         existsSync(ap) ? readRegularFile(ap, "utf8") : "",
       );
       const decided: f.DecidedAssets = { decided: as.text, read: (_a) => read() };
-      const { gate, grants } = makeLandingGate(
-        o,
-        a,
-        lp,
-        as,
-        () => repoDir,
-        emit,
-        opts.reportReason,
-        locks.shared,
-      );
+      const g = makeLandingGate(o, a, lp, as, () => repoDir, emit, opts.reportReason, retryLock);
+      const { gate, grants } = g;
       const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
       if (argStop !== undefined) return nr.stopHold<NodeGate>(a, gate, argStop, "preflight", emit);

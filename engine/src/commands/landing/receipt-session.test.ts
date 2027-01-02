@@ -7,35 +7,46 @@ import { AppendFailed } from "../ledger/store.ts";
 import { Defer } from "../review/report-text.ts";
 import { ReviewsLockTimeoutError } from "../review/reviews-lock.ts";
 import * as f from "./forge/entry.ts";
-import { directSession } from "./receipt-session.ts";
+import { receiptSessions, type DirectSession } from "./receipt-session.ts";
 import { LandingTimeout } from "./stop.ts";
 
-type Entry = ReturnType<Parameters<typeof directSession>[2]["entries"]>[number];
+type Ports = Parameters<typeof receiptSessions>[2];
+type Entry = NonNullable<ReturnType<Ports["snap"]["entries"]>>[number];
+type Overrides = Partial<Omit<Ports, "snap">> & {
+  current?: () => boolean;
+  entries?: () => readonly Entry[];
+  bindOwnChain?: Ports["snap"]["setOwnChain"];
+};
 
 const unused = () => assert.fail("unexpected call");
 const noop = () => undefined;
 
-function makePorts(
-  ledger: string,
-  overrides: Partial<Parameters<typeof directSession>[2]> = {},
-): Parameters<typeof directSession>[2] {
+function makePorts(ledger: string, overrides: Overrides = {}): Ports {
+  const { current, entries, bindOwnChain, ...rest } = overrides;
   return {
     locks: {
       publish: (_dl, work) => work(),
     },
     stage: (_target, _bytes, commit) => commit(noop),
     realpath: () => ledger,
-    current: () => true,
     inputs: noop,
-    finalInputs: noop,
     checkDeadline: noop,
     deadline: () => undefined,
     realpathOf: (p) => p,
-    entries: () => [],
-    bindOwnChain: noop,
-    ...overrides,
+    snap: {
+      advanceIfUnaffected: () => current?.() ?? true,
+      revision: () => 0,
+      entries: () => entries?.() ?? [],
+      setOwnChain: bindOwnChain ?? noop,
+    },
+    ...rest,
   };
 }
+const directSession = (
+  a: Parameters<typeof receiptSessions>[0],
+  ledger: string,
+  ports: Ports,
+): DirectSession | undefined => receiptSessions(a, ledger, ports)[1];
 
 void test("directSession activates only for --write-receipt without --plan-ref", () => {
   const ports = makePorts("/ledger.jsonl");
@@ -279,7 +290,7 @@ void test("directSession settles lock timeouts, value/OS/append/timeout errors a
       () => new ReviewsLockTimeoutError("/ledger.jsonl.reviews.lock.sqlite", 50, true),
       "checks-pending",
       true,
-      false,
+      true,
     ],
     ["py timeout", () => new f.PyTimeoutError("timeout"), "checks-pending", false, true],
     ["landing timeout", () => new LandingTimeout("timeout"), "checks-pending", false, true],
