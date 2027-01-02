@@ -36,25 +36,36 @@ import {
   type Frame,
 } from "./daemon-lanes.ts";
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
-import { interpreter, interpreterAt, interpreterId } from "./daemon-path.ts";
+import { canUsePython, interpreter, interpreterId, PYTHON_UNAVAILABLE } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
 import {
+  activeBridge,
   captureBundle,
   checkSkillCycle,
+  confine,
   daemonBackend,
   fileIdentity,
+  hasBridge,
   isEloop,
-  permitsLine,
+  planLine,
   watchBundle,
   workerProcess,
+  type CallPlan,
+  type CallerDurability,
 } from "./daemon-worker.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
-
-type Caller = { cwd: string | undefined; py: string | null | undefined; assets: string };
+type Caller = CallerDurability & {
+  cwd: string | undefined;
+  py: string | null | undefined;
+  assets: string;
+};
 type PythonState = { python?: string | undefined; scriptsId?: string };
-type Dispatch = (l: string, b: unknown, sig?: AbortSignal, c?: Caller) => Promise<string>;
+type Dispatcher = {
+  dispatch: (l: string, b: unknown, sig?: AbortSignal, c?: Caller, p?: CallPlan) => Promise<string>;
+  admit: (line: string, batch: unknown, caller?: Caller) => { plan?: CallPlan; reason?: string };
+};
 
 type Respond = (
   line: string,
@@ -65,8 +76,38 @@ type Respond = (
   budget?: number,
   caller?: Caller,
 ) => Promise<string>;
-function splitBatch(items: unknown[]) {
-  return shouldSplitLaneBatch(items) || items.some(isServiceRpc) || items.some(isLedgerRpc);
+
+function callerDurability(request: Frame): CallerDurability {
+  const { durable, durable_error } = request as Record<string, unknown>;
+  if (durable === undefined) return {};
+  if (durable === "on" || durable === "off") return { durable };
+  const durableError =
+    durable === "error" && typeof durable_error === "string"
+      ? durable_error
+      : "invalid durable field in daemon.hello; action: send durable as on or off, or as error with a durable_error text, and retry";
+  return { durable: "error", durableError };
+}
+
+/** Checks every part of a batch before the first one runs. One refusal refuses them all. */
+async function respondBatch(
+  line: string,
+  request: unknown[],
+  context: string,
+  { dispatch, admit }: Dispatcher,
+  signal?: AbortSignal,
+  caller?: Caller,
+): Promise<string> {
+  const split =
+    shouldSplitLaneBatch(request) || request.some(isServiceRpc) || request.some(isLedgerRpc);
+  let refused: string | undefined;
+  const run = async (itemLine: string, item: unknown) => {
+    const { plan, reason } = admit(itemLine, item, caller);
+    refused ??= reason;
+    await Promise.resolve();
+    return refused === undefined ? dispatch(itemLine, item, signal, caller, plan) : "";
+  };
+  const reply = await df.dispatchBatch(line, request, context, caller?.cwd, run, split);
+  return refused === undefined ? reply : df.batchError(line, -32000, refused);
 }
 
 function responder(
@@ -75,7 +116,7 @@ function responder(
   lanePool: LanePool,
   timer: NodeJS.Timeout,
   { events, services, backend }: Pick<ListenArgs, "events" | "services" | "backend">,
-  dispatch: Dispatch,
+  run: Dispatcher,
 ): Respond {
   const tsBackend = backend === "ts" || undefined;
   const workerPid = () => worker.child?.pid ?? process.pid;
@@ -86,14 +127,7 @@ function responder(
       return JSON.stringify({ ...header, error: { code: -32001, message: "VERSION_SKEW" } });
     if (Array.isArray(request) && request.length > 0) {
       timer.refresh();
-      const reply = await df.dispatchBatch(
-        line,
-        request,
-        context,
-        caller?.cwd,
-        (itemLine, item) => dispatch(itemLine, item, signal, caller),
-        splitBatch(request),
-      );
+      const reply = await respondBatch(line, request, context, run, signal, caller);
       events.committed(request, reply);
       return reply;
     }
@@ -133,7 +167,12 @@ function responder(
       return "id" in request ? JSON.stringify({ ...header, result }) : "";
     }
     const cwd = resolveCwd(request, caller);
-    const reply = await dispatch(df.withCwd(context, cwd) + "\t" + line, request, signal, caller);
+    const reply = await run.dispatch(
+      df.withCwd(context, cwd) + "\t" + line,
+      request,
+      signal,
+      caller,
+    );
     events.committed(request, reply);
     return reply;
   };
@@ -242,12 +281,15 @@ async function serve(
         socket.end((await respond(line, "null", true, request)) + "\n");
         return;
       }
-      context = JSON.stringify(request.context ?? null);
+      const callerCwd = df.validCwd(request.cwd) ? request.cwd : undefined;
+      const callerAssets = typeof request.assets === "string" ? request.assets : "";
+      context = JSON.stringify(confine(request.context, callerAssets));
       const py = typeof request.python === "string" ? request.python : null;
       caller = {
-        cwd: df.validCwd(request.cwd) ? request.cwd : undefined,
+        ...callerDurability(request),
+        cwd: callerCwd,
         py: request.context === undefined ? undefined : py,
-        assets: typeof request.assets === "string" ? request.assets : "",
+        assets: callerAssets,
       };
     }
     const control = controlFrame(request);
@@ -258,6 +300,7 @@ async function serve(
 }
 
 export async function daemon(seconds?: string, httpPort?: string): Promise<number> {
+  const selected = daemonBackend(process.env);
   const config = await settings(true);
   const { idle, port, lane2MaxWorkers, lane2TimeoutMs } = parseDaemonLimits(
     config,
@@ -301,7 +344,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
       services: new DaemonRuntimeServices(undefined, process.env.AO_DAEMON_STATE_STORE),
       ledger: new DaemonLedgerSessions(),
       config,
-      ...daemonBackend(process.env, config.durable),
+      ...selected,
       pythonState: {},
       port,
       lane2MaxWorkers,
@@ -409,28 +452,30 @@ async function listen(args: ListenArgs): Promise<number> {
   // that already runs on Python may still leave the name to PATH.
   const recorded = interpreter();
   pythonState.python = interpreterId(recorded);
-  const canUsePython = () =>
-    recorded === undefined
-      ? backend === "python" || config.durable
-      : interpreterAt(recorded.path)?.id === recorded.id;
-  const pythonPaths = [scriptsRoot, engineRoot + "/bridge.py"];
+  const allowPython = () => canUsePython(recorded, backend);
+  const pythonReady = () => allowPython() && hasBridge(scriptsRoot);
+  const pythonPaths = () => {
+    const file = activeBridge();
+    return file === undefined ? [scriptsRoot] : [scriptsRoot, file];
+  };
   const options = {
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
     durable: config.durable,
     backend,
     python: recorded?.path,
-    canUsePython,
+    canUsePython: allowPython,
     onSpawnPython: () => {
-      if (!canUsePython()) throw new Error("python3 changed");
+      if (!allowPython()) throw new Error("python3 changed");
       if (pythonState.scriptsId !== undefined) return;
-      watchSources(sources.signal, stop, reportChange, pythonPaths);
+      watchSources(sources.signal, stop, reportChange, pythonPaths());
       pythonState.scriptsId = directoryId(scriptsRoot);
     },
   };
   const lanePool = new LanePool(options);
-  // Fast deferrals must never queue behind a slow call, even at cap one.
-  const fast = new LanePool({ ...options, maxWorkers: 1 });
+  // Fast deferrals must never queue behind a slow call, even at cap one. The queue holds a burst
+  // as large as one durable Python group.
+  const fast = new LanePool({ ...options, maxWorkers: 1, maxQueue: 128 });
   const clients = new Map<number, () => void>();
   const server = createServer();
   const sources = new AbortController();
@@ -513,7 +558,7 @@ async function listen(args: ListenArgs): Promise<number> {
   const engineSources = engineRoot + "/src";
   const paths = [
     ...(bundle === undefined ? [engineSources] : []),
-    ...(backend === "python" ? pythonPaths : []),
+    ...(backend === "python" ? pythonPaths() : []),
   ];
   const before = readSources(paths);
   // The engine modules load before that snapshot, where only ctime shows a back-dated edit.
@@ -529,8 +574,8 @@ async function listen(args: ListenArgs): Promise<number> {
       watchSources(sources.signal, stop, reportChange, paths, before);
       if (early !== undefined) reportChange(early[0]);
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
-      const python = () => (canUsePython() ? (recorded?.path ?? "python3") : undefined);
-      const run = { ...args, python, currentEngine, bundled: bundle !== undefined };
+      const python = () => (allowPython() ? (recorded?.path ?? "python3") : undefined);
+      const run = { ...args, python, pythonReady, currentEngine, bundled: bundle !== undefined };
       await runServer(server, dispatcher, lanePool, fast, clients, stop, sources.signal, run);
     } finally {
       dispatcher.close();
@@ -562,17 +607,53 @@ async function runServer(
   signal: AbortSignal,
   args: ListenArgs & {
     python: () => string | undefined;
+    pythonReady: () => boolean;
     currentEngine: () => boolean;
     bundled: boolean;
   },
 ) {
-  const { path, idle, runtime, port, pythonState, python: launch, currentEngine, bundled } = args;
+  const {
+    path,
+    idle,
+    runtime,
+    port,
+    pythonState,
+    python: launch,
+    pythonReady,
+    currentEngine,
+    bundled,
+  } = args;
   let pending = 0;
   let accepted = 0;
   const timer = setTimeout(() => {
     if (pending === 0) stop();
   }, idle * 1000);
-  async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal, caller?: Caller) {
+  const { backend, pins, config } = args;
+  const planOf = (line: string, batch: unknown, caller?: Caller) =>
+    planLine(line, batch, { backend, pins, durable: config.durable }, caller);
+  function admit(
+    line: string,
+    batch: unknown,
+    caller?: Caller,
+  ): { plan?: CallPlan; reason?: string } {
+    if (isServiceRpc(batch) || isLedgerRpc(batch)) return {};
+    const plan = planOf(line, batch, caller);
+    if (plan.error !== undefined) return { plan, reason: plan.error };
+    const blocked = plan.noPython ?? (pythonReady() ? undefined : PYTHON_UNAVAILABLE);
+    if (blocked === undefined) return { plan };
+    if (plan.python) return { plan, reason: blocked };
+    // The executor admits a batch that stays whole by itself.
+    return !Array.isArray(batch) && dispatcher.admits?.(line) === false
+      ? { plan, reason: blocked }
+      : { plan };
+  }
+  async function dispatch(
+    line: string,
+    batch: unknown,
+    reqSignal?: AbortSignal,
+    caller?: Caller,
+    planned?: CallPlan,
+  ) {
     // A reconcile stops when its client disconnects or the daemon stops (#1515 review F1).
     const rpcSignal = reqSignal === undefined ? signal : AbortSignal.any([reqSignal, signal]);
     const serviceReply = handleServiceRpc(args.services, batch, rpcSignal);
@@ -582,14 +663,19 @@ async function runServer(
     pending++; // An async service reply (daemon.fleet.reconcile) also holds the idle timer.
     try {
       if (reply !== undefined) return await reply;
-      const slow = classifyLane(batch) === "slow-io";
-      const python = args.pins && !permitsLine(line, batch);
-      if (!slow && !python) {
-        const primary = await dispatcher.dispatch(line, batch);
+      const slow = Array.isArray(batch)
+        ? shouldSplitLaneBatch(batch)
+        : classifyLane(batch) === "slow-io";
+      const { error, python, shared, durable, noPython } = planned ?? planOf(line, batch, caller);
+      if (error !== undefined) return rpcErrorReply(batch, line, -32000, error);
+      if (!slow && shared) {
+        const primary = await dispatcher.dispatch(line, batch, durable);
         if (primary !== undefined) return primary;
       }
       return await (slow ? lanePool : fast).dispatch(line, batch, reqSignal, {
         python: !slow || python,
+        durable,
+        noPython,
         key: `${slow ? "slow-io" : "fast"}|${caller?.py ?? ""}|${caller?.assets ?? ""}`,
         guard: () =>
           caller?.py !== undefined && caller.py !== pythonState.python
@@ -600,7 +686,7 @@ async function runServer(
       if (--pending === 0) timer.refresh();
     }
   }
-  const respond = responder(path, dispatcher, lanePool, timer, args, dispatch);
+  const respond = responder(path, dispatcher, lanePool, timer, args, { dispatch, admit });
   server.on("connection", (socket) => {
     const id = accepted++;
     clients.set(id, () => {

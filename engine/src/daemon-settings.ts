@@ -4,8 +4,7 @@ import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "n
 import { assets } from "./assets-path.ts";
 import { record } from "./contracts.ts";
 import { preference } from "./core/assets.ts";
-import { parseYaml } from "./core/yaml.ts";
-import type { YamlValue } from "./core/yaml.ts";
+import { parseYaml, type YamlValue } from "./core/yaml.ts";
 import { socketPath } from "./daemon-path.ts";
 
 export type Settings = {
@@ -38,7 +37,7 @@ function cacheKey(input: string) {
 
 function cached(key: string): Settings | undefined {
   try {
-    const data: unknown = JSON.parse(readFileSync(socketPath() + ".settings", "utf8"));
+    const data: unknown = JSON.parse(readFileSync(socketPath(false) + ".settings", "utf8"));
     if (
       record(data) &&
       data.key === key &&
@@ -104,7 +103,7 @@ function daemonPreferences(input: string): (name: string, fallback?: YamlValue) 
   };
 }
 
-export function parsedSettings(input: string): Settings {
+export function parsedSettings(input: string, persist = true): Settings {
   const key = cacheKey(input);
   const hit = cached(key);
   if (hit) return hit;
@@ -130,6 +129,6 @@ export function parsedSettings(input: string): Settings {
     throw new Error(
       "Invalid delay; action: set preferences.daemon.group_commit_ms to an integer from 0 to 25",
     );
-  remember(key, value);
+  if (persist) remember(key, value);
   return value;
 }

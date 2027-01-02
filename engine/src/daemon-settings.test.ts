@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -261,4 +261,27 @@ await test("parsedSettings needs no python3", (t) => {
   assert.deepEqual(parse(daemon("mode: on")), {
     settings: { enabled: true, delay: 2, durable: false, capacity: 4096, idle: 1800 },
   });
+});
+
+await test("a startup read writes no settings cache, and later reads write it again", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-"));
+  const env = process.env;
+  const path = dir + "/assets.yaml";
+  process.env = {
+    ...env,
+    HOME: dir,
+    XDG_RUNTIME_DIR: dir,
+    AGENT_ORCHESTRATION_ASSETS: path,
+  };
+  t.after(() => {
+    process.env = env;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const input = daemon("mode: on");
+  writeFileSync(path, input);
+  const cache = () => existsSync(dir + "/ao/d.sock.settings");
+  parsedSettings(input, false);
+  assert.equal(cache(), false);
+  parsedSettings(input);
+  assert.equal(cache(), true);
 });
