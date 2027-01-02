@@ -54,7 +54,9 @@ const UNPROVEN = pythonRegex(String.raw`pull|issue|merge_request|^item\Z|[@?]|[^
 const PATH_PREFIX = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:[\\/])`);
 const SHORT_NUM = pythonRegex(String.raw`\A(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const PLAIN_WORK = new Set<unknown>(["select", "select-receipt", "dispatch-check", "complete"]);
-const BLOCKING_RESULTS = new Set<unknown>("findings hold blocked fail failed error".split(" "));
+const BLOCKING_RESULTS = new Set<unknown>(
+  "findings blocking blocked fail failed redesign hold error".split(" "),
+);
 const DISALLOWED_FIELDS =
   "amendment_of amends parent_digest parent_row_id parent_conflict pin pinned disputed_authorship author_conflict cap_decision obligation disappearing_obligation obligations blocking".split(
     " ",

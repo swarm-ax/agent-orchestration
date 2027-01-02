@@ -330,6 +330,18 @@ void test("negative controls still defer unchanged with zero writes", () => {
     );
   }
 
+  // blocking/redesign results defer on both legacy select and unverified review-round
+  for (const result of ["blocking", "redesign"]) {
+    compare("#12", [{ event: "select", repo: "example", ref: "#12", result }], {
+      deferred: true,
+    });
+    compare(
+      "#12",
+      [{ event: "review-round", repo: "example", ref: "#12", ref_identity: unv12, result }],
+      { deferred: true },
+    );
+  }
+
   // !verified && plans.works.length > 0 (finishPrior)
   const [planWork] = compare("topic", [], { from: start });
   assert.ok(planWork);
