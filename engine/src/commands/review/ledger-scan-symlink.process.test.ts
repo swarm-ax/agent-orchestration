@@ -469,3 +469,45 @@ void test("M1-M3 negative control: dangling or forbidden symlink defers before a
     }
   }
 });
+
+void test("differential (F2 & F3): 40-hop chain and dir-symlink-before-.. match Python natively", () => {
+  const seed = lines(receipt());
+  for (const mode of ["hops-40", "dir-symlink-dotdot"] as const) {
+    withIsolatedPair(
+      { name: `diff-${mode}`, ledger: seed },
+      (box, base) => {
+        const ledger = join(box.home, "ledger.jsonl");
+        if (mode === "hops-40") {
+          const targetDir = join(base, "real-store");
+          mkdirSync(targetDir);
+          const target = join(targetDir, "actual.jsonl");
+          renameSync(ledger, target);
+          let prev = target;
+          for (let i = 40; i >= 2; i--) {
+            const hop = join(targetDir, `h-${i}.jsonl`);
+            symlinkSync(prev, hop);
+            prev = hop;
+          }
+          symlinkSync(prev, ledger);
+          return { target, link: ledger };
+        }
+        const store = join(base, "store");
+        mkdirSync(join(store, "sub"), { recursive: true });
+        const target = join(store, "actual.jsonl");
+        renameSync(ledger, target);
+        symlinkSync(join(store, "sub"), join(box.home, "mount"));
+        symlinkSync("mount/../actual.jsonl", ledger);
+        return { target, link: ledger };
+      },
+      ({ py, ts }) => {
+        const argv = flags();
+        const pyOut = runPython(py.box.cwd, argv, py.env);
+        const tsOut = runDispatchCheck(argv, ts.dispatchEnv);
+        assert.equal(tsOut.status, "handled", `${mode}: ${JSON.stringify(tsOut)}`);
+        assert.equal(tsOut.exitCode, pyOut.status, mode);
+        assert.equal(tsOut.stdout, pyOut.stdout, mode);
+        assert.equal(norm(readFileSync(ts.target, "utf8")), norm(readFileSync(py.target, "utf8")));
+      },
+    );
+  }
+});

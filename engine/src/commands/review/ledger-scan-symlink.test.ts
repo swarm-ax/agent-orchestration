@@ -240,150 +240,112 @@ void test("negative controls: dangling, loop, directory, device, and forbidden s
   });
 });
 
-type Mutation = {
-  readonly name: string;
-  readonly mutate: (ctx: {
-    dir: string;
-    dirA: string;
-    dirB: string;
-    link: string;
-    mid: string;
-    targetA: string;
-    targetB: string;
-    dirLink: string;
-  }) => void;
+type MutCtx = {
+  dir: string;
+  dirA: string;
+  dirB: string;
+  link: string;
+  mid: string;
+  targetA: string;
+  targetB: string;
+  dirLink: string;
 };
-
-const symlinkMutations: readonly Mutation[] = [
-  {
-    name: "repoint symlink to another valid ledger with identical bytes",
-    mutate: ({ link, targetB }) => {
-      unlinkSync(link);
-      symlinkSync(targetB, link);
-    },
-  },
-  {
-    name: "repoint intermediate hop in symlink chain",
-    mutate: ({ mid, targetB }) => {
-      unlinkSync(mid);
-      symlinkSync(targetB, mid);
-    },
-  },
-  {
-    name: "replace symlink with regular file copy of target",
-    mutate: ({ link }) => {
-      unlinkSync(link);
-      writeFileSync(link, usage);
-    },
-  },
-  {
-    name: "replace symlink with hardlink to target",
-    mutate: ({ link, targetA }) => {
-      unlinkSync(link);
-      linkSync(targetA, link);
-    },
-  },
-  {
-    name: "turn symlink dangling by repointing to missing file",
-    mutate: ({ dirB, link }) => {
-      unlinkSync(link);
-      symlinkSync(join(dirB, "missing.jsonl"), link);
-    },
-  },
-  {
-    name: "turn symlink dangling by unlinking target",
-    mutate: ({ targetA }) => {
-      unlinkSync(targetA);
-    },
-  },
-  {
-    name: "repoint symlink to directory",
-    mutate: ({ dirB, link }) => {
-      unlinkSync(link);
-      symlinkSync(dirB, link);
-    },
-  },
-  {
-    name: "repoint symlink to forbidden .order target",
-    mutate: ({ dirB, link }) => {
-      const bad = join(dirB, "x.jsonl.order");
+const relink = (at: string, to: string) => {
+  unlinkSync(at);
+  symlinkSync(to, at);
+};
+const symlinkMutations: readonly [string, (ctx: MutCtx) => void][] = [
+  [
+    "repoint symlink to another valid ledger with identical bytes",
+    (c) => relink(c.link, c.targetB),
+  ],
+  ["repoint intermediate hop in symlink chain", (c) => relink(c.mid, c.targetB)],
+  [
+    "replace symlink with regular file copy of target",
+    (c) => (unlinkSync(c.link), writeFileSync(c.link, usage)),
+  ],
+  [
+    "replace symlink with hardlink to target",
+    (c) => (unlinkSync(c.link), linkSync(c.targetA, c.link)),
+  ],
+  [
+    "turn symlink dangling by repointing to missing file",
+    (c) => relink(c.link, join(c.dirB, "missing.jsonl")),
+  ],
+  ["turn symlink dangling by unlinking target", (c) => unlinkSync(c.targetA)],
+  ["repoint symlink to directory", (c) => relink(c.link, c.dirB)],
+  [
+    "repoint symlink to forbidden .order target",
+    (c) => {
+      const bad = join(c.dirB, "x.jsonl.order");
       writeFileSync(bad, usage);
-      unlinkSync(link);
-      symlinkSync(bad, link);
+      relink(c.link, bad);
     },
-  },
-  {
-    name: "replace target inode atomically with identical bytes",
-    mutate: ({ dirB, targetA }) => {
-      const tmp = join(dirB, "tmp.jsonl");
+  ],
+  [
+    "replace target inode atomically with identical bytes",
+    (c) => {
+      const tmp = join(c.dirB, "tmp.jsonl");
       writeFileSync(tmp, usage);
-      renameSync(tmp, targetA);
+      renameSync(tmp, c.targetA);
     },
-  },
-  {
-    name: "replace target with symlink to moved original inode",
-    mutate: ({ dirB, targetA }) => {
-      const moved = join(dirB, "moved.jsonl");
-      renameSync(targetA, moved);
-      symlinkSync(moved, targetA);
+  ],
+  [
+    "replace target with symlink to moved original inode",
+    (c) => {
+      const moved = join(c.dirB, "moved.jsonl");
+      renameSync(c.targetA, moved);
+      symlinkSync(moved, c.targetA);
     },
-  },
-  {
-    name: "rotate target into numbered archive and recreate active file",
-    mutate: ({ targetA }) => {
-      renameSync(targetA, `${targetA}.archive-0000000000000001`);
-      writeFileSync(targetA, usage);
+  ],
+  [
+    "rotate target into numbered archive and recreate active file",
+    (c) => {
+      renameSync(c.targetA, `${c.targetA}.archive-0000000000000001`);
+      writeFileSync(c.targetA, usage);
     },
-  },
-  {
-    name: "truncate target to 0",
-    mutate: ({ targetA }) => {
-      const fd = openSync(targetA, "r+");
+  ],
+  [
+    "truncate target to 0",
+    (c) => {
+      const fd = openSync(c.targetA, "r+");
       try {
         ftruncateSync(fd, 0);
       } finally {
         closeSync(fd);
       }
     },
-  },
-  {
-    name: "rewrite target in place with same size",
-    mutate: ({ targetA }) => {
-      const fd = openSync(targetA, "r+");
+  ],
+  [
+    "rewrite target in place with same size",
+    (c) => {
+      const fd = openSync(c.targetA, "r+");
       try {
-        const replacement = Buffer.from(usage.replace("#99", "#88"), "utf8");
-        writeSync(fd, replacement, 0, replacement.length, 0);
+        const rep = Buffer.from(usage.replace("#99", "#88"), "utf8");
+        writeSync(fd, rep, 0, rep.length, 0);
       } finally {
         closeSync(fd);
       }
     },
-  },
-  {
-    name: "add forbidden .order side file beside target",
-    mutate: ({ targetA }) => {
-      writeFileSync(`${targetA}.order`, "");
-    },
-  },
-  {
-    name: "add new archive beside target",
-    mutate: ({ targetA }) => {
-      writeFileSync(`${targetA}.archive-0000000000000002`, usage);
-    },
-  },
-  {
-    name: "repoint parent directory symlink to directory with link to same target",
-    mutate: ({ dir, dirB, dirLink, targetA }) => {
-      const dirC = join(dir, "c");
+  ],
+  ["add forbidden .order side file beside target", (c) => writeFileSync(`${c.targetA}.order`, "")],
+  [
+    "add new archive beside target",
+    (c) => writeFileSync(`${c.targetA}.archive-0000000000000002`, usage),
+  ],
+  [
+    "repoint parent directory symlink to directory with link to same target",
+    (c) => {
+      const dirC = join(c.dir, "c");
       mkdirSync(dirC);
-      symlinkSync(targetA, join(dirC, "ledger.jsonl"));
-      unlinkSync(dirLink);
-      symlinkSync(dirC, dirLink);
-      assert.ok(statSync(dirB).isDirectory());
+      symlinkSync(c.targetA, join(dirC, "ledger.jsonl"));
+      relink(c.dirLink, dirC);
+      assert.ok(statSync(c.dirB).isDirectory());
     },
-  },
+  ],
 ];
 
-for (const { name, mutate } of symlinkMutations) {
+for (const [name, mutate] of symlinkMutations) {
   void test(`M1-M3 negative control across P1, P2, P3: ${name}`, () => {
     for (const phase of ["p1", "p2", "p3"] as const) {
       withBox(({ dir, dirA, dirB }) => {
@@ -459,4 +421,120 @@ void test("M2 negative control: >256 KiB non-racy fast path still rejects repoin
       Date.now = origNow;
     }
   });
+});
+
+void test("F1: atomic replacement or in-place mutation during invalidates fails verify for regular and linked ledgers", () => {
+  for (const kind of ["regular", "symlink"] as const) {
+    for (const mode of ["atomic-replace", "in-place-append"] as const) {
+      withBox(({ dirA, dirB }) => {
+        const target = join(dirB, "real.jsonl");
+        writeFileSync(target, usage);
+        const path = kind === "regular" ? target : join(dirA, "ledger.jsonl");
+        if (kind === "symlink") symlinkSync(target, path);
+        const r = createLedgerRecorder();
+        scanAll(r, path);
+        appendFileSync(target, usage);
+        let mutated = false;
+        const ok = r.verify({
+          invalidates: (row) => {
+            if (!mutated) {
+              mutated = true;
+              if (mode === "atomic-replace") {
+                const tmp = join(dirB, "next.jsonl");
+                writeFileSync(tmp, usage + own("review-cap"));
+                renameSync(tmp, target);
+              } else {
+                appendFileSync(target, own("review-cap"));
+              }
+            }
+            return inv(row);
+          },
+        });
+        assert.equal(mutated, true, `${kind}/${mode}`);
+        assert.equal(ok, false, `${kind}/${mode}`);
+      });
+    }
+  }
+});
+
+void test("F2: exact 40-hop symlink chain passes while 41-hop chain defers", () => {
+  withBox(({ dirA, dirB }) => {
+    const target = join(dirB, "real.jsonl");
+    const other = join(dirB, "other.jsonl");
+    writeFileSync(target, usage);
+    writeFileSync(other, usage);
+    let prev = target;
+    for (let i = 40; i >= 1; i--) {
+      const hop = join(dirA, `hop-${i}.jsonl`);
+      symlinkSync(prev, hop);
+      prev = hop;
+    }
+    const hop40 = join(dirA, "hop-40.jsonl");
+    const r = createLedgerRecorder();
+    const got = scanAll(r, prev);
+    assert.equal(got.real, target);
+    assert.equal(got.text, usage);
+    assert.equal(r.verify({ invalidates: inv }), true);
+
+    const rSwap = createLedgerRecorder();
+    scanAll(rSwap, prev);
+    unlinkSync(hop40);
+    symlinkSync(other, hop40);
+    assert.equal(rSwap.verify({ invalidates: inv }), false);
+
+    unlinkSync(hop40);
+    symlinkSync(target, hop40);
+    const hop0 = join(dirA, "hop-0.jsonl");
+    symlinkSync(prev, hop0);
+    assertDefers(() => scanAll(createLedgerRecorder(), hop0), "unsupported ledger layout");
+  });
+});
+
+void test("F3: POSIX directory symlink before .. resolves target and pins intermediate dir symlink", () => {
+  for (const repoint of ["other-parent", "same-parent-sibling"] as const) {
+    for (const phase of ["p2", "p3"] as const) {
+      withBox(({ dir }) => {
+        const store = join(dir, "store");
+        const sub = join(store, "sub");
+        const sub2 = join(store, "sub2");
+        const other = join(dir, "other");
+        const otherSub = join(other, "sub");
+        mkdirSync(sub, { recursive: true });
+        mkdirSync(sub2, { recursive: true });
+        mkdirSync(otherSub, { recursive: true });
+        const realFile = join(store, "real.jsonl");
+        const otherFile = join(other, "real.jsonl");
+        writeFileSync(realFile, usage);
+        writeFileSync(otherFile, usage);
+
+        const mount = join(dir, "mount");
+        symlinkSync("store/sub", mount);
+        const alias = join(dir, "alias.jsonl");
+        symlinkSync("mount/../real.jsonl", alias);
+
+        const rOk = createLedgerRecorder();
+        const got = scanAll(rOk, alias);
+        assert.equal(got.real, realFile);
+        assert.equal(got.text, usage);
+        assert.equal(rOk.verify({ invalidates: inv }), true);
+
+        const rSwap = createLedgerRecorder();
+        scanAll(rSwap, alias);
+        const doSwap = () => {
+          unlinkSync(mount);
+          symlinkSync(repoint === "other-parent" ? "other/sub" : "store/sub2", mount);
+        };
+        if (phase === "p2") {
+          doSwap();
+          assert.equal(rSwap.verify({ invalidates: inv }), false, `${repoint}/${phase}`);
+        } else {
+          assert.equal(
+            rSwap.verify({ invalidates: inv, beforeLedgerOpen: doSwap }),
+            false,
+            `${repoint}/${phase}`,
+          );
+        }
+      });
+    }
+  }
 });

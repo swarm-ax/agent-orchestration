@@ -2,10 +2,11 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { suffixesOf } from "../ledger/reader.ts";
 import {
+  captureLedgerRevision,
   DEFAULT_TAIL_MAX_BYTES,
   parseDeltaRows,
   sameStamp,
@@ -23,13 +24,7 @@ export const nowNs = (): bigint => BigInt(Date.now()) * 1_000_000n;
 export const isRacy = (st: Stamp, now: bigint): boolean =>
   now - (BigInt(st[3]) > BigInt(st[4]) ? BigInt(st[3]) : BigInt(st[4])) <= RACY_NS;
 
-type LinkHop = readonly [
-  path: string,
-  stamp: Stamp,
-  target: string,
-  nextDir: string,
-  nextRealDir: string,
-];
+type LinkHop = readonly [path: string, stamp: Stamp, target: string];
 export type ArchiveAnchor = string | Buffer;
 export type LedgerLoc = readonly [
   abs: string,
@@ -81,34 +76,55 @@ function readlinkOpt(path: string): string | undefined {
   }
 }
 
+function recordHop(
+  hops: Map<string, LinkHop>,
+  next: string,
+  ls: fs.BigIntStats,
+  hasMore: boolean,
+): string | undefined {
+  const target = readlinkOpt(next);
+  if (target === undefined || target === "" || target.includes("\0")) return undefined;
+  if (target.endsWith("/") && !hasMore) return undefined;
+  const hop: LinkHop = [next, stampOf(ls), target];
+  const prev = hops.get(next);
+  if (prev !== undefined && (!sameStamp(prev[1], hop[1]) || prev[2] !== hop[2])) return undefined;
+  hops.set(next, hop);
+  return target;
+}
+
 function resolveSymlink(
   abs: string,
   realDir: string,
 ): { readonly real: string; readonly hops: readonly LinkHop[] } | undefined {
   const real = realpathOpt(abs);
-  if (real === undefined) return undefined;
-  const targetSt = statOpt(real, false);
-  if (targetSt === null || targetSt === undefined || !targetSt.isFile()) return undefined;
-  const hops: LinkHop[] = [];
-  const seen = new Set<string>();
-  let cur = join(realDir, basename(abs));
-  for (let i = 0; i < MAX_SYMLINK_HOPS; i++) {
-    if (seen.has(cur)) return undefined;
-    seen.add(cur);
-    const ls = statOpt(cur, false);
-    if (ls === null || ls === undefined) return undefined;
-    if (!ls.isSymbolicLink())
-      return cur === real && ls.isFile() && hops.length > 0 ? { real, hops } : undefined;
-    const target = readlinkOpt(cur);
-    if (target === undefined || target === "" || target.includes("\0")) return undefined;
-    const nextRaw = resolve(dirname(cur), target);
-    const nextDir = dirname(nextRaw);
-    const nextRealDir = realpathOpt(nextDir);
-    if (nextRealDir === undefined) return undefined;
-    hops.push([cur, stampOf(ls), target, nextDir, nextRealDir]);
-    cur = join(nextRealDir, basename(nextRaw));
+  const targetSt = real === undefined ? undefined : statOpt(real, false);
+  if (real === undefined || targetSt?.isFile() !== true) return undefined;
+  const hops = new Map<string, LinkHop>();
+  const queue = [basename(abs)];
+  let [cur, followed, lastFile] = [realDir, 0, false];
+  while (queue.length > 0) {
+    const part = queue.shift() ?? "";
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      [cur, lastFile] = [dirname(cur), false];
+      continue;
+    }
+    const next = join(cur, part);
+    const ls = statOpt(next, false);
+    if (!ls) return undefined;
+    if (ls.isSymbolicLink()) {
+      if (++followed > MAX_SYMLINK_HOPS) return undefined;
+      const target = recordHop(hops, next, ls, queue.length > 0);
+      if (target === undefined) return undefined;
+      if (target.startsWith("/")) cur = "/";
+      queue.unshift(...target.split("/").filter((s) => s !== "" && s !== "."));
+      lastFile = false;
+      continue;
+    }
+    if (queue.length > 0 && !ls.isDirectory()) return undefined;
+    [cur, lastFile] = [next, ls.isFile()];
   }
-  return undefined;
+  return cur === real && lastFile && hops.size > 0 ? { real, hops: [...hops.values()] } : undefined;
 }
 
 export function resolveLedgerLoc(abs: string, realDir: string): LedgerLoc | undefined {
@@ -121,15 +137,12 @@ export function resolveLedgerLoc(abs: string, realDir: string): LedgerLoc | unde
 }
 
 function validHops(hops: readonly LinkHop[]): boolean {
-  for (const [hopPath, hopStamp, hopTarget, nextDir, nextRealDir] of hops) {
+  for (const [hopPath, hopStamp, hopTarget] of hops) {
     const ls = statOpt(hopPath, false);
     if (
-      ls === null ||
-      ls === undefined ||
-      !ls.isSymbolicLink() ||
+      ls?.isSymbolicLink() !== true ||
       !sameStamp(stampOf(ls), hopStamp) ||
-      readlinkOpt(hopPath) !== hopTarget ||
-      realpathOpt(nextDir) !== nextRealDir
+      readlinkOpt(hopPath) !== hopTarget
     )
       return false;
   }
@@ -265,4 +278,17 @@ export function sameSegs(
       return false;
   }
   return true;
+}
+
+export function sameActiveRev(loc: LedgerLoc, before: Rev, expected: Stamp | null): boolean {
+  const real = loc[2];
+  const after = captureLedgerRevision(real);
+  const act = after[after.length - 1];
+  return (
+    validPath(loc) &&
+    sameSegs(before, after, after.length - 1) &&
+    act !== undefined &&
+    act[0] === real &&
+    sameStamp(act[1], expected)
+  );
 }

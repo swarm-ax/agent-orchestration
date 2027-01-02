@@ -15,6 +15,7 @@ import {
   prefixIntact,
   realpathOpt,
   resolveLedgerLoc,
+  sameActiveRev,
   sameInode,
   sameOrGrown,
   sameSegs,
@@ -66,7 +67,6 @@ export type LedgerVerifyOptions = {
   readonly maxHashBytes?: number;
   readonly beforeLedgerOpen?: () => void;
 };
-
 type ActiveSnap = {
   readonly kind: "ledger";
   readonly loc: LedgerLoc;
@@ -84,7 +84,6 @@ type LedgerSnap =
   | ActiveSnap;
 const defaultInv: Inv = (row) =>
   typeof row.event !== "string" || !ALWAYS_IRRELEVANT_EVENTS.has(row.event);
-
 function verifyOpenFd(fd: number, e: ActiveSnap, nowSt: Stamp, delta: bigint, inv: Inv): boolean {
   const st = fs.fstatSync(fd, BIG);
   if (!st.isFile() || !sameStamp(stampOf(st), nowSt)) return false;
@@ -103,16 +102,17 @@ function verifyDelta(
   if (delta === 0n) {
     if (!sameStamp(e.open, nowSt)) return false;
     if (!e.racy && !isRacy(nowSt, nowNs()) && e.read.len > BigInt(DEFAULT_TAIL_MAX_BYTES))
-      return validPath(e.loc);
+      return sameActiveRev(e.loc, e.rev, nowSt);
   } else if (e.read.len > maxH) return false;
   opts?.beforeLedgerOpen?.();
   let fd: number | undefined;
   try {
     fd = fs.openSync(e.loc[2], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    if (!verifyOpenFd(fd, e, nowSt, delta, opts?.invalidates ?? defaultInv) || !validPath(e.loc))
-      return false;
-    const afterRev = captureLedgerRevision(e.loc[2]);
-    return sameSegs(e.rev, afterRev, afterRev.length - 1);
+    return (
+      verifyOpenFd(fd, e, nowSt, delta, opts?.invalidates ?? defaultInv) &&
+      sameActiveRev(e.loc, e.rev, nowSt) &&
+      sameStamp(stampOf(fs.fstatSync(fd, BIG)), nowSt)
+    );
   } catch {
     return false;
   } finally {
@@ -147,7 +147,7 @@ function verifyLedger(e: LedgerSnap, defMaxH: number, opts?: LedgerVerifyOptions
   const nowSt = act !== undefined && act[0] === real ? act[1] : undefined;
   if (nowSt === undefined || (nowSt !== null && !sameStamp(nowSt, nowSt))) return false;
   if (e.open === null && nowSt === null)
-    return e.read.len === 0n && e.read.hash === EMPTY_SHA && validPath(e.loc);
+    return e.read.len === 0n && e.read.hash === EMPTY_SHA && sameActiveRev(e.loc, e.rev, null);
   const b = deltaBounds(e, nowSt, defMaxH, opts);
   return b !== undefined && nowSt !== null && verifyDelta(e, nowSt, b[0], b[1], opts);
 }
