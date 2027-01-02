@@ -75,6 +75,8 @@ const REDESIGN_FAIL = failPairs(
   NO_ACT + "|the state store read failed|the state store write failed|the clock failed",
 );
 const HOLD_RE = /^action: hold review-round; .*nothing was written;.*orch\.py review-round /u;
+const URL_REF_ADVISORY = "advisory: removed URL credentials or forge query/fragment from --ref\n";
+const STANDS = "; the round stands, and the redesign starts without this PR's lineage";
 const LINEAGE_CLOSED =
   "lineage: redesign close skipped (the PR's lineage already closed at another head); the redesign builds on that closing";
 const LINEAGE_IGNORED_HOST =
@@ -146,8 +148,8 @@ function parseShadowAdvisory(line: string): ShadowMark | undefined {
  *  (exit 3) with exact repair and zero writes/files/forge effects. */
 export function isReviewRoundShortRefException(d: ReviewRoundShortRefDifference): boolean {
   const { python: py, engine: ts, oracle: o, expectedRepair: rep } = d;
-  if (o.exit !== 0 || o.stderr !== "" || !sameOracle(py, o) || !eq(py.rows, o.appendedRows))
-    return false;
+  const pyOk = o.exit === 0 && (o.stderr === "" || o.stderr === URL_REF_ADVISORY);
+  if (!pyOk || !sameOracle(py, o) || !eq(py.rows, o.appendedRows)) return false;
   const unv = o.appendedRows.some(
     (r) =>
       (r.event === "review-round" || r.event === "self-review") && isUnverified(r.ref_identity),
@@ -213,22 +215,27 @@ function lastOmittedShadow(
   tsRows: readonly JsonRow[],
 ): ShadowMark[] | undefined | null {
   if (pyRows.length !== tsRows.length) return null;
-  let last: ShadowMark[] | undefined;
+  let prev: ShadowMark[] | undefined;
+  let omitted: ShadowMark[] | undefined;
   for (let i = 0; i < pyRows.length; i++) {
     const [pr, tr] = [pyRows[i], tsRows[i]];
     if (pr === undefined || tr === undefined) return null;
     if (eq(pr, tr)) {
-      if (last !== undefined && hasRef(pr)) return null;
+      if (Object.hasOwn(pr, "ref_shadow")) {
+        const kept = hasRef(pr) ? parseShadowArray(pr.ref_shadow) : undefined;
+        if (kept === undefined || (prev !== undefined && !isPrefix(prev, kept))) return null;
+        prev = kept;
+      } else if (prev !== undefined && hasRef(pr)) return null;
       continue;
     }
     const marks =
       !hasRef(pr) || Object.hasOwn(tr, "ref_shadow") ? undefined : parseShadowArray(pr.ref_shadow);
-    if (marks === undefined || (last !== undefined && !isPrefix(last, marks))) return null;
+    if (marks === undefined || (prev !== undefined && !isPrefix(prev, marks))) return null;
     const { ref_shadow: _s, ...rest } = pr;
     if (!eq(rest, tr)) return null;
-    last = marks;
+    prev = omitted = marks;
   }
-  return last;
+  return omitted;
 }
 
 /** D-618-ref-shadow-dead-telemetry: narrow absence of dead heavy-router `ref_shadow` telemetry only. */
@@ -245,40 +252,39 @@ export function isRefShadowTelemetryException(d: RefShadowTelemetryDifference): 
 }
 
 const v1Line = (cause: string, act = "") =>
-  ["v1", `lineage: v1 r1 without cross-PR lineage (${cause})${act}`] as const;
+  ["v1", [`lineage: v1 r1 without cross-PR lineage (${cause})${act}`]] as const;
 
-function lineageLineFor(c: LineageCond): readonly [slot: string, line: string] | null {
+function lineageLineFor(c: LineageCond): readonly [slot: string, lines: readonly string[]] | null {
   if (c.kind === "none") return null;
-  if (c.kind === "ignored-host-store") return ["host", LINEAGE_IGNORED_HOST];
-  if (c.kind === "redesign-close-skipped") return ["redesign", LINEAGE_CLOSED];
+  if (c.kind === "ignored-host-store") return ["host", [LINEAGE_IGNORED_HOST]];
+  if (c.kind === "redesign-close-skipped") return ["redesign", [LINEAGE_CLOSED]];
   if (c.kind === "v1-disabled") return V1_DISABLED.has(c.cause) ? v1Line(c.cause) : null;
   if (c.action === "") return null;
   const act = c.action === undefined ? "" : `; action: ${c.action}`;
   if (c.kind === "v1-failure")
     return V1_FAIL.has(pair(c.cause, c.action)) ? v1Line(c.cause, act) : null;
-  const tail = act || "; the round stands, and the redesign starts without this PR's lineage";
-  return REDESIGN_FAIL.has(pair(c.cause, c.action))
-    ? ["redesign", `lineage: redesign close not recorded (${c.cause})${tail}`]
-    : null;
+  if (!REDESIGN_FAIL.has(pair(c.cause, c.action))) return null;
+  const head = `lineage: redesign close not recorded (${c.cause})`;
+  const lines = c.action === undefined ? [head + STANDS] : [head + act];
+  if (c.cause === "the state store is locked" && c.action === A.locked)
+    lines.push(head + STANDS + act);
+  return ["redesign", lines];
 }
 
 /** D-617-lineage-stderr: exact condition-bound `lineage:` stderr lines with identical oracle/effects. */
 export function isLineageStderrException(d: LineageStderrDifference): boolean {
   const { python: py, engine: ts, oracle: o, conditions } = d;
-  if (
-    conditions.length === 0 ||
-    o.stderr !== "" ||
-    !sameHead(py, ts, o) ||
-    ts.stdout !== py.stdout ||
-    !eq(ts.rows, py.rows)
-  )
-    return false;
-  const [slots, expected] = [new Set<string>(), [] as string[]];
-  for (const cond of conditions) {
-    const built = lineageLineFor(cond);
-    if (built === null || slots.has(built[0])) return false;
+  if (conditions.length === 0 || o.stderr !== "" || !sameHead(py, ts, o)) return false;
+  if (ts.stdout !== py.stdout || !eq(ts.rows, py.rows) || !ts.stderr.endsWith("\n")) return false;
+  const actual = ts.stderr.slice(0, -1).split("\n");
+  if (actual.length !== conditions.length) return false;
+  const slots = new Set<string>();
+  for (let i = 0; i < conditions.length; i++) {
+    const [cond, line] = [conditions[i], actual[i]];
+    const built = cond === undefined ? null : lineageLineFor(cond);
+    if (built === null || line === undefined || slots.has(built[0]) || !built[1].includes(line))
+      return false;
     slots.add(built[0]);
-    expected.push(built[1]);
   }
-  return ts.stderr === expected.join("\n") + "\n";
+  return true;
 }

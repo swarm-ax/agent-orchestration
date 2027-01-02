@@ -284,16 +284,15 @@ void test("r2 with --delta-from and --resolves matches Python across both crossi
       });
     if (r1Engine === "ts") {
       // #3391: fresh unverified `pr-1` in a GitHub-backed checkout holds before writing.
-      const r1Ts = runTs(crossed, r1(crossed));
+      const argv = r1(crossed);
+      const r1Ts = runTs(crossed, argv);
       assert.equal(r1Ts.status, "handled");
-      assert.equal(r1Ts.exitCode, 3);
-      assert.equal(r1Ts.stderr, "");
-      assert.ok(
-        r1Ts.stdout.startsWith("action: hold review-round;") &&
-          r1Ts.stdout.includes("nothing was written;") &&
-          r1Ts.stdout.includes("orch.py review-round ") &&
-          r1Ts.stdout.includes("github.com/example/demo"),
+      assert.deepEqual([r1Ts.exitCode, r1Ts.stderr], [3, ""]);
+      assert.equal(
         r1Ts.stdout,
+        "action: hold review-round; pr-1 names no verified repository, so no later command could match its review rows; " +
+          "nothing was written; use github.com/example/demo#1 in select, dispatch-check and land-check too; " +
+          `run orch.py review-round --ref 'github.com/example/demo#1' ${argv.slice(2).join(" ")}\n`,
       );
       assert.equal(readFileSync(crossed.ledger, "utf8"), "");
       continue;

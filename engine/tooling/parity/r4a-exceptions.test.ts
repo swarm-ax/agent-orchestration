@@ -72,12 +72,32 @@ void test("D-3391-review-round-short-ref accepts exact hold and rejects altered 
     oracle: { exit: 0, stdout: pyOut, stderr: "", appendedRows: [pyRow], writes: ["ledger.jsonl"] },
     expectedRepair: repair,
   };
+  const urlAdv = "advisory: removed URL credentials or forge query/fragment from --ref\n";
   assert.equal(isReviewRoundShortRefException(base), true);
+  // F2: foreign URL with credentials or ?query#fragment emits Python's URL-sanitization advisory.
+  assert.equal(
+    isReviewRoundShortRefException({
+      ...base,
+      python: { ...base.python, stderr: urlAdv },
+      oracle: { ...base.oracle, stderr: urlAdv },
+    }),
+    true,
+  );
   const verified = [{ ...pyRow, ref_identity: { version: 1, kind: "pr", item_id: "7" } }];
   for (const bad of [
     { ...base, python: { ...base.python, stdout: "altered\n" } },
     { ...base, python: { ...base.python, exit: 3 } },
     { ...base, python: { ...base.python, stderr: "warn\n" } },
+    {
+      ...base,
+      python: { ...base.python, stderr: "warn\n" },
+      oracle: { ...base.oracle, stderr: "warn\n" },
+    },
+    {
+      ...base,
+      python: { ...base.python, stderr: urlAdv + urlAdv },
+      oracle: { ...base.oracle, stderr: urlAdv + urlAdv },
+    },
     {
       ...base,
       oracle: { ...base.oracle, appendedRows: verified },
@@ -362,6 +382,51 @@ void test("D-618-ref-shadow-dead-telemetry enforces closed readers, current!==sh
       oracle: { exit: 0, stdout: adv + body, stderr: "", writes },
       retainedHold: false,
     },
+    // F1: identical row 1 keeps [cap, peers] on both engines, then Python shrinks to [cap] on row 2.
+    {
+      python: {
+        exit: 0,
+        stdout: adv + body,
+        stderr: "",
+        rows: [
+          { ...row, ref_shadow: [capMark, peersMark] },
+          { ...gateRow, ref_shadow: [capMark] },
+        ],
+        writes,
+      },
+      engine: {
+        exit: 0,
+        stdout: body,
+        stderr: "",
+        rows: [{ ...row, ref_shadow: [capMark, peersMark] }, gateRow],
+        writes,
+      },
+      oracle: { exit: 0, stdout: adv + body, stderr: "", writes },
+      retainedHold: false,
+    },
+    // F1 guard: identical suppressible ref_shadow on both engines with zero omission is not an exception.
+    {
+      python: {
+        exit: 0,
+        stdout: body,
+        stderr: "",
+        rows: [
+          { ...row, ref_shadow: [{ reader: "checkout", current: "same", shadow: "unresolved" }] },
+        ],
+        writes,
+      },
+      engine: {
+        exit: 0,
+        stdout: body,
+        stderr: "",
+        rows: [
+          { ...row, ref_shadow: [{ reader: "checkout", current: "same", shadow: "unresolved" }] },
+        ],
+        writes,
+      },
+      oracle: { exit: 0, stdout: body, stderr: "", writes },
+      retainedHold: false,
+    },
     // F5 R2 continuity: later ref-bearing row reorders marks or drops `ref_shadow` completely.
     {
       python: {
@@ -465,16 +530,28 @@ void test("D-617-lineage-stderr binds exact conditions, rejects duplicates, spur
       `lineage: redesign close not recorded (${cause})${action === undefined ? "; the round stands, and the redesign starts without this PR's lineage" : `; action: ${action}`}\n`,
       [{ kind: "redesign-close-failed", cause, ...(action === undefined ? {} : { action }) }],
     );
+  const stands = "; the round stands, and the redesign starts without this PR's lineage";
+  const rcBusy = (cause: string, action: string) =>
+    mk(`lineage: redesign close not recorded (${cause})${stands}; action: ${action}\n`, [
+      { kind: "redesign-close-failed", cause, action },
+    ]);
   for (const ok of [
     base,
     v1("the round has no range"),
     v1("the state store is locked", A.locked),
+    rc("the state store is locked", A.locked),
+    rcBusy("the state store is locked", A.locked),
     rc("the state store cannot be opened", A.checkpoint),
     rc("the state store read failed"),
     mk(closeSkip, [{ kind: "redesign-close-skipped" }]),
   ])
     assert.equal(isLineageStderrException(ok), true);
   const badLineage: readonly LineageStderrDifference[] = [
+    // F3: continuity text + `; action: ...` is only emitted for SQLITE_BUSY on redesign-close.
+    rcBusy("the state store cannot be opened", A.checkpoint),
+    rcBusy("the state store read failed", A.locked),
+    rcBusy("the state store is locked", A.unreadable),
+    rcBusy("the state store is locked", ""),
     // R3: decoupled/impossible (cause, action) pairings for v1-failure and redesign-close-failed.
     v1("the round has no range", A.locked),
     v1("the state store is locked"),
