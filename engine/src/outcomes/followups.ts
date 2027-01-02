@@ -107,6 +107,12 @@ export function dueFollowups(
         if (held?.has(entry) === true) continue;
         const rawKind = entry.get("kind");
         if (rawKind instanceof Map || Array.isArray(rawKind)) defer("unhashable follow-up kind");
+        if (
+          typeof rawKind === "number" &&
+          Number.isInteger(rawKind) &&
+          !Number.isSafeInteger(rawKind)
+        )
+          defer("unsafe integer follow-up kind");
         const kind = entry.has("kind") ? fieldText(entry, "kind") : "review";
         const ref = entry.has("ref") ? fieldText(entry, "ref") : "";
         const kindKey = typeof rawKind === "boolean" ? Number(rawKind) : rawKind;

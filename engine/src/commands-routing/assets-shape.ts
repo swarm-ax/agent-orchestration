@@ -115,11 +115,15 @@ export function assetsDocument(source: string): YamlMap {
   }
   const assets = parseYaml(source, {
     number: (raw) => {
+      const value = Number(raw);
       // 640 is the smallest configurable Python integer digit limit.
+      // Reject integers outside JS's safe range before rounding can alter identity or output.
       // Python prints integral floats with .0 and uses exponents below 1e-4.
       if (
         raw.length > 640 ||
-        (raw.includes(".") && (Number(raw) < 0.0001 || String(Number(raw)) !== raw))
+        (raw.includes(".")
+          ? !Number.isFinite(value) || value < 0.0001 || String(value) !== raw
+          : !Number.isSafeInteger(value))
       )
         deferNow("assets text form");
     },

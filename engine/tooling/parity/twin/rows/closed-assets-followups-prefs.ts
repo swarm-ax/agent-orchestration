@@ -248,6 +248,48 @@ export const cases = [
     "root.followups null kind",
     `${providers}\nfollowups: [{kind: null, ref: sample-item, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`,
   ),
+  // F4: integers outside JS's safe range defer at YAML parse before rounding or merging keys.
+  ...["restricted", "full", "direct"].map((route) => {
+    const assets = `${providers}\nfollowups: [{kind: resume, ref: 9007199254740993, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`;
+    return {
+      ...select(
+        `root.followups unsafe positive int ref (${route})`,
+        assets,
+        {
+          exit: 1,
+          reason: "assets text form",
+        },
+        route === "direct" ? ["--exclude-provider", "codex", "--exclude-provider", "claude"] : [],
+      ),
+      files: {
+        [assetsPath]: `${route === "restricted" ? "#\tExercise the closed reader.\n" : ""}version: 1\n${assets}\n`,
+      },
+    };
+  }),
+  select(
+    "root.followups unsafe negative int ref",
+    `${providers}\nfollowups: [{kind: resume, ref: -9007199254740993, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`,
+    { exit: 1, reason: "assets text form" },
+  ),
+  select(
+    "root.followups two distinct unsafe int kinds",
+    `${providers}\nfollowups: [{kind: 9007199254740992, ref: a, needs: T2, seen_at: "2026-01-01T00:00:00Z"}, {kind: 9007199254740993, ref: b, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`,
+    { exit: 1, reason: "assets text form" },
+  ),
+  select(
+    "root.followups unsafe int in needs",
+    `${providers}\nfollowups: [{kind: resume, ref: a, needs: 9007199254740993, seen_at: "2026-01-01T00:00:00Z"}]`,
+    { exit: 1, reason: "assets text form" },
+  ),
+  select(
+    "root.followups unsafe int in thread",
+    `${providers}\nfollowups: [{kind: resume, ref: a, needs: T2, thread: 9007199254740993, seen_at: "2026-01-01T00:00:00Z"}]`,
+    { exit: 1, reason: "assets text form" },
+  ),
+  select(
+    "root.followups max safe int ref and kind",
+    `${providers}\nfollowups: [{kind: 9007199254740991, ref: -9007199254740991, needs: T2, seen_at: "2026-01-01T00:00:00Z"}]`,
+  ),
 
   ...fields(
     "root",
