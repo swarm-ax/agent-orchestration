@@ -423,6 +423,51 @@ void test("counter-test (b): unrelated earlier holds (cap, skill, admission, aut
   assert.equal(existsSync(verPyFx.ledger + ".gates.json"), true);
 });
 
+void test("counter-test (b2): --land post-record holds are NOT replaced by #3391", () => {
+  for (const [label, extra, expectTag] of [
+    ["findings", ["--result", "findings", "--finding-class", "security=1"], "held:continue:"],
+    ["regression", ["--result", "regression"], "held:redesign:"],
+    ["clean", ["--result", "clean"], "held:landing-hold:"],
+  ] as const) {
+    const landPyFx = fixture();
+    const landTsFx = fixture();
+    const landArgs = (fx: Fixture) => [
+      ...round(fx, "#7").filter((a, i, arr) => a !== "--result" && arr[i - 1] !== "--result"),
+      ...extra,
+      "--land",
+      "--adapter",
+      "github",
+      "--risk",
+      "low",
+    ];
+    const noLin = {
+      AO_NO_DAEMON: "0",
+      AO_LINEAGE: "off",
+      GIT_CONFIG_GLOBAL: undefined,
+      GIT_CONFIG_NOSYSTEM: undefined,
+    };
+    const landPy = landPyFx.run("python", landArgs(landPyFx), noLin);
+    const landTs = landTsFx.run("ts", landArgs(landTsFx), noLin);
+    assert.equal(landPy.rc, 3, `${label} py: ${landPy.out}`);
+    assert.equal(landTs.rc, 3, `${label} ts: ${landTs.out}`);
+    assert.ok(landTs.out.includes(expectTag), `${label}: ${landTs.out}`);
+    assert.equal(
+      landTs.out.replaceAll(landTsFx.home, "<H>").replaceAll(landTsFx.work, "<W>"),
+      landPy.out.replaceAll(landPyFx.home, "<H>").replaceAll(landPyFx.work, "<W>"),
+      label,
+    );
+    const evts = (fx: Fixture) =>
+      fx
+        .rows()
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => (JSON.parse(l) as Record<string, unknown>).event);
+    assert.deepEqual(evts(landTsFx), evts(landPyFx), label);
+    assert.ok(evts(landTsFx).includes("review-round") && evts(landTsFx).includes("gate"), label);
+  }
+});
+
 void test("counter-test (c): verified refs and local non-PR labels record normally", () => {
   for (const ref of [
     FULL,

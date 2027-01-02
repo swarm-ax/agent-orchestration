@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { LINEAGE_ACTIONS } from "../../src/state-store/entry.ts";
 import {
   FINDING_PATHS_ID,
   isFindingPathsException,
@@ -389,6 +390,22 @@ void test("D-618-ref-shadow-dead-telemetry enforces closed readers, current!==sh
       oracle: { exit: 0, stdout: adv + body, stderr: "", writes },
       retainedHold: false,
     },
+    // R2: impossible ref_shadow removal on ref-less or empty-ref friction row.
+    ...[
+      { event: "friction", repo: "orchard" },
+      { event: "friction", repo: "orchard", ref: "" },
+    ].map((friction) => ({
+      python: {
+        exit: 0,
+        stdout: adv + body,
+        stderr: "",
+        rows: [{ ...friction, ref_shadow: [capMark] }],
+        writes,
+      },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [friction], writes },
+      oracle: { exit: 0, stdout: adv + body, stderr: "", writes },
+      retainedHold: false,
+    })),
     { ...base, python: { ...base.python, rows: [row] } },
     {
       python: { exit: 0, stdout: body, stderr: "", rows: [{ ...row, ref_shadow: shadow }], writes },
@@ -433,60 +450,50 @@ void test("D-617-lineage-stderr binds exact conditions, rejects duplicates, spur
     oracle: { exit: 0, stdout: "round: 1/3\naction: review complete\n", stderr: "", writes },
     conditions: [{ kind: "v1-disabled", cause: "AO_NO_DAEMON=1 turns lineage off" }],
   };
-  assert.equal(isLineageStderrException(base), true);
-  assert.equal(
-    isLineageStderrException({
-      ...base,
-      engine: {
-        ...base.engine,
-        stderr:
-          "lineage: redesign close not recorded (the state store cannot be opened); the round stands, and the redesign starts without this PR's lineage\n",
-      },
-      conditions: [{ kind: "redesign-close-failed", cause: "the state store cannot be opened" }],
-    }),
-    true,
-  );
-  assert.equal(
-    isLineageStderrException({
-      ...base,
-      engine: { ...base.engine, stderr: closeSkip },
-      conditions: [{ kind: "redesign-close-skipped" }],
-    }),
-    true,
-  );
+  const A = LINEAGE_ACTIONS;
+  const mk = (
+    stderr: string,
+    conditions: LineageStderrDifference["conditions"],
+  ): LineageStderrDifference => ({ ...base, engine: { ...base.engine, stderr }, conditions });
+  const v1 = (cause: string, action?: string) =>
+    mk(
+      `lineage: v1 r1 without cross-PR lineage (${cause})${action === undefined ? "" : `; action: ${action}`}\n`,
+      [{ kind: "v1-failure", cause, ...(action === undefined ? {} : { action }) }],
+    );
+  const rc = (cause: string, action?: string) =>
+    mk(
+      `lineage: redesign close not recorded (${cause})${action === undefined ? "; the round stands, and the redesign starts without this PR's lineage" : `; action: ${action}`}\n`,
+      [{ kind: "redesign-close-failed", cause, ...(action === undefined ? {} : { action }) }],
+    );
+  for (const ok of [
+    base,
+    v1("the round has no range"),
+    v1("the state store is locked", A.locked),
+    rc("the state store cannot be opened", A.checkpoint),
+    rc("the state store read failed"),
+    mk(closeSkip, [{ kind: "redesign-close-skipped" }]),
+  ])
+    assert.equal(isLineageStderrException(ok), true);
   const badLineage: readonly LineageStderrDifference[] = [
+    // R3: decoupled/impossible (cause, action) pairings for v1-failure and redesign-close-failed.
+    v1("the round has no range", A.locked),
+    v1("the state store is locked"),
+    v1("the state store is locked", A.unreadable),
+    v1("derived state store directory is not private"),
+    rc("the state store read failed", A.locked),
+    rc("the clock failed", A.unreadable),
     // F3: extra write (ledger.jsonl.gates.json), mutated file, or forge call.
     { ...base, engine: { ...base.engine, writes: ["ledger.jsonl", "ledger.jsonl.gates.json"] } },
     { ...base, engine: { ...base.engine, files: { "ledger.jsonl.gates.json": "{}" } } },
     { ...base, engine: { ...base.engine, forge: "gh pr view" } },
     // F4: duplicate notices, impossible redesign cause, mismatched condition, empty/none.
     { ...base, engine: { ...base.engine, stderr: v1Off + v1Off } },
-    {
-      ...base,
-      engine: { ...base.engine, stderr: v1Off + v1Off },
-      conditions: [
-        { kind: "v1-disabled", cause: "AO_NO_DAEMON=1 turns lineage off" },
-        { kind: "v1-disabled", cause: "AO_NO_DAEMON=1 turns lineage off" },
-      ],
-    },
-    {
-      ...base,
-      engine: {
-        ...base.engine,
-        stderr:
-          "lineage: redesign close not recorded (the round has no range); the round stands, and the redesign starts without this PR's lineage\n",
-      },
-      conditions: [{ kind: "redesign-close-failed", cause: "the round has no range" }],
-    },
-    {
-      ...base,
-      engine: {
-        ...base.engine,
-        stderr:
-          "lineage: redesign close not recorded (AO_NO_DAEMON=1 turns lineage off); the round stands, and the redesign starts without this PR's lineage\n",
-      },
-      conditions: [{ kind: "redesign-close-failed", cause: "AO_NO_DAEMON=1 turns lineage off" }],
-    },
+    mk(v1Off + v1Off, [
+      { kind: "v1-disabled", cause: "AO_NO_DAEMON=1 turns lineage off" },
+      { kind: "v1-disabled", cause: "AO_NO_DAEMON=1 turns lineage off" },
+    ]),
+    rc("the round has no range"),
+    rc("AO_NO_DAEMON=1 turns lineage off"),
     { ...base, engine: { ...base.engine, stderr: closeSkip } },
     { ...base, conditions: [] },
     { ...base, conditions: [{ kind: "none" }] },

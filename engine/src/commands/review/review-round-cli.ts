@@ -91,7 +91,7 @@ export function runReviewRoundCommand(
         nodeRoundCapPorts(active, {
           admission,
           beforeRecordWrite: (row) => {
-            if (blocksPostRecord(row)) return;
+            if (parsed.namespace.land === true || blocksPostRecord(row)) return;
             const id = admission.identity;
             if (id === undefined || (id.kind !== "unverified" && id.external !== "unverified"))
               return;

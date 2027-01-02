@@ -54,18 +54,25 @@ const SHADOW_READERS = setOf(
 );
 const SHADOW_ADV_RE =
   /^advisory: [^\n]+ \(([a-z-]+)\) current=(same|distinct) shadow=(same|distinct|unresolved)$/u;
-const ACTIONS = new Set<string>(Object.values(LINEAGE_ACTIONS));
+const A = LINEAGE_ACTIONS;
+const pair = (cause: string, action?: string) => `${cause}\0${action ?? ""}`;
 const V1_DISABLED = setOf(
   "AO_NO_DAEMON=1 turns lineage off|AO_ENGINE=python turns lineage off|no state store is configured|lineage is off",
 );
-const STORE =
-  "the state store cannot be opened|the state store predates the lineage tables|the state store predates the v4 lineage tables|the state store has a newer or unknown schema|the state store failed|the state store is locked|derived state store directory is not private";
-const V1_FAIL = setOf(
-  STORE + "|the git range failed|a changed path is not UTF-8|the round has no range",
-);
-const REDESIGN_FAIL = setOf(
-  STORE +
-    "|the state store read failed|the state store write failed|the git range failed|a changed path is not UTF-8|the clock failed",
+const OPEN_ACT = [
+  pair("derived state store directory is not private", A.unsafeDir),
+  pair("the state store is locked", A.locked),
+  pair("the state store predates the v4 lineage tables", A.outdated),
+  pair("the state store cannot be opened", A.unreadable),
+  pair("the state store cannot be opened", A.checkpoint),
+  pair("the state store has a newer or unknown schema", A.unsupported),
+];
+const NO_ACT =
+  "the state store cannot be opened|the state store has a newer or unknown schema|the state store predates the lineage tables|the state store failed|the git range failed|a changed path is not UTF-8";
+const failPairs = (s: string) => new Set([...OPEN_ACT, ...s.split("|").map((c) => pair(c))]);
+const V1_FAIL = failPairs(NO_ACT + "|the round has no range");
+const REDESIGN_FAIL = failPairs(
+  NO_ACT + "|the state store read failed|the state store write failed|the clock failed",
 );
 const HOLD_RE = /^action: hold review-round; .*nothing was written;.*orch\.py review-round /u;
 const LINEAGE_CLOSED =
@@ -174,13 +181,8 @@ const isAddedPaths = (py: JsonRow, ts: JsonRow, want: readonly string[]): boolea
 /** D-618-finding-paths: non-clean blocking review-round rows with full SHAs gain exact bounded `paths`. */
 export function isFindingPathsException(d: FindingPathsDifference): boolean {
   const { python: py, engine: ts, oracle: o, expectedPaths: want } = d;
-  if (
-    !sameOracle(py, o) ||
-    !sameOracle(ts, o) ||
-    !validPaths(want) ||
-    py.rows.length !== ts.rows.length
-  )
-    return false;
+  if (!sameOracle(py, o) || !sameOracle(ts, o) || !validPaths(want)) return false;
+  if (py.rows.length !== ts.rows.length) return false;
   let matched = 0;
   for (let i = 0; i < py.rows.length; i++) {
     const [pr, tr] = [py.rows[i], ts.rows[i]];
@@ -219,7 +221,8 @@ function lastOmittedShadow(
       if (last !== undefined && hasRef(pr)) return null;
       continue;
     }
-    const marks = Object.hasOwn(tr, "ref_shadow") ? undefined : parseShadowArray(pr.ref_shadow);
+    const marks =
+      !hasRef(pr) || Object.hasOwn(tr, "ref_shadow") ? undefined : parseShadowArray(pr.ref_shadow);
     if (marks === undefined || (last !== undefined && !isPrefix(last, marks))) return null;
     const { ref_shadow: _s, ...rest } = pr;
     if (!eq(rest, tr)) return null;
@@ -249,11 +252,11 @@ function lineageLineFor(c: LineageCond): readonly [slot: string, line: string] |
   if (c.kind === "ignored-host-store") return ["host", LINEAGE_IGNORED_HOST];
   if (c.kind === "redesign-close-skipped") return ["redesign", LINEAGE_CLOSED];
   if (c.kind === "v1-disabled") return V1_DISABLED.has(c.cause) ? v1Line(c.cause) : null;
-  if (c.action !== undefined && !ACTIONS.has(c.action)) return null;
   const act = c.action === undefined ? "" : `; action: ${c.action}`;
-  if (c.kind === "v1-failure") return V1_FAIL.has(c.cause) ? v1Line(c.cause, act) : null;
+  if (c.kind === "v1-failure")
+    return V1_FAIL.has(pair(c.cause, c.action)) ? v1Line(c.cause, act) : null;
   const tail = act || "; the round stands, and the redesign starts without this PR's lineage";
-  return REDESIGN_FAIL.has(c.cause)
+  return REDESIGN_FAIL.has(pair(c.cause, c.action))
     ? ["redesign", `lineage: redesign close not recorded (${c.cause})${tail}`]
     : null;
 }
