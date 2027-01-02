@@ -291,6 +291,7 @@ ENGINE_INPUTS = {
         "daemon-frames",
         "daemon-group",
         "daemon-http",
+        "daemon-lane-classify",
         "daemon-lanes",
         "daemon-ledger-rpc",
         "daemon-ledger-session",
