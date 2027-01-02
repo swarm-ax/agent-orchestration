@@ -37,6 +37,10 @@ interface Batch {
   readonly usageRotateAt: number;
   readonly durable: boolean;
   readonly locks?: LedgerLock | undefined;
+  /** Runs only under the writers' lock (never before dir create or layout switch); true skips with 0 writes. */
+  readonly skip?: () => boolean;
+  /** Hold both `real` and `.usage.jsonl` locks across `skip`, any layout switch, and `write`. */
+  readonly skipBothLocks?: boolean;
   readonly guard?: () => boolean;
   readonly ready?: () => void;
 }
@@ -167,7 +171,8 @@ function commit(
   const changed = () => {
     state.changed = true;
   };
-  const write = (ordered: boolean, both: boolean) => {
+  const write = (ordered: boolean, both: boolean, skipChecked = false) => {
+    if (!skipChecked && options.skip?.() === true) return;
     if (options.guard?.() === false) return;
     validateStream(target, limit);
     const rows = (ordered ? numberedRows : plain).map((row) => {
@@ -189,10 +194,30 @@ function commit(
       }
     }
   };
+  if (options.skipBothLocks === true) {
+    bothLocks(state, () => {
+      if (options.skip?.() === true) return true;
+      const current = mode(state);
+      if ((current ?? "M") !== desired || (current === undefined && !isAbsent(usage)))
+        write(prepare(), true, true);
+      else write(current !== undefined, true, true);
+      return true;
+    });
+    return;
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     const before = mode(state);
-    if ((before ?? "M") !== desired || (before === undefined && !isAbsent(usage)))
-      bothLocks(state, prepare);
+    if ((before ?? "M") !== desired || (before === undefined && !isAbsent(usage))) {
+      if (options.skip === undefined) bothLocks(state, prepare);
+      else {
+        bothLocks(state, () => {
+          if (options.skip?.() === true) return true;
+          write(prepare(), true, true);
+          return true;
+        });
+        return;
+      }
+    }
     if (desired === "S" && isAbsent("/proc/self/fdinfo")) break;
     if (
       withLedgerLock(
@@ -209,7 +234,8 @@ function commit(
       return;
   }
   bothLocks(state, () => {
-    write(prepare(), true);
+    if (options.skip?.() === true) return true;
+    write(prepare(), true, true);
     return true;
   });
 }

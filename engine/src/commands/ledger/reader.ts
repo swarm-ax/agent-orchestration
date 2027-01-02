@@ -147,7 +147,7 @@ function keyed(block: Buffer, events: readonly string[]): (from: number, to: num
       while (next < to && GAP.has(block[next] ?? 0)) next++;
       if (next < to && block[next] === 0x22) {
         const end = block.indexOf(0x22, next + 1);
-        if (end > 0 && end < to && names.has(block.toString("latin1", next + 1, end))) return true;
+        if (end > 0 && end < to && names.has(block.toString("utf8", next + 1, end))) return true;
       }
       at = block.indexOf(EVENT_KEY, next);
     }
