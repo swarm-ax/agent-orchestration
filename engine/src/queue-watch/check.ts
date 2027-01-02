@@ -14,9 +14,16 @@ const HOUR = 3_600_000;
 const PAGE = 100;
 const MAX_PAGES = 10;
 const MISSING_RETRY = 10 * 60_000;
-const UNAVAILABLE = "GitHub cannot see a watched PR; action: check gh auth status and PR access";
 const FAILED = "queue watch check failed; action: check gh auth status and queue-watch status";
 const UNREADABLE = "a queue watch record cannot be read; action: run queue-watch status";
+
+type CheckWarning = { id: string; message: string };
+const missingWarning = (watch: Watch, finalized: boolean): CheckWarning => ({
+  id: finalized ? `${watch.id}:final` : watch.id,
+  message: finalized
+    ? `warning: queue-watch ${watch.repo}#${watch.pr} not found on GitHub after retry; marking unavailable; action: check gh auth status and PR access`
+    : `warning: queue-watch ${watch.repo}#${watch.pr} not found on GitHub; retrying in ${MISSING_RETRY / 60_000}m before marking unavailable; action: check gh auth status and PR access, or run orch queue-watch remove ${watch.pr} --repo ${watch.repo}`,
+});
 
 type Pull = {
   number: number;
@@ -29,7 +36,7 @@ type Pull = {
 };
 const stopped = (signal: AbortSignal): boolean => signal.aborted;
 type Cached = { pulls: Pull[]; etag: string };
-type Check = { error: string; pauseMs: number; retry: boolean };
+type Check = { error: string; warnings: CheckWarning[]; pauseMs: number; retry: boolean };
 
 function isPull(value: unknown): value is Pull {
   if (typeof value !== "object" || value === null) return false;
@@ -187,7 +194,7 @@ export function createCheck(
   now: () => number,
   reader = requestState(github, now),
 ) {
-  const missing = new Map<string, { since: number; next: number }>();
+  const missing = new Map<string, number>();
   let tidyAt = Number.NEGATIVE_INFINITY;
   const inspect = async (
     watch: Watch,
@@ -197,26 +204,28 @@ export function createCheck(
   ) => {
     let pull = listed;
     if (pull === undefined || outcome(pull, watch) !== undefined) {
-      const absent = missing.get(watch.id);
-      if (absent !== undefined && now() < absent.next) {
-        result.error = UNAVAILABLE;
+      const next = missing.get(watch.id);
+      if (next !== undefined && now() < next) {
+        result.warnings.push(missingWarning(watch, false));
         return;
       }
       const answer = await reader.get(pullDetailPath(watch.repo, watch.pr), watch.pr, signal);
       if (answer === undefined) return;
       pull = answer?.[0];
       if (pull === undefined) {
-        const since = absent?.since ?? now();
-        missing.set(watch.id, { since, next: now() + MISSING_RETRY });
-        result.error = UNAVAILABLE;
-        if (now() - since < 24 * HOUR) return;
+        if (next === undefined) {
+          missing.set(watch.id, now() + MISSING_RETRY);
+          result.warnings.push(missingWarning(watch, false));
+          return;
+        }
+        result.warnings.push(missingWarning(watch, true));
       }
     }
     missing.delete(watch.id);
     if (!stopped(signal) && finish(dir, watch, pull, now())) result.retry = true;
   };
   return async (signal: AbortSignal, maintenanceOnly = false): Promise<Check> => {
-    const result = { error: "", pauseMs: reader.pause(), retry: false };
+    const result: Check = { error: "", warnings: [], pauseMs: reader.pause(), retry: false };
     if (stopped(signal)) return result;
     let unreadable = "";
     try {
