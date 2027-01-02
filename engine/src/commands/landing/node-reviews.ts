@@ -42,7 +42,12 @@ export { precheckPolicy, reviewOnlyForgeRef } from "./complex-ref.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { validatedOwners } from "./legacy-owners.ts";
 export { ledgerNames, legacyCheck } from "./legacy-checkout.ts";
-export { governanceSnapshot, ledgerRefKey, watchInputs } from "./governance.ts";
+export {
+  deferIdentityCorrection,
+  governanceSnapshot,
+  ledgerRefKey,
+  watchInputs,
+} from "./governance.ts";
 export { planFollowups, planRetro } from "./entry-p8b.ts";
 export { bindPlan, checkRanges } from "./entry-p6b.ts";
 export { transfersSet } from "../shared/standalone.ts";

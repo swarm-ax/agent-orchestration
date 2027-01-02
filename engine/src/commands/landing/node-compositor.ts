@@ -195,6 +195,7 @@ export function nodeCompositorPorts(
       const decided: f.DecidedAssets = { decided: as.text, read: (_a) => read() };
       const g = makeLandingGate(o, a, lp, as, () => repoDir, emit, opts.reportReason, retryLock);
       const { gate, grants } = g;
+      if (!nr.withoutPython()) nr.deferIdentityCorrection(snap, lp, o.env);
       const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
       if (argStop !== undefined) return nr.stopHold<NodeGate>(a, gate, argStop, "preflight", emit);

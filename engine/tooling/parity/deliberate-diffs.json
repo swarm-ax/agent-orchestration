@@ -30,6 +30,13 @@
       "commands": ["land-check"],
       "difference": "When the reviews under a --repo-name other than the checkout's leave the project unproven, Python names the retired correct-identity command. The engine holds with the same exit code (3, or 1 with --plan) and also writes nothing, but its action names --repo-name, preferences.ledger.repo_aliases or a fresh review.",
       "rule": "Adenda 11 (Q1 Option A): only the action text differs, and slice-router/identity-holds.ts shares it. Pinned in engine/src/commands/landing/alias-evidence.process.test.ts."
+    },
+    {
+      "id": "D-3800-receipt-write-lock",
+      "ref": "#3800",
+      "commands": ["land-check"],
+      "difference": "When publishing a landing receipt directly (without --plan-ref), TypeScript publishes through receipt-session.ts and publishReceipt under the ledger writer lock (ledger.jsonl.write.lock.sqlite, mode 600) alongside the reviews lock, leaving ledger.jsonl.write.lock.sqlite beside the ledger. Python publishes the receipt without creating that lock file.",
+      "rule": "Control #163 §B: only the extra writer lock file differs; stdout, stderr, exit code, receipt contents, and ledger rows match Python. Pinned in engine/src/commands/landing/node-compositor-idcorr-lock.process.test.ts."
     }
   ]
 }

@@ -186,6 +186,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
 }
 
 type Snapshot = {
+  readonly path: string;
   persist: () => void;
   invalidate: () => void;
   ensureLoaded: () => void;
@@ -257,6 +258,7 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
   };
   const refreshIfChanged = () => view !== undefined && !advanceIfUnaffected();
   return {
+    path,
     // Run pre-lock checks without advancing the approved revision. The locked
     // comparison must still force a new decision on any relevant ledger change.
     precheckChanges: () => {
@@ -282,6 +284,14 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     revision,
     entries: () => view?.entries,
   };
+}
+
+/** Defer before any live forge read when the ledger holds an `identity-correction` row. */
+export function deferIdentityCorrection(snap: Snapshot, path: string, env: Env): void {
+  const active = snap.path === "" ? governanceSnapshot(path, env) : snap;
+  active.ensureLoaded();
+  if (active.entries()?.some(([, row]) => row.get("event") === "identity-correction") === true)
+    defer("identity-correction");
 }
 
 export function watchInputs(
