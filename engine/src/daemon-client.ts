@@ -11,7 +11,6 @@ import {
 import { createConnection, type Socket } from "node:net";
 import process from "node:process";
 
-import { assets } from "./assets-path.ts";
 import { daemonReply, record, isRpcResponse } from "./contracts.ts";
 import {
   batchError,
@@ -23,6 +22,7 @@ import {
 import { checkoutIdentity, directoryId, runtimePath, type Identity } from "./daemon-identity.ts";
 import { interpreter, interpreterId, socketPath } from "./daemon-path.ts";
 import { isServiceRpc } from "./daemon-services-rpc.ts";
+import { assets, readDurability } from "./daemon-settings.ts";
 
 export { checkoutIdentity, directoryId, runtimePath, socketPath };
 
@@ -53,6 +53,12 @@ function countFallback(path: string): void {
 }
 
 function hello(path: string, identity: Identity): string {
+  const assetsFile = assets();
+  const durability = readDurability(assetsFile);
+  const env =
+    (process.env.AGENT_ORCHESTRATION_ASSETS ?? "") !== ""
+      ? { ...process.env, AGENT_ORCHESTRATION_ASSETS: assetsFile }
+      : process.env;
   const greeting = JSON.stringify({
     jsonrpc: "2.0",
     id: 0,
@@ -60,8 +66,10 @@ function hello(path: string, identity: Identity): string {
     ...identity,
     cwd: process.cwd(),
     python: interpreterId(interpreter()),
-    context: { env: process.env, umask: 0o777 ^ creationMode(path) },
-    assets: assets(),
+    context: { env, umask: 0o777 ^ creationMode(path) },
+    assets: assetsFile,
+    durable: durability.state,
+    ...(durability.state === "error" ? { durable_error: durability.reason } : {}),
   });
   if (Buffer.byteLength(greeting) > maxRequest) throw new FrameOverflow();
   return greeting;
