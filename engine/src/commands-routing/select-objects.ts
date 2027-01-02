@@ -14,6 +14,15 @@ const OBJECT_TYPES = new Set(["commit", "tree", "blob", "tag"]);
 
 const missing = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) === undefined;
 
+const isHexOid = (oid: string, length: number): boolean => {
+  if (oid.length !== length) return false;
+  for (let i = 0; i < length; i++) {
+    const code = oid.charCodeAt(i);
+    if (!((code >= 48 && code <= 57) || (code >= 97 && code <= 102))) return false;
+  }
+  return true;
+};
+
 // A pack can arrive without moving a ref. Capture the listing before asking Git about
 // the first object, so a concurrent repack cannot become our baseline after a miss.
 type PackStamp = { names: string[]; tags: bigint[] };
@@ -50,6 +59,13 @@ export function objectProbe(
   const dir = result.stdout.slice(0, -1);
   if (result.code !== 0 || !result.stdout.endsWith("\n") || dir.includes("\n") || !isAbsolute(dir))
     deferNow("Git objects path is not readable");
+  const format = git(["rev-parse", "--show-object-format"]);
+  const oidLength =
+    format.code === 0 && format.stdout === "sha1\n"
+      ? 40
+      : format.code === 0 && format.stdout === "sha256\n"
+        ? 64
+        : deferNow("unsupported Git object format");
   const alternates = join(dir, "info", "alternates");
   const pack = join(dir, "pack");
   const loose = new Set<string>();
@@ -96,6 +112,7 @@ export function objectProbe(
     for (const extra of extras) {
       if (unique.length >= MAX_BATCH_OIDS) break;
       if (
+        !isHexOid(extra, oidLength) ||
         seen.has(extra) ||
         batchPresent.has(extra) ||
         batchMissing.has(extra) ||
@@ -127,6 +144,7 @@ export function objectProbe(
     return false;
   };
   return (oid) => {
+    if (!isHexOid(oid, oidLength)) deferNow("unsupported Git object format");
     if (batchPresent.has(oid)) return true;
     if (loose.has(loosePath(oid))) return false;
     if (batchMissing.has(oid)) {

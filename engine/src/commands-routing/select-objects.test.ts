@@ -15,6 +15,7 @@ const oidFor = (i: number): string => i.toString(16).padStart(40, "0");
 
 function makeFixture(opts?: {
   types?: ReadonlyMap<string, string>;
+  objectFormat?: { code: number; stdout: string };
   respond?: (oids: string[]) => { code: number; stdout: string };
 }): { root: string; objects: string; git: Git; calls: string[][] } {
   const root = mkdtempSync(join(tmpdir(), "select-objects-"));
@@ -22,6 +23,16 @@ function makeFixture(opts?: {
   mkdirSync(objects, { recursive: true });
   const calls: string[][] = [];
   const git: Git = (args, input) => {
+    if (args[0] === "rev-parse" && args[1] === "--show-object-format") {
+      const reply = opts?.objectFormat ?? { code: 0, stdout: "sha1\n" };
+      return {
+        code: reply.code,
+        stdout: reply.stdout,
+        stderr: "",
+        text: reply.stdout,
+        stdoutBytes: Buffer.from(reply.stdout),
+      };
+    }
     if (args[0] === "rev-parse") {
       const stdout = objects + "\n";
       return {
@@ -277,6 +288,46 @@ await test("detects loose object appearing through a symlinked fanout directory"
     writeFileSync(join(target, oid.slice(2)), "arrived-via-symlink");
     symlinkSync(target, join(objects, oid.slice(0, 2)));
     assert.equal(journal.verify(), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const [label, objectFormat] of [
+  ["non-zero exit", { code: 128, stdout: "" }],
+  ["unknown format", { code: 0, stdout: "sha512\n" }],
+  ["missing trailing newline", { code: 0, stdout: "sha1" }],
+] as const) {
+  await test(`objectProbe defers on unsupported object format: ${label}`, () => {
+    const { root, git } = makeFixture({ objectFormat });
+    try {
+      const journal = new ReadJournal();
+      assert.throws(() => objectProbe(git, {}, journal), {
+        message: "unsupported Git object format",
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("defers on wrong-length or non-hex OID before invoking cat-file and skips invalid speculative extras", () => {
+  const { root, git, calls } = makeFixture();
+  try {
+    const valid = oidFor(0xab);
+    const journal = new ReadJournal();
+    const probe = objectProbe(git, {}, journal, () => [
+      valid,
+      valid.slice(0, 12),
+      valid.toUpperCase(),
+      "not-hex",
+    ]);
+    assert.equal(probe(valid), false);
+    assert.deepEqual(calls, [[valid]]);
+    for (const bad of [valid.slice(0, 12), valid.slice(0, 39), valid + "0", valid.toUpperCase()]) {
+      assert.throws(() => probe(bad), { message: "unsupported Git object format" });
+    }
+    assert.equal(calls.length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
