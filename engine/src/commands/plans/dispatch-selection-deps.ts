@@ -11,14 +11,12 @@ import {
 import { preference } from "../../core/assets.ts";
 import { openAssets } from "../../host/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { cleanRef } from "../../projection/clean-ref.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { isThreadId } from "./item-meta.ts";
 
 export {
   buildDispatchInvalidates,
   checkRetroEntries,
-  cleanRef,
   finalSlot,
   isThreadId,
   precheckDispatchGate,

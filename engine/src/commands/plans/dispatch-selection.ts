@@ -12,12 +12,16 @@ import { shorthandScope } from "../../commands-dispatch/shorthand-scope.ts";
 import type { Plan as VerdictPlan } from "../../commands-dispatch/verdict-rows.ts";
 import { verified } from "../../commands-dispatch/verdict-settings.ts";
 import { stampAndHarness } from "../../commands-dispatch/verdict-stamp.ts";
-import { contextMismatch, requireAttempt } from "../../commands-dispatch/verdict-state.ts";
+import {
+  cleanRef,
+  contextMismatch,
+  observedIdentity,
+  requireAttempt,
+} from "../../commands-dispatch/verdict-state.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import {
   buildDispatchInvalidates,
   checkRetroEntries,
-  cleanRef,
   finalSlot,
   isThreadId,
   precheckDispatchGate,
@@ -110,6 +114,77 @@ function verifyReceiptBeforeStdin(
   precheckDispatchGate(found.view.real, repo, item);
 }
 
+function readReceiptAndObserved(
+  args: ReturnType<typeof readArgs>,
+  input: Parameters<typeof readReceipt>[0],
+  prepared: Parameters<typeof readReceipt>[1],
+  assets: Parameters<typeof readReceipt>[2],
+  journal: Parameters<typeof readReceipt>[3],
+  dEnv: DispatchEnv,
+  item: string,
+  selection: string,
+  thread: string,
+  workerRun: string | undefined,
+  observed: string,
+): { found: Accepted; file: ReturnType<typeof normalizeObserved> } {
+  if (observed === "-") {
+    // Match Python's dispatch_check_cmd -> _check_receipt_dispatch -> _dispatch_observed order
+    // before reading stdin so `--observed -` never drains a shared fd or blocks on an open FIFO.
+    const found = readReceipt(input, prepared, assets, journal, dEnv, false);
+    if (typeof found === "string" || found.row.role === "orchestrator")
+      deferNow("selection check needs Python");
+    verifyReceiptBeforeStdin(found, item, selection, thread, workerRun, dEnv);
+    return { found, file: normalizeObserved(args, dEnv, assets, prepared.assetsPath) };
+  }
+  // Preserve BASE order for `--observed FILE`: validate observation before receipt/retro checks.
+  const file = normalizeObserved(args, dEnv, assets, prepared.assetsPath);
+  const found = readReceipt(input, prepared, assets, journal, dEnv, false);
+  if (typeof found === "string" || found.row.role === "orchestrator")
+    deferNow("selection check needs Python");
+  if (shorthandScope(item, found, dEnv).status !== "allow")
+    deferNow("selection scope needs Python");
+  return { found, file };
+}
+
+function checkObservedIdentity(
+  file: ReturnType<typeof normalizeObserved>,
+  checked: ReturnType<typeof requireAttempt>,
+  found: Accepted,
+  thread: string,
+): CommandResult | undefined {
+  deferOnOtherWorker(checked.bound, thread);
+  if (file?.worker !== undefined && file.worker !== thread)
+    return handled(1, ["action: use an observation for the recorded worker and run"]);
+  const idCheck = observedIdentity(file, checked.run, checked.bound, found);
+  if (idCheck.refusal !== undefined) return handled(1, ["action: " + idCheck.refusal]);
+  if (idCheck.adopted !== undefined) deferNow("adopted turn needs Python");
+  return undefined;
+}
+
+function checkFileGuards(
+  found: Accepted,
+  checked: ReturnType<typeof requireAttempt>,
+  assets: Parameters<typeof readReceipt>[2],
+  journal: Parameters<typeof readReceipt>[3],
+): void {
+  if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
+  if (found.view.malformed !== 0) deferNow("ledger line needs Python");
+  if (checked.role === "implementer")
+    checkRetroEntries(
+      found.view.entries,
+      found.view.real,
+      checked.subject.repo,
+      checked.subject.ref,
+      assets,
+    );
+  watchGatesIndex(journal, found.view.real, {
+    gate: "dispatch-check",
+    repo: checked.subject.repo,
+    ref: checked.subject.ref,
+  });
+  precheckDispatchGate(found.view.real, checked.subject.repo, checked.subject.ref);
+}
+
 export function checkSelectionDispatch(
   env: DispatchEnv & { env: Readonly<Record<string, string | undefined>> },
   item: string,
@@ -148,31 +223,22 @@ export function checkSelectionDispatch(
   const prepared = prepareReceiptInput(input, dEnv);
   const journal = openDispatchJournal(prepared, dEnv, observed === "-" ? undefined : observed);
   const assets = receiptAssets(dEnv, prepared.assetsPath);
-  let file: ReturnType<typeof normalizeObserved>;
-  let found: Accepted;
-  if (observed === "-") {
-    // Match Python's dispatch_check_cmd -> _check_receipt_dispatch -> _dispatch_observed order
-    // before reading stdin so `--observed -` never drains a shared fd or blocks on an open FIFO.
-    const loaded = readReceipt(input, prepared, assets, journal, dEnv, false);
-    if (typeof loaded === "string" || loaded.row.role === "orchestrator")
-      deferNow("selection check needs Python");
-    verifyReceiptBeforeStdin(loaded, item, selection, thread, workerRun, dEnv);
-    found = loaded;
-    file = normalizeObserved(args, dEnv, assets, prepared.assetsPath);
-  } else {
-    // Preserve BASE order for `--observed FILE`: validate observation before receipt/retro checks.
-    file = normalizeObserved(args, dEnv, assets, prepared.assetsPath);
-    const loaded = readReceipt(input, prepared, assets, journal, dEnv, false);
-    if (typeof loaded === "string" || loaded.row.role === "orchestrator")
-      deferNow("selection check needs Python");
-    if (shorthandScope(item, loaded, dEnv).status !== "allow")
-      deferNow("selection scope needs Python");
-    found = loaded;
-  }
+  const { found, file } = readReceiptAndObserved(
+    args,
+    input,
+    prepared,
+    assets,
+    journal,
+    dEnv,
+    item,
+    selection,
+    thread,
+    workerRun,
+    observed,
+  );
   const checked = requireAttempt(args, found, dEnv);
-  deferOnOtherWorker(checked.bound, thread);
-  if (file?.worker !== undefined && file.worker !== thread)
-    return handled(1, ["action: use an observation for the recorded worker and run"]);
+  const identityError = checkObservedIdentity(file, checked, found, thread);
+  if (identityError !== undefined) return identityError;
   if (contextMismatch(args, found.row) !== undefined) deferNow("selection context mismatch");
   const { now, harness, aliasHarness } = stampAndHarness(
     args,
@@ -196,24 +262,7 @@ export function checkSelectionDispatch(
   );
   if (settings.missing.length > 0 || !isThreadId(thread))
     deferNow("selection settings need Python");
-  if (observed !== "-") {
-    if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
-    if (found.view.malformed !== 0) deferNow("ledger line needs Python");
-    if (checked.role === "implementer")
-      checkRetroEntries(
-        found.view.entries,
-        found.view.real,
-        checked.subject.repo,
-        checked.subject.ref,
-        assets,
-      );
-    watchGatesIndex(journal, found.view.real, {
-      gate: "dispatch-check",
-      repo: checked.subject.repo,
-      ref: checked.subject.ref,
-    });
-    precheckDispatchGate(found.view.real, checked.subject.repo, checked.subject.ref);
-  }
+  if (observed !== "-") checkFileGuards(found, checked, assets, journal);
   const { slot } = finalSlot(args, checked.run, found, dEnv, checked.ancestryTip);
   const invalidates = buildDispatchInvalidates(
     assets,

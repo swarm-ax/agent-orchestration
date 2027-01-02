@@ -721,3 +721,150 @@ void test("F2 ordering parity: bound ref vs receipt ref vs bound worker match Py
     }
   }
 });
+
+function prepareDispatch(s: Setup): void {
+  const emptyFile = join(s.box.dir, "prep-empty.txt");
+  writeFileSync(emptyFile, "");
+  const fd = openSync(emptyFile, constants.O_RDONLY);
+  try {
+    const py = runPyWithFd(s.box, s.env, s.prepArgs, fd);
+    assert.equal(py.status, 0, `${py.stdout}\n${py.stderr}`);
+  } finally {
+    closeSync(fd);
+    rmSync(emptyFile, { force: true });
+  }
+}
+
+for (const [label, obs] of OBSERVED_FORMS) {
+  void test(`R1: ${label} rejects explicit --worker-run != observed childRunId with zero writes matching Python`, () => {
+    const tsSetup = setupHarvest((lines) => dropRetro(lines));
+    const pySetup = setupHarvest((lines) => dropRetro(lines));
+    prepareDispatch(tsSetup);
+    prepareDispatch(pySetup);
+    const tsStdin = join(tsSetup.box.dir, "r1-stdin.json");
+    const pyStdin = join(pySetup.box.dir, "r1-stdin.json");
+    writeFileSync(tsStdin, tsSetup.observedText);
+    writeFileSync(pyStdin, pySetup.observedText);
+    const tsFd = openSync(tsStdin, constants.O_RDONLY);
+    const pyFd = openSync(pyStdin, constants.O_RDONLY);
+    try {
+      const recArgs = [
+        ...tsSetup.prepArgs,
+        "--thread",
+        "t-2",
+        "--thread-harness",
+        "t3",
+        "--worker-run",
+        "run-different",
+        "--selection",
+        "sel-fixture-1",
+        "--state",
+        "in progress",
+        ...obs,
+      ];
+      const tsBefore = snapshotFiles(tsSetup.box);
+      const pyBefore = snapshotFiles(pySetup.box);
+      const ts = runTsWithFd(tsSetup.box, tsSetup.env, recArgs, tsFd);
+      const py = runPyWithFd(pySetup.box, pySetup.env, recArgs, pyFd);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      assert.equal(ts.exitCode, 1, JSON.stringify(ts));
+      assert.equal(py.status, 1, `${py.stdout}\n${py.stderr}`);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      assert.deepEqual(snapshotFiles(tsSetup.box), tsBefore);
+      assert.deepEqual(snapshotFiles(pySetup.box), pyBefore);
+    } finally {
+      closeSync(tsFd);
+      closeSync(pyFd);
+      rmSync(tsSetup.box.dir, { recursive: true, force: true });
+      rmSync(pySetup.box.dir, { recursive: true, force: true });
+    }
+  });
+
+  void test(`R1: ${label} rejects bound receipt turn != observed childRunId with zero writes matching Python`, () => {
+    const bindOther = (lines: string[]) =>
+      addBoundSelect(dropRetro(lines), { worker_run: "run-bound-other", worker: "t-2" });
+    const tsSetup = setupHarvest(bindOther);
+    const pySetup = setupHarvest(bindOther);
+    prepareDispatch(tsSetup);
+    prepareDispatch(pySetup);
+    const tsStdin = join(tsSetup.box.dir, "r1-bound-stdin.json");
+    const pyStdin = join(pySetup.box.dir, "r1-bound-stdin.json");
+    writeFileSync(tsStdin, tsSetup.observedText);
+    writeFileSync(pyStdin, pySetup.observedText);
+    const tsFd = openSync(tsStdin, constants.O_RDONLY);
+    const pyFd = openSync(pyStdin, constants.O_RDONLY);
+    try {
+      const recArgs = [
+        ...tsSetup.prepArgs,
+        "--thread",
+        "t-2",
+        "--thread-harness",
+        "t3",
+        "--selection",
+        "sel-fixture-1",
+        "--state",
+        "in progress",
+        ...obs,
+      ];
+      const tsBefore = snapshotFiles(tsSetup.box);
+      const pyBefore = snapshotFiles(pySetup.box);
+      const ts = runTsWithFd(tsSetup.box, tsSetup.env, recArgs, tsFd);
+      const py = runPyWithFd(pySetup.box, pySetup.env, recArgs, pyFd);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      assert.equal(ts.exitCode, 1, JSON.stringify(ts));
+      assert.equal(py.status, 1, `${py.stdout}\n${py.stderr}`);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      assert.deepEqual(snapshotFiles(tsSetup.box), tsBefore);
+      assert.deepEqual(snapshotFiles(pySetup.box), pyBefore);
+    } finally {
+      closeSync(tsFd);
+      closeSync(pyFd);
+      rmSync(tsSetup.box.dir, { recursive: true, force: true });
+      rmSync(pySetup.box.dir, { recursive: true, force: true });
+    }
+  });
+}
+
+void test("R1 counterexample: matching childRunId with prepared dispatch succeeds with exit 0 matching Python", () => {
+  const tsSetup = setupHarvest((lines) => dropRetro(lines));
+  const pySetup = setupHarvest((lines) => dropRetro(lines));
+  prepareDispatch(tsSetup);
+  prepareDispatch(pySetup);
+  const tsStdin = join(tsSetup.box.dir, "r1-match-stdin.json");
+  const pyStdin = join(pySetup.box.dir, "r1-match-stdin.json");
+  writeFileSync(tsStdin, tsSetup.observedText);
+  writeFileSync(pyStdin, pySetup.observedText);
+  const tsFd = openSync(tsStdin, constants.O_RDONLY);
+  const pyFd = openSync(pyStdin, constants.O_RDONLY);
+  try {
+    const recArgs = [
+      ...tsSetup.prepArgs,
+      "--thread",
+      "t-2",
+      "--thread-harness",
+      "t3",
+      "--worker-run",
+      "run-child-1",
+      "--selection",
+      "sel-fixture-1",
+      "--state",
+      "in progress",
+      "--observed",
+      "-",
+    ];
+    const ts = runTsWithFd(tsSetup.box, tsSetup.env, recArgs, tsFd);
+    const py = runPyWithFd(pySetup.box, pySetup.env, recArgs, pyFd);
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 0, JSON.stringify(ts));
+    assert.equal(py.status, 0, `${py.stdout}\n${py.stderr}`);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+  } finally {
+    closeSync(tsFd);
+    closeSync(pyFd);
+    rmSync(tsSetup.box.dir, { recursive: true, force: true });
+    rmSync(pySetup.box.dir, { recursive: true, force: true });
+  }
+});
