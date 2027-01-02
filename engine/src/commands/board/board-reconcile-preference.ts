@@ -78,11 +78,13 @@ export function preparePreference(
       : readIssueSignatures(ctx, opts, [explicitForge]);
   const mergeRefs = (latest: typeof pre) =>
     mergeOpenIssueSignatures(observation.merge(latest), signatures.seen, at);
+  // Capture the ranked cache before planFlow, matching Python's board_ranking timing.
+  const rankedCache = Buffer.from(pyDumps(mergeRefs(readCache(path))));
   const flow = rf.planFlow(ctx, pre, flowRecs, explicitRaw, at.micros, opts);
   const ranking = rank(
     views.map((view) => view.plan),
     at.iso,
-    Buffer.from(pyDumps(mergeRefs(readCache(path)))),
+    rankedCache,
     read.lagIdsByPlan,
   );
   const willLock = observation.lock || signatures.seen.length > 0 || flow.entries.size > 0;

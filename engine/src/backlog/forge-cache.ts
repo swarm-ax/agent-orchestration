@@ -7,13 +7,13 @@ import {
   type PyJson,
   type PyObject,
 } from "../commands/landing/forge/py-json.ts";
+import { isoMicros } from "../commands/prod-check/time.ts";
 import { Defer } from "../commands/review/report-text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { issueFields } from "./config.ts";
 import { validSignature } from "./distinct.ts";
-import { forgeRepo, UnsupportedBacklog, type Row } from "./identity.ts";
+import { forgeRepo, type Row } from "./identity.ts";
 import { mapping, strictUtf8 } from "./source-json.ts";
-import { ageMicros, backlogMicros } from "./timestamp.ts";
 
 const number = pythonRegex(String.raw`^[1-9][0-9]{0,9}\Z`);
 type Key = [repo: string, number: number];
@@ -81,39 +81,6 @@ function parseCacheDict(text: string): PyObject | null {
   }
 }
 
-const BASIC_ISO = pythonRegex(
-  String.raw`^([0-9]{4})([0-9]{2})([0-9]{2})([T ])([0-9]{2})([0-9]{2})?([0-9]{2})?(.*)\Z`,
-);
-const SHORT_TIME = pythonRegex(
-  String.raw`^([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2})(?::([0-9]{2}))?([Z+-].*)\Z`,
-);
-const COMPACT_OFFSET = pythonRegex(String.raw`(T.*[+-][0-9]{2})([0-9]{2})?\Z`);
-
-export function normalizeForgeIso(value: string): string {
-  const extended = value.replace(
-    BASIC_ISO,
-    (_, y, m, d, sep, hh, mm, ss, rest) =>
-      `${y}-${m}-${d}${sep}${hh}:${mm ?? "00"}:${ss ?? "00"}${rest}`,
-  );
-  const expanded = extended.replace(
-    SHORT_TIME,
-    (_, head, mm, rest) => `${head}:${mm ?? "00"}:00${rest}`,
-  );
-  return expanded.replace(
-    COMPACT_OFFSET,
-    (_, head: string, minutes) => `${head}:${minutes ?? "00"}`,
-  );
-}
-
-function cacheMicros(raw: PyJson | undefined): number | null {
-  try {
-    return backlogMicros(typeof raw === "string" ? normalizeForgeIso(raw) : raw, true);
-  } catch (error) {
-    if (error instanceof UnsupportedBacklog) return null;
-    throw error;
-  }
-}
-
 function indexSignatures(
   cache: ForgeCache,
   entry: PyObject,
@@ -124,17 +91,19 @@ function indexSignatures(
   if (!isList(signatures)) return;
   if (state === "closed" && isPyTruthy(entry.get("signature_unverified"))) return;
   const key: Key = [repo, n];
+  const nowBig = BigInt(now);
   for (const signature of signatures) {
     if (!validSignature(signature)) continue;
     if (state === "open") {
       if (!cache.activeSignatures.has(signature)) cache.activeSignatures.set(signature, key);
       continue;
     }
-    const at = cacheMicros(entry.get("closed_at"));
-    if (at === null || ageMicros(now, at) < 0) continue;
+    const at = isoMicros(entry.get("closed_at"));
+    if (at === null || nowBig < at) continue;
+    const atNum = Number(at);
     const previous = cache.closedSignatures.get(signature);
-    if (previous === undefined || newer(previous, at, key))
-      cache.closedSignatures.set(signature, [at, key]);
+    if (previous === undefined || newer(previous, atNum, key))
+      cache.closedSignatures.set(signature, [atNum, key]);
   }
 }
 
@@ -148,17 +117,18 @@ function observe(
   const state = entry.get("state");
   if ((state !== "open" && state !== "closed" && state !== "merged") || !number.test(rawNumber))
     return null;
-  const stamp = cacheMicros(entry.get("ts"));
-  const age = stamp === null ? null : ageMicros(now, stamp);
-  if (state === "open" && (age === null || age < 0)) return null;
-  const created = state === "open" ? cacheMicros(entry.get("created_at")) : null;
+  const nowBig = BigInt(now);
+  const stamp = isoMicros(entry.get("ts"));
+  const age = stamp === null ? null : nowBig - stamp;
+  if (state === "open" && (age === null || age < 0n)) return null;
+  const created = state === "open" ? isoMicros(entry.get("created_at")) : null;
   const priority = entry.get("priority_fields");
   return {
     repo,
     number: Number(rawNumber),
     state,
-    fresh: age !== null && age >= 0 && age / 1e6 < ttl,
-    opened: created !== null && ageMicros(now, created) >= 0 ? created : null,
+    fresh: age !== null && age >= 0n && Number(age) / 1e6 < ttl,
+    opened: created !== null && nowBig >= created ? Number(created) : null,
     priorityFields: isDict(priority) ? toPlainObject(priority) : {},
   };
 }

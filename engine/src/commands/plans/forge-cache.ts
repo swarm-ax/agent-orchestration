@@ -1,10 +1,9 @@
 // `_forge_states` over the shared forge cache (orch_item_refs.py). Whatever Python might decide
 // differently defers before the lock; nothing under it does.
-import { normalizeForgeIso } from "../../backlog/forge-cache.ts";
-import { UnsupportedBacklog } from "../../backlog/identity.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
+import { isoMicros } from "../prod-check/time.ts";
 import { deferNow } from "../shared/result.ts";
 import { cachePath, readCache, updateCache } from "./forge-file.ts";
 import {
@@ -35,25 +34,14 @@ const cacheState = (value: PyJson | undefined): ForgeState | undefined =>
 
 /** `created_at` as `_ts` reads it, `+0000` and `+00` included; `undefined` when unparseable. */
 export function createdMicros(value: unknown): number | undefined {
-  if (typeof value !== "string") return undefined;
-  try {
-    return backlogMicros(normalizeForgeIso(value), true) ?? undefined;
-  } catch (error) {
-    if (error instanceof UnsupportedBacklog) return undefined;
-    throw error;
-  }
+  const micros = isoMicros(value);
+  return micros === null ? undefined : Number(micros);
 }
 
 /** `_ts(entry, require_offset=True)` in microseconds; unparseable timestamps read as `null`. */
 function readStamp(entry: PyJson | undefined): number | null {
-  const value = map(entry).get("ts");
-  if (typeof value !== "string") return null;
-  try {
-    return backlogMicros(normalizeForgeIso(value), true);
-  } catch (error) {
-    if (error instanceof UnsupportedBacklog) return null;
-    throw error;
-  }
+  const micros = isoMicros(map(entry).get("ts"));
+  return micros === null ? null : Number(micros);
 }
 
 function stampOf(entry: PyJson | undefined): number | null {
