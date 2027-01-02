@@ -181,18 +181,14 @@ export async function prefixedSelectHold(
     assets = loaded.assets;
     fallbackAssets = path === undefined ? `${process.execPath}/assets.yaml` : undefined;
   } else if (bridged) {
-    const loaded = wireAssets(knownAssetsPath(env), read);
-    assets = "error" in loaded ? {} : loaded.assets;
+    // prepareBridgeArgv already proved opt-in via bridgeGate; never re-read/re-gate assets.yaml.
+    assets = {};
   } else {
     const loaded = optedIn(original, base, read, options);
     if (loaded === undefined) return undefined;
     assets = loaded.assets;
   }
-  const route = routeContext(
-    assets,
-    env,
-    bridged ? { ...options, defaultEngine: options.defaultEngine ?? "ts" } : options,
-  );
+  const route = routeContext(assets, env, bridged ? { ...options, defaultEngine: "ts" } : options);
   const result = await options.prefixedSelect({
     original,
     prefix: split.prefix,

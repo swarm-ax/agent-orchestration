@@ -91,10 +91,12 @@ import { runNodePorted } from ${JSON.stringify(wireNodePath)};
 const cacheFile = process.env.RACE_CACHE_FILE ?? "";
 const cacheJson = process.env.RACE_CACHE_JSON ?? "";
 const dropOnRetry = process.env.RACE_DROP_ON_RETRY === "1";
+const mutatedAssets = process.env.RACE_MUTATED_ASSETS ?? "";
 let published = false;
 const code = await main(async (argv, selectCapture) => {
-  if (dropOnRetry && selectCapture?.bridged === true) {
-    rmSync(cacheFile, { force: true });
+  if (selectCapture?.bridged === true) {
+    if (dropOnRetry) rmSync(cacheFile, { force: true });
+    if (mutatedAssets !== "") writeFileSync(process.env.AGENT_ORCHESTRATION_ASSETS ?? "", mutatedAssets);
   }
   const res = await runNodePorted(argv, { selectCapture });
   if (res === undefined && !published) {
@@ -112,6 +114,8 @@ if (code !== undefined) process.exitCode = code;
     offline: string;
     prefix: readonly string[];
     dropOnRetry?: true;
+    mutatedAssets?: string;
+    assetsOptIn?: true;
   }[] = [
     { name: "AO_OFFLINE=1 + --harness codex", offline: "1", prefix: ["--harness", "codex"] },
     { name: "AO_OFFLINE=0 + --harness=", offline: "0", prefix: ["--harness="] },
@@ -126,10 +130,28 @@ if (code !== undefined) process.exitCode = code;
       prefix: ["--harness", "codex"],
       dropOnRetry: true,
     },
+    {
+      name: "F1: slice_overrides.select mutated to invalid before bridged hold",
+      offline: "1",
+      prefix: ["--harness", "codex"],
+      assetsOptIn: true,
+      mutatedAssets: `${BASE_ASSETS}preferences:\n  runtime:\n    engine: hybrid\n    slice_overrides:\n      select: invalid\n`,
+    },
+    {
+      name: "F1: runtime.engine mutated to python before bridged hold",
+      offline: "1",
+      prefix: ["--harness", "codex"],
+      assetsOptIn: true,
+      mutatedAssets: `${BASE_ASSETS}preferences:\n  runtime:\n    engine: python\n`,
+    },
   ];
 
   for (const c of cases) {
-    const box = makeBox();
+    const assetsText =
+      c.assetsOptIn === true
+        ? `${BASE_ASSETS}preferences:\n  runtime:\n    engine: hybrid\n`
+        : BASE_ASSETS;
+    const box = makeBox(assetsText);
     const assets = parseYaml(readFileSync(box.assetsPath, "utf8")) as YamlMap;
     const cachePath = join(box.home, "discovery.json");
     const cachePayload = JSON.stringify(
@@ -152,16 +174,19 @@ if (code !== undefined) process.exitCode = code;
       "--ref",
       "#7",
     ];
+    const env: NodeJS.ProcessEnv = {
+      ...box.env,
+      AO_OFFLINE: c.offline,
+      AO_DISCOVERY_FILE: cachePath,
+      RACE_CACHE_FILE: cachePath,
+      RACE_CACHE_JSON: cachePayload,
+      RACE_DROP_ON_RETRY: c.dropOnRetry === true ? "1" : "0",
+      RACE_MUTATED_ASSETS: c.mutatedAssets ?? "",
+    };
+    if (c.assetsOptIn === true) delete env.AO_ENGINE;
     const done = spawnSync(process.execPath, [driver, ...argv], {
       cwd: box.work,
-      env: {
-        ...box.env,
-        AO_OFFLINE: c.offline,
-        AO_DISCOVERY_FILE: cachePath,
-        RACE_CACHE_FILE: cachePath,
-        RACE_CACHE_JSON: cachePayload,
-        RACE_DROP_ON_RETRY: c.dropOnRetry === true ? "1" : "0",
-      },
+      env,
       encoding: "utf8",
     });
     assert.equal(done.status, 3, `${c.name}: ${done.stdout}${done.stderr}`);
@@ -260,4 +285,51 @@ void test("non-vacuity: W3, W7, W8, W10, W11, W15 fixtures genuinely write when 
   assert.equal(r10.status, 0, r10.stdout + r10.stderr);
   assert.ok(readFileSync(b10.assetsPath, "utf8").includes("preferred-review"));
   assert.ok(readFileSync(b10.ledger, "utf8").includes('"select-receipt"'));
+
+  // W11: pending gate in .gates.json is resolved and cleared on FULL.
+  const b11 = makeBox();
+  writeFileSync(
+    b11.gates,
+    JSON.stringify({
+      [`select:orchard/${FULL}`]: {
+        gate: "select",
+        ref: `orchard/${FULL}`,
+        reason: "hold",
+        inputs: null,
+        grants: {},
+        followups: [],
+      },
+    }) + "\n",
+  );
+  const r11 = spawnSync(process.execPath, [cli, ...REVIEW, "--ref", FULL], {
+    cwd: b11.work,
+    env: b11.env,
+    encoding: "utf8",
+  });
+  assert.equal(r11.status, 0, r11.stdout + r11.stderr);
+  const rows11 = readFileSync(b11.ledger, "utf8");
+  assert.ok(rows11.includes('"select-receipt"') && rows11.includes('"gate"'), rows11);
+  assert.equal(existsSync(b11.gates), false, "resolved gate index should be removed");
+
+  // W15: 3 verified review-round rows on FULL hit cap hold (exit 3) and create .reviews.lock.sqlite.
+  const b15 = makeBox();
+  const roundRow = (n: number) =>
+    JSON.stringify({
+      event: "review-round",
+      ts: new Date().toISOString(),
+      repo: "orchard",
+      ref: FULL,
+      ref_identity: { kind: "pr", repository: "github.com/acme/orchard", item: "7" },
+      run_id: `r${n}`,
+      result: "findings",
+    });
+  writeFileSync(b15.ledger, [1, 2, 3].map(roundRow).join("\n") + "\n");
+  const r15 = spawnSync(process.execPath, [cli, ...REVIEW, "--ref", FULL], {
+    cwd: b15.work,
+    env: b15.env,
+    encoding: "utf8",
+  });
+  assert.equal(r15.status, 3, r15.stdout + r15.stderr);
+  assert.ok(r15.stdout.includes("review-round --cap"), r15.stdout);
+  assert.equal(existsSync(b15.lock), true, "cap hold with --run-id auto must acquire reviews lock");
 });

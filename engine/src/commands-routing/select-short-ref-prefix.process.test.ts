@@ -494,7 +494,8 @@ function writePathCases(): readonly WriteCase[] {
             event: "review-round",
             ts: new Date().toISOString(),
             repo: "orchard",
-            ref: "github.com/acme/orchard#88",
+            ref: FULL,
+            ref_identity: { kind: "pr", repository: "github.com/acme/orchard", item: "7" },
             run_id: `r${n}`,
             result: "findings",
           });
@@ -527,72 +528,50 @@ void test("every write-capable reviewer select path writes 0 bytes for #7 (unpre
 
 void test("non-reviewer write paths (implementer plan/override, orchestrator) keep Python parity", () => {
   const plain = (text: string) => text.replaceAll(IDS, "ID");
-  const cases: readonly { name: string; build: (at: Fixture) => readonly string[] }[] = [
-    {
-      name: "W16a: implementer --plan --run-id auto --ref item-7",
-      build: (at) => {
+  const w16Plan =
+    "# Open plan\n\n## Current state\n\n### Items\n\n" +
+    "| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n" +
+    "| item-7 | Work item | pending | #7 | no |\n";
+  const cases: readonly [string, (at: Fixture) => readonly string[]][] = [
+    [
+      "W16a: implementer --plan --run-id auto --ref item-7",
+      (at) => {
         const plan = join(at.home, "plan.md");
-        writeFileSync(
-          plan,
-          "# Open plan\n\n## Current state\n\n### Items\n\n" +
-            "| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n" +
-            "| item-7 | Work item | pending | #7 | no |\n",
-        );
-        return [
-          "select",
-          "--role",
-          "implementer",
-          ...PICK.slice(2),
-          "--plan",
-          plan,
-          "--run-id",
-          "auto",
-          "--ref",
-          "item-7",
-        ];
+        writeFileSync(plan, w16Plan);
+        const tail = ["--plan", plan, "--run-id", "auto", "--ref", "item-7"];
+        return ["select", "--role", "implementer", ...PICK.slice(2), ...tail];
       },
-    },
-    {
-      name: "W16b: implementer --override --reason --ref #7",
-      build: () => [
+    ],
+    [
+      "W16b: implementer --override --reason --ref #7",
+      () => [
         "select",
         "--role",
         "implementer",
         ...PICK.slice(2, -2),
-        "--override",
-        "codex:gpt-6-2-sol@high",
-        "--reason",
-        "x",
-        "--ref",
-        "#7",
+        ..."--override codex:gpt-6-2-sol@high --reason x --ref #7".split(" "),
       ],
-    },
-    {
-      name: "W16c: orchestrator --coordination 1 --run-id auto --ref #7",
-      build: () => [
-        "select",
-        "--role",
-        "orchestrator",
-        "--coordination",
-        "1",
-        "--available",
-        "claude:claude-opus-5-5,codex:gpt-6-2-sol",
-        "--run-id",
-        "auto",
-        "--ref",
-        "#7",
-      ],
-    },
+    ],
+    [
+      "W16c: orchestrator --coordination 1 --run-id auto --ref #7",
+      () =>
+        "select --role orchestrator --coordination 1 --available claude:claude-opus-5-5,codex:gpt-6-2-sol --run-id auto --ref #7".split(
+          " ",
+        ),
+    ],
   ];
-  for (const c of cases) {
-    const pyBox = makeFixture();
-    const py = pyBox.run("python", c.build(pyBox));
-    for (const runner of runners()) {
-      const hyBox = makeFixture();
-      const hy = hyBox.run("hybrid", c.build(hyBox), runner);
-      assert.equal(hy.rc, py.rc, `${c.name} (${runner})`);
-      assert.equal(plain(hy.out), plain(py.out), `${c.name} (${runner})`);
-      assert.equal(hy.err, py.err, `${c.name} (${runner})`);
+  for (const [name, build] of cases) {
+    for (const prefix of [[], ["--harness", "codex"]] as const) {
+      const pyBox = makeFixture();
+      const py = pyBox.run("python", [...prefix, ...build(pyBox)]);
+      for (const runner of runners()) {
+        const hyBox = makeFixture();
+        const hy = hyBox.run("hybrid", [...prefix, ...build(hyBox)], runner);
+        const tag = `${name} [${prefix.join(" ") || "unprefixed"}] (${runner})`;
+        assert.equal(hy.rc, py.rc, tag);
+        assert.equal(plain(hy.out), plain(py.out), tag);
+        assert.equal(hy.err, py.err, tag);
+      }
     }
   }
 });
