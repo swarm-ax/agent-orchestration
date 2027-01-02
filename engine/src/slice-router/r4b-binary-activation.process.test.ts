@@ -4,16 +4,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import {
   assertMatches,
+  BRIDGE_PY,
   cleanRow,
   commitFile,
   git,
   makeAutoMerge,
   makeCaseFixture,
+  parsePyStubCalls,
+  prepareAutoMergeReview,
   REF,
   TIMEOUT_MS,
   type CaseFx,
@@ -21,13 +24,13 @@ import {
   type Row,
   type Snapshot,
 } from "../../tooling/process-fixtures/r4b-activation.fixture.ts";
+import { assertMergeFromLandHybrid } from "../../tooling/process-fixtures/r4b-merge-land-hybrid.fixture.ts";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { github } from "../commands/landing/node-compositor-fixture.test.ts";
 
 const NATIVE_BIN = process.env.AO_TEST_NATIVE_BIN;
 const LINEAGE_OFF_NOTE =
   "lineage: v1 r1 without cross-PR lineage (AO_NO_DAEMON=1 turns lineage off)\n";
-const BRIDGE_PY = resolve(import.meta.dirname, "../../bridge.py");
 
 const frozenArgs = (fx: CaseFx, base: string, head: string) => [
   "--ref",
@@ -251,51 +254,7 @@ const SCENARIOS: readonly Scenario[] = [
   {
     name: "automatic merge (review-round --merge-from records clean automatic merge)",
     prepare: (fx) => {
-      const { base1, merged } = makeAutoMerge(fx);
-      const impl = (base: string, head: string): Row => ({
-        event: "implementation",
-        repo: "demo",
-        ref: REF,
-        role: "implementer",
-        provider: "pool-a",
-        model: "engine-a",
-        effort: "high",
-        family: "fam-a",
-        base,
-        head,
-        ts: "2026-12-25T09:00:00+00:00",
-      });
-      const baseImpl = impl(fx.base, fx.head);
-      const pre = fx.run(
-        "python",
-        "review-round",
-        [
-          "--ref",
-          REF,
-          "--run-id",
-          "r-pre-merge",
-          "--result",
-          "clean",
-          "--evidence",
-          "unit:ok",
-          "--base",
-          fx.base,
-          "--head",
-          fx.head,
-          "--reviewer",
-          "pool-b:engine-b@high",
-          "--implementer",
-          "engine-a",
-          "--repo-dir",
-          fx.repo,
-        ],
-        { seedRows: [baseImpl], withReceipt: false, withNow: true },
-      );
-      assert.equal(pre.rc, 0, pre.stdout + pre.stderr);
-      const preRow = pre.ledgerDelta.find(
-        (r): r is Row => typeof r === "object" && r !== null && (r as Row).event === "review-round",
-      );
-      assert.ok(preRow !== undefined, "expected seeded review-round row");
+      const { base1, merged, seedRows } = prepareAutoMergeReview(fx);
       const args = [
         "--ref",
         REF,
@@ -319,11 +278,7 @@ const SCENARIOS: readonly Scenario[] = [
         fx.repo,
       ];
       return (who) =>
-        fx.run(who, "review-round", args, {
-          seedRows: [baseImpl, impl(base1, merged), preRow],
-          withReceipt: false,
-          withNow: true,
-        });
+        fx.run(who, "review-round", args, { seedRows, withReceipt: false, withNow: true });
     },
     verify: (s) => {
       assert.equal(s.rc, 0, s.stdout + s.stderr);
@@ -422,15 +377,7 @@ void test("R4b hybrid gate: land-check defers cleanly while stage is not approve
   assert.equal(existsSync(fb.ledger + ".gates.json"), false, "gates sidecar must not be written");
   assert.equal(existsSync(fb.receipt), false, "receipt must not be written");
   assert.equal(existsSync(fx.pyStubLog), true, "hybrid must invoke Python shim once");
-  const rawLog = readFileSync(fx.pyStubLog, "utf8");
-  assert.ok(rawLog.endsWith("\x1e"), `malformed python stub log: ${JSON.stringify(rawLog)}`);
-  const calls = rawLog
-    .split("\x1e")
-    .filter((record) => record !== "")
-    .map((record) => {
-      assert.ok(record.endsWith("\0"), `malformed python stub record: ${JSON.stringify(record)}`);
-      return record.slice(0, -1).split("\0");
-    });
+  const calls = parsePyStubCalls(fx.pyStubLog);
   assert.deepEqual(
     calls,
     [[join(fx.dir, "py-stub-bin", "python3"), "-I", BRIDGE_PY, "--cli", ...fb.cliArgs]],
@@ -446,4 +393,14 @@ void test("R4b hybrid gate: land-check defers cleanly while stage is not approve
   assert.equal(readFileSync(noPy.ledger, "utf8"), seed, "clean land-check must not append rows");
   assert.equal(existsSync(noPy.ledger + ".gates.json"), false, "gates sidecar must not be written");
   assert.equal(existsSync(noPy.receipt), true, "receipt must be written when AO_ALLOW_PYTHON=0");
+});
+
+void test("R4b hybrid gate: review-round --merge-from --land yields to Python with 0 side effects", (t) => {
+  assertMergeFromLandHybrid(t, "node");
+});
+
+void test("native-safe: R4b native hybrid gate: review-round --merge-from --land yields to Python with 0 side effects", (t) => {
+  // capability: AO_TEST_NATIVE_BIN is unset
+  if (NATIVE_BIN === undefined) return t.skip("AO_TEST_NATIVE_BIN is unset");
+  assertMergeFromLandHybrid(t, "native");
 });
