@@ -154,3 +154,43 @@ class NativePullRequestSelection(unittest.TestCase):
                     self.select("pull_request", path, details=True),
                     {"run_suite": "false", "run_host": "true", "run_cross": "false"},
                 )
+
+    def test_native_host_wires_pr_only_cpu_advisory_base_env(self):
+        from tests.test_ci_diff_base import job, step_env
+        from tests.test_workflow_call import context, expression
+
+        _, selection_outputs = job("native-engine", "native-selection")
+        self.assertIn("diff_base", selection_outputs, "native-selection must export diff_base")
+        host_steps, _ = job("native-engine", "native-linux-host")
+        build_step = host_steps["Build and smoke native executable"]
+        self.assertIn("node tooling/run-tests.ts --group native", build_step)
+        run_block = build_step.split("        run: |\n", 1)[1]
+        self.assertNotIn("${{", run_block, "run: block must not interpolate Actions expressions")
+
+        env = step_env(build_step)
+        self.assertEqual(env.get("AO_PROCESS_EVENT"), "github.event_name")
+        self.assertEqual(env.get("AO_PROCESS_BASE"), "needs.native-selection.outputs.diff_base")
+
+        pr_base = "1" * 40
+        for event, batch, expected_base in (
+            ("pull_request", False, pr_base),
+            ("push", False, ""),
+            ("merge_group", False, ""),
+            ("workflow_dispatch", True, ""),
+            ("schedule", True, ""),
+        ):
+            with self.subTest(event=event, batch=batch):
+                ctx = context(
+                    "native-engine",
+                    event,
+                    batch=batch,
+                    **{"steps.diff-base.outputs.sha": pr_base},
+                )
+                resolved_output = expression(selection_outputs["diff_base"], ctx)
+                resolved_base = expression(
+                    env["AO_PROCESS_BASE"],
+                    ctx | {"needs.native-selection.outputs.diff_base": resolved_output},
+                )
+                resolved_event = expression(env["AO_PROCESS_EVENT"], ctx)
+                self.assertEqual(resolved_base, expected_base)
+                self.assertEqual(resolved_event, event)

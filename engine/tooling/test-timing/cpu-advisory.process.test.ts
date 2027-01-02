@@ -7,8 +7,13 @@ import { pathToFileURL } from "node:url";
 
 import { PROCESS_HANG_TIMEOUT_MS } from "../process-timeout.fixture.ts";
 import { scratchRoot } from "../scratch-root.ts";
-import { createCpuAdvisoryReporter, resolveChangedEngineFiles } from "./cpu-advisory.ts";
+import {
+  createCpuAdvisoryReporter,
+  evaluateCpuAdvisory,
+  resolveChangedEngineFiles,
+} from "./cpu-advisory.ts";
 
+const engineRoot = join(import.meta.dirname, "../..");
 const runnerModuleUrl = pathToFileURL(join(import.meta.dirname, "../run-test-files.ts")).href;
 const advisoryModuleUrl = pathToFileURL(join(import.meta.dirname, "./cpu-advisory.ts")).href;
 
@@ -193,3 +198,43 @@ await runner.run(
     );
   },
 );
+
+void test("advisory solo re-measure command emits test-file-timing with measured CPU", () => {
+  const rel = "tooling/test-timing/cpu-advisory.test.ts";
+  const advisory = evaluateCpuAdvisory({
+    group: "unit",
+    file: rel,
+    cpuMs: 12_500,
+    changedFiles: new Set([rel]),
+  });
+  assert.ok(advisory !== null);
+  const cmdMatch = /re-measure solo with `([^`]+)`/u.exec(advisory.message);
+  assert.ok(cmdMatch?.[1] !== undefined, `missing re-measure command in: ${advisory.message}`);
+  const prefix = "pnpm -C engine exec node ";
+  assert.ok(cmdMatch[1].startsWith(prefix), `unexpected command format: ${cmdMatch[1]}`);
+  const nodeArgs = cmdMatch[1].slice(prefix.length).split(/\s+/u);
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    AO_VERIFY_SLOT: "0",
+    AO_ENGINE_TEST_CONCURRENCY: "1",
+  };
+  Reflect.deleteProperty(env, "NODE_TEST_CONTEXT");
+  const res = spawnSync(process.execPath, nodeArgs, {
+    cwd: engineRoot,
+    encoding: "utf8",
+    timeout: PROCESS_HANG_TIMEOUT_MS,
+    env,
+  });
+  assert.ifError(res.error);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  const cpuPattern = process.platform === "linux" ? "\\d+ms" : "(?:\\d+ms|na)";
+  assert.match(
+    res.stdout,
+    new RegExp(
+      `^test-file-timing group=\\S+ file=${rel.replaceAll(".", "\\.")} wall=\\d+ms cpu=${cpuPattern}$`,
+      "mu",
+    ),
+    `recommended command \`${cmdMatch[1]}\` did not emit test-file-timing:\n${res.stdout}`,
+  );
+});

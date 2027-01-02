@@ -1,4 +1,13 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
+
+import {
+  formatTestFileTiming,
+  readCpuOutputMs,
+  resolveClkTck,
+  withCpuHookEnv,
+} from "./cpu-hook.ts";
 
 export const UNIT_CPU_CAP_MS = 10_000;
 export const PROCESS_CPU_CAP_MS = 60_000;
@@ -6,6 +15,34 @@ export const PROCESS_CPU_CAP_MS = 60_000;
 const ENGINE_PREFIX = "engine/";
 const GIT_TIMEOUT_MS = 5_000;
 const GIT_STRIPPED_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"] as const;
+const engineRoot = resolve(import.meta.dirname, "../..");
+const realEngineRoot = tryRealpath(engineRoot);
+
+function tryRealpath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+function toPosixRelative(base: string, target: string): string | null {
+  const rel = relative(base, target).replaceAll("\\", "/");
+  if (rel === "" || rel === ".." || rel.startsWith("../") || isAbsolute(rel)) return null;
+  return rel;
+}
+
+export function normalizeEnginePath(path: string, cwd = process.cwd()): string {
+  const target = resolve(cwd, path);
+  const realTarget = tryRealpath(target);
+  return (
+    toPosixRelative(realEngineRoot, realTarget) ??
+    toPosixRelative(tryRealpath(cwd), realTarget) ??
+    toPosixRelative(engineRoot, target) ??
+    toPosixRelative(cwd, target) ??
+    path.replaceAll("\\", "/").replace(/^\.\//u, "")
+  );
+}
 
 export type CpuAdvisoryThresholds = {
   readonly unitMs: number;
@@ -168,5 +205,57 @@ export function createCpuAdvisoryReporter(
     } catch {
       // Advisory reporting must never affect test results or exit codes.
     }
+  };
+}
+
+type TestTimingRecord = {
+  readonly file: string;
+  readonly duration: number;
+  readonly cpuFile: string | null;
+  readonly timedOut: boolean;
+  readonly stopping: boolean;
+  readonly logDuration: boolean;
+  readonly timingGroup: string | null;
+  readonly collectSummary: boolean;
+};
+
+export type TestTimingSession = {
+  prepareProbe: () => { cpuFile: string | null; env: NodeJS.ProcessEnv };
+  record: (entry: TestTimingRecord) => number | null;
+};
+
+export function createTestTimingSession(
+  env: NodeJS.ProcessEnv,
+  scratch: string,
+  cpuAdvisory?: CpuAdvisoryReporter,
+): TestTimingSession {
+  const clkTck = process.platform === "linux" ? resolveClkTck() : undefined;
+  const advisory = cpuAdvisory ?? createCpuAdvisoryReporter(env);
+  let cpuFiles = 0;
+  let scratchReady = false;
+  return {
+    prepareProbe() {
+      if (clkTck === undefined) return { cpuFile: null, env };
+      const cpuFile = join(scratch, `test-cpu-${cpuFiles++}.txt`);
+      if (!scratchReady) {
+        mkdirSync(scratch, { recursive: true });
+        scratchReady = true;
+      }
+      return { cpuFile, env: withCpuHookEnv(env, cpuFile, clkTck) };
+    },
+    record(entry) {
+      const rawCpuMs = entry.cpuFile !== null ? readCpuOutputMs(entry.cpuFile) : null;
+      const cpuMs = entry.timedOut ? null : rawCpuMs;
+      if (entry.stopping && !entry.timedOut) return cpuMs;
+      if (entry.logDuration && !entry.stopping) {
+        console.log(`process-file-duration ${entry.file} ${entry.duration}ms`);
+      }
+      const group = entry.timingGroup ?? (entry.collectSummary ? "focused" : null);
+      if (group !== null) {
+        console.log(formatTestFileTiming(group, entry.file, entry.duration, cpuMs));
+        if (!entry.timedOut) advisory(group, normalizeEnginePath(entry.file), cpuMs);
+      }
+      return cpuMs;
+    },
   };
 }
