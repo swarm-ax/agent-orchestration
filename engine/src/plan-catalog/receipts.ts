@@ -14,24 +14,32 @@ function isObject(value: unknown): value is Record {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function milestoneIssue(label: string, record: Record): string | undefined {
+  if (typeof record.report !== "boolean") return `${label}: field report must be a boolean`;
+  for (const field of ["event", "before", "changes"]) {
+    if (!isObject(record[field])) return `${label}: field ${field} must be an object`;
+  }
+  return undefined;
+}
+
 function recordIssue(key: string, record: unknown): string | undefined {
   if (!receiptKey.test(key)) return `invalid receipt key ${key}`;
   if (!isObject(record)) return `receipt ${key} must be an object`;
   const text = (field: string) => typeof record[field] === "string";
   const item = typeof record.item === "string" && record.item !== "" ? record.item : "<empty>";
   const label = `receipt ${key} for item ${item}`;
-  for (const field of ["item", "step", "state"]) {
-    if (!text(field)) return `${label}: field ${field} must be a string`;
-  }
-  for (const field of ["thread", "harness", "run", "repo"]) {
-    if (Object.hasOwn(record, field) && !text(field))
-      return `${label}: field ${field} must be a string`;
-  }
+  const required = key.startsWith("complete-")
+    ? ["item", "step", "state", "target", "thread"]
+    : ["item", "step", "state"];
+  const missing = required.find((field) => !text(field));
+  if (missing !== undefined) return `${label}: field ${missing} must be a string`;
+  const badOptional = ["thread", "harness", "run", "repo"].find(
+    (field) => Object.hasOwn(record, field) && !text(field),
+  );
+  if (badOptional !== undefined) return `${label}: field ${badOptional} must be a string`;
   if (key.startsWith("milestone-")) {
-    if (typeof record.report !== "boolean") return `${label}: field report must be a boolean`;
-    for (const field of ["event", "before", "changes"]) {
-      if (!isObject(record[field])) return `${label}: field ${field} must be an object`;
-    }
+    const issue = milestoneIssue(label, record);
+    if (issue !== undefined) return issue;
   }
   if (Object.hasOwn(record, "applied") && typeof record.applied !== "boolean")
     return `${label}: field applied must be a boolean`;
@@ -41,11 +49,6 @@ function recordIssue(key: string, record: unknown): string | undefined {
     record.retired !== "no child found"
   )
     return `${label}: invalid retired value`;
-  if (key.startsWith("complete-")) {
-    for (const field of ["target", "thread"]) {
-      if (!text(field)) return `${label}: field ${field} must be a string`;
-    }
-  }
   return undefined;
 }
 
