@@ -22,6 +22,8 @@ import { deferNow } from "../shared/result.ts";
  * @public
  */
 export type ReadFailure = "defer" | "unreachable" | "access" | "encoding";
+/** Whether a failed read came from a permission errno or invalid UTF-8 bytes. @public */
+export type ReadFailureCause = "permission" | "utf8";
 
 /** A line with `pos` among all ledger lines and its 1-based `number` in `segment`. */
 export type LedgerLine = { pos: number; segment: string; number: number; text: string };
@@ -41,7 +43,7 @@ export type ReadRequest = {
   universal?: boolean;
   readArchives?: (listed: readonly string[]) => number | undefined;
   /** Throws the caller's error for a failed read; by default every failure defers. */
-  fail?: (kind: ReadFailure, reason: string) => never;
+  fail?: (kind: ReadFailure, reason: string, cause?: ReadFailureCause) => never;
   /** Runs after the last line, before the layout is checked again (tests rotate there). */
   afterRead?: () => void;
 };
@@ -58,6 +60,8 @@ const codeOf = (error: unknown): string => {
   if (typeof code !== "string") throw error;
   return code;
 };
+const permCause = (code: string): ReadFailureCause | undefined =>
+  code === "EACCES" || code === "EPERM" ? "permission" : undefined;
 
 /** What follows the ledger's own name in every file beside it, such as `.order`. */
 export function suffixesOf(real: string, fail: Fail = defers): string[] {
@@ -65,8 +69,7 @@ export function suffixesOf(real: string, fail: Fail = defers): string[] {
   try {
     names = readdirSync(dirname(real));
   } catch (error) {
-    codeOf(error);
-    return fail("defer", "the ledger folder cannot be listed");
+    return fail("defer", "the ledger folder cannot be listed", permCause(codeOf(error)));
   }
   const name = basename(real);
   return names
@@ -89,7 +92,13 @@ export function archivesOf(real: string, fail: Fail = defers): string[] {
     .map((suffix) => real + suffix);
 }
 
-/** `path` once, never through a link and never blocking; `undefined` when it does not exist. */
+function failOpen(code: string, fail: Fail): never {
+  return fail(
+    code === "ELOOP" || code === "ENXIO" ? "defer" : "access",
+    "ledger unreadable",
+    permCause(code),
+  );
+}
 export function openSegment(path: string, fail: Fail): { fd: number; stat: Stats } | undefined {
   let fd: number;
   try {
@@ -97,7 +106,7 @@ export function openSegment(path: string, fail: Fail): { fd: number; stat: Stats
   } catch (error) {
     const code = codeOf(error);
     if (code === "ENOENT") return undefined;
-    return fail(code === "ELOOP" || code === "ENXIO" ? "defer" : "access", "ledger unreadable");
+    return failOpen(code, fail);
   }
   try {
     const stat = fstatSync(fd);
@@ -204,8 +213,7 @@ function* blocks(
     try {
       read = readSync(fd, buffer, held, buffer.length - held, null);
     } catch (error) {
-      codeOf(error);
-      fail("access", "ledger unreadable");
+      fail("access", "ledger unreadable", permCause(codeOf(error)));
     }
     const end = held + read;
     if (universal) {
@@ -218,7 +226,7 @@ function* blocks(
     if (cut > 0) {
       const block = buffer.subarray(0, cut);
       if (!universal && hasBareCarriageReturn(block)) fail("defer", "ledger has carriage returns");
-      if (!isUtf8(block)) fail("encoding", "the ledger is not UTF-8");
+      if (!isUtf8(block)) fail("encoding", "the ledger is not UTF-8", "utf8");
       yield block;
       buffer.copyWithin(0, cut, end);
     }
@@ -299,7 +307,7 @@ export function located(path: string, fail: Fail): string | undefined {
     const code = codeOf(error);
     return code === "ENOENT"
       ? undefined
-      : fail("unreachable", `the ledger cannot be reached (${code})`);
+      : fail("unreachable", `the ledger cannot be reached (${code})`, permCause(code));
   }
 }
 
@@ -307,7 +315,8 @@ export function named(path: string, fail: Fail): Stats | undefined {
   try {
     return lstatSync(path, { throwIfNoEntry: false });
   } catch (error) {
-    return fail("unreachable", `the ledger cannot be reached (${codeOf(error)})`);
+    const code = codeOf(error);
+    return fail("unreachable", `the ledger cannot be reached (${code})`, permCause(code));
   }
 }
 

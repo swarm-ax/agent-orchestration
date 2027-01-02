@@ -80,11 +80,35 @@ function scriptedGit(responses: readonly GitResult[]): { git: Git; calls: string
   return { git, calls };
 }
 
+function isolationProbe(args: readonly string[]): GitResult | undefined {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (
+      arg === "--no-replace-objects" ||
+      arg === "--literal-pathspecs" ||
+      arg === "--no-lazy-fetch"
+    )
+      i += 1;
+    else if (arg === "-c") i += 2;
+    else break;
+  }
+  const cmd = args[i];
+  if (cmd === "config" && args.includes("--show-scope"))
+    return gitResult(0, "local\0core.bare\nfalse\0command\0core.fsmonitor\nfalse\0");
+  if (cmd === "rev-parse" && args.includes("--show-prefix"))
+    return gitResult(0, "\nfalse\nfalse\n\n");
+  if (cmd === "for-each-ref") return gitResult(0, "");
+  if (cmd === "diff-tree") return gitResult(0, "");
+  if (cmd === "merge-base" && args.includes("--all") && i > 0) return gitResult(0, `${OLD_BASE}\n`);
+  return undefined;
+}
+
 function loadedObservation(git: Git): VersionObservation {
   // Preload objects via the public loadObjects contract using a batch-check stub
   // that answers in whatever order loadObjects requests them.
   const preload: Git = (args, input) => {
-    assert.deepEqual(args, ["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+    assert.deepEqual(args.slice(-2), ["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
     const names = new TextDecoder().decode(input).trimEnd().split("\n");
     const lines = names.map((name) => {
       if (name === `${OLD_HEAD}^{tree}`) return `${OLD_TREE} tree`;
@@ -96,10 +120,11 @@ function loadedObservation(git: Git): VersionObservation {
   };
   const obs = new VersionObservation(preload, "/checkout", SUBJECT);
   obs.loadObjects({ base: NEW_BASE, head: NEW_HEAD }, { base: OLD_BASE, head: OLD_HEAD });
-  // Swap underlying git port to the test's scripted git.
+  // Swap underlying git port to the test's scripted git, answering git-effects probes as clean.
+  const wrapped: Git = (args, input) => isolationProbe(args) ?? git(args, input);
   const target = obs as unknown as { git: Git; rawGit: Git };
-  target.git = git;
-  target.rawGit = git;
+  target.git = wrapped;
+  target.rawGit = wrapped;
   return obs;
 }
 
@@ -368,4 +393,92 @@ void test("VersionEvidenceTests: replay allowRewrite guards and rc=129 fail clos
     assert.ok(result.error.recovery.includes("upgrade Git"), result.error.recovery);
     assert.equal(calls.length, 5);
   }
+});
+
+void test("ReplayCache binds env (GIT_CONFIG_COUNT) and local config, and never caches Unavailable", () => {
+  const shared = new Map<string, never>();
+  let configText = "local\0core.bare\nfalse\0command\0core.fsmonitor\nfalse\0";
+  let mergeTreeCalls = 0;
+  let driverConfigured = false;
+  let mergeTreeFail = false;
+  const makeObs = (env: Readonly<Record<string, string | undefined>>) => {
+    const git: Git = (args, input) => {
+      if (args.includes("cat-file") && args.includes("--batch-check=%(objectname) %(objecttype)")) {
+        const names = new TextDecoder().decode(input).trimEnd().split("\n");
+        return gitResult(
+          0,
+          names
+            .map((n) => (n.endsWith("^{tree}") ? `${NEW_TREE} tree` : `${n} commit`))
+            .join("\n") + "\n",
+        );
+      }
+      if (args.includes("cat-file") && args.includes("-t")) return gitResult(0, "tree\n");
+      if (args.includes("config") && args.includes("--show-scope")) {
+        return gitResult(
+          0,
+          driverConfigured
+            ? `${configText}local\0merge.custom.driver\ntrue\0local\0merge.default\ncustom\0`
+            : configText,
+        );
+      }
+      if (args.includes("rev-parse") && args.includes("--show-prefix"))
+        return gitResult(0, "\nfalse\nfalse\n\n");
+      if (args.includes("for-each-ref")) return gitResult(0, "");
+      if (args.includes("diff-tree"))
+        return gitResult(0, `:100644 100644 ${"1".repeat(40)} ${"2".repeat(40)} M\0file.txt\0`);
+      if (args.includes("check-attr"))
+        return gitResult(
+          0,
+          ["merge", "diff", "filter", "text", "crlf", "eol", "ident", "working-tree-encoding"]
+            .map((a) => `file.txt\0${a}\0${a === "merge" ? "custom" : "unspecified"}\0`)
+            .join(""),
+        );
+      if (args.includes("merge-base") && args.includes("--is-ancestor")) return gitResult(0, "");
+      if (args.includes("merge-base") && args.includes("--all"))
+        return gitResult(0, `${OLD_BASE}\n`);
+      if (args.includes("merge-tree")) {
+        mergeTreeCalls += 1;
+        return mergeTreeFail ? gitResult(128, "", "boom") : gitResult(0, `${OLD_TREE}\n`);
+      }
+      return gitResult(0, `${OLD_TREE}\n`);
+    };
+    const obs = new VersionObservation(git, "/checkout", SUBJECT, null, {
+      env,
+      replayCache: shared,
+    });
+    obs.loadObjects({ base: NEW_BASE, head: NEW_HEAD }, { base: OLD_BASE, head: OLD_HEAD });
+    return obs;
+  };
+  const prior = { base: OLD_BASE, head: OLD_HEAD, run_id: "prior" };
+  // 1. Warm the shared cache cleanly.
+  assert.equal(makeObs({}).compare(prior, newFacts).kind, "patch-changed");
+  assert.equal(mergeTreeCalls, 1);
+  // 2. Same env + same config hits the cache without a second merge-tree.
+  assert.equal(makeObs({}).compare(prior, newFacts).kind, "patch-changed");
+  assert.equal(mergeTreeCalls, 1);
+  // 3. GIT_CONFIG_COUNT change invalidates the cache key.
+  assert.equal(
+    makeObs({
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "merge.custom.driver",
+      GIT_CONFIG_VALUE_0: "true",
+    }).compare(prior, newFacts).kind,
+    "patch-changed",
+  );
+  assert.equal(mergeTreeCalls, 2);
+  // 4. Local config edit with driver causes cache miss and defers before merge-tree.
+  driverConfigured = true;
+  assert.throws(() => makeObs({}).compare(prior, newFacts), {
+    message: "cap replay uses merge driver",
+  });
+  assert.equal(mergeTreeCalls, 2);
+  // 5. Unavailable is NOT cached.
+  driverConfigured = false;
+  configText =
+    "local\0core.bare\nfalse\0local\0core.logallrefupdates\ntrue\0command\0core.fsmonitor\nfalse\0";
+  mergeTreeFail = true;
+  assert.equal(makeObs({}).compare(prior, newFacts).kind, "unknown");
+  assert.equal(mergeTreeCalls, 3);
+  assert.equal(makeObs({}).compare(prior, newFacts).kind, "unknown");
+  assert.equal(mergeTreeCalls, 4);
 });

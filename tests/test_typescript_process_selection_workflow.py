@@ -158,8 +158,17 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             jobs["ts-references"],
         )
         self.assertIn("timeout-minutes: 15\n", jobs["ts-references"])
+        self.assertIn(
+            "    strategy:\n      fail-fast: false\n      matrix:\n"
+            '        shard: ["1/4", "2/4", "3/4", "4/4"]\n',
+            jobs["ts-references"],
+        )
+        self.assertIn("AO_REFERENCES_SHARD: ${{ matrix.shard }}", jobs["ts-references"])
         self.assertIn("      - *build-test-cli\n", jobs["ts-references"])
-        self.assertIn("run: pnpm exec node tooling/run-tests.ts --group references\n", jobs["ts-references"])
+        self.assertIn(
+            'run: pnpm exec node tooling/run-tests.ts --group references --shard "$AO_REFERENCES_SHARD"\n',
+            jobs["ts-references"],
+        )
         for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
                      "Run fast gates", "Check production dependencies", "Check added comments"):
             self.assertIn(f"- name: {step}\n", aggregate)

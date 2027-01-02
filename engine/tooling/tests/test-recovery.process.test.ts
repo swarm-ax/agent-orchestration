@@ -223,6 +223,7 @@ async function inject(
   pressure = "high",
   group: "process" | "unit" = "process",
   concurrency = "4",
+  extraPreload = "",
 ) {
   const cwd = mkdtempSync(join(scratchRoot(), "ao-recovery-"));
   writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
@@ -237,7 +238,7 @@ async function inject(
     process.execPath,
     [
       "--import",
-      `data:text/javascript,${encodeURIComponent(syntheticPressure)}`,
+      `data:text/javascript,${encodeURIComponent(syntheticPressure + extraPreload)}`,
       runner,
       ...groupArgs,
     ],
@@ -553,6 +554,44 @@ void test("process recovery and signal handling", { concurrency: 4 }, async (sui
           parsed.artifact.entries.map(({ file, tests, triggers }) => ({ file, tests, triggers })),
           [{ file: "fixture-0.test.ts", tests: ["slow operation"], triggers: ["cpuSome"] }],
         );
+      },
+    ),
+    suite.test(
+      "unit group isolated retry taking 5s keeps the 12s default performance-margin threshold",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const isolatedFiveSeconds = `
+import childProcess from "node:child_process";
+let offset = 0;
+const realNow = performance.now.bind(performance);
+performance.now = () => realNow() + offset;
+const realSpawn = childProcess.spawn;
+childProcess.spawn = (...args) => {
+  const child = realSpawn(...args);
+  if (fs.existsSync("fixture-0.test.ts.attempted")) {
+    child.prependOnceListener("close", () => {
+      offset += 5_000;
+    });
+  }
+  return child;
+};
+syncBuiltinESMExports();
+`;
+        const result = await inject(t, [timeoutFixture], "high", "unit", "4", isolatedFiveSeconds);
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        const parsed = parseFlakyRecoveryArtifact(
+          JSON.parse(readFileSync(result.artifact, "utf8")),
+        );
+        assert.ok(parsed.ok, parsed.reason ?? "");
+        const [entry] = parsed.artifact.entries;
+        assert.ok(entry !== undefined);
+        assert.ok(entry.isolatedDurationMs !== null);
+        assert.ok(
+          entry.isolatedDurationMs >= 5_000 && entry.isolatedDurationMs < 12_000,
+          `expected isolated duration around 5000ms, got ${entry.isolatedDurationMs}`,
+        );
+        assert.equal(entry.performanceMarginWarning, false);
+        assert.doesNotMatch(readFileSync(result.summary, "utf8"), /performance-margin/u);
       },
     ),
     suite.test(

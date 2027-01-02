@@ -262,6 +262,9 @@ export function gatherFacts(reader: FactReader, remote: string, range: GatherRan
     policy,
     error,
     local,
+    ...(local === null && (out.code !== 1 || out.stdout !== "" || authorized === undefined)
+      ? { localReadFailed: true }
+      : {}),
     authority,
     compatibilityWarnings,
     skillHold,

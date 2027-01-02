@@ -2,6 +2,8 @@
 // The evidence pass still uses Git's actual merge and remerge diff.
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
+import { gitCmd } from "./version-observation.ts";
+export { gitCmd };
 import { matchesUnionBlob } from "./version-union-conflict.ts";
 
 type Range = { base: string; head: string };
@@ -84,14 +86,31 @@ function checkMergeAttributes(git: rev.Git, old: Range, next: Range, path: strin
   }
 }
 
+const SAFE_FLAGS = "-c core.fsmonitor=false -c core.hooksPath=/dev/null".split(" ");
+const ISO_FLAGS = [...SAFE_FLAGS, "--no-lazy-fetch"];
+const PROMISOR_RE = String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`;
+
+function isolateProbeGit(git: rev.Git): rev.Git {
+  let noLazy = true;
+  return (args, input) => {
+    const res = git([...(noLazy ? ISO_FLAGS : SAFE_FLAGS), ...args], input);
+    if (!noLazy || res.code !== 129 || !res.stderr.includes("no-lazy-fetch")) return res;
+    if (git([...SAFE_FLAGS, "config", "--get-regexp", PROMISOR_RE]).code !== 1)
+      return defer("cap replay requires lazy fetch");
+    noLazy = false;
+    return git([...SAFE_FLAGS, ...args], input);
+  };
+}
+
 // Disjoint additions and modifications of regular files need no content merge or rename detection.
 // Compare the complete raw patch (including both object IDs and modes) on the new base.
 export function probeReplay(
-  git: rev.Git,
+  rawGit: rev.Git,
   old: Range,
   next: Range,
   options: { allowUnionConflict?: boolean; proveChange?: boolean } = {},
 ): boolean | "changed" | "conflict" | undefined {
+  const git = isolateProbeGit(rawGit);
   const upstream = changes(git, old.base, next.base);
   const patch = changes(git, old.base, old.head);
   if (!upstream || !patch) return undefined;
@@ -135,7 +154,7 @@ function probeContent(git: Git, old: Range, next: Range) {
   const seen = { shared: false };
   const same = probeReplay(
     (args, input) => {
-      seen.shared ||= args[0] === "check-attr";
+      seen.shared ||= gitCmd(args)[0] === "check-attr";
       return git(args, input);
     },
     old,

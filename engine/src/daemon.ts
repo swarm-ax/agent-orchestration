@@ -104,6 +104,7 @@ function responder(
         ts_backend: tsBackend,
         worker_alive: worker.alive(),
         lane2_workers: lanePool.workerCount,
+        lane2_timeout_ms: lanePool.timeoutMs,
         services: request.method === "daemon.health" ? services.status() : undefined,
         fallbacks:
           request.method === "daemon.health"

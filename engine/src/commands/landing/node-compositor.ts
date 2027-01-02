@@ -36,7 +36,7 @@ export function nodeCompositorPorts(
   let snap = nr.governanceSnapshot(activeLedger, o.env);
   let plan: nr.PlanSession | undefined;
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
-  let verifyInputs: () => void = () => undefined;
+  let verifyInputs: (final?: boolean) => void = () => undefined;
   let precheckChanges: (() => void) | undefined;
   const locks = f.landingReviewsLock(
     o.env,
@@ -211,13 +211,16 @@ export function nodeCompositorPorts(
         realpath: () => files.realpath(activeLedger),
         current: () => snap.advanceIfUnaffected(snap.revision()),
         inputs: () => verifyInputs(),
-        deadline: () => gitDl ?? undefined,
+        finalInputs: () => verifyInputs(true),
+        checkDeadline: () => nf.checkReceiptDeadline(env),
+        deadline: () => env.gitDeadline?.() ?? undefined,
       });
       const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared, plan };
       const facts = nf.nodePreflightFacts(env, { ...ports });
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
       const res = ld.landingInputs(lIn);
       if ("rc" in res) return nr.stopHold<NodeGate>(a, gate, res, "preflight", emit);
+      plan?.pin(nf.receiptProbe(env, repoDir, res.target));
       // A plan's holds replay the arguments as given, before the range is inferred into `a`.
       const replay = a["plan"] === true ? { ...res.replay } : res.replay;
       Object.assign(a, res.a);
@@ -242,15 +245,7 @@ export function nodeCompositorPorts(
         snap.ensureLoaded();
         return snap.entries() ?? [];
       };
-      const pfO = {
-        a,
-        replay,
-        repoDir,
-        assets,
-        rawAssets,
-        targetPolicy: policy,
-        ledgerPath,
-      };
+      const pfO = { a, replay, repoDir, assets, rawAssets, targetPolicy: policy, ledgerPath };
       const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
         nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git);
@@ -289,6 +284,7 @@ export function nodeCompositorPorts(
         return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
       }
       Object.assign(pre.gate, { repo: res.repo });
+      if (plan) pre.gate.pinPlanRepo(res.repo);
       const router = plan?.route(facts.router) ?? facts.router;
       const identity = { repo: res.repo, fixedRepo: res.fixedRepo, router };
       const result: NodePol = { assets, ledgerPath, lp: res, parsed: policy, ...identity };

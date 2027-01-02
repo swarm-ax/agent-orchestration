@@ -89,6 +89,11 @@ function validUtf8(bytes: Uint8Array): boolean {
 function hasBinaryPatch(text: string): boolean {
   return text.startsWith("GIT binary patch\n") || text.includes("\nGIT binary patch\n");
 }
+const PROMISOR_RE = String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`;
+const isPromisorMissing = (git: ad.Git, stderr: string): boolean =>
+  git(["config", "--get-regexp", PROMISOR_RE]).code === 0 ||
+  stderr.includes("lazy fetch") ||
+  stderr.includes("promisor");
 function nodePatchId(
   dir: string,
   env: h.Env,
@@ -96,16 +101,23 @@ function nodePatchId(
   head: unknown,
 ): { readonly patch?: readonly [string, string]; readonly diff?: string } {
   if (typeof base !== "string" || typeof head !== "string") return {};
-  const options = { cwd: dir, env, keepEnv: Object.keys(env) };
-  const git = ad.reviewGit(spawnUtf8Exec, options);
+  const merged = { ...env, ...GIT_ENV };
+  const options = { cwd: dir, env: merged, keepEnv: Object.keys(merged) };
+  const baseGit = ad.reviewGit(spawnUtf8Exec, options);
+  const git: ad.Git = (args, input) => baseGit([...GIT_FLAGS, ...args], input);
   const d = git([...DIFF, base, head, "--"]);
-  if (d.code !== 0) return {};
+  if (d.code !== 0) {
+    // Under GIT_NO_LAZY_FETCH=1 a missing promisor blob makes `git diff` fail; defer before
+    // recordPatch() emits a divergent version_diff="unreadable" row without patch_id.
+    if (isPromisorMissing(git, d.stderr)) throw new h.Defer("patch diff requires lazy fetch");
+    return {};
+  }
   const bytePipe = !validUtf8(d.stdoutBytes) || d.stdoutBytes.includes(0);
   if (bytePipe && d.stdoutBytes.length > BYTE_PIPE_LIMIT)
     throw new h.Defer("binary or non-UTF-8 diff needs Python");
   const raw = bytePipe || hasBinaryPatch(d.stdout);
-  const patchGit = bytePipe ? ad.reviewGit(spawnPatchBytes, options) : git;
-  const id = patchGit(["patch-id", "--verbatim"], d.stdoutBytes);
+  const patchBase = bytePipe ? ad.reviewGit(spawnPatchBytes, options) : baseGit;
+  const id = patchBase([...GIT_FLAGS, "patch-id", "--verbatim"], d.stdoutBytes);
   if (bytePipe && (id.code === GIT_TIMEOUT_CODE || id.code === GIT_SPAWN_CODE))
     throw new h.Defer("binary or non-UTF-8 diff needs Python");
   const words = id.stdout.trim().split(h.SPACES);
@@ -138,6 +150,8 @@ function buildPatchHooks(
   retry: (r: h.Row, runs: readonly string[]) => string,
 ): ad.CapHooks["patch"] {
   let latest: { obs: VersionObservation; facts: VersionFacts } | undefined;
+  let cachedObs: { subject: string; obs: VersionObservation } | undefined;
+  const targetOf = observedTargetOf(inp.target);
   const git = inputGit(dir, env);
   return {
     retry,
@@ -154,7 +168,13 @@ function buildPatchHooks(
         : h.isStr(inp.record.run_id)
           ? inp.record.run_id
           : "";
-      const obs = new VersionObservation(git, dir, subject, observedTargetOf(inp.target));
+      const obs =
+        cachedObs?.subject === subject
+          ? cachedObs.obs
+          : (cachedObs = {
+              subject,
+              obs: new VersionObservation(git, dir, subject, targetOf, { env }),
+            }).obs;
       obs.loadObjects(row, prior);
       const resolved = typeof row.base === "string" ? row.base : "";
       const facts = obs.read(row, { kind: "manual", identifier: runId }, target, resolved);
