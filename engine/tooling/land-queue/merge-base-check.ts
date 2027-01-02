@@ -22,9 +22,6 @@ const PARENT_GIT_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDE
 const shellWord = (value: string) =>
   /^[\w./:-]+$/u.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 
-const isSafeRef = (ref: string) =>
-  ref.length > 0 && !ref.startsWith("-") && !ref.includes("..") && !/[\s\0~^:?*[\\]/u.test(ref);
-
 function safeEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
   for (const key of PARENT_GIT_VARS) delete env[key];
@@ -55,35 +52,41 @@ function hasLocalCommit(dir: string, spec: string, env?: NodeJS.ProcessEnv): boo
   return res.status === 0 && res.error === undefined;
 }
 
-function resolveLocalBase(
-  dir: string,
-  pull: MergeBasePull,
-  env?: NodeJS.ProcessEnv,
-): { commit: string; label: string } | { skipped: string } {
-  const tracking = `refs/remotes/origin/${pull.baseRef}`;
-  if (isSafeRef(pull.baseRef) && hasLocalCommit(dir, tracking, env)) {
-    const rev = runGit(dir, ["rev-parse", "--verify", `${tracking}^{commit}`], env);
-    const sha = rev.stdout.trim();
-    if (rev.status === 0 && isSha(sha)) {
-      return { commit: sha, label: `origin/${pull.baseRef}` };
-    }
-  }
-  if (isSha(pull.baseSha) && hasLocalCommit(dir, pull.baseSha, env)) {
-    return { commit: pull.baseSha, label: `${pull.baseSha.slice(0, 12)} (${pull.baseRef})` };
-  }
-  return {
-    skipped: `base ref origin/${pull.baseRef} and ${pull.baseSha.slice(0, 12)} not available locally`,
-  };
+function isShallowRepo(dir: string, env?: NodeJS.ProcessEnv): boolean {
+  const res = runGit(dir, ["rev-parse", "--is-shallow-repository"], env);
+  return res.status === 0 && res.error === undefined && res.stdout.trim() === "true";
 }
 
-function fixCommand(baseRef: string): string {
+function fixGuidance(baseRef: string): string {
   const arg = shellWord(baseRef);
-  return `git fetch origin ${arg} && git rebase origin/${arg} && git push --force-with-lease`;
+  return `git fetch origin ${arg} && git rebase origin/${arg}; inspect git diff origin/${arg} to confirm all PR changes and merge resolutions are preserved before running git push --force-with-lease`;
+}
+
+function noMergeBaseResult(
+  dir: string,
+  pull: MergeBasePull,
+  baseLabel: string,
+  env?: NodeJS.ProcessEnv,
+): MergeBaseCheckResult {
+  if (isShallowRepo(dir, env)) {
+    return {
+      status: "skipped",
+      reason: "shallow clone cannot verify merge base (run: git fetch --unshallow)",
+    };
+  }
+  return {
+    status: "refused",
+    lines: [
+      `rejected: #${pull.number} no-unique-merge-base (unrelated histories between ${baseLabel} and ${pull.headSha.slice(0, 12)}: 0 merge bases)`,
+      `next: verify PR base branch '${pull.baseRef}' or run ${fixGuidance(pull.baseRef)}`,
+    ],
+  };
 }
 
 /**
  * Fast local `git merge-base --all` pre-check before `enqueue` mutates GitHub labels.
- * Never triggers implicit network fetches (e.g. on partial clones).
+ * Always checks the exact `pull.baseSha` reported by GitHub, never a stale local ref,
+ * and never triggers implicit network fetches (e.g. on partial clones).
  */
 export function checkUniqueMergeBase(
   repoDir: string,
@@ -98,13 +101,17 @@ export function checkUniqueMergeBase(
   if (!isSha(pull.headSha) || !hasLocalCommit(dir, pull.headSha, env)) {
     return {
       status: "skipped",
-      reason: `head commit ${pull.headSha.slice(0, 12)} not available locally`,
+      reason: `head commit ${pull.headSha.slice(0, 12)} not available locally (run: git fetch origin refs/pull/${pull.number}/head)`,
     };
   }
-  const target = resolveLocalBase(dir, pull, env);
-  if ("skipped" in target) return { status: "skipped", reason: target.skipped };
-
-  const res = runGit(dir, ["merge-base", "--all", target.commit, pull.headSha], env);
+  if (!isSha(pull.baseSha) || !hasLocalCommit(dir, pull.baseSha, env)) {
+    return {
+      status: "skipped",
+      reason: `base commit ${pull.baseSha.slice(0, 12)} not available locally (run: git fetch origin ${shellWord(pull.baseRef)})`,
+    };
+  }
+  const baseLabel = `origin/${pull.baseRef} (${pull.baseSha.slice(0, 12)})`;
+  const res = runGit(dir, ["merge-base", "--all", pull.baseSha, pull.headSha], env);
   if (res.status === 0 && res.error === undefined) {
     const bases = [
       ...new Set(
@@ -122,27 +129,15 @@ export function checkUniqueMergeBase(
       return {
         status: "refused",
         lines: [
-          `rejected: #${pull.number} no-unique-merge-base (criss-cross history between ${target.label} and ${pull.headSha.slice(0, 12)}: ${bases.length} merge bases: ${shortBases})`,
-          `next: ${fixCommand(pull.baseRef)}`,
+          `rejected: #${pull.number} no-unique-merge-base (criss-cross history between ${baseLabel} and ${pull.headSha.slice(0, 12)}: ${bases.length} merge bases: ${shortBases})`,
+          `next: ${fixGuidance(pull.baseRef)}`,
         ],
       };
     }
-    return {
-      status: "refused",
-      lines: [
-        `rejected: #${pull.number} no-unique-merge-base (unrelated histories between ${target.label} and ${pull.headSha.slice(0, 12)}: 0 merge bases)`,
-        `next: verify PR base branch '${pull.baseRef}' or run ${fixCommand(pull.baseRef)}`,
-      ],
-    };
+    return noMergeBaseResult(dir, pull, baseLabel, env);
   }
   if (res.status === 1 && res.error === undefined) {
-    return {
-      status: "refused",
-      lines: [
-        `rejected: #${pull.number} no-unique-merge-base (unrelated histories between ${target.label} and ${pull.headSha.slice(0, 12)}: 0 merge bases)`,
-        `next: verify PR base branch '${pull.baseRef}' or run ${fixCommand(pull.baseRef)}`,
-      ],
-    };
+    return noMergeBaseResult(dir, pull, baseLabel, env);
   }
   const raw =
     res.stderr !== "" ? res.stderr : (res.error?.message ?? `git exited ${String(res.status)}`);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -14,16 +14,38 @@ const NAMES = ["validate", "typescript", "Native engine (ubuntu-22.04)"];
 const PARENT_GIT_VARS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"] as const;
 
 function hermeticEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env["PATH"],
+    TMPDIR: process.env["TMPDIR"],
+    LANG: process.env["LANG"],
+    LC_ALL: process.env["LC_ALL"],
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.org",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.org",
+  };
   for (const key of PARENT_GIT_VARS) delete env[key];
-  env["GIT_CONFIG_NOSYSTEM"] = "1";
-  env["GIT_CONFIG_GLOBAL"] = "/dev/null";
-  env["GIT_TERMINAL_PROMPT"] = "0";
-  env["GIT_AUTHOR_NAME"] = "Test";
-  env["GIT_AUTHOR_EMAIL"] = "test@example.org";
-  env["GIT_COMMITTER_NAME"] = "Test";
-  env["GIT_COMMITTER_EMAIL"] = "test@example.org";
   return env;
+}
+
+function isolatedCliEnv(t: TestContext): NodeJS.ProcessEnv {
+  const sandbox = tempDir(t, "ao-mb-env-");
+  const sub = (name: string) => {
+    const dir = join(sandbox, name);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+  return {
+    ...hermeticEnv(),
+    HOME: sub("home"),
+    XDG_STATE_HOME: sub("state"),
+    XDG_CONFIG_HOME: sub("config"),
+    XDG_DATA_HOME: sub("data"),
+    XDG_CACHE_HOME: sub("cache"),
+  };
 }
 
 function shGit(cwd: string, args: string[]): string {
@@ -99,15 +121,18 @@ function setupCrissCross(t: TestContext, baseBranch = "main") {
   return { origin, work, rootSha, shaA, shaB, baseSha, headSha, baseBranch };
 }
 
-function forge(opts: {
-  prNumber?: number;
-  baseRef: string;
-  baseSha: string;
-  headSha: string;
-  runCheck?: CliDeps["runCheck"];
-  labels?: string[];
-  extraPulls?: Record<string, unknown>[];
-}) {
+function forge(
+  t: TestContext,
+  opts: {
+    prNumber?: number;
+    baseRef: string;
+    baseSha: string;
+    headSha: string;
+    runCheck?: CliDeps["runCheck"];
+    labels?: string[];
+    extraPulls?: Record<string, unknown>[];
+  },
+) {
   const number = opts.prNumber ?? 3829;
   const writes: string[] = [];
   const lines: string[] = [];
@@ -154,7 +179,7 @@ function forge(opts: {
     },
   });
   const deps: CliDeps = {
-    env: hermeticEnv(),
+    env: isolatedCliEnv(t),
     runCheck: opts.runCheck ?? ((bin) => (bin === "git" ? opts.baseSha : "")),
     github: { ...github, overlapPulls: restStubs.overlapPulls },
     readState: () => null,
@@ -170,7 +195,7 @@ function forge(opts: {
 
 void test("criss-cross history refuses enqueue before labeling, and printed fix collapses merge-base to 1 SHA", async (t) => {
   const fx = setupCrissCross(t, "main");
-  const f = forge({ baseRef: "main", baseSha: fx.rootSha, headSha: fx.headSha });
+  const f = forge(t, { baseRef: "main", baseSha: fx.baseSha, headSha: fx.headSha });
   const code = await f.run("--repo-dir", fx.work);
 
   assert.equal(code, 1);
@@ -184,28 +209,27 @@ void test("criss-cross history refuses enqueue before labeling, and printed fix 
 
   const nextLine = f.lines.find((line) => line.startsWith("next: "));
   assert.ok(nextLine !== undefined, `expected a 'next: ' fix command line, got:\n${text}`);
-  const fix = nextLine.slice("next: ".length);
-  assert.equal(
-    fix,
-    "git fetch origin main && git rebase origin/main && git push --force-with-lease",
-  );
+  assert.ok(!nextLine.includes("&& git push"), `must not chain force-push: ${nextLine}`);
+  assert.match(nextLine, /git fetch origin main && git rebase origin\/main/u);
+  assert.match(nextLine, /git diff origin\/main/u);
+  assert.match(nextLine, /git push --force-with-lease/u);
 
-  // Running the exact printed fix command collapses merge-base --all to a single unique SHA.
-  sh(fx.work, fix);
+  // Running the rebase step collapses merge-base --all to a single unique SHA.
+  sh(fx.work, "git fetch origin main && git rebase origin/main");
   const newHead = shGit(fx.work, ["rev-parse", "HEAD"]);
-  const afterBases = shGit(fx.work, ["merge-base", "--all", "origin/main", newHead])
+  const afterBases = shGit(fx.work, ["merge-base", "--all", fx.baseSha, newHead])
     .split("\n")
     .filter(Boolean);
   assert.deepEqual(afterBases, [fx.baseSha]);
 
-  const ok = forge({ baseRef: "main", baseSha: fx.baseSha, headSha: newHead });
+  const ok = forge(t, { baseRef: "main", baseSha: fx.baseSha, headSha: newHead });
   assert.equal(await ok.run("--repo-dir", fx.work), 0);
   assert.ok(ok.writes.some((w) => w.startsWith("POST issues/3829/labels")));
 });
 
 void test("criss-cross check also runs for --urgent and refuses without adding land-urgent", async (t) => {
   const fx = setupCrissCross(t, "main");
-  const f = forge({ baseRef: "main", baseSha: fx.rootSha, headSha: fx.headSha });
+  const f = forge(t, { baseRef: "main", baseSha: fx.baseSha, headSha: fx.headSha });
   assert.equal(await f.run("--urgent", "--repo-dir", fx.work), 1);
   assert.deepEqual(f.writes, []);
 });
@@ -222,9 +246,9 @@ void test("stacked PR base branch (baseRef != main) detects criss-cross and prin
     base: { ref: "main", sha: fx.rootSha },
     labels: [],
   };
-  const f = forge({
+  const f = forge(t, {
     baseRef: "feat/stack-3806",
-    baseSha: fx.rootSha,
+    baseSha: fx.baseSha,
     headSha: fx.headSha,
     extraPulls: [ancestor],
   });
@@ -233,16 +257,77 @@ void test("stacked PR base branch (baseRef != main) detects criss-cross and prin
   assert.equal(code, 1);
   assert.deepEqual(f.writes, []);
   const nextLine = f.lines.find((line) => line.startsWith("next: "));
-  assert.equal(
+  assert.ok(nextLine !== undefined);
+  assert.ok(!nextLine.includes("&& git push"), `must not chain force-push: ${nextLine}`);
+  assert.match(
     nextLine,
-    "next: git fetch origin feat/stack-3806 && git rebase origin/feat/stack-3806 && git push --force-with-lease",
+    /git fetch origin feat\/stack-3806 && git rebase origin\/feat\/stack-3806/u,
   );
-  sh(fx.work, nextLine.slice("next: ".length));
+  assert.match(nextLine, /git diff origin\/feat\/stack-3806/u);
+  sh(fx.work, "git fetch origin feat/stack-3806 && git rebase origin/feat/stack-3806");
   const newHead = shGit(fx.work, ["rev-parse", "HEAD"]);
-  const afterBases = shGit(fx.work, ["merge-base", "--all", "origin/feat/stack-3806", newHead])
+  const afterBases = shGit(fx.work, ["merge-base", "--all", fx.baseSha, newHead])
     .split("\n")
     .filter(Boolean);
   assert.deepEqual(afterBases, [fx.baseSha]);
+});
+
+void test("F1: stale local origin/<base> does not cause a false pass or false refusal", async (t) => {
+  // (a) Local origin/main is stale (rootSha -> 1 merge base), but pull.baseSha is fx.baseSha (2 merge bases) -> REFUSE.
+  const fx = setupCrissCross(t, "main");
+  shGit(fx.work, ["update-ref", "refs/remotes/origin/main", fx.rootSha]);
+  const falsePass = forge(t, { baseRef: "main", baseSha: fx.baseSha, headSha: fx.headSha });
+  assert.equal(await falsePass.run("--repo-dir", fx.work), 1);
+  assert.deepEqual(falsePass.writes, []);
+
+  // (b) Local origin/main has criss-cross (2 merge bases), but pull.baseSha is fx.rootSha (1 merge base) -> PASS.
+  shGit(fx.work, ["update-ref", "refs/remotes/origin/main", fx.baseSha]);
+  const falseRefusal = forge(t, { baseRef: "main", baseSha: fx.rootSha, headSha: fx.headSha });
+  assert.equal(await falseRefusal.run("--repo-dir", fx.work), 0);
+  assert.ok(falseRefusal.writes.some((w) => w.startsWith("POST issues/3829/labels")));
+
+  // (c) pull.baseSha missing locally -> SKIP with 1-line warning (no false refusal).
+  const missingBase = checkUniqueMergeBase(
+    fx.work,
+    { number: 3829, baseRef: "main", baseSha: "d".repeat(40), headSha: fx.headSha },
+    hermeticEnv(),
+  );
+  assert.equal(missingBase.status, "skipped");
+  assert.match(missingBase.reason, /git fetch/u);
+});
+
+void test("F2: shallow clone skips inconclusive 0-merge-base result instead of refusing", async (t) => {
+  const dir = tempDir(t, "ao-mb-shallow-");
+  const origin = join(dir, "origin.git");
+  const full = join(dir, "full");
+  const shallow = join(dir, "shallow");
+  mkdirSync(origin);
+  shGit(origin, ["init", "--bare", "-q", "-b", "main"]);
+  shGit(dir, ["clone", "-q", origin, full]);
+  shGit(full, ["checkout", "-qb", "main"]);
+  commitFile(full, "r.txt", "r\n", "root");
+  commitFile(full, "m1.txt", "m1\n", "m1");
+  const baseSha = commitFile(full, "m2.txt", "m2\n", "m2");
+  shGit(full, ["push", "-q", "origin", "main"]);
+  shGit(full, ["checkout", "-qb", "feature", "HEAD~2"]);
+  commitFile(full, "f1.txt", "f1\n", "f1");
+  const headSha = commitFile(full, "f2.txt", "f2\n", "f2");
+  shGit(full, ["push", "-q", "origin", "feature"]);
+
+  shGit(dir, ["clone", "-q", "--depth=1", "--no-single-branch", `file://${origin}`, shallow]);
+  assert.equal(shGit(shallow, ["rev-parse", "--is-shallow-repository"]), "true");
+
+  const res = checkUniqueMergeBase(
+    shallow,
+    { number: 12, baseRef: "main", baseSha, headSha },
+    hermeticEnv(),
+  );
+  assert.equal(res.status, "skipped");
+  assert.match(res.reason, /shallow/u);
+
+  const f = forge(t, { prNumber: 12, baseRef: "main", baseSha, headSha });
+  assert.equal(await f.run("--repo-dir", shallow), 0);
+  assert.ok(f.writes.some((w) => w.startsWith("POST issues/12/labels")));
 });
 
 void test("normal single merge base passes silently", (t) => {
@@ -303,7 +388,7 @@ void test("unrelated histories (0 merge bases) refuse cleanly before labeling", 
   shGit(work, ["rm", "-rfq", "."]);
   const headSha = commitFile(work, "orphan.txt", "o\n", "orphan");
 
-  const f = forge({ baseRef: "main", baseSha, headSha });
+  const f = forge(t, { baseRef: "main", baseSha, headSha });
   assert.equal(await f.run("--repo-dir", work), 1);
   assert.deepEqual(f.writes, []);
   assert.match(f.lines.join("\n"), /unrelated histories/u);
@@ -327,4 +412,49 @@ void test("partial clone never triggers an implicit network fetch", (t) => {
     hermeticEnv(),
   );
   assert.equal(res.status, "skipped");
+});
+
+void test("test harness never writes to parent HOME/XDG_STATE_HOME queue-watch state", async (t) => {
+  const decoyRoot = tempDir(t, "ao-mb-decoy-");
+  const decoyHome = join(decoyRoot, "home");
+  const decoyState = join(decoyRoot, "state");
+  const decoyWatchDir = join(decoyState, "agent-orchestration", "queue-watch");
+  mkdirSync(decoyHome, { recursive: true });
+  mkdirSync(decoyWatchDir, { recursive: true });
+  writeFileSync(join(decoyWatchDir, "enabled"), "");
+
+  const prev = {
+    HOME: process.env["HOME"],
+    XDG_STATE_HOME: process.env["XDG_STATE_HOME"],
+    T3CODE_THREAD_ID: process.env["T3CODE_THREAD_ID"],
+  };
+  process.env["HOME"] = decoyHome;
+  process.env["XDG_STATE_HOME"] = decoyState;
+  process.env["T3CODE_THREAD_ID"] = "decoy-thread-id";
+  t.after(() => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const dir = tempDir(t, "ao-mb-iso-");
+  const origin = join(dir, "origin.git");
+  const work = join(dir, "work");
+  mkdirSync(origin);
+  shGit(origin, ["init", "--bare", "-q", "-b", "main"]);
+  shGit(dir, ["clone", "-q", origin, work]);
+  shGit(work, ["checkout", "-qb", "main"]);
+  const baseSha = commitFile(work, "a.txt", "a\n", "base");
+  shGit(work, ["push", "-q", "origin", "main"]);
+  shGit(work, ["checkout", "-qb", "feature"]);
+  const headSha = commitFile(work, "b.txt", "b\n", "feature");
+
+  const f = forge(t, { prNumber: 77, baseRef: "main", baseSha, headSha });
+  assert.equal(await f.run("--repo-dir", work), 0);
+  assert.ok(f.writes.some((w) => w.startsWith("POST issues/77/labels")));
+
+  assert.deepEqual(readdirSync(decoyWatchDir), ["enabled"]);
+  assert.equal(existsSync(join(decoyWatchDir, "watches")), false);
+  assert.deepEqual(readdirSync(decoyHome), []);
 });
