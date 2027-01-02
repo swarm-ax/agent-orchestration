@@ -1,4 +1,3 @@
-import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import {
   linkSync,
@@ -16,6 +15,7 @@ import { replaceFile, sha256, stagePath, syncDir, writeStaged } from "../install
 import { SKILL_COMMAND, SKILL_DIR_ENV } from "../skill-dir.ts";
 import { hasServiceLease, RETRY_ACTION } from "./health.ts";
 import { checkServiceEnvironment, serviceEnvironment } from "./service-environment.ts";
+import { assertIsolatedTestPath, assertIsolatedTestState } from "./state-dir.ts";
 import { stateDir, tryLock, type Env } from "./store.ts";
 
 const UNIT = "ao-queue-watch.service";
@@ -25,7 +25,7 @@ const RETRY = "action: fix the error and rerun";
 
 const absolute = (path = "") => (isAbsolute(path) ? path : "");
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
-const digest = (text: string) => sha256(Buffer.from(text));
+const digest = (text: string) => sha256(new TextEncoder().encode(text));
 
 function plain(value: string): string {
   for (const char of value)
@@ -213,24 +213,35 @@ function waitForService(dir: string): void {
   );
 }
 
+function serviceUnitPath(env: Env, platform: string): string {
+  const home = absolute(env["HOME"]);
+  if (platform === "linux") {
+    const config = absolute(env["XDG_CONFIG_HOME"]) || (home === "" ? "" : join(home, ".config"));
+    return config === "" ? "" : join(config, "systemd", "user", UNIT);
+  }
+  return home === "" ? "" : join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
+}
+
 export function runServiceInstall(
   command: "install" | "uninstall",
   apply: boolean,
   env: Env,
   platform: string = process.platform,
 ): number {
+  const home = absolute(env["HOME"]);
+  const dir = stateDir(env) ?? "";
+  const path = serviceUnitPath(env, platform);
+  if (dir !== "") assertIsolatedTestState(dir, env);
+  if (path !== "") {
+    assertIsolatedTestPath(dirname(path), env);
+    assertIsolatedTestPath(path, env);
+  }
   const manager = supervisor(platform, env);
   if (!manager.available) {
     console.log(`${RETRY_ACTION} because no supported user supervisor is available`);
     return 0;
   }
-  const home = absolute(env["HOME"]);
-  const dir = stateDir(env) ?? "";
   if (home === "" || dir === "") throw new Error("action: set HOME to an absolute path");
-  const config = absolute(env["XDG_CONFIG_HOME"]) || join(home, ".config");
-  const path = manager.linux
-    ? join(config, "systemd", "user", UNIT)
-    : join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
   const owner = digest(`${path}\n${dir}`);
   const marker = join(dir, "enabled");
   const launcher = command === "install" ? stableLauncher(env) : undefined;
