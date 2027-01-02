@@ -27,6 +27,26 @@ function candidateCheck(job: Job) {
   );
 }
 
+function blameJobs(
+  blocked: boolean,
+  evidence: Job[],
+  jobs: Job[],
+  suites: Record<string, string>,
+): Job[] {
+  return failedJobs(blocked ? evidence : jobs, blocked ? ["preflight"] : Object.keys(suites));
+}
+
+function formatBlamedJob(job: Job, index: number): string {
+  const link = index === 0 ? "" : ` (${job.html_url})`;
+  const detail =
+    job.steps.length > 0
+      ? job.steps.map((step) => step.name).join(", ")
+      : jobConclusion(job) === "timed_out"
+        ? "timed out"
+        : "";
+  return detail ? `- ${job.name}: ${detail}${link}` : `- ${job.name}${link}`;
+}
+
 export async function judge(
   { actions, now }: Pick<Deps, "actions" | "now">,
   wal: Pick<ActiveWal, "infraRetries" | "pulls">,
@@ -62,20 +82,8 @@ export async function judge(
         steps: observeJobs({ preflight }, preflight === "failure" && !hold ? evidence : []),
         ...(hold && preflight === "failure" && { maxInfraRetries: 0 }),
       });
-  const blamed = failedJobs(
-    blocked ? evidence : jobs,
-    blocked ? ["preflight"] : Object.keys(suites),
-  );
-  const failed = blamed.map((job, index) => {
-    const link = index === 0 ? "" : ` (${job.html_url})`;
-    const detail =
-      job.steps.length > 0
-        ? job.steps.map((step) => step.name).join(", ")
-        : jobConclusion(job) === "timed_out"
-          ? "timed out"
-          : "";
-    return detail ? `- ${job.name}: ${detail}${link}` : `- ${job.name}${link}`;
-  });
+  const blamed = blameJobs(blocked, evidence, jobs, suites);
+  const failed = blamed.map(formatBlamedJob);
   return { decision, failed, jobUrl: blamed[0]?.html_url ?? "", nowMs, jobs: blamed };
 }
 
