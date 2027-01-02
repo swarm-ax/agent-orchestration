@@ -70,7 +70,7 @@ void test("the retry command keeps the original --repo spelling", (t) => {
 
 void test("guards that only Python models defer", (t) => {
   const { check } = fixture(t);
-  check([{ ...round, event: "identity-correction" }], "landing identity correction");
+  check([{ ...round, event: "identity-correction" }], "identity-correction");
   check([{ ...round, candidate_parent: "item-6" }], "unnamed landing identity evidence");
   for (const row of [{ result: "findings" }, { findings: ["F1"] }])
     assert.equal(check([{ ...implementation, ...row }]).exitCode, 3);

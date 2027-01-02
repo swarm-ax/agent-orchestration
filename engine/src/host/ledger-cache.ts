@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
+import { pyJsonLoads } from "../commands/landing/forge/py-json.ts";
 import { BRACKETS, hasBareCarriageReturn, lineEnd } from "../commands/ledger/reader.ts";
 import { parseJson } from "../commands/selection/io.ts";
 import { strip as pyStrip } from "../core/yaml.ts";
@@ -666,6 +667,7 @@ function parseGovLine(block: Buffer, from: number, to: number): [Row, number] | 
   try {
     const first: unknown = fastDrop ? JSON.parse(text) : parseJson(text);
     if (!isObj(first)) return null;
+    if (text.includes("\\") || JSON.stringify(first) !== text) pyJsonLoads(text, true, true);
     if (isGovDropped(first.event)) return undefined;
     const row = fastDrop ? parseJson(text) : first;
     return isObj(row) ? [row, text.length] : null;
@@ -676,7 +678,7 @@ function parseGovLine(block: Buffer, from: number, to: number): [Row, number] | 
 
 const GOV_SPEC: ReducedArchiveSpec<GovernanceArchiveSummary> = {
   id: "governance-summary",
-  version: 2,
+  version: 3,
   memo: governanceMemo,
   canPersist: (s) => !hasNegZero(s.entries),
   reduce(fd) {

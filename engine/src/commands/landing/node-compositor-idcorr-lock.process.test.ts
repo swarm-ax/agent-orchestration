@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 
+import { loadGovernanceArchives } from "../../host/ledger-cache.ts";
 import { Defer } from "../review/report-text.ts";
 import { runWithoutPython } from "../shared/standalone.ts";
 import { landCheckCmd, nodeCompositorPorts } from "./entry-p9b.ts";
@@ -205,3 +206,57 @@ void test("direct landingInputs without withSnapshot still defers on identity-co
   assert.equal(s.callCount(), "");
   assert.equal(existsSync(s.receipt), false);
 });
+
+void test("R1-1: --entry 1 without --clear-followup defers before recordGate on identity-correction", (t) => {
+  const s = setup(t, "exec");
+  const body =
+    JSON.stringify({ event: "identity-correction", repo: "demo", ref: TARGET }) + "\n" + s.clean;
+  s.writeLedger(body);
+  const reply = landCheckCmd([...s.args, "--entry", "1"], { cwd: s.fx.repo, env: s.env });
+  assert.deepEqual(reply, { status: "defer", reason: "identity-correction" });
+  assert.equal(readFileSync(s.ledger, "utf8"), body);
+  assert.equal(existsSync(s.ledger + ".gates.json"), false);
+  assert.equal(existsSync(s.ledger + ".gates.lock"), false);
+  assert.equal(existsSync(s.ledger + ".write.lock.sqlite"), false);
+  assert.equal(s.callCount(), "");
+  assert.equal(existsSync(s.receipt), false);
+});
+
+void test("R1-1: clean ledger with --entry 1 without --clear-followup keeps preflight hold", (t) => {
+  const s = setup(t, "exec");
+  s.writeLedger(s.clean);
+  const reply = landCheckCmd([...s.args, "--entry", "1"], { cwd: s.fx.repo, env: s.env });
+  assert.equal(reply.status, "handled");
+  assert.equal(reply.exitCode, 3);
+  assert.equal(s.callCount(), "");
+  assert.equal(existsSync(s.ledger + ".gates.json"), true);
+});
+
+for (const [label, line] of [
+  [
+    "duplicate literal event key",
+    '{"event":"identity-correction","event":"review-round","repo":"demo"}\n',
+  ],
+  [
+    "unicode-escaped second event key targeting usage",
+    '{"event":"identity-correction","ev\\u0065nt":"usage","repo":"demo"}\n',
+  ],
+] as const) {
+  void test(`R1-2: rotated archive with ${label} fails closed before adapter (cold and warm cache)`, (t) => {
+    const s = setup(t, "exec");
+    s.writeLedger(s.clean, line);
+    const archive = s.ledger + ".archive-0000000000000001";
+    // Simulate a pre-existing lossy v2 governance-summary cache file from before this fix.
+    const cacheDir = join(s.fx.dir, "home/.cache/agent-orchestration/ledger-summary");
+    mkdirSync(cacheDir, { recursive: true });
+    loadGovernanceArchives([archive], s.env);
+    const cold = landCheckCmd(s.args, { cwd: s.fx.repo, env: s.env });
+    assert.deepEqual(cold, { status: "defer", reason: "malformed ledger row" });
+    assert.equal(s.callCount(), "");
+    assert.equal(existsSync(s.receipt), false);
+    const warm = landCheckCmd(s.args, { cwd: s.fx.repo, env: s.env });
+    assert.deepEqual(warm, { status: "defer", reason: "malformed ledger row" });
+    assert.equal(s.callCount(), "");
+    assert.equal(existsSync(s.receipt), false);
+  });
+}
