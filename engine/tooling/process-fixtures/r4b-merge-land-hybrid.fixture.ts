@@ -36,6 +36,9 @@ import {
 const NATIVE_BIN = process.env.AO_TEST_NATIVE_BIN;
 const ENGINE_CALL_RE =
   /^agent-orchestration\/engine-calls\/engine-calls-\d{4}-\d{2}-\d{2}\.jsonl$/u;
+const ENGINE_CALL_KEYS = ["at", "command", "defer", "flags", "ms", "skill_version", "stage", "v"];
+const ENGINE_CALL_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+const SEMVER_RE = /^\d+\.\d+\.\d+$/u;
 const CASE_EXCLUDED = new Set([
   "repo",
   "home",
@@ -53,6 +56,7 @@ type YieldSnap = {
   ledgerExists: boolean;
   ledgerSha256: string | null;
   stateTree: TreeEntries;
+  engineCallFiles: Record<string, string>;
   homeTree: TreeEntries;
   caseTree: TreeEntries;
   opsLog: string;
@@ -130,9 +134,14 @@ function snapshotTree(root: string, excludeTop?: ReadonlySet<string>): TreeEntri
       const full = join(dir, name);
       const next = rel === "" ? name : `${rel}/${name}`;
       const st = lstatSync(full);
-      if (st.isDirectory()) walk(full, next);
-      else if (st.isSymbolicLink()) out[next] = `SYMLINK:${readlinkSync(full)}`;
-      else out[next] = sha256Hex(readFileSync(full));
+      if (st.isSymbolicLink()) {
+        out[next] = `symlink:${readlinkSync(full)}`;
+      } else if (st.isDirectory()) {
+        out[next] = "dir";
+        walk(full, next);
+      } else {
+        out[next] = `file:${sha256Hex(readFileSync(full))}`;
+      }
     }
   };
   if (existsSync(root)) walk(root, "");
@@ -156,25 +165,23 @@ function writeSnapshotScript(scriptPath: string): void {
   writeFileSync(
     scriptPath,
     [
-      "import hashlib, json, os, pathlib, subprocess",
+      "import base64, hashlib, json, os, pathlib, subprocess",
       'def rd_text(p): return pathlib.Path(p).read_text("utf-8") if os.path.exists(p) else ""',
       "def tree(root, excl=()):",
       "  out = {}",
       "  if not os.path.exists(root): return out",
-      "  for dp, dns, fns in os.walk(root):",
-      "    rel = os.path.relpath(dp, root)",
-      '    if rel == ".":',
-      "      dns[:] = sorted(d for d in dns if d not in excl)",
-      "      fns = sorted(f for f in fns if f not in excl)",
-      "    else:",
-      "      dns.sort(); fns.sort()",
-      "    for name in fns:",
-      "      full = os.path.join(dp, name)",
-      '      key = name if rel == "." else rel + "/" + name',
-      "      if os.path.islink(full):",
-      '        out[key] = "SYMLINK:" + os.readlink(full)',
+      "  def walk(d, rel):",
+      "    for entry in sorted(os.scandir(d), key=lambda e: e.name):",
+      '      if rel == "" and entry.name in excl: continue',
+      '      key = entry.name if rel == "" else rel + "/" + entry.name',
+      "      if entry.is_symlink():",
+      '        out[key] = "symlink:" + os.readlink(entry.path)',
+      "      elif entry.is_dir(follow_symlinks=False):",
+      '        out[key] = "dir"',
+      "        walk(entry.path, key)",
       "      else:",
-      "        out[key] = hashlib.sha256(pathlib.Path(full).read_bytes()).hexdigest()",
+      '        out[key] = "file:" + hashlib.sha256(pathlib.Path(entry.path).read_bytes()).hexdigest()',
+      '  walk(root, "")',
       "  return out",
       'ops_log = rd_text(os.environ["AO_SPY_OPS"])',
       'git_spy_log = rd_text(os.environ["AO_SPY_GIT"])',
@@ -182,7 +189,12 @@ function writeSnapshotScript(scriptPath: string): void {
       "ledger_exists = ledger_path.exists()",
       "ledger_sha = hashlib.sha256(ledger_path.read_bytes()).hexdigest() if ledger_exists else None",
       'excl = tuple(json.loads(os.environ["AO_SPY_EXCL"]))',
-      'state_tree = tree(os.environ["AO_SPY_STATE"])',
+      'state_root = os.environ["AO_SPY_STATE"]',
+      "state_tree = tree(state_root)",
+      "engine_call_files = {}",
+      "for key, val in state_tree.items():",
+      '  if key.startswith("agent-orchestration/engine-calls/") and val.startswith("file:"):',
+      "    engine_call_files[key] = base64.b64encode(pathlib.Path(os.path.join(state_root, key)).read_bytes()).decode('ascii')",
       'home_tree = tree(os.environ["AO_SPY_HOME"])',
       'case_tree = tree(os.environ["AO_SPY_CASE"], excl)',
       'repo = os.environ["AO_SPY_REPO"]',
@@ -195,6 +207,7 @@ function writeSnapshotScript(scriptPath: string): void {
       '  "ledgerExists": ledger_exists,',
       '  "ledgerSha256": ledger_sha,',
       '  "stateTree": state_tree,',
+      '  "engineCallFiles": engine_call_files,',
       '  "homeTree": home_tree,',
       '  "caseTree": case_tree,',
       '  "opsLog": ops_log,',
@@ -208,6 +221,66 @@ function writeSnapshotScript(scriptPath: string): void {
       "",
     ].join("\n"),
     "utf8",
+  );
+}
+
+function assertEngineCallRecord(
+  snap: YieldSnap,
+  preStateTree: TreeEntries,
+  cliArgs: string[],
+): void {
+  const extraState = Object.keys(snap.stateTree)
+    .filter((key) => !Object.hasOwn(preStateTree, key))
+    .sort();
+  for (const [key, digest] of Object.entries(preStateTree)) {
+    assert.equal(snap.stateTree[key], digest, `$XDG_STATE_HOME/${key} changed before yielding`);
+  }
+  const fileKeys = extraState.filter((key) => ENGINE_CALL_RE.test(key));
+  assert.equal(
+    fileKeys.length,
+    1,
+    `$XDG_STATE_HOME changed unexpectedly before yielding: ${JSON.stringify(extraState)}`,
+  );
+  const callPath = fileKeys[0] ?? "";
+  assert.deepEqual(
+    extraState,
+    ["agent-orchestration", "agent-orchestration/engine-calls", callPath],
+    `$XDG_STATE_HOME changed unexpectedly before yielding: ${JSON.stringify(extraState)}`,
+  );
+  assert.equal(snap.stateTree["agent-orchestration"], "dir");
+  assert.equal(snap.stateTree["agent-orchestration/engine-calls"], "dir");
+  const encoded = snap.engineCallFiles[callPath];
+  assert.ok(encoded !== undefined, `missing pre-yield snapshot bytes for ${callPath}`);
+  const rawBytes = Buffer.from(encoded, "base64");
+  assert.equal(
+    snap.stateTree[callPath],
+    `file:${sha256Hex(rawBytes)}`,
+    `snapshot digest mismatch for ${callPath}`,
+  );
+  const text = rawBytes.toString("utf8");
+  assert.ok(text.endsWith("\n"), `engine-calls file must end with LF: ${JSON.stringify(text)}`);
+  const lines = text.slice(0, -1).split("\n");
+  assert.equal(lines.length, 1, `expected 1 engine-calls row, got ${lines.length}`);
+  const row = JSON.parse(lines[0] ?? "") as Record<string, unknown>;
+  assert.deepEqual(
+    Object.keys(row).sort(),
+    ENGINE_CALL_KEYS,
+    `unexpected keys in engine-calls row: ${JSON.stringify(Object.keys(row).sort())}`,
+  );
+  assert.equal(row.v, 1);
+  assert.match(String(row.at), ENGINE_CALL_AT_RE, `unexpected at timestamp: ${String(row.at)}`);
+  assert.equal(row.command, "review-round");
+  assert.deepEqual(
+    row.flags,
+    cliArgs.slice(1).filter((arg) => arg.startsWith("--")),
+  );
+  assert.equal(row.stage, null);
+  assert.equal(row.defer, "stage not approved");
+  assert.equal(typeof row.ms === "number" && Number.isInteger(row.ms) && row.ms >= 0, true);
+  assert.match(
+    String(row.skill_version),
+    SEMVER_RE,
+    `unexpected skill_version: ${String(row.skill_version)}`,
   );
 }
 
@@ -380,26 +453,7 @@ export function assertMergeFromLandHybrid(t: TestContext, mode: "node" | "native
   const snap = JSON.parse(readFileSync(hybFx.snapFile, "utf8")) as YieldSnap;
   assert.equal(snap.ledgerExists, true, "seeded ledger must exist before yielding");
   assert.equal(snap.ledgerSha256, seedSha256, "ledger must be byte-identical before yielding");
-  const extraState = Object.keys(snap.stateTree).filter(
-    (key) => !Object.hasOwn(hybFx.preStateTree, key),
-  );
-  for (const [key, digest] of Object.entries(hybFx.preStateTree)) {
-    assert.equal(snap.stateTree[key], digest, `$XDG_STATE_HOME/${key} changed before yielding`);
-  }
-  assert.equal(
-    extraState.length === 1 && ENGINE_CALL_RE.test(extraState[0] ?? ""),
-    true,
-    `$XDG_STATE_HOME changed unexpectedly before yielding: ${JSON.stringify(extraState)}`,
-  );
-  const callRows = readFileSync(join(hybFx.state, extraState[0] ?? ""), "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as { command?: string; defer?: string });
-  assert.equal(callRows.length, 1, `expected 1 engine-calls row, got ${callRows.length}`);
-  const [callRow] = callRows;
-  assert.ok(callRow !== undefined, "expected engine-calls row");
-  assert.equal(callRow.command, "review-round");
-  assert.equal(callRow.defer, "stage not approved");
+  assertEngineCallRecord(snap, hybFx.preStateTree, hybFx.cliArgs);
   assert.deepEqual(snap.homeTree, hybFx.preHomeTree, "$HOME changed before yielding");
   assert.deepEqual(snap.caseTree, hybFx.preCaseTree, "case state dir changed before yielding");
   assert.equal(snap.opsLog, "", "0 adapter calls allowed before yielding to Python");
