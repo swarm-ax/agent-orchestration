@@ -6,7 +6,7 @@ import { readRegularFile, statSync } from "../../regular-file.ts";
 import { writeAtomic } from "../board/snapshot.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { pyDumps } from "../landing/forge/executable.ts";
-import { isDict, pyJsonLoads, pyJsonLoadsLenient } from "../landing/forge/py-json.ts";
+import { isDict, pyJsonLoadsLenient } from "../landing/forge/py-json.ts";
 import type { PyObject } from "../landing/forge/py-json.ts";
 import { holdingLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
@@ -43,7 +43,7 @@ export function readCache(path: string): PyObject {
 function latestCache(path: string): PyObject | undefined {
   try {
     if (!statSync(path).isFile()) return undefined;
-    const cache = pyJsonLoads(strictUtf8(readRegularFile(path)), false, true);
+    const cache = pyJsonLoadsLenient(strictUtf8(readRegularFile(path)));
     return isDict(cache) ? cache : EMPTY;
   } catch (error) {
     if (error instanceof Deferral) return undefined;

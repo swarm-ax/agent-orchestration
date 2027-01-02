@@ -182,12 +182,15 @@ void test("timestamp offsets are applied before microsecond arithmetic at the sa
   );
 });
 
-void test("unsafe JSON integers cannot become retained evidence or cache observations", () => {
+void test("unsafe JSON integers are rejected in ledger evidence and read permissively in forge cache", () => {
   for (const integer of ["9007199254740993", "-9007199254740993", "9".repeat(4301)]) {
     const evidence = utf8.encode(`{"event":"gate","value":${integer}}\n`);
     assert.throws(() => readBacklogLedger(ledger(new Map([["", evidence]]))), UnsupportedBacklog);
     const cache = utf8.encode(`{"example/widget":{"8":{"state":"closed","value":${integer}}}}`);
-    assert.throws(() => decodeForgeCache(cache, source.nowMicros, 1800), UnsupportedBacklog);
+    assert.equal(
+      decodeForgeCache(cache, source.nowMicros, 1800).states.length,
+      integer.length > 4300 ? 0 : 1,
+    );
   }
 });
 

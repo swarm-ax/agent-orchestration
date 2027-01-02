@@ -82,7 +82,9 @@ void test("signature_unverified uses Python truthiness in PLAIN and PREFERENCE",
   }
 });
 
-void test("Control #162 case 9: stale cache with signature_unverified: 1 matches Python", () => {
+void test("signature_unverified: 1 stale cache parity (non-fault; ENOSPC on rename #2 is PR 2)", () => {
+  // Non-fault parity check for PR 1. Injecting ENOSPC on the 2nd rename hits the
+  // sequential 4-phase difference owned by PR 2 (Control #162).
   const cache = JSON.stringify({
     "acme/widgets": {
       "1": {
@@ -207,5 +209,76 @@ void test("duplicate normalized forge cache keys match Python resolution and ord
   });
   for (const [mode, args, assets] of MODES) {
     assertParity([...args], { assets, cache, plans: ALPHA, gh }, `${mode} duplicate normalized`);
+  }
+});
+
+void test("F1: ISO timestamps without seconds are preserved during concurrent merge", () => {
+  const inserted = '{"acme/widgets":{"1":{"state":"closed","ts":"2026-03-20T12:01Z"}}}';
+  const gh = ghStub(`
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const cachePath = path.join(process.env.HOME, ".forge-states.json");
+    if (q.includes("issueOrPullRequest")) {
+      fs.writeFileSync(cachePath, ${JSON.stringify(inserted)});
+      console.log(JSON.stringify({ data: { repository: {
+        r1: { issueState: "OPEN", createdAt: "2026-03-01T00:00:00Z", body: "" },
+      }}}));
+    } else if (q.includes("ISSUE_ADVANCED")) {
+      ${flowReply("2026-03-01T00:00:00Z")}
+    } else process.exit(1);
+  `);
+  for (const [mode, args, assets] of MODES) {
+    const out = assertParity([...args], { assets, plans: ALPHA, gh }, `${mode} F1`);
+    assert.ok(!out.includes("quiet: acme/widgets#1"), `${mode} F1 must not print stale quiet`);
+  }
+});
+
+void test("F2: concurrent newer closed entry with seconds prevents stale quiet in PREFERENCE", () => {
+  const inserted = '{"acme/widgets":{"1":{"state":"closed","ts":"2026-03-20T12:01:00Z"}}}';
+  const gh = ghStub(`
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const cachePath = path.join(process.env.HOME, ".forge-states.json");
+    if (q.includes("issueOrPullRequest")) {
+      fs.writeFileSync(cachePath, ${JSON.stringify(inserted)});
+      console.log(JSON.stringify({ data: { repository: {
+        r1: { issueState: "OPEN", createdAt: "2026-03-01T00:00:00Z", body: "" },
+      }}}));
+    } else if (q.includes("ISSUE_ADVANCED")) {
+      ${flowReply("2026-03-01T00:00:00Z")}
+    } else process.exit(1);
+  `);
+  for (const [mode, args, assets] of MODES) {
+    const out = assertParity([...args], { assets, plans: ALPHA, gh }, `${mode} F2`);
+    assert.ok(!out.includes("quiet: acme/widgets#1"), `${mode} F2 must not print stale quiet`);
+  }
+});
+
+void test("F3: duplicate normalized key with bogus later timestamp preserves earlier quiet in PLAIN", () => {
+  const cache =
+    '{"Acme/Widgets":{"1":{"state":"open","ts":"2026-03-20T11:55:00Z","created_at":"2026-03-01T00:00:00Z"}},"acme/widgets":{"1":{"state":"open","ts":"2026-03-20TbogusZ"}}}';
+  const gh = ghStub(`
+    if (q.includes("ISSUE_ADVANCED")) {
+      ${flowReply("2026-03-01T00:00:00Z")}
+    } else process.exit(1);
+  `);
+  for (const [mode, args, assets] of MODES) {
+    const out = assertParity([...args], { assets, cache, plans: ALPHA, gh }, `${mode} F3`);
+    assert.ok(out.includes("quiet: acme/widgets#1"), `${mode} F3 must keep earlier valid quiet`);
+  }
+});
+
+void test("F5: nonstandard JSON numbers and depth-260 cache match Python without defer", () => {
+  const gh = forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-01T00:00:00Z"));
+  const deep = `{"x":${"[".repeat(260)}${"]".repeat(260)}}`;
+  for (const [label, cache] of [
+    ["NaN", '{"x": NaN}'],
+    ["Infinity", '{"x": Infinity}'],
+    ["big-int", '{"x": 9007199254740993}'],
+    ["depth-260", deep],
+  ] as const) {
+    for (const [mode, args, assets] of MODES) {
+      assertParity([...args], { assets, cache, plans: ALPHA, gh }, `${mode} F5 ${label}`);
+    }
   }
 });

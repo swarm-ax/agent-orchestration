@@ -105,10 +105,10 @@ void test("an entry with no offset is overwritten, as Python does", (t) => {
 });
 
 void test("a stamp with an hour-only offset is read as Python does", (t) => {
-  const cache = '{"o/r": {"1": {"state": "gone", "ts": "2026-12-28T13+00:00"}}}';
+  const cache = '{"o/r": {"1": {"state": "closed", "ts": "2026-12-28T13+00:00"}}}';
   const { ctx, read } = sandbox(t, open, cache);
   assert.deepEqual([...forgeStates(ctx, one, OPTIONS, NOW)], [["o/r#1", "open"]]);
-  // The existing stamp (13:00Z) is newer than NOW (12:00Z), so Python keeps it.
+  // The existing closed stamp (13:00Z) is newer than NOW (12:00Z), so Python preserves it.
   assert.equal(read(), cache);
 });
 
@@ -137,7 +137,7 @@ void test("under the lock, big ints survive and an unreadably deep cache is left
   const { path, read } = sandbox(t, none);
   updateCache(path, raced(path, '{"a": 9007199254740993}'), (cache) => cache);
   assert.equal(read(), '{"a": 9007199254740993}\n');
-  const deep = "[".repeat(300) + "]".repeat(300);
+  const deep = "[".repeat(50_300) + "]".repeat(50_300);
   assert.equal(
     updateCache(path, raced(path, deep), () => assert.fail("no change")),
     false,

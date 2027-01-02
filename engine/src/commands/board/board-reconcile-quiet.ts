@@ -190,6 +190,37 @@ function rank(item: Candidate, fields: PyObject): { level: string; score: number
   return { level: reached < filed ? reached : filed, score };
 }
 
+/** `_cached_states`: normalized `(repo, number)` entries in `sorted(cache.items())` order. */
+function cachedEntries(cache: PyObject, now: number): Map<string, PyObject> {
+  const entries = new Map<string, PyObject>();
+  for (const name of [...cache.keys()].sort()) {
+    const repo = forgeRepo(name);
+    if (repo === undefined) continue;
+    rf.map(cache.get(name)).forEach((value, number) => {
+      const entry = rf.map(value);
+      const state = entry.get("state");
+      if ((state !== "open" && state !== "closed" && state !== "merged") || !NUMBER.test(number))
+        return;
+      const read = lockedStamp(entry);
+      if (state === "open" && (read === null || read > now)) return;
+      const key = `${repo}#${number}`;
+      const prior = entries.get(key);
+      if (
+        state !== "open" &&
+        prior !== undefined &&
+        !entry.has("created_at") &&
+        prior.has("created_at")
+      ) {
+        const merged = new Map(entry);
+        const created = prior.get("created_at");
+        if (created !== undefined) merged.set("created_at", created);
+        entries.set(key, merged);
+      } else entries.set(key, entry);
+    });
+  }
+  return entries;
+}
+
 export function quietLine(
   file: string,
   views: readonly { plan: Plan; rows: readonly Row[] }[],
@@ -223,9 +254,10 @@ export function quietLine(
     for (const held of cited.get(key)?.owners ?? []) item.owners.add(held);
   });
   const hits: { repo: string; n: number; level: string; score: number }[] = [];
+  const observed = cachedEntries(cache, now);
   for (const item of found.values()) {
-    const entry = rf.map(rf.map(cache.get(item.repo)).get(String(item.n)));
-    if (target !== undefined && item.repo !== target) continue;
+    const entry = observed.get(`${item.repo}#${item.n}`);
+    if (entry === undefined || (target !== undefined && item.repo !== target)) continue;
     if (!isQuiet(entry, now, opts.blockingDays)) continue;
     hits.push({
       repo: item.repo,

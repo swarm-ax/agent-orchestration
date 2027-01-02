@@ -2,7 +2,7 @@ import { pyDumps } from "../landing/forge/executable.ts";
 import type { PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
 import type { instantOf, prepareForgeStates } from "../plans/forge-cache.ts";
-import { updateCache } from "../plans/forge-file.ts";
+import { readCache, updateCache } from "../plans/forge-file.ts";
 import { mergeOpenIssueSignatures, readIssueSignatures } from "../plans/forge-reconcile.ts";
 import { Deferral } from "../shared/result.ts";
 import * as rf from "./board-reconcile-flow.ts";
@@ -82,7 +82,7 @@ export function preparePreference(
   const ranking = rank(
     views.map((view) => view.plan),
     at.iso,
-    Buffer.from(pyDumps(mergeRefs(pre))),
+    Buffer.from(pyDumps(mergeRefs(readCache(path)))),
     read.lagIdsByPlan,
   );
   const willLock = observation.lock || signatures.seen.length > 0 || flow.entries.size > 0;
