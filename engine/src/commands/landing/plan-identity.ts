@@ -35,7 +35,7 @@ function forgeProof(id: PyObject, target: string): boolean {
   );
 }
 
-export function identity(row: PyObject, target: string): Identity {
+export function identity(row: PyObject, target: string, anyNamespace = false): Identity {
   const ref = row.get("ref");
   const id = row.get("ref_identity");
   const unknown: Identity = { kind: "unknown" };
@@ -44,11 +44,11 @@ export function identity(row: PyObject, target: string): Identity {
   if (isDict(id) && id.get("kind") === "pr")
     return ref === target && forgeProof(id, target) ? { kind: "forge" } : unknown;
   const label: unknown = isDict(id) ? id.get("local_id") : ref;
-  if (
-    isDict(id) &&
-    (id.size !== 4 || id.get("kind") !== "local" || id.get("namespace") !== row.get("repo"))
-  )
-    return unknown;
+  const namespace = isDict(id) ? id.get("namespace") : undefined;
+  const badNamespace = anyNamespace
+    ? typeof namespace !== "string" || namespace === ""
+    : namespace !== row.get("repo");
+  if (isDict(id) && (id.size !== 4 || id.get("kind") !== "local" || badNamespace)) return unknown;
   return localLabel(label, ref) ? { kind: "local", label } : unknown;
 }
 
