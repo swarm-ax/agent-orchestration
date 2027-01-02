@@ -111,11 +111,13 @@ export const cases = [
     {
       providers: {
         empty: "[]",
-        "editor placeholder": "{}",
         null: "null",
       },
     },
     (key, value) => `${key}: ${value}`,
+  ),
+  ...routeVariants(
+    select("root.providers editor placeholder", "providers: {}"),
     "restricted-fallback",
   ),
   select("root.providers nonempty map", "providers: {id: codex}", {
