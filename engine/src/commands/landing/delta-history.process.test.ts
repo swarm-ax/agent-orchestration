@@ -269,18 +269,23 @@ const defers: { reason: string; name: string; options?: Row; rows: (fx: Fixture)
       ];
     },
   },
-  {
-    name: "a chained merge of a commit that the landing base lacks",
-    reason: "merge chain",
-    options: { chain_automatic_merges: true },
-    rows: ({ review, base, head, beside, merge }) => {
-      const last = merge(beside(base, "side"));
-      return [review("one", base, head, findings), review("two", base, last, delta(head, "one"))];
-    },
-  },
 ];
 for (const { name, reason, options, rows } of defers)
   void test(`still defers, ${reason}: ${name}`, (t) => {
     const fx = fixture(t, options);
     assert.deepEqual(fx.native(rows(fx)).actual, { status: "defer", reason });
   });
+
+void test("merge chain: a chained merge of a commit that the landing base lacks holds natively", (t) => {
+  const fx = fixture(t, { chain_automatic_merges: true });
+  const last = fx.merge(fx.beside(fx.base, "side"));
+  fx.parity(
+    [
+      fx.review("one", fx.base, fx.head, findings),
+      fx.review("two", fx.base, last, delta(fx.head, "one")),
+    ],
+    3,
+    fx.base,
+    "spans unreviewed merge",
+  );
+});

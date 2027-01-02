@@ -3,7 +3,8 @@
 // provably disjoint local, PR, or unverified row with no such evidence is admitted here. Every
 // other shape stays Python's.
 import { pythonRegex } from "../../parity/regex.ts";
-import { repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
+import { aliasRepo, repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
+import { repoNameLog } from "./checkout-identity.ts";
 import {
   crossProjectRequest,
   disjointCrossProject,
@@ -14,6 +15,7 @@ import {
 import { policyAtCommit } from "./policy-at-commit.ts";
 import { isCommitSha } from "./refs.ts";
 import type { Git } from "./refs.ts";
+import { selectedPolicy } from "./round-policy.ts";
 
 const EVENTS = ["review-round", "self-review", "select", "complete", "dispatch-check"];
 // No commit, shadow, link, obligation or cap field: an unknown key is evidence Python might read.
@@ -78,6 +80,128 @@ export function declaredNames(root: string, git: Git): readonly string[] | undef
     return undefined;
   }
   return names;
+}
+
+export type CommittedRepoHistory = {
+  readonly current: string | null;
+  readonly committed: readonly string[];
+  readonly complete: boolean;
+  readonly shallow: boolean;
+  readonly ambiguousRepoName: boolean;
+  readonly unreadablePolicy: boolean;
+  readonly ambiguousCommit: string | null;
+  readonly unreadableCommit: string | null;
+};
+
+function currentAuthoritative(root: string, aliases: Aliases) {
+  try {
+    const [, policy] = selectedPolicy(root, true);
+    if (policy.errors.some((e) => e.startsWith("cannot read ")))
+      return { current: null, ambiguous: false };
+    if (policy.invalidFields.has("Repo-name")) return { current: null, ambiguous: true };
+    const raw = policy.fields.get("Repo-name");
+    if (raw === undefined || !validRepoName(raw)) return { current: null, ambiguous: false };
+    return { current: aliasRepo(repoKey(raw), aliases), ambiguous: false };
+  } catch {
+    return { current: null, ambiguous: false };
+  }
+}
+
+const safeBaseTip = (baseTip: string | null | undefined): string | null =>
+  typeof baseTip === "string" && !baseTip.startsWith("-") && isCommitSha(baseTip.toLowerCase())
+    ? baseTip
+    : null;
+
+function inspectCommit(
+  root: string,
+  commit: string,
+  git: Git,
+  aliases: Aliases,
+  out: Set<string>,
+): "ok" | "ambiguous" | "unreadable" {
+  try {
+    const policy = policyAtCommit(root, commit, git);
+    if (policy.errors.some((e) => e.startsWith("cannot read "))) return "unreadable";
+    if (policy.invalidFields.has("Repo-name")) return "ambiguous";
+    const raw = policy.fields.get("Repo-name");
+    if (raw !== undefined && validRepoName(raw)) {
+      const key = repoKey(raw);
+      out.add(key);
+      const mapped = aliasRepo(key, aliases);
+      if (mapped !== null) out.add(mapped);
+    }
+    return "ok";
+  } catch {
+    return "unreadable";
+  }
+}
+
+function collectHistoryCommits(
+  safeGit: Git,
+  safeTip: string | null,
+): { commits: string[]; logFailed: boolean } {
+  const revisions = safeTip !== null ? ["HEAD", safeTip] : ["HEAD"];
+  let log = repoNameLog(safeGit, revisions);
+  const initialFailed = log.code !== 0;
+  if (initialFailed && safeTip !== null) log = repoNameLog(safeGit, ["HEAD"]);
+  const commits = new Set<string>(revisions);
+  if (log.code === 0) {
+    for (const tok of log.text.split(SPACE)) if (tok !== "") commits.add(tok);
+  }
+  return { commits: [...commits].sort(), logFailed: initialFailed || log.code !== 0 };
+}
+
+/** Positive-witness `Repo-name` history over `HEAD` (+ optional `baseTip`), without `--all`. */
+export function committedRepoHistory(
+  root: string,
+  git: Git,
+  baseTip: string | null = null,
+  aliases: Aliases = new Map(),
+): CommittedRepoHistory {
+  const safeGit: Git = (args, input) =>
+    git(
+      [
+        "--no-replace-objects",
+        ...(args[0] === "log"
+          ? ["log", "--no-textconv", "--regexp-ignore-case", ...args.slice(1)]
+          : args),
+      ],
+      input,
+    );
+  const wt = currentAuthoritative(root, aliases);
+  let [ambiguousRepoName, unreadablePolicy] = [wt.ambiguous, false];
+  let [ambiguousCommit, unreadableCommit]: [string | null, string | null] = [null, null];
+  const shallowRes = safeGit(["rev-parse", "--is-shallow-repository"]);
+  const shallow = shallowRes.code === 0 && shallowRes.text.trim() === "true";
+  if (shallowRes.code !== 0 || (!shallow && shallowRes.text.trim() !== "false"))
+    unreadablePolicy = true;
+  const safeTip = safeBaseTip(baseTip);
+  const { commits, logFailed } = collectHistoryCommits(safeGit, safeTip);
+  if (logFailed) {
+    unreadablePolicy = true;
+    unreadableCommit ??= safeTip;
+  }
+  const committedSet = new Set<string>();
+  for (const commit of commits) {
+    const status = inspectCommit(root, commit, safeGit, aliases, committedSet);
+    if (status === "ambiguous") {
+      ambiguousRepoName = true;
+      ambiguousCommit ??= commit;
+    } else if (status === "unreadable") {
+      unreadablePolicy = true;
+      unreadableCommit ??= commit;
+    }
+  }
+  return {
+    current: wt.current,
+    committed: [...committedSet].sort(),
+    complete: !shallow && !ambiguousRepoName && !unreadablePolicy,
+    shallow,
+    ambiguousRepoName,
+    unreadablePolicy,
+    ambiguousCommit,
+    unreadableCommit,
+  };
 }
 
 export type History = () => readonly string[] | undefined;

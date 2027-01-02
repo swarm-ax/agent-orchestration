@@ -317,7 +317,10 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
         });
         return lk.checkLinkedRound(inp, eff, ex, issues, ctx.retry, ev, names);
       };
-      const cap = capFlow(hc, inp, ctx.retry, names, ctx.assets, o.cwd, br.shadowMatch);
+      const cap = {
+        ...capFlow(hc, inp, ctx.retry, names, ctx.assets, o.cwd, br.shadowMatch),
+        unresolvedSlot: br.cap.unresolvedSlot,
+      };
       return runNodeRecord(inp, {
         ...br,
         preflight: (lines, current) => {

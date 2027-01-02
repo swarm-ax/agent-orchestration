@@ -48,6 +48,7 @@ export type PlannedBatch = Verdicts &
     conflicts: ConflictAction[];
     notes: string[];
     overCap: number[];
+    deferredByUrgent: number[];
   };
 
 export type StepObservation = Partial<Record<"oom" | "infrastructure", boolean>> &

@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runGit, spawnTextExec, type GitResult } from "./entry.ts";
+import { runGit, spawnTextExec, type Exec, type GitResult } from "./entry.ts";
+export type { Exec };
 
 type GitContext = { cwd: string; env: Readonly<Record<string, string | undefined>> };
 
@@ -48,8 +49,9 @@ export function isolatedMergeTree(
   first: string,
   second: string,
   callerEnv: Readonly<Record<string, string | undefined>> = process.env,
+  exec: Exec = spawnTextExec,
 ): IsolatedMergeTreeResult {
-  const env: Record<string, string | undefined> = {};
+  const env: Record<string, string | undefined> = { ...CHECKOUT_ENV, GIT_TERMINAL_PROMPT: "0" };
   for (const [key, value] of Object.entries(callerEnv))
     if (!key.startsWith("GIT_")) env[key] = value;
   env.GIT_CONFIG_NOSYSTEM = "1";
@@ -60,7 +62,7 @@ export function isolatedMergeTree(
   try {
     dir = mkdtempSync(join(tmpdir(), "orch-merge-tree-"));
     const init = runGit(
-      spawnTextExec,
+      exec,
       ["init", "--bare", "--quiet", "--template=", `--object-format=${objectFormat}`],
       { cwd: dir, env, keepEnv },
     );
@@ -68,11 +70,11 @@ export function isolatedMergeTree(
     mkdirSync(join(dir, "info"), { recursive: true });
     writeFileSync(join(dir, "info", "attributes"), "* merge=text\n", "utf8");
     writeFileSync(join(dir, "objects", "info", "alternates"), `${objectsDir}\n`, "utf8");
-    const res = runGit(
-      spawnTextExec,
-      ["--no-replace-objects", "merge-tree", "--write-tree", first, second],
-      { cwd: dir, env, keepEnv },
-    );
+    const res = runGit(exec, [...CHECKOUT_PREFIX, "merge-tree", "--write-tree", first, second], {
+      cwd: dir,
+      env,
+      keepEnv,
+    });
     return { ok: true, code: res.code, stdout: res.stdout };
   } catch {
     return { ok: false };

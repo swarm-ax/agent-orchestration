@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { planBisect } from "./bisect.ts";
+import { sharedSteps } from "./coordinator.ts";
 import { planBatch } from "./planner.ts";
 import { DEFAULT_CONFIG, type PullSnapshot, type QueueConfig } from "./types.ts";
 
@@ -185,9 +186,16 @@ void test("lists admitted pulls left out by the batch cap", (t) => {
   const result = plan([...normals, urgent]);
   assert.deepEqual(
     result.entries.map((entry) => entry.number),
-    [10, 1, 2, 3, 4, 5, 6, 7],
+    [10],
   );
-  assert.deepEqual(result.overCap, [8]);
+  assert.deepEqual(result.overCap, []);
+  assert.deepEqual(result.deferredByUrgent, [1, 2, 3, 4, 5, 6, 7, 8]);
+  const explained = sharedSteps.explain(result, new Set([1, 2, 3, 4, 5, 6, 7, 8, 10]));
+  assert.ok(explained.includes("- #1 waiting for urgent batch"), explained.join("\n"));
+  assert.ok(
+    !explained.some((line) => line.includes("is over the batch cap")),
+    explained.join("\n"),
+  );
 });
 
 void test("backfills slots freed by a base conflict up to the batch cap", (t) => {
@@ -362,6 +370,61 @@ void test("keeps a child of an unready parent waiting without checking its head"
     assert.deepEqual(result.waiting, [{ number: 11, reason: "waiting-for-base:#10" }]);
     assert.deepEqual(result.ejected, [{ number: 10, reason }]);
   }
+});
+
+void test("excludes cascade-ejected descendants of a conflicting urgent pull from deferredByUrgent", (t) => {
+  const { repo, commit, pull, plan } = fixture(t);
+  const moved = commit("shared.txt", "main moved\n");
+  const five = { ...pull(5, "shared.txt"), labels: ["land-urgent"] };
+  const six = pull(6, "f6.txt", "branch-5");
+  const eight = pull(8, "f8.txt", "branch-6");
+  const seven = { ...pull(7), labels: ["land-urgent"] };
+  const nine = pull(9);
+
+  // (a) Another urgent PR (#7) still exists: #6/#8 are ejected (skipped), not deferredByUrgent; #9 is deferredByUrgent.
+  const withOtherUrgent = plan([five, six, eight, seven, nine], moved);
+  assert.deepEqual(
+    withOtherUrgent.entries.map((entry) => entry.number),
+    [7],
+  );
+  assert.deepEqual(withOtherUrgent.conflicts, [
+    { number: 5, action: "eject", reason: "conflicts-with-base", files: ["shared.txt"] },
+    { number: 6, action: "eject", reason: "ancestor-eject:#5", files: [] },
+    { number: 8, action: "eject", reason: "ancestor-eject:#5", files: [] },
+  ]);
+  assert.deepEqual(withOtherUrgent.deferredByUrgent, [9]);
+  assert.deepEqual(withOtherUrgent.overCap, []);
+  const explainedA = sharedSteps.explain(withOtherUrgent, new Set([5, 6, 7, 8, 9]));
+  assert.ok(explainedA.includes("- #9 waiting for urgent batch"), explainedA.join("\n"));
+  assert.ok(!explainedA.includes("- #6 waiting for urgent batch"), explainedA.join("\n"));
+  assert.ok(!explainedA.includes("- #8 waiting for urgent batch"), explainedA.join("\n"));
+
+  // (b) #5 is the only urgent PR and conflicts: #6/#8 are skipped (not deferredByUrgent), and planUnjudged batches #9.
+  const singleResult = plan([five, six, eight, nine], moved);
+  assert.deepEqual(singleResult.conflicts, [
+    { number: 5, action: "eject", reason: "conflicts-with-base", files: ["shared.txt"] },
+    { number: 6, action: "eject", reason: "ancestor-eject:#5", files: [] },
+    { number: 8, action: "eject", reason: "ancestor-eject:#5", files: [] },
+  ]);
+  assert.deepEqual(singleResult.deferredByUrgent, [9]);
+  assert.deepEqual(singleResult.overCap, []);
+  const explainedB = sharedSteps.explain(singleResult, new Set([5, 6, 8, 9]));
+  assert.ok(explainedB.includes("- #9 waiting for urgent batch"), explainedB.join("\n"));
+  assert.ok(!explainedB.includes("- #6 waiting for urgent batch"), explainedB.join("\n"));
+  assert.ok(!explainedB.includes("- #8 waiting for urgent batch"), explainedB.join("\n"));
+
+  const replanned = sharedSteps.planUnjudged(repo, moved, [five, six, eight, nine], []);
+  assert.deepEqual(
+    replanned.entries.map((entry) => entry.number),
+    [9],
+  );
+  assert.deepEqual(replanned.conflicts, [
+    { number: 5, action: "eject", reason: "conflicts-with-base", files: ["shared.txt"] },
+    { number: 6, action: "eject", reason: "ancestor-eject:#5", files: [] },
+    { number: 8, action: "eject", reason: "ancestor-eject:#5", files: [] },
+  ]);
+  assert.deepEqual(replanned.deferredByUrgent, []);
+  assert.deepEqual(replanned.overCap, []);
 });
 
 void test("fails the plan instead of ejecting pulls when a git object is damaged", (t) => {
