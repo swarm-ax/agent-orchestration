@@ -78,7 +78,7 @@ export function objectProbe(
   const pack = join(dir, "pack");
   const loose = new Set<string>();
   const batchPresentLoose = new Set<string>();
-  const batchPresentPacked = new Set<string>();
+  const batchNeedsCheck = new Set<string>();
   const batchMissing = new Set<string>();
   let batched = false;
   const loosePath = (oid: string) => join(dir, oid.slice(0, 2), oid.slice(2));
@@ -109,14 +109,17 @@ export function objectProbe(
     if (!isLooseAbsent(path)) conflictDefer("Git loose object appeared during lookup");
     loose.add(path);
   };
+  const verifyPresent = (oid: string): boolean => {
+    const check = git(["cat-file", "-e", oid]);
+    if (check.code === 0) return true;
+    if (check.code !== 1) deferNow("Git object lookup failed");
+    return conflictDefer("Git loose object disappeared during lookup");
+  };
   const isKnown = (oid: string): boolean =>
     batchPresentLoose.has(oid) ||
-    batchPresentPacked.has(oid) ||
+    batchNeedsCheck.has(oid) ||
     batchMissing.has(oid) ||
     loose.has(loosePath(oid));
-  const recordPresent = (oid: string): void => {
-    (isLooseAbsent(loosePath(oid)) ? batchPresentPacked : batchPresentLoose).add(oid);
-  };
   const collectBatch = (requested: string, extras: readonly string[]): string[] => {
     const seen = new Set<string>([requested]);
     const unique: string[] = [requested];
@@ -135,6 +138,7 @@ export function objectProbe(
     if (found.code !== 0 || !found.stdout.endsWith("\n")) deferNow("Git object lookup failed");
     const lines = found.stdout.slice(0, -1).split("\n");
     if (lines.length !== unique.length) deferNow("Git object lookup failed");
+    let requestedPresent = false;
     for (let i = 0; i < unique.length; i++) {
       const oid = unique[i];
       const line = lines[i];
@@ -145,21 +149,22 @@ export function objectProbe(
       }
       if (!line.startsWith(`${oid} `) || !OBJECT_TYPES.has(line.slice(oid.length + 1)))
         deferNow("Git object lookup failed");
-      recordPresent(oid);
+      // Never infer packed presence from an absent loose file: a concurrent git prune
+      // between batch-check and lstat looks identical to a packed object. Verify via cat-file -e.
+      if (!isLooseAbsent(loosePath(oid))) batchPresentLoose.add(oid);
+      else if (i !== 0 && batchNeedsCheck.size < MAX_BATCH_OIDS) batchNeedsCheck.add(oid);
+      if (i === 0) requestedPresent = true;
     }
-    if (batchPresentLoose.has(requested) || batchPresentPacked.has(requested)) return true;
+    if (requestedPresent) return batchPresentLoose.has(requested) ? true : verifyPresent(requested);
     sealMissing(requested);
     return false;
   };
   return (oid) => {
     if (!isHexOid(oid, oidLength)) deferNow("unsupported Git object format");
-    if (batchPresentPacked.has(oid)) return true;
+    if (batchNeedsCheck.has(oid)) return verifyPresent(oid);
     if (batchPresentLoose.has(oid)) {
       if (!isLooseAbsent(loosePath(oid))) return true;
-      const check = git(["cat-file", "-e", oid]);
-      if (check.code === 0) return true;
-      if (check.code !== 1) deferNow("Git object lookup failed");
-      return conflictDefer("Git loose object disappeared during lookup");
+      return verifyPresent(oid);
     }
     if (loose.has(loosePath(oid))) return false;
     if (batchMissing.has(oid)) {

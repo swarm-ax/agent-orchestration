@@ -95,8 +95,13 @@ await test("recognizes commit, tree, blob, and tag objects in a mixed batch", ()
     [oidFor(3), "blob"],
     [oidFor(4), "tag"],
   ]);
-  const { root, git, calls } = makeFixture({ types });
+  const { root, objects, git, calls } = makeFixture({ types });
   try {
+    for (const oid of types.keys()) {
+      const fanout = join(objects, oid.slice(0, 2));
+      mkdirSync(fanout, { recursive: true });
+      writeFileSync(join(fanout, oid.slice(2)), oid);
+    }
     const oids = [oidFor(0), oidFor(1), oidFor(2), oidFor(3), oidFor(4), oidFor(5)];
     const journal = new ReadJournal();
     const probe = objectProbe(git, {}, journal, () => oids);
@@ -333,14 +338,18 @@ await test("defers on wrong-length or non-hex OID before invoking cat-file and s
   }
 });
 
-await test("F8: speculative loose present hit is revalidated when queried, while packed hit stays single-batch", () => {
+await test("F8: speculative loose present hit is revalidated when queried, and packed hit runs cat-file -e", () => {
   const oidLooseKept = oidFor(0x11);
   const oidLoosePruned = oidFor(0x22);
   const oidPacked = oidFor(0x33);
+  const oidRepacked = oidFor(0x44);
+  const oidError = oidFor(0x55);
   const types = new Map<string, string>([
     [oidLooseKept, "blob"],
     [oidLoosePruned, "blob"],
     [oidPacked, "blob"],
+    [oidRepacked, "blob"],
+    [oidError, "blob"],
   ]);
   const root = mkdtempSync(join(tmpdir(), "select-objects-f8-"));
   const objects = join(root, "objects");
@@ -352,8 +361,16 @@ await test("F8: speculative loose present hit is revalidated when queried, while
   };
   writeLoose(oidLooseKept);
   writeLoose(oidLoosePruned);
+  writeLoose(oidRepacked);
+  writeLoose(oidError);
   const batchCalls: string[][] = [];
   const catFileECalls: string[] = [];
+  const catFileECodes = new Map<string, number>([
+    [oidPacked, 0],
+    [oidRepacked, 0],
+    [oidLoosePruned, 1],
+    [oidError, 128],
+  ]);
   const git: Git = (args, input) => {
     if (args[0] === "rev-parse" && args[1] === "--show-object-format") {
       return {
@@ -378,25 +395,113 @@ await test("F8: speculative loose present hit is revalidated when queried, while
     if (args[0] === "cat-file" && args[1] === "-e") {
       const oid = args[2] ?? "";
       catFileECalls.push(oid);
-      return { code: 1, stdout: "", stderr: "", text: "", stdoutBytes: Buffer.alloc(0) };
+      const code = catFileECodes.get(oid) ?? 1;
+      return { code, stdout: "", stderr: "", text: "", stdoutBytes: Buffer.alloc(0) };
     }
     throw new Error(`unexpected git args: ${args.join(" ")}`);
   };
   try {
     const journal = new ReadJournal();
-    const probe = objectProbe(git, {}, journal, () => [oidLooseKept, oidLoosePruned, oidPacked]);
+    const probe = objectProbe(git, {}, journal, () => [
+      oidLooseKept,
+      oidLoosePruned,
+      oidPacked,
+      oidRepacked,
+      oidError,
+    ]);
     assert.equal(probe(oidLooseKept), true);
-    assert.equal(probe(oidPacked), true);
-    assert.equal(batchCalls.length, 1);
     assert.equal(catFileECalls.length, 0);
-    // Prune the unreferenced loose object before its row is queried.
+    // Packed object (loose absent at batch time) is never cached as packed; it runs cat-file -e.
+    assert.equal(probe(oidPacked), true);
+    assert.deepEqual(catFileECalls, [oidPacked]);
+    assert.equal(batchCalls.length, 1);
+    // prune-packed removes loose copy, cat-file -e returns 0 -> true.
+    unlinkSync(join(objects, oidRepacked.slice(0, 2), oidRepacked.slice(2)));
+    assert.equal(probe(oidRepacked), true);
+    assert.deepEqual(catFileECalls, [oidPacked, oidRepacked]);
+    // Prune the unreferenced loose object before its row is queried -> conflict defer.
     unlinkSync(join(objects, oidLoosePruned.slice(0, 2), oidLoosePruned.slice(2)));
     assert.throws(() => probe(oidLoosePruned), {
       message: "Git loose object disappeared during lookup",
     });
-    assert.deepEqual(catFileECalls, [oidLoosePruned]);
+    assert.deepEqual(catFileECalls, [oidPacked, oidRepacked, oidLoosePruned]);
+    // Non-1 exit from cat-file -e defers with lookup failed.
+    unlinkSync(join(objects, oidError.slice(0, 2), oidError.slice(2)));
+    assert.throws(() => probe(oidError), {
+      message: "Git object lookup failed",
+    });
+    assert.deepEqual(catFileECalls, [oidPacked, oidRepacked, oidLoosePruned, oidError]);
     assert.equal(batchCalls.length, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+await test("F8: object pruned between batch-check and lstat is not inferred as packed (extra and requested)", () => {
+  for (const mode of ["extra", "requested"] as const) {
+    const oidKept = oidFor(0x61);
+    const oidPruned = oidFor(0x62);
+    const root = mkdtempSync(join(tmpdir(), `select-objects-f8-race-${mode}-`));
+    const objects = join(root, "objects");
+    mkdirSync(objects, { recursive: true });
+    const writeLoose = (oid: string) => {
+      const dir = join(objects, oid.slice(0, 2));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, oid.slice(2)), "data");
+    };
+    writeLoose(oidKept);
+    writeLoose(oidPruned);
+    const batchCalls: string[][] = [];
+    const catFileECalls: string[] = [];
+    const git: Git = (args, input) => {
+      if (args[0] === "rev-parse" && args[1] === "--show-object-format") {
+        return {
+          code: 0,
+          stdout: "sha1\n",
+          stderr: "",
+          text: "sha1\n",
+          stdoutBytes: Buffer.from("sha1\n"),
+        };
+      }
+      if (args[0] === "rev-parse") {
+        const stdout = objects + "\n";
+        return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };
+      }
+      if (args[0] === "cat-file" && args[1] === "--batch-check=%(objectname) %(objecttype)") {
+        assert.ok(input !== undefined);
+        const oids = Buffer.from(input).toString("utf8").trimEnd().split("\n");
+        batchCalls.push(oids);
+        const stdout = oids.map((oid) => `${oid} blob\n`).join("");
+        // Simulate git prune --expire=now removing oidPruned between batch-check and recordPresent's lstat.
+        unlinkSync(join(objects, oidPruned.slice(0, 2), oidPruned.slice(2)));
+        return { code: 0, stdout, stderr: "", text: stdout, stdoutBytes: Buffer.from(stdout) };
+      }
+      if (args[0] === "cat-file" && args[1] === "-e") {
+        const oid = args[2] ?? "";
+        catFileECalls.push(oid);
+        return { code: 1, stdout: "", stderr: "", text: "", stdoutBytes: Buffer.alloc(0) };
+      }
+      throw new Error(`unexpected git args: ${args.join(" ")}`);
+    };
+    try {
+      const journal = new ReadJournal();
+      const probe = objectProbe(git, {}, journal, () =>
+        mode === "extra" ? [oidKept, oidPruned] : [oidPruned],
+      );
+      if (mode === "extra") {
+        assert.equal(probe(oidKept), true);
+        assert.throws(() => probe(oidPruned), {
+          message: "Git loose object disappeared during lookup",
+        });
+      } else {
+        assert.throws(() => probe(oidPruned), {
+          message: "Git loose object disappeared during lookup",
+        });
+      }
+      assert.deepEqual(catFileECalls, [oidPruned]);
+      assert.equal(batchCalls.length, 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });

@@ -99,3 +99,104 @@ await test("F8: git prune --expire=now between batch and query defers on pruned 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+await test("F8: git prune --expire=now between batch-check and lstat does not infer packed presence", () => {
+  for (const mode of ["extra", "requested"] as const) {
+    const root = mkdtempSync(join(tmpdir(), `select-objects-prune-race-${mode}-`));
+    try {
+      const rawGit = (args: readonly string[], input?: Uint8Array) => {
+        const r = spawnSync("git", args, { cwd: root, input, encoding: null });
+        const stdoutBytes = Buffer.from(r.stdout);
+        const stdout = stdoutBytes.toString("utf8");
+        return {
+          code: r.status ?? -1,
+          stdout,
+          stderr: Buffer.from(r.stderr).toString("utf8"),
+          text: stdout,
+          stdoutBytes,
+        };
+      };
+      assert.equal(rawGit(["init"]).code, 0);
+      assert.equal(rawGit(["config", "user.email", "test@example.com"]).code, 0);
+      assert.equal(rawGit(["config", "user.name", "Test"]).code, 0);
+      writeFileSync(join(root, "a.txt"), "referenced\n");
+      assert.equal(rawGit(["add", "a.txt"]).code, 0);
+      assert.equal(rawGit(["commit", "-m", "keep a"]).code, 0);
+      const oidA = rawGit(["rev-parse", "HEAD:a.txt"]).stdout.trim();
+      writeFileSync(join(root, "b.txt"), "unreferenced-to-prune-mid-batch\n");
+      const oidB = rawGit(["hash-object", "-w", "b.txt"]).stdout.trim();
+      rmSync(join(root, ".git", "objects", "pack"), { recursive: true, force: true });
+
+      let pruned = false;
+      const git: Parameters<typeof objectProbe>[0] = (args, input) => {
+        const res = rawGit(args, input);
+        if (
+          !pruned &&
+          args[0] === "cat-file" &&
+          args[1] === "--batch-check=%(objectname) %(objecttype)"
+        ) {
+          pruned = true;
+          assert.equal(rawGit(["prune", "--expire=now"]).code, 0);
+        }
+        return res;
+      };
+
+      const journal = new ReadJournal();
+      const probe = objectProbe(git, {}, journal, () => (mode === "extra" ? [oidA, oidB] : [oidB]));
+      if (mode === "extra") {
+        assert.equal(probe(oidA), true);
+      }
+      assert.throws(() => probe(oidB), {
+        message: "Git loose object disappeared during lookup",
+      });
+      assert.equal(rawGit(["cat-file", "-e", oidB]).code, 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+await test("F8: git prune-packed between batch and query still returns true via cat-file -e", async () => {
+  const root = mkdtempSync(join(tmpdir(), "select-objects-prune-packed-"));
+  try {
+    const git: Parameters<typeof objectProbe>[0] = (args, input) => {
+      const r = spawnSync("git", args, { cwd: root, input, encoding: null });
+      const stdoutBytes = Buffer.from(r.stdout);
+      const stdout = stdoutBytes.toString("utf8");
+      return {
+        code: r.status ?? -1,
+        stdout,
+        stderr: Buffer.from(r.stderr).toString("utf8"),
+        text: stdout,
+        stdoutBytes,
+      };
+    };
+    assert.equal(git(["init"]).code, 0);
+    writeFileSync(join(root, "a.txt"), "first\n");
+    writeFileSync(join(root, "c.txt"), "loose-then-prune-packed\n");
+    const oidA = git(["hash-object", "-w", "a.txt"]).stdout.trim();
+    const oidC = git(["hash-object", "-w", "c.txt"]).stdout.trim();
+    const packDir = join(root, ".git", "objects", "pack");
+    mkdirSync(packDir, { recursive: true });
+    assert.equal(
+      git(["pack-objects", "-q", ".git/objects/pack/base"], Buffer.from(oidC + "\n")).code,
+      0,
+    );
+    await stablePack(packDir);
+
+    const journal = new ReadJournal();
+    const probe = objectProbe(git, {}, journal, () => [oidA, oidC]);
+    assert.equal(probe(oidA), true);
+    assert.equal(git(["prune-packed"]).code, 0);
+    assert.equal(
+      lstatSync(join(root, ".git", "objects", oidC.slice(0, 2), oidC.slice(2)), {
+        throwIfNoEntry: false,
+      }),
+      undefined,
+    );
+    assert.equal(probe(oidC), true);
+    assert.equal(journal.verify(), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
