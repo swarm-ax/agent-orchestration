@@ -326,8 +326,10 @@ for (const brief of [false, true]) {
 
 void test("target warnings precede full retry advisory", (t) => {
   const { repo, box, args } = scene(t, { extra: ["--full"] });
+  // Use a verified non-GitHub ref (kind: "unknown") so #3391 does not hold before the --full advisory.
+  repo.git("remote", "set-url", "origin", "https://gitlab.com/acme/widget.git");
   repo.git("update-ref", "-d", "refs/remotes/origin/main");
-  args[1] = "#7";
+  args[1] = "gitlab.com/acme/widget#7";
   const argv = [...args, box.tsLedger];
   const py = runPython(repo.cwd, argv, box.env);
   writeFileSync(box.tsLedger, "");

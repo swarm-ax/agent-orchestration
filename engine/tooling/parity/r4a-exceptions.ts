@@ -1,0 +1,288 @@
+// Narrow, verifiable parity exception rules declared in `deliberate-diffs.json` for CRA R4a
+// controls 4b & 4c (#3391 review-round short-ref, #618 finding paths, #618 narrow dead ref_shadow
+// telemetry, #617 best-effort `lineage:` stderr). Every rule pins the Python oracle (streams, rows,
+// writes, aux files, and forge calls) and rejects altered oracle lines, extra writes, or impossible telemetry.
+import { isDeepStrictEqual as eq } from "node:util";
+
+import { normalizedAntibodyPath } from "../../src/brief-paths.ts";
+import { LINEAGE_ACTIONS } from "../../src/state-store/entry.ts";
+
+export const REVIEW_ROUND_SHORT_REF_ID = "D-3391-review-round-short-ref";
+export const FINDING_PATHS_ID = "D-618-finding-paths";
+export const REF_SHADOW_TELEMETRY_ID = "D-618-ref-shadow-dead-telemetry";
+export const LINEAGE_STDERR_ID = "D-617-lineage-stderr";
+
+export type JsonRow = Readonly<Record<string, unknown>>;
+type Effects = {
+  readonly writes: readonly string[];
+  readonly files?: Readonly<Record<string, string>>;
+  readonly forge?: string;
+};
+type OracleReply = Effects & {
+  readonly exit: number;
+  readonly stdout: string;
+  readonly stderr: string;
+};
+type RunSnapshot = OracleReply & { readonly rows: readonly JsonRow[] };
+type BaseDiff = {
+  readonly python: RunSnapshot;
+  readonly engine: RunSnapshot;
+  readonly oracle: OracleReply;
+};
+type ShadowMark = { readonly reader: string; readonly current: string; readonly shadow: string };
+type LineageCond =
+  | { readonly kind: "none" }
+  | { readonly kind: "v1-disabled"; readonly cause: string }
+  | { readonly kind: "v1-failure"; readonly cause: string; readonly action?: string }
+  | { readonly kind: "redesign-close-failed"; readonly cause: string; readonly action?: string }
+  | { readonly kind: "redesign-close-skipped" }
+  | { readonly kind: "ignored-host-store" };
+
+export type ReviewRoundShortRefDifference = Omit<BaseDiff, "oracle"> & {
+  readonly oracle: OracleReply & { readonly appendedRows: readonly JsonRow[] };
+  readonly expectedRepair: string;
+};
+export type FindingPathsDifference = BaseDiff & { readonly expectedPaths: readonly string[] };
+export type RefShadowTelemetryDifference = BaseDiff & { readonly retainedHold: boolean };
+export type LineageStderrDifference = BaseDiff & { readonly conditions: readonly LineageCond[] };
+
+const setOf = (s: string, sep = "|") => new Set(s.split(sep));
+const BLOCKING = setOf("regression-vs-base|security|data-loss|false-pass|hang");
+const FULL_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const SHADOW_READERS = setOf(
+  "attempt author binding cap cap-update checkout dispatch exception moved peers review-round scope selected-review self-review",
+  " ",
+);
+const SHADOW_ADV_RE =
+  /^advisory: [^\n]+ \(([a-z-]+)\) current=(same|distinct) shadow=(same|distinct|unresolved)$/u;
+const ACTIONS = new Set<string>(Object.values(LINEAGE_ACTIONS));
+const V1_DISABLED = setOf(
+  "AO_NO_DAEMON=1 turns lineage off|AO_ENGINE=python turns lineage off|no state store is configured|lineage is off",
+);
+const STORE =
+  "the state store cannot be opened|the state store predates the lineage tables|the state store predates the v4 lineage tables|the state store has a newer or unknown schema|the state store failed|the state store is locked|derived state store directory is not private";
+const V1_FAIL = setOf(
+  STORE + "|the git range failed|a changed path is not UTF-8|the round has no range",
+);
+const REDESIGN_FAIL = setOf(
+  STORE +
+    "|the state store read failed|the state store write failed|the git range failed|a changed path is not UTF-8|the clock failed",
+);
+const HOLD_RE = /^action: hold review-round; .*nothing was written;.*orch\.py review-round /u;
+const LINEAGE_CLOSED =
+  "lineage: redesign close skipped (the PR's lineage already closed at another head); the redesign builds on that closing";
+const LINEAGE_IGNORED_HOST =
+  "lineage: ignoring host AO_DAEMON_STATE_STORE for isolated profile; action: unset AO_DAEMON_STATE_STORE or point it at an isolated path";
+
+const isObj = (v: unknown): v is JsonRow =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const sameEffects = (a: Effects, b: Effects): boolean =>
+  eq([...a.writes].sort(), [...b.writes].sort()) &&
+  eq(a.files ?? {}, b.files ?? {}) &&
+  (a.forge ?? "") === (b.forge ?? "");
+const sameOracle = (r: RunSnapshot, o: OracleReply): boolean =>
+  r.exit === o.exit && r.stdout === o.stdout && r.stderr === o.stderr && sameEffects(r, o);
+const isUnverified = (v: unknown): boolean =>
+  isObj(v) && (v.kind === "unverified" || v.external === "unverified");
+const hasBlocking = (v: unknown): boolean =>
+  isObj(v) &&
+  Object.entries(v).some(
+    ([k, c]) => BLOCKING.has(k) && typeof c === "number" && Number.isFinite(c) && c > 0,
+  );
+const validPaths = (ps: readonly string[]): boolean =>
+  ps.length > 0 &&
+  ps.length <= 64 &&
+  ps.every(
+    (p, i) => p !== "" && normalizedAntibodyPath(p) === p && (i === 0 || (ps[i - 1] ?? "") < p),
+  );
+const fullOid = (v: unknown): boolean => typeof v === "string" && FULL_OID.test(v);
+
+function parseShadowMark(v: unknown): ShadowMark | undefined {
+  if (!isObj(v) || !eq(Object.keys(v).sort(), ["current", "reader", "shadow"])) return undefined;
+  const { reader, current, shadow } = v;
+  const ok =
+    typeof reader === "string" &&
+    SHADOW_READERS.has(reader) &&
+    (current === "same" || current === "distinct") &&
+    (shadow === "same" || shadow === "distinct" || shadow === "unresolved") &&
+    current !== shadow;
+  return ok ? { reader, current, shadow } : undefined;
+}
+
+function parseShadowArray(v: unknown): ShadowMark[] | undefined {
+  if (!Array.isArray(v) || v.length === 0) return undefined;
+  const [marks, seen] = [[] as ShadowMark[], new Set<string>()];
+  for (const item of v) {
+    const m = parseShadowMark(item);
+    const k = m === undefined ? "" : `${m.reader}\0${m.current}\0${m.shadow}`;
+    if (m === undefined || seen.has(k)) return undefined;
+    seen.add(k);
+    marks.push(m);
+  }
+  return marks;
+}
+
+function parseShadowAdvisory(line: string): ShadowMark | undefined {
+  const m = SHADOW_ADV_RE.exec(line);
+  if (m === null) return undefined;
+  const [, reader = "", current = "", shadow = ""] = m;
+  return SHADOW_READERS.has(reader) && current !== shadow ? { reader, current, shadow } : undefined;
+}
+
+/** D-3391-review-round-short-ref: Python writes an unverified review row (exit 0); engine holds
+ *  (exit 3) with exact repair and zero writes/files/forge effects. */
+export function isReviewRoundShortRefException(d: ReviewRoundShortRefDifference): boolean {
+  const { python: py, engine: ts, oracle: o, expectedRepair: rep } = d;
+  if (o.exit !== 0 || o.stderr !== "" || !sameOracle(py, o) || !eq(py.rows, o.appendedRows))
+    return false;
+  const unv = o.appendedRows.some(
+    (r) =>
+      (r.event === "review-round" || r.event === "self-review") && isUnverified(r.ref_identity),
+  );
+  return (
+    unv &&
+    HOLD_RE.test(rep) &&
+    ts.exit === 3 &&
+    ts.stderr === "" &&
+    ts.stdout === rep + "\n" &&
+    ts.rows.length === 0 &&
+    sameEffects(ts, { writes: [] })
+  );
+}
+
+const isAddedPaths = (py: JsonRow, ts: JsonRow, want: readonly string[]): boolean => {
+  if (
+    Object.hasOwn(py, "paths") ||
+    py.event !== "review-round" ||
+    py.result === "clean" ||
+    !hasBlocking(py.finding_classes) ||
+    !fullOid(py.base) ||
+    !fullOid(py.head) ||
+    !eq(ts.paths, want)
+  )
+    return false;
+  const { paths: _paths, ...rest } = ts;
+  return eq(rest, py);
+};
+
+/** D-618-finding-paths: non-clean blocking review-round rows with full SHAs gain exact bounded `paths`. */
+export function isFindingPathsException(d: FindingPathsDifference): boolean {
+  const { python: py, engine: ts, oracle: o, expectedPaths: want } = d;
+  if (
+    !sameOracle(py, o) ||
+    !sameOracle(ts, o) ||
+    !validPaths(want) ||
+    py.rows.length !== ts.rows.length
+  )
+    return false;
+  let matched = 0;
+  for (let i = 0; i < py.rows.length; i++) {
+    const [pr, tr] = [py.rows[i], ts.rows[i]];
+    if (pr === undefined || tr === undefined) return false;
+    if (eq(pr, tr)) continue;
+    if (!isAddedPaths(pr, tr, want)) return false;
+    matched++;
+  }
+  return matched > 0;
+}
+
+function omittedShadowAdvisory(pyOut: string, tsOut: string): ShadowMark | null | undefined {
+  const [pyLines, tsLines] = [pyOut.split("\n"), tsOut.split("\n")];
+  let [adv, ti] = [undefined as ShadowMark | undefined, 0];
+  for (const line of pyLines) {
+    if (line === tsLines[ti]) {
+      ti++;
+      continue;
+    }
+    const parsed = adv === undefined ? parseShadowAdvisory(line) : undefined;
+    if (parsed === undefined) return null;
+    adv = parsed;
+  }
+  return ti === tsLines.length ? adv : null;
+}
+
+function omittedShadowRows(
+  pyRows: readonly JsonRow[],
+  tsRows: readonly JsonRow[],
+): ShadowMark[][] | null {
+  if (pyRows.length !== tsRows.length) return null;
+  const omitted: ShadowMark[][] = [];
+  for (let i = 0; i < pyRows.length; i++) {
+    const [pr, tr] = [pyRows[i], tsRows[i]];
+    if (pr === undefined || tr === undefined) return null;
+    if (eq(pr, tr)) continue;
+    const marks = Object.hasOwn(tr, "ref_shadow") ? undefined : parseShadowArray(pr.ref_shadow);
+    if (marks === undefined) return null;
+    const { ref_shadow: _s, ...rest } = pr;
+    if (!eq(rest, tr)) return null;
+    omitted.push(marks);
+  }
+  return omitted;
+}
+
+/** D-618-ref-shadow-dead-telemetry: narrow absence of dead heavy-router `ref_shadow` telemetry only. */
+export function isRefShadowTelemetryException(d: RefShadowTelemetryDifference): boolean {
+  const { python: py, engine: ts, oracle: o, retainedHold } = d;
+  if (
+    retainedHold ||
+    !sameOracle(py, o) ||
+    !sameEffects(ts, o) ||
+    ts.exit !== py.exit ||
+    ts.stderr !== py.stderr
+  )
+    return false;
+  const [adv, omitted] = [
+    omittedShadowAdvisory(py.stdout, ts.stdout),
+    omittedShadowRows(py.rows, ts.rows),
+  ];
+  if (adv === null || omitted === null || (adv === undefined && omitted.length === 0)) return false;
+  if (adv !== undefined) {
+    if (py.rows.some((r) => typeof r.ref === "string" && r.ref !== "") && omitted.length === 0)
+      return false;
+    return omitted.every((ms) => ms.some((m) => eq(m, adv)));
+  }
+  return omitted.every((ms) => ms.every((m) => m.current === "same" && m.shadow === "unresolved"));
+}
+
+function lineageLineFor(c: LineageCond): readonly [slot: string, line: string] | null {
+  if (c.kind === "none") return null;
+  if (c.kind === "ignored-host-store") return ["host", LINEAGE_IGNORED_HOST];
+  if (c.kind === "redesign-close-skipped") return ["redesign", LINEAGE_CLOSED];
+  if (c.kind === "v1-disabled")
+    return V1_DISABLED.has(c.cause)
+      ? ["v1", `lineage: v1 r1 without cross-PR lineage (${c.cause})`]
+      : null;
+  if (c.action !== undefined && !ACTIONS.has(c.action)) return null;
+  const act = c.action === undefined ? "" : `; action: ${c.action}`;
+  if (c.kind === "v1-failure")
+    return V1_FAIL.has(c.cause)
+      ? ["v1", `lineage: v1 r1 without cross-PR lineage (${c.cause})${act}`]
+      : null;
+  const tail = act || "; the round stands, and the redesign starts without this PR's lineage";
+  return REDESIGN_FAIL.has(c.cause)
+    ? ["redesign", `lineage: redesign close not recorded (${c.cause})${tail}`]
+    : null;
+}
+
+/** D-617-lineage-stderr: exact condition-bound `lineage:` stderr lines with identical oracle/effects. */
+export function isLineageStderrException(d: LineageStderrDifference): boolean {
+  const { python: py, engine: ts, oracle: o, conditions } = d;
+  if (
+    conditions.length === 0 ||
+    o.stderr !== "" ||
+    !sameOracle(py, o) ||
+    !sameEffects(ts, o) ||
+    ts.exit !== py.exit ||
+    ts.stdout !== py.stdout ||
+    !eq(ts.rows, py.rows)
+  )
+    return false;
+  const [slots, expected] = [new Set<string>(), [] as string[]];
+  for (const cond of conditions) {
+    const built = lineageLineFor(cond);
+    if (built === null || slots.has(built[0])) return false;
+    slots.add(built[0]);
+    expected.push(built[1]);
+  }
+  return ts.stderr === expected.join("\n") + "\n";
+}

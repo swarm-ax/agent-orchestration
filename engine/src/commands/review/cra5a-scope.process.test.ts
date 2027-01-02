@@ -33,6 +33,13 @@ function setup() {
       );
       assert.deepEqual(readFileSync(tsLedger), before);
       if (!allowGit) assert.equal(gitCalls().length, calls);
+    } else if (ref === "PR-1" && py.rc === 0 && args.includes("--self")) {
+      // #3391: non-overlapping PR-1 --self holds before writing rather than recording an unverified row.
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 3);
+      assert.equal(result.stderr, "");
+      assert.ok(result.stdout.includes("names no verified repository"), result.stdout);
+      assert.deepEqual(readFileSync(tsLedger), before);
     } else {
       const held = args.includes("--cap") || py.stdout.includes("local plan plan-x overlaps");
       assert.equal(py.rc, held ? 3 : 0, py.stdout);

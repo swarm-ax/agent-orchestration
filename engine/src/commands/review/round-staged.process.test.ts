@@ -62,7 +62,7 @@ for (const [name, flags, rc] of [
     const { env, assets, tsLedger, pyLedger } = makeBox("", seed);
     const args = (ledger: string) => [
       "--ref",
-      shadow ? "#42" : forge,
+      forge,
       ...flags,
       "--repo-dir",
       cwd,

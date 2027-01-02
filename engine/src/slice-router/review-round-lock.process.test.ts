@@ -151,6 +151,7 @@ for (const path of ["self", "cap", "ranged"] as const) {
       .map((event) => JSON.stringify({ ...plan, event }) + "\n")
       .join("");
     const git = (...args: string[]) => execFileSync("git", args, { cwd: sb.dir, env: sb.env });
+    git("remote", "add", "origin", "https://github.com/acme/demo.git");
     git("update-ref", "refs/remotes/origin/main", String(base));
     git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     contend(t, sb.ledger, 1000, 0);
@@ -162,7 +163,7 @@ for (const path of ["self", "cap", "ranged"] as const) {
       return wait(...args);
     });
     const form = [...FORMS[path], ...(path === "ranged" ? sb.range : [])];
-    assert.deepEqual(review(sb, undefined, form, "PR-7"), {
+    assert.deepEqual(review(sb, undefined, form, "github.com/acme/demo#7"), {
       status: "defer",
       reason: "review inputs changed",
     });
