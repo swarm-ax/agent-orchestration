@@ -171,7 +171,7 @@ void test("review-round --from-report --adjudicate downgrades blocking finding t
   writeFileSync(fx.report, "VERDICT: findings\nFINDINGS: security=1\nITEMS: F1:security\n");
   const args = [
     "--ref",
-    "PR-10",
+    "feat-10",
     "--run-id",
     "rev-1",
     "--from-report",
@@ -209,7 +209,7 @@ void test("review-round --adjudicate partial downgrade keeps blocking outcome an
   );
   const args = [
     "--ref",
-    "PR-11",
+    "feat-11",
     "--run-id",
     "rev-1",
     "--from-report",
@@ -236,7 +236,7 @@ void test("review-round --adjudicate errors (malformed JSON, unknown ID, missing
   writeFileSync(fx.report, "VERDICT: findings\nFINDINGS: security=1\nITEMS: F1:security\n");
   const baseArgs = [
     "--ref",
-    "PR-12",
+    "feat-12",
     "--evidence",
     "checks:green",
     "--implementer",

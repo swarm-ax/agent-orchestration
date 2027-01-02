@@ -19,6 +19,10 @@ const stripKey = (line: string): Record<string, unknown> => {
   const { idempotency_key: _k, ...rest } = JSON.parse(line) as Record<string, unknown>;
   return rest;
 };
+const isUnverifiedRow = (row: Record<string, unknown>): boolean => {
+  const id = row.ref_identity as Record<string, unknown> | undefined;
+  return id?.kind === "unverified" || id?.external === "unverified";
+};
 
 void test("ID1: cross-project forge conflict defers without write", () => {
   const { cwd } = makeRepo();
@@ -340,6 +344,14 @@ void test("ID9: non-canonical forge spellings and --full numbered refs match Pyt
     writeFileSync(tsLedger, "");
     const cli = runReviewRoundCommand(args, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
     assert.equal(cli.status, "handled", JSON.stringify(cli));
+    if (py.rc === 0 && isUnverifiedRow(row)) {
+      // #3391: unverified refs hold with exit 3 and zero writes rather than appending an unverified row.
+      assert.equal(cli.exitCode, 3);
+      assert.equal(cli.stderr, "");
+      assert.ok(cli.stdout.startsWith("action: hold review-round; "), cli.stdout);
+      assert.equal(readFileSync(tsLedger, "utf8"), "");
+      continue;
+    }
     assert.equal(cli.exitCode, py.rc);
     assert.equal(cli.stdout, py.stdout);
     assert.deepEqual(stripKey(readFileSync(tsLedger, "utf8")), row);
@@ -447,6 +459,14 @@ for (const ref of [
     writeFileSync(tsLedger, "");
     const native = runReviewRoundCommand(argv, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
     assert.equal(native.status, "handled", JSON.stringify(native));
+    if (py.rc === 0 && bytes.trim() !== "" && isUnverifiedRow(stripKey(bytes))) {
+      // #3391: unverified --full refs hold before writing; verified kind=unknown and cap holds stay identical.
+      assert.equal(native.exitCode, 3);
+      assert.equal(native.stderr, "");
+      assert.ok(native.stdout.startsWith("action: hold review-round; "), native.stdout);
+      assert.equal(readFileSync(tsLedger, "utf8"), "");
+      return;
+    }
     assert.equal(native.stdout, py.stdout);
     assert.equal(native.exitCode, py.rc);
     assert.equal(readFileSync(tsLedger, "utf8"), bytes);

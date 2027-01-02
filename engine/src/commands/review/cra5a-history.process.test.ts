@@ -390,12 +390,17 @@ void test("unmatched fetch is unverified and malformed remote names defer", (t) 
   git("remote", "set-url", "origin", "https://github.com/acme/other.git");
   const run = () => runReviewRoundCommand(argsFor(cwd, canonical, assets, tsLedger), { cwd, env });
   const py = runPython(cwd, argsFor(cwd, canonical, assets, tsLedger), env);
-  const expected = readFileSync(tsLedger);
+  const pyRow = JSON.parse(readFileSync(tsLedger, "utf8").trim()) as Record<string, unknown>;
+  assert.equal((pyRow.ref_identity as Record<string, unknown>).kind, "unverified");
   writeFileSync(tsLedger, "");
   const result = run();
+  // #3391: an unmatched fetch leaves the ref unverified, so native review-round holds before writing.
   assert.equal(result.status, "handled");
-  assert.equal(result.stdout, py.stdout);
-  assert.deepEqual(readFileSync(tsLedger), expected);
+  assert.equal(py.rc, 0);
+  assert.equal(result.exitCode, 3);
+  assert.equal(result.stderr, "");
+  assert.ok(result.stdout.includes("names no verified repository"), result.stdout);
+  assert.equal(readFileSync(tsLedger, "utf8"), "");
   writeFileSync(tsLedger, "");
   git("remote", "set-url", "origin", "https://github.com/acme/widget.git");
   writeFileSync(

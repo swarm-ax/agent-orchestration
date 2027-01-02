@@ -186,6 +186,18 @@ function answer(t: TestContext, each: Case, cwd = repo.cwd, dir: string[] = ["--
   rmSync(tsLedger + ".gates.json", { force: true });
   const ts = runReviewRoundCommand(args, { cwd, env });
   assert.equal(ts.status, "handled", JSON.stringify({ ts, py }));
+  // #3391: unverified PR-7 without a plan-overlap hold stops before writing; plan holds stay identical.
+  if (each.ref === "PR-7" && each.hold === "none" && py.rc === 0) {
+    assert.equal(ts.exitCode, 3);
+    assert.equal(ts.stderr, "");
+    assert.ok(
+      ts.stdout.includes("hold review-round; PR-7 names no verified repository"),
+      ts.stdout,
+    );
+    assert.ok(ts.stdout.includes(forge), ts.stdout);
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+    return py.stdout;
+  }
   assert.deepEqual([ts.exitCode, ts.stdout], [py.rc, py.stdout]);
   assert.equal(readFileSync(tsLedger, "utf8"), expected);
   const [named, conflict] = [" overlaps ", "name the canonical project"];

@@ -205,17 +205,32 @@ function runParity(
   ref: string,
   modeArgs: readonly string[],
   rows: readonly Row[],
-  opts: { assets?: string; expectedRc: number; lineage?: boolean },
+  opts: { assets?: string; expectedRc: number; lineage?: boolean; holdRef?: string | undefined },
 ) {
   const sb = makeSandbox(opts.assets ?? "", rows);
   const py = runPython(dir, argvFor(dir, ref, modeArgs, sb.assets, sb.pyLedger), sb.env);
   assert.equal(py.rc, opts.expectedRc, py.stdout + py.stderr);
-  const ts = runReviewRoundCommand(argvFor(dir, ref, modeArgs, sb.assets, sb.tsLedger), {
+  const beforeFiles = readdirSync(dirname(sb.tsLedger));
+  const tsArgv = argvFor(dir, ref, modeArgs, sb.assets, sb.tsLedger);
+  const ts = runReviewRoundCommand(tsArgv, {
     cwd: dir,
     home: sb.home,
     env: { ...sb.env, AO_ALLOW_PYTHON: "0" },
   });
   assert.equal(ts.status, "handled", JSON.stringify({ ts, py }));
+  const hold = opts.holdRef;
+  if (hold !== undefined) {
+    assert.deepEqual([ts.exitCode, ts.stderr], [3, ""], ts.stdout);
+    assert.equal(
+      ts.stdout,
+      `action: hold review-round; '${ref}' names no verified repository, so no later command could match its review rows; ` +
+        `nothing was written; use ${hold} in select, dispatch-check and land-check too; ` +
+        `run orch.py review-round --ref '${hold}' ${tsArgv.slice(2).join(" ")}\n`,
+    );
+    assert.equal(readFileSync(sb.tsLedger, "utf8"), sb.content);
+    assert.deepEqual(readdirSync(dirname(sb.tsLedger)), beforeFiles);
+    return;
+  }
   assert.equal(ts.exitCode, py.rc, `py=${py.stdout}\nts=${ts.stdout}`);
   const own = (s: string) => s.replaceAll(sb.pyLedger, "<L>").replaceAll(sb.tsLedger, "<L>");
   assert.equal(own(ts.stdout), own(py.stdout));
@@ -306,7 +321,9 @@ for (const [label, ref] of [
   for (const [mode, args, expectedRc, lineage] of MODES) {
     void test(`ord=7 ${label} on ${mode} admits disjoint select/complete/review-round`, (t) => {
       pinUuid(t);
-      runParity(appOne.cwd, ref, args, ord7Rows, { expectedRc, lineage });
+      const holdRef =
+        label === "bare hash ref" && mode !== "cap" ? "github.com/org-a/app-one#1403" : undefined;
+      runParity(appOne.cwd, ref, args, ord7Rows, { expectedRc, lineage, holdRef });
     });
   }
 }
@@ -466,7 +483,9 @@ for (const [label, ref] of [
   for (const [mode, args, expectedRc, lineage] of MODES) {
     void test(`ord=80/97 unverified prior row (${label}) on ${mode}`, (t) => {
       pinUuid(t);
-      runParity(appTwo.cwd, ref, args, ord80Rows, { expectedRc, lineage });
+      const holdRef =
+        label === "bare hash ref" && mode !== "cap" ? "github.com/org-b/app-two#2077" : undefined;
+      runParity(appTwo.cwd, ref, args, ord80Rows, { expectedRc, lineage, holdRef });
     });
   }
 }

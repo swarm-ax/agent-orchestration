@@ -2,11 +2,20 @@
 // exact-spelling unverified-request `review-round` history (#618 R4a).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 import { asPyRow, rowDigest } from "./round-scope.ts";
 
@@ -187,6 +196,22 @@ const cleanArgs = (
     tail,
   );
 
+const sideArgv = (s: ReturnType<typeof copySide>, args: readonly string[]) => [
+  ...args,
+  ...kv({ "repo-dir": s.work, assets: s.assets, ledger: s.ledger, now: NOW }),
+];
+const deltaArgs = (c: Commits, ref: string) =>
+  cleanArgs(c, ref, {
+    "delta-from": c.h1,
+    resolves: "r1",
+    reviewer: "claude:claude-opus-5-5@high",
+    implementer: "gpt-6-2-sol",
+  });
+const assertHasShadow = (rows: readonly string[], label: string) => {
+  const last = JSON.parse(rows.at(-1) ?? "{}") as Record<string, unknown>;
+  assert.ok(Array.isArray(last.ref_shadow) && last.ref_shadow.length > 0, label);
+};
+
 function assertParity(
   t: TestContext,
   label: string,
@@ -195,11 +220,10 @@ function assertParity(
 ) {
   const seed = makeSeed(t, rows);
   const [pySide, tsSide] = [copySide(seed, "py"), copySide(seed, "ts")];
-  const argvFor = (s: ReturnType<typeof copySide>) => [
-    ...args(seed),
-    ...kv({ "repo-dir": s.work, assets: s.assets, ledger: s.ledger, now: NOW }),
+  const [py, ts] = [
+    runPy(pySide, sideArgv(pySide, args(seed))),
+    runTs(tsSide, sideArgv(tsSide, args(seed))),
   ];
-  const [py, ts] = [runPy(pySide, argvFor(pySide)), runTs(tsSide, argvFor(tsSide))];
   assert.equal(ts.status, "handled", `${label}: ${JSON.stringify({ py, ts })}`);
   assert.equal(ts.exitCode, py.rc, `${label}: ${JSON.stringify({ py, ts })}`);
   assert.equal(
@@ -213,23 +237,74 @@ function assertParity(
   return { py, ts, tsRows };
 }
 
+function assertShortRefHold(
+  t: TestContext,
+  label: string,
+  rows: (c: Commits) => readonly Row[],
+  args: (c: Commits, ref: string) => readonly string[],
+  repairRef: string,
+) {
+  const seed = makeSeed(t, rows);
+  const [pySide, tsSide, rPySide] = [
+    copySide(seed, "py"),
+    copySide(seed, "ts"),
+    copySide(seed, "repair-py"),
+  ];
+  const py = runPy(pySide, sideArgv(pySide, args(seed, "short-hyphen#42")));
+  assert.deepEqual([py.rc, py.stderr], [0, ""], `${label} py: ${py.stdout}`);
+  const pyRows = readRows(pySide.ledger);
+  assert.equal(pyRows.length, readRows(tsSide.ledger).length + 1, label);
+  // D-3391-review-round-short-ref: no prior unverified review-round/review-cap row -> hold pre-write.
+  const tsArgv = sideArgv(tsSide, args(seed, "short-hyphen#42"));
+  const beforeFiles = readdirSync(dirname(tsSide.ledger)).sort();
+  const ts = runTs(tsSide, tsArgv);
+  const tail = (pr: boolean) =>
+    tsArgv
+      .slice(2)
+      .map((a, i, arr) => (pr && arr[i - 1] === "--repo-dir" ? '"${CHECKOUT:?}"' : shellQuote(a)))
+      .join(" ");
+  const expectedHold =
+    "action: hold review-round; 'short-hyphen#42' names no verified repository, so no later command could match its review rows; " +
+    `nothing was written; no fetch remote of ${shellQuote(tsSide.work)} names short-hyphen; ` +
+    "use the --ref you run with in select, dispatch-check and land-check too; " +
+    `for local work without a pull request run orch.py review-round --ref short-hyphen-42 ${tail(false)} or, ` +
+    "for a pull request set CHECKOUT to a checkout with its fetch remote and FULL_REF to its URL or " +
+    `github.com/OWNER/REPO#42, then run orch.py review-round --ref "\${FULL_REF:?}" ${tail(true)}\n`;
+  assert.equal(ts.status, "handled", `${label}: ${JSON.stringify(ts)}`);
+  assert.deepEqual([ts.exitCode, ts.stderr, ts.stdout], [3, "", expectedHold], label);
+  assert.equal(readFileSync(tsSide.ledger, "utf8"), seed.seedText, `${label}: zero ledger writes`);
+  assert.deepEqual(readdirSync(dirname(tsSide.ledger)).sort(), beforeFiles, `${label}: zero files`);
+  // Execute the printed PR repair command (`CHECKOUT=<work>`, `FULL_REF=<repairRef>`).
+  const [repairTs, repairPy] = [
+    runTs(tsSide, sideArgv(tsSide, args(seed, repairRef))),
+    runPy(rPySide, sideArgv(rPySide, args(seed, repairRef))),
+  ];
+  assert.deepEqual([repairPy.rc, repairPy.stderr], [0, ""], `${label} repair py`);
+  assert.equal(repairTs.status, "handled", `${label} repair ts: ${JSON.stringify(repairTs)}`);
+  assert.deepEqual([repairTs.exitCode, repairTs.stderr], [0, ""], label);
+  assert.equal(
+    repairTs.stdout.replaceAll(tsSide.dir, "<D>"),
+    repairPy.stdout.replaceAll(rPySide.dir, "<D>"),
+    `${label} repair stdout`,
+  );
+  const repairRows = readRows(tsSide.ledger);
+  assert.deepEqual(repairRows, readRows(rPySide.ledger), `${label} repair rows`);
+  return { seed, py, pyRows, tsSide, repairTs, repairRows };
+}
+
 void test("short-hyphen#N exact-ref priors (pr, unverified, pr+unverified, pr+unverified+none) match Python", (t) => {
-  const ref = "short-hyphen#42";
-  const cases: readonly (readonly [string, (c: Commits) => readonly Row[]])[] = [
-    ["only pr exact-ref", (c) => [priorRound(c, ref, { ref_identity: prId("42") })]],
+  const [ref, canon] = ["short-hyphen#42", "github.com/example/demo#42"];
+  const parityCases: readonly (readonly [string, (c: Commits) => readonly Row[]])[] = [
+    ["only unverified", (c) => [priorRound(c, ref, { ref_identity: unvId("short-hyphen", "42") })]],
     [
-      "only unverified exact-ref",
-      (c) => [priorRound(c, ref, { ref_identity: unvId("short-hyphen", "42") })],
-    ],
-    [
-      "pr + unverified exact-ref",
+      "pr + unverified",
       (c) => [
         priorRound(c, ref, { run_id: "r0", ref_identity: prId("42") }),
         priorRound(c, ref, { run_id: "r1", ref_identity: unvId("short-hyphen", "42") }),
       ],
     ],
     [
-      "pr + unverified + legacy(none) exact-ref",
+      "pr + unverified + legacy(none)",
       (c) => [
         { event: "self-review", role: "implementer", repo: "demo", ref, run_id: "s0", ts: NOW },
         priorRound(c, ref, { run_id: "r0", ref_identity: prId("42") }),
@@ -237,26 +312,37 @@ void test("short-hyphen#N exact-ref priors (pr, unverified, pr+unverified, pr+un
       ],
     ],
     [
-      "aliased repo exact-ref",
-      (c) => [priorRound(c, ref, { repo: "old", ref_identity: prId("42") })],
+      "aliased repo unverified",
+      (c) => [priorRound(c, ref, { repo: "old", ref_identity: unvId("short-hyphen", "42") })],
     ],
   ];
-  for (const [label, rows] of cases) {
-    const res = assertParity(t, label, rows, (c) =>
-      cleanArgs(c, ref, {
-        "delta-from": c.h1,
-        resolves: "r1",
-        reviewer: "claude:claude-opus-5-5@high",
-        implementer: "gpt-6-2-sol",
-      }),
-    );
+  for (const [label, rows] of parityCases) {
+    const res = assertParity(t, label, rows, (c) => deltaArgs(c, ref));
     assert.equal(res.py.rc, 0, `${label}: ${res.py.stdout}`);
     assert.ok(
       res.ts.stdout.includes(`advisory: ${ref} (checkout) current=same shadow=unresolved`),
       `${label}: ${res.ts.stdout}`,
     );
-    const last = JSON.parse(res.tsRows.at(-1) ?? "{}") as Record<string, unknown>;
-    assert.ok(Array.isArray(last.ref_shadow) && last.ref_shadow.length > 0, label);
+    assertHasShadow(res.tsRows, label);
+  }
+  const heldPrCases: readonly (readonly [string, (c: Commits) => readonly Row[]])[] = [
+    ["only pr exact-ref", (c) => [priorRound(c, ref, { ref_identity: prId("42") })]],
+    ["aliased repo pr", (c) => [priorRound(c, ref, { repo: "old", ref_identity: prId("42") })]],
+  ];
+  for (const [label, rows] of heldPrCases) {
+    const res = assertShortRefHold(t, label, rows, deltaArgs, canon);
+    assert.ok(
+      res.py.stdout.includes(`advisory: ${ref} (checkout) current=same shadow=unresolved`) &&
+        res.py.stdout.includes(`round: 2/3 for ${ref}`),
+      `${label} py: ${res.py.stdout}`,
+    );
+    assertHasShadow(res.pyRows, label);
+    assert.ok(
+      res.repairTs.stdout.includes(`advisory: ${canon} (checkout) current=distinct shadow=same`) &&
+        res.repairTs.stdout.includes(`round: 2/3 for ${canon}`) &&
+        res.repairTs.stdout.includes("resolved findings: r1"),
+      `${label} repair: ${res.repairTs.stdout}`,
+    );
   }
 });
 
@@ -277,13 +363,7 @@ void test("other unverified forms (#N, short-hyphen#N, #<non-numeric-dash>, bare
         t,
         label,
         (c) => [priorRound(c, ref, extra)],
-        (c) =>
-          cleanArgs(c, ref, {
-            "delta-from": c.h1,
-            resolves: "r1",
-            reviewer: "claude:claude-opus-5-5@high",
-            implementer: "gpt-6-2-sol",
-          }),
+        (c) => deltaArgs(c, ref),
       );
       assert.equal(res.py.rc, 0, `${label}: ${res.py.stdout}`);
       assert.ok(
@@ -291,35 +371,60 @@ void test("other unverified forms (#N, short-hyphen#N, #<non-numeric-dash>, bare
           res.ts.stdout.includes("current=same shadow=unresolved"),
         `${label}: ${res.ts.stdout}`,
       );
-      const last = JSON.parse(res.tsRows.at(-1) ?? "{}") as Record<string, unknown>;
-      assert.ok(Array.isArray(last.ref_shadow) && last.ref_shadow.length > 0, label);
+      assertHasShadow(res.tsRows, label);
     }
   }
 });
 
 void test("same-range second round on unverified ref charges round 2/3 identically to Python", (t) => {
+  const seedRow = (c: Commits, ref: string, id: Row): readonly Row[] => [
+    priorRound(c, ref, {
+      result: "clean",
+      finding_classes: undefined,
+      risk: undefined,
+      charge_v1: 1,
+      patch_id: "same-patch-id",
+      ref_identity: id,
+    }),
+  ];
   for (const [ref, id] of [
-    ["short-hyphen#42", prId("42")],
+    ["short-hyphen#42", unvId("short-hyphen", "42")],
     ["FORGE.example-team-sub-example#7", unvId("FORGE.example-team-sub-example", "7")],
   ] as const) {
     const res = assertParity(
       t,
       `same-range ${ref}`,
-      (c) => [
-        priorRound(c, ref, {
-          result: "clean",
-          finding_classes: undefined,
-          risk: undefined,
-          charge_v1: 1,
-          patch_id: "same-patch-id",
-          ref_identity: id,
-        }),
-      ],
+      (c) => seedRow(c, ref, id),
       (c) => cleanArgs(c, ref, { head: c.h1 }),
     );
     assert.equal(res.py.rc, 0, res.py.stdout);
     assert.ok(res.ts.stdout.includes(`round: 2/3 for ${ref}`), res.ts.stdout);
   }
+  const canon = "github.com/example/demo#42";
+  const held = assertShortRefHold(
+    t,
+    "same-range short-hyphen#42 (pr prior)",
+    (c) => seedRow(c, "short-hyphen#42", prId("42")),
+    (c, useRef) => cleanArgs(c, useRef, { head: c.h1 }),
+    canon,
+  );
+  assert.ok(held.py.stdout.includes("round: 2/3 for short-hyphen#42"), held.py.stdout);
+  assert.equal((JSON.parse(held.pyRows.at(-1) ?? "{}") as Row).charge_v1, 1);
+  // r1 is NOT lost: r2 preserves the same verified patch (charge_v1: 0, preserved_from), and r3 on a new head reports 2/3, matching Python.
+  assert.ok(
+    held.repairTs.stdout.includes(`advisory: ${canon} (checkout) current=distinct shadow=same`) &&
+      held.repairTs.stdout.includes(`round: 1/3 for ${canon}`),
+    held.repairTs.stdout,
+  );
+  const repairLast = JSON.parse(held.repairRows.at(-1) ?? "{}") as Row;
+  assert.deepEqual([repairLast.charge_v1, repairLast.preserved_from], [0, "same-patch-id"]);
+  const nextTs = runTs(
+    held.tsSide,
+    sideArgv(held.tsSide, cleanArgs(held.seed, canon, { "run-id": "r3", head: held.seed.h2 })),
+  );
+  assert.equal(nextTs.status, "handled");
+  assert.deepEqual([nextTs.exitCode, nextTs.stderr], [0, ""]);
+  assert.ok(nextTs.stdout.includes(`round: 2/3 for ${canon}`), nextTs.stdout);
 });
 
 void test("local plan overlap with short-hyphen#N still holds identically to Python", (t) => {

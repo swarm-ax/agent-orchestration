@@ -175,10 +175,30 @@ const R1_SHAPES = [
     },
     ["remote", "set-url", "origin", `https://${B_EP}.git`],
   ],
+  [
+    "local label + mutating existing origin remote URL",
+    "feat-1403",
+    {
+      event: "review-round",
+      repo: "app-two",
+      ref: "feat-1403",
+      ref_identity: {
+        version: 1,
+        kind: "pr",
+        authority: "github.com",
+        repo_path: "org-b/app-two",
+        item_id: "feat-1403",
+        proof: { fetch: B_EP },
+      },
+      ts: TS,
+    },
+    ["remote", "set-url", "origin", `https://${B_EP}.git`],
+  ],
 ] as const;
 
 for (const entry of R1_SHAPES) {
   const [label, ref, seedRow] = entry;
+  const isShort = ref !== "feat-1403";
   const mutation: readonly string[] =
     entry.length === 4 ? entry[3] : ["remote", "add", "mirror", `https://${B_EP}.git`];
   void test(`R1: mutating remotes at lock acquisition defers with 0 writes (${label})`, (t) => {
@@ -203,24 +223,42 @@ for (const entry of R1_SHAPES) {
       return wait(...args);
     });
     try {
-      const ts = runReviewRoundCommand(
-        [
-          "--ref",
-          ref,
-          "--self",
-          "--run-id",
-          "s1",
-          "--repo-dir",
-          repo.cwd,
-          "--assets",
-          sb.assets,
-          "--ledger",
-          sb.tsLedger,
-          "--now",
-          NOW,
-        ],
-        { cwd: repo.cwd, home: sb.home, env: { ...sb.env, AO_ALLOW_PYTHON: "0" } },
-      );
+      const argv = [
+        "--ref",
+        ref,
+        "--self",
+        "--run-id",
+        "s1",
+        "--repo-dir",
+        repo.cwd,
+        "--assets",
+        sb.assets,
+        "--ledger",
+        sb.tsLedger,
+        "--now",
+        NOW,
+      ];
+      const ts = runReviewRoundCommand(argv, {
+        cwd: repo.cwd,
+        home: sb.home,
+        env: { ...sb.env, AO_ALLOW_PYTHON: "0" },
+      });
+      if (isShort) {
+        // #3391: fresh unverified short refs hold pre-lock with 0 lock attempts and 0 writes.
+        assert.equal(mutated, false, "short ref should hold before lock acquisition");
+        assert.equal(ts.status, "handled", JSON.stringify(ts));
+        assert.deepEqual([ts.exitCode, ts.stderr], [3, ""], ts.stdout);
+        const shown = ref.includes("#") ? `'${ref}'` : ref;
+        const canon = "github.com/org-a/app-one#1403";
+        assert.equal(
+          ts.stdout,
+          `action: hold review-round; ${shown} names no verified repository, so no later command could match its review rows; ` +
+            `nothing was written; use ${canon} in select, dispatch-check and land-check too; ` +
+            `run orch.py review-round --ref '${canon}' ${argv.slice(2).join(" ")}\n`,
+        );
+        assert.equal(readFileSync(sb.tsLedger, "utf8"), sb.content);
+        return;
+      }
       assert.equal(mutated, true, "lock wait callback never ran");
       assert.equal(ts.status, "defer", JSON.stringify(ts));
       assert.equal(readFileSync(sb.tsLedger, "utf8"), sb.content);

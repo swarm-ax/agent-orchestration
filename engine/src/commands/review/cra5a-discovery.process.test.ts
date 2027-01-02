@@ -43,7 +43,7 @@ function setup(t: TestContext) {
   };
   const rows = (...values: object[]) =>
     writeFileSync(tsLedger, values.map((row) => JSON.stringify(row) + "\n").join(""));
-  function compare(ref: string, args: string[], reason?: string) {
+  function compare(ref: string, args: string[], reason?: string, holdShortRef = false) {
     const argv = ["--ref", ref, ...args, ...flags];
     const before = readFileSync(tsLedger);
     const py = runPython(cwd, argv, env);
@@ -57,7 +57,15 @@ function setup(t: TestContext) {
     writeFileSync(tsLedger, before);
     spawn.mock.restore();
     syncBuiltinESMExports();
-    if (reason === undefined) {
+    if (holdShortRef) {
+      // #3391: unverified short refs hold before writing rather than appending an unverified row.
+      assert.equal(py.rc, 0, py.stdout);
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 3);
+      assert.equal(result.stderr, "");
+      assert.ok(result.stdout.includes("names no verified repository"), result.stdout);
+      assert.deepEqual(after, before);
+    } else if (reason === undefined) {
       assert.equal(result.status, "handled", JSON.stringify(result));
       assert.equal(result.exitCode, py.rc);
       assert.equal(result.stdout, py.stdout);
@@ -90,7 +98,8 @@ for (const prior of [
       for (const mode of modes)
         await t.test(ref + " " + mode[0], () => {
           const reason = ref === url ? "--ref URL needs argparse" : mixed;
-          const py = compare(ref, mode, control ? undefined : reason);
+          const hold = control && mode[0] === "--self" && ["PR-1", "#1", "1"].includes(ref);
+          const py = compare(ref, mode, control ? undefined : reason, hold);
           if (!control) {
             assert.equal(py.rc, 3);
             assert.ok(py.stdout.includes("inspect identity"), py.stdout);
@@ -171,7 +180,7 @@ for (const order of ["forward", "reverse", "empty"]) {
     for (const ref of [forge, "PR-1"]) {
       const args =
         ref === forge ? ["--cap", "--base", base, "--head", tip] : ["--self", "--run-id", "next"];
-      const py = compare(ref, args);
+      const py = compare(ref, args, undefined, order !== "forward" && ref === "PR-1");
       if (order === "forward")
         assert.ok(py.stdout.includes("local plan plan/x overlaps"), py.stdout);
     }

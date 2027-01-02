@@ -120,19 +120,43 @@ function assertParity(
   ref: string,
   mode: readonly string[],
   rows: readonly Row[],
-  opts: { assets?: string; rc?: number; lineage?: boolean } = {},
+  opts: {
+    assets?: string;
+    rc?: number;
+    lineage?: boolean;
+    holdRefs?: readonly string[] | undefined;
+  } = {},
 ) {
   const sb = makeBox(rows, opts.assets);
   const py = runPython(dir, argvFor(dir, ref, mode, sb.assets, sb.pyLedger), sb.env);
   assert.equal(py.rc, opts.rc ?? 0, py.stdout + py.stderr);
+  const beforeFiles = readdirSync(dirname(sb.tsLedger));
   const lockMeter = new LockMeter();
-  const ts = runReviewRoundCommand(argvFor(dir, ref, mode, sb.assets, sb.tsLedger), {
+  const tsArgv = argvFor(dir, ref, mode, sb.assets, sb.tsLedger);
+  const ts = runReviewRoundCommand(tsArgv, {
     cwd: dir,
     home: sb.home,
     env: { ...sb.env, AO_ALLOW_PYTHON: "0" },
     lockMeter,
   });
   assert.equal(ts.status, "handled", JSON.stringify({ ts, py }));
+  if (opts.holdRefs !== undefined) {
+    assert.deepEqual([ts.exitCode, ts.stderr], [3, ""], ts.stdout);
+    const shown = ref.includes("#") ? `'${ref}'` : ref;
+    const tail = tsArgv.slice(2).join(" ");
+    const runs = opts.holdRefs
+      .map((c) => `run orch.py review-round --ref '${c}' ${tail}`)
+      .join(" or ");
+    assert.equal(
+      ts.stdout,
+      `action: hold review-round; ${shown} names no verified repository, so no later command could match its review rows; ` +
+        `nothing was written; use ${opts.holdRefs.join(" or ")} in select, dispatch-check and land-check too; ${runs}\n`,
+    );
+    assert.equal(readFileSync(sb.tsLedger, "utf8"), sb.content);
+    assert.deepEqual(readdirSync(dirname(sb.tsLedger)), beforeFiles);
+    assert.equal(lockMeter.attempts, 0);
+    return;
+  }
   assert.equal(ts.exitCode, py.rc);
   if (py.rc === 0) assert.ok(lockMeter.attempts > 0, `expected lock attempts > 0 on write`);
   const own = (s: string) => s.replaceAll(sb.pyLedger, "<L>").replaceAll(sb.tsLedger, "<L>");
@@ -216,7 +240,9 @@ void test("Family 1: issue, plain local, and !tied absent RI pass with parity; i
     { event: "select", repo: "app-two", ref: "#1403", ts: TS },
   ]);
   for (const ref of ["#1403", "1403", "PR-#1403"]) {
-    assertParity(appOne.cwd, ref, SELF, [foreignB({ ref_identity: issueIdB() })]);
+    assertParity(appOne.cwd, ref, SELF, [foreignB({ ref_identity: issueIdB() })], {
+      holdRefs: [A_REF, "github.com/org-up/app-one#1403"],
+    });
   }
   assertDefer(appOne.cwd, A_REF, SELF, [
     {

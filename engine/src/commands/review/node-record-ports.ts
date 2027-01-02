@@ -168,12 +168,12 @@ export function nodeRecordPorts(
   inp: RecordInput,
   o: {
     admission?: h.Admission;
+    beforeRecordWrite?: (row: h.Row) => void;
     onReviewWrite?: (repo: string) => void;
     lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
     a: h.Row;
     repoDir: string;
     repo: string;
-    /** The round's catalog, already read for the reviewer identity. */
     catalog?: (() => ad.Catalog) | undefined;
     assets: h.RoundAssets;
     env: h.Env;
@@ -185,12 +185,8 @@ export function nodeRecordPorts(
 ): Reconciling {
   const { a, repoDir: dir, repo, assets, env, cwd, print, retry } = o;
   const { path, aliases } = inp;
-  const slot = o.admission?.unresolvedSlot;
-  const [git, batchGit, files] = [
-    io.checkoutGit({ cwd: dir, env }),
-    inputGit(dir, env),
-    io.forge.nodeStateFiles(cwd),
-  ];
+  const [slot, git] = [o.admission?.unresolvedSlot, io.checkoutGit({ cwd: dir, env })];
+  const [batchGit, files] = [inputGit(dir, env), io.forge.nodeStateFiles(cwd)];
   const historyLines: string[] = [];
   let seen = new Set<string>([repo]);
   const assetsFile = h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "");
@@ -342,7 +338,8 @@ export function nodeRecordPorts(
     o.onReviewWrite?.(repo);
   };
   return {
-    reconcile: (dry) =>
+    reconcile: (dry) => {
+      if (dry?.kind === "recorded" && dry.written) o.beforeRecordWrite?.(dry.row);
       reconcileMergedLineage({
         dry,
         tip: inp.target?.tip,
@@ -351,7 +348,8 @@ export function nodeRecordPorts(
         target,
         entries: () => loaded,
         aliases: () => io.repoAliases(assets.map),
-      }),
+      });
+    },
     env,
     ...(o.lockBudget === undefined ? {} : { locks: o.lockBudget }),
     repoTransfers: h.preference(assets.map, "review.repo_transfers"),

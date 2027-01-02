@@ -3,12 +3,15 @@ import { landCheckNamespace, precheckLandBeforeWrite } from "../landing/entry-p9
 import { helpText, reviewRoundReplayHelp } from "../shared/help.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import {
+  blocksPostRecord,
   deferCapFlags,
   deferralReason,
   expandAvailable,
   metered,
   nodeRoundCapPorts,
   reviewsLockBudget,
+  ReviewShortRefHold,
+  reviewShortRefHold,
   ReviewsLockTimeoutError,
   withArchiveMemo,
   type LockMeter,
@@ -82,9 +85,28 @@ export function runReviewRoundCommand(
         if (deferralReason(error) !== undefined) throw error;
         return { status: "defer", reason: "unsupported review inputs" };
       }
+      const optStr = (value: unknown): string | undefined =>
+        typeof value === "string" && value !== "" ? value : undefined;
       const exitCode = runReviewRound(parsed.namespace, (active) =>
         nodeRoundCapPorts(active, {
           admission,
+          beforeRecordWrite: (row) => {
+            if (parsed.namespace.land === true || blocksPostRecord(row)) return;
+            const id = admission.identity;
+            if (id === undefined || (id.kind !== "unverified" && id.external !== "unverified"))
+              return;
+            const hold = reviewShortRefHold(safe, {
+              cwd: ctx.cwd,
+              root: admission.root,
+              env,
+              home: ctx.home ?? env.HOME,
+              repo: optStr(parsed.namespace.repo) ?? "",
+              hasRepoDir: typedDir !== undefined && typedDir !== null,
+              assetsArg: optStr(parsed.namespace.assets),
+              ledgerArg: optStr(parsed.namespace.ledger),
+            });
+            if (hold !== undefined) throw new ReviewShortRefHold(hold);
+          },
           onReviewWrite: (repo) => {
             if (parsed.namespace.full !== true) return;
             const retry = unresolvedRetry(
@@ -118,6 +140,7 @@ export function runReviewRoundCommand(
         stderr: err.map((l) => `${l}\n`).join(""),
       };
     } catch (error) {
+      if (error instanceof ReviewShortRefHold) throw error;
       // Python would queue on the same lock: fail closed instead.
       if (error instanceof ReviewsLockTimeoutError)
         return {
@@ -131,5 +154,11 @@ export function runReviewRoundCommand(
       throw error;
     }
   };
-  return withRefAdvisory(withArchiveMemo(() => metered(lockBudget, ctx.lockMeter, run)));
+  try {
+    return withRefAdvisory(withArchiveMemo(() => metered(lockBudget, ctx.lockMeter, run)));
+  } catch (error) {
+    if (error instanceof ReviewShortRefHold)
+      return { status: "handled", exitCode: 3, stdout: `action: ${error.message}\n`, stderr: "" };
+    throw error;
+  }
 }
