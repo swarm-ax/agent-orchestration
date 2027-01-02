@@ -1,9 +1,13 @@
 // `_forge_states` over the shared forge cache (orch_item_refs.py). Whatever Python might decide
 // differently defers before the lock; nothing under it does.
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
 import { backlogMicros } from "../../backlog/timestamp.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
 import { isoMicros } from "../prod-check/time.ts";
+import { holdingLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { cachePath, readCache, updateCache } from "./forge-file.ts";
 import {
@@ -142,28 +146,52 @@ export function forgeStates(
   if (ctx.env["AO_NO_DAEMON"] !== "1" && observer !== undefined && observer !== "")
     return deferNow("the forge observer cache needs Python");
   const path = cachePath(ctx);
-  // Writers replace the file by rename, so this read needs no lock.
-  const before = admitCache(path, wanted.keys());
-  const { states, updated } = lookup(ctx, options, wanted, before, now);
-  if (!sameItem(updated, before)) {
-    const write = () =>
-      updateCache(
-        path,
-        () => admitCache(path, wanted.keys()),
-        (latest) => {
-          const next = mergeCache(latest, before, updated, wanted.keys());
-          return sameItem(next, latest) ? undefined : next;
-        },
-      );
-    if (!bestEffort) write();
-    else {
+  if (bestEffort) {
+    const state = { locked: false };
+    let before: PyObject;
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      before = holdingLockDb(`${path}.lock.sqlite`, () => {
+        state.locked = true;
+        return admitCache(path, wanted.keys());
+      });
+    } catch (error) {
+      if (
+        !state.locked &&
+        (error instanceof Deferral || (error instanceof Error && "code" in error))
+      )
+        return lookup(ctx, options, wanted, EMPTY, now).states;
+      throw error;
+    }
+    const { states, updated } = lookup(ctx, options, wanted, before, now);
+    if (!sameItem(updated, before)) {
       try {
-        write();
+        updateCache(
+          path,
+          () => admitCache(path, wanted.keys()),
+          (latest) => {
+            const next = mergeCache(latest, before, updated, wanted.keys());
+            return sameItem(next, latest) ? undefined : next;
+          },
+        );
       } catch (error) {
         if (!(error instanceof Deferral) && !(error instanceof Error && "code" in error))
           throw error;
       }
     }
+    return states;
   }
+  // Writers replace the file by rename, so this read needs no lock.
+  const before = admitCache(path, wanted.keys());
+  const { states, updated } = lookup(ctx, options, wanted, before, now);
+  if (!sameItem(updated, before))
+    updateCache(
+      path,
+      () => admitCache(path, wanted.keys()),
+      (latest) => {
+        const next = mergeCache(latest, before, updated, wanted.keys());
+        return sameItem(next, latest) ? undefined : next;
+      },
+    );
   return states;
 }

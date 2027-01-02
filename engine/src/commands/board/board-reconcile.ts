@@ -172,8 +172,7 @@ export const makeBoardReconcile = (
       statesOnly,
       rank,
     );
-    // Phase 1 (`orch_board.py:463`): plan `_forge_states`.
-    if (opts.ttlSeconds > 0 && wanted.size > 0) rf.saveCacheBestEffort(path, () => undefined);
+    // Phase 1 (`orch_board.py:463`): plan `_forge_states` (reads under lock; empty cache on lock error).
     const out = summarizeViews(
       views,
       byPlan,

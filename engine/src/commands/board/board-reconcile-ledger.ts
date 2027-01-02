@@ -76,6 +76,8 @@ export function ledgerReconcile(
       const ts = signalTime(row, at.micros, limit);
       if (ts !== undefined) oldest = Math.min(oldest, ts);
     }
+    if (explicit === undefined && repos.size === 0 && signals)
+      deferNow("backlog reconciliation needs Python");
     const signatures =
       explicit === undefined && !signals ? [] : [...new Set([...repos, ...wanted.keys()])];
     const oldestDay =

@@ -10,7 +10,7 @@ import { Deferral } from "../shared/result.ts";
 import { admitForgeLock, saveCacheBestEffort } from "./board-reconcile-lock.ts";
 import * as flow from "./issue-flow.ts";
 
-export { admitForgeLock, saveCacheBestEffort, type ForgeContext };
+export { admitForgeLock, type ForgeContext };
 export { deferNow } from "./issue-flow.ts";
 
 const KEY = "_board_issue_flow";

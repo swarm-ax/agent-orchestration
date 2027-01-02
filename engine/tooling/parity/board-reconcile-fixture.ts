@@ -127,18 +127,19 @@ export function runPair(args: string[], fixture: Fixture): Pair {
   const tsBox = mk("ts");
   const pyBox = mk("py");
   try {
-    const before = fixture.fault === undefined ? tree(tsBox.box) : undefined;
-    const tsRes = withFault(tsBox.home, fixture.fault, () =>
-      guardDefer(["board", ...args], () =>
+    let before: ReturnType<typeof tree> | undefined;
+    const tsRes = withFault(tsBox.home, fixture.fault, () => {
+      before = tree(tsBox.box);
+      return guardDefer(["board", ...args], () =>
         runBoard(args, {
           cwd: tsBox.work,
           assetsPath: tsBox.assetsPath,
           home: tsBox.home,
           env: { ...tsBox.env, AO_ALLOW_PYTHON: "0" },
         }),
-      ),
-    );
-    if (tsRes.status === "defer" && before !== undefined) assert.deepEqual(tree(tsBox.box), before);
+      );
+    });
+    if (tsRes.status === "defer") assert.deepEqual(tree(tsBox.box), before);
     const pyArgs =
       fixture.fault === undefined
         ? ["-I", orch, "board", ...args]

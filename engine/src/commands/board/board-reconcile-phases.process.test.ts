@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   ALPHA,
@@ -15,6 +19,7 @@ import {
   runPair,
 } from "../../../tooling/parity/board-reconcile-fixture.ts";
 import { guard } from "../../../tooling/parity/fixtures/board-reconcile-faults.ts";
+import { runBoard } from "./entry.ts";
 
 const PLAIN = "version: 1\n";
 const CREATED = "2026-03-01T00:00:00Z";
@@ -457,4 +462,106 @@ void test("F4: closed entry written during ISSUE_ADVANCED keeps quiet and 240 B 
     assert.ok(out.includes("quiet: acme/widgets#1"), `F4 ${name}`);
   }
   assertParity(RUN, { assets: PLAIN, plans: ALPHA, gh }, "F4 PLAIN full parity");
+});
+
+// R1-F1: Phase 1 and Phase 2 must ignore disk cache when the initial read lock cannot be acquired.
+void test("R1-F1: unwritable dir (no lock) and busy lock ignore existing closed cache", (t) => {
+  const closed = '{"acme/widgets":{"1":{"state":"closed","ts":"2026-03-20T11:59:00+00:00"}}}';
+  const ledger =
+    '{"ts":"2026-03-19T10:00:00+00:00","event":"failure","repo":"acme/widgets","issue":"1"}\n';
+  for (const [name, assets] of MODES) {
+    const busy = runPair(RUN, { assets, plans: ALPHA, cache: closed, ledger, fault: "busy" });
+    const busyOut = checkExact(busy, `R1-F1 busy ${name}`);
+    assert.ok(busyOut.includes("a1: pending, ready"), busyOut);
+    assert.ok(!busyOut.includes("forge done"), busyOut);
+    assert.equal(busy.tsCache, closed, `R1-F1 busy ${name} must not write`);
+  }
+  if (rootRun) return t.skip("root writes to every directory");
+  for (const [name, assets] of MODES) {
+    const ro = runPair(RUN, {
+      assets,
+      plans: ALPHA,
+      cache: closed,
+      ledger,
+      prepare: (home) => chmodSync(home, 0o555),
+    });
+    const roOut = checkExact(ro, `R1-F1 ro ${name}`);
+    assert.ok(roOut.includes("a1: pending, ready"), roOut);
+    assert.ok(!roOut.includes("forge done"), roOut);
+    assert.equal(ro.tsCache, closed, `R1-F1 ro ${name} must not write`);
+  }
+});
+
+// R1-F2: empty plan repos with signature ledger rows defers cleanly before writing.
+void test("R1-F2: empty plan repos with signature signals and origin remote defer cleanly", () => {
+  const orch = fileURLToPath(
+    new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
+  );
+  const ledger =
+    '{"ts":"2026-03-19T10:00:00+00:00","event":"friction","signature":"example:worker:retry"}\n' +
+    '{"ts":"2026-03-19T11:00:00+00:00","event":"friction","signature":"example:worker:retry"}\n';
+  const sigOpen = ghStub(`if (q.includes("states:OPEN")) console.log(JSON.stringify({ data: {
+    repository: { issues: { nodes: [{ number: 5, issueState: "OPEN", createdAt: "${CREATED}",
+      body: "<!-- orch:friction-signature example:worker:retry -->" }],
+      pageInfo: { hasNextPage: false, endCursor: null } } },
+    search: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } }));
+  else process.exit(1);`);
+  for (const [name, assets] of MODES) {
+    const mk = (tag: string) => {
+      const box = mkdtempSync(join(tmpdir(), `board-f2-${tag}-`));
+      const home = join(box, "home"),
+        work = join(box, "work"),
+        bin = join(box, "bin");
+      mkdirSync(join(home, "plans"), { recursive: true });
+      mkdirSync(work);
+      mkdirSync(bin);
+      writeFileSync(join(home, "assets.yaml"), assets);
+      writeFileSync(join(home, "ledger.jsonl"), ledger);
+      writeFileSync(join(home, "plans", "a.md"), plan("", []));
+      writeFileSync(join(bin, "gh"), sigOpen, { mode: 0o755 });
+      spawnSync("git", ["init", "-q"], { cwd: work });
+      spawnSync("git", ["remote", "add", "origin", "https://github.com/acme/widgets.git"], {
+        cwd: work,
+      });
+      return { box, home, work, bin };
+    };
+    const tsBox = mk("ts"),
+      pyBox = mk("py");
+    try {
+      const tsRes = runBoard(RUN, {
+        cwd: tsBox.work,
+        assetsPath: join(tsBox.home, "assets.yaml"),
+        home: tsBox.home,
+        env: {
+          PATH: `${tsBox.bin}:${process.env.PATH ?? ""}`,
+          HOME: tsBox.home,
+          LANG: "C.UTF-8",
+          AO_ALLOW_PYTHON: "0",
+        },
+      });
+      const pyRes = spawnSync("python3", ["-I", orch, "board", ...RUN], {
+        cwd: pyBox.work,
+        encoding: "utf8",
+        env: {
+          PATH: `${pyBox.bin}:${process.env.PATH ?? ""}`,
+          HOME: pyBox.home,
+          LANG: "C.UTF-8",
+          AGENT_ORCHESTRATION_ASSETS: join(pyBox.home, "assets.yaml"),
+          PYTHONDONTWRITEBYTECODE: "1",
+        },
+      });
+      assert.equal(pyRes.status, 0, `${name}: ${pyRes.stderr}`);
+      assert.ok(pyRes.stdout.includes("quiet: acme/widgets#5"), `${name}: ${pyRes.stdout}`);
+      const pyCache = readFileSync(join(pyBox.home, ".forge-states.json"), "utf8");
+      assert.equal(Buffer.byteLength(pyCache, "utf8"), 179, name);
+      assert.deepEqual(
+        tsRes,
+        { status: "defer", reason: "backlog reconciliation needs Python" },
+        `R1-F2 ${name}`,
+      );
+    } finally {
+      rmSync(tsBox.box, { recursive: true, force: true });
+      rmSync(pyBox.box, { recursive: true, force: true });
+    }
+  }
 });
