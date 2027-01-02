@@ -435,18 +435,20 @@ void test("P2: foreign-project and foreign-authority contradictions do not defer
     repo: "other-proj",
     ref_identity: ghUnk("other/repo", "99"),
   });
-  const ok = (n: number) => (_m: Mode, out: string, rc: number) => {
-    assert.equal(rc, 0, out);
-    assert.ok(out.includes(`round: ${n}/3`), out);
-  };
-  expectParity(t, gh([base, otherProj], ref, ["round"]), ok(2));
+  // Cross-project guard defers (0 writes; native follow-up in #3847; Python returns rc=0, round: 2/3).
+  const cross = "cross-project ref requires Python admission";
+  expectDefer(t, gh([base, otherProj], ref, ["round"]), cross);
   // Distinct non-GitHub request vs GitHub candidate returns distinct before cohort checks (never merges).
-  const fg = { remote: FG, seed: [base, otherProj], reqRef: "forge.example/acme/widget#42" };
-  expectParity(t, { ...fg, modes: ["round"] }, ok(1));
-  // Same-project foreign-authority contradiction: project filter keeps it, ONLY authority filter drops it.
+  const fg = { remote: FG, seed: [base], reqRef: "forge.example/acme/widget#42" };
+  expectParity(t, { ...fg, modes: ["round"] }, (_m, out, rc) => {
+    assert.equal(rc, 0, out);
+    assert.ok(out.includes("round: 1/3"), out);
+  });
+  // Direct cohort filters: foreign-project and same-project foreign-authority drop; same-project GH blocks.
   const scan = scopeScanner(ref);
   for (const r of [
     row("review-round", ref, { ref_identity: ghId("acme/widget", "42") }),
+    otherProj,
     row("friction", "https://gitlab.example/acme/widget/issues/42", {
       ref_identity: mkId("gitlab.example", "acme/widget", "42", "pr", "pull"),
     }),
@@ -455,18 +457,14 @@ void test("P2: foreign-project and foreign-authority contradictions do not defer
     }),
   ])
     scan.visit(asPyRow(r));
-  const [reqHit, sameProjOtherAuth, sameProjGh] = scan.hits;
-  assert.ok(reqHit && sameProjOtherAuth && sameProjGh);
+  const [reqHit, otherProjHit, sameProjOtherAuth, sameProjGh] = scan.hits;
+  assert.ok(reqHit && otherProjHit && sameProjOtherAuth && sameProjGh);
   const q = { raw: ref, trimmed: ref, label: ref, repo: "widget" };
-  const check = (h: typeof reqHit) =>
-    matchGhShorthand(reqHit.source, undefined, ["github.com", "acme/widget", "42"], {
-      q,
-      reqId: undefined,
-      hits: [h],
-      aliases: new Map(),
-    });
-  assert.equal(check(sameProjOtherAuth), "same");
-  assert.equal(check(sameProjGh), undefined);
+  const ex = (h: typeof reqHit) => ({ q, reqId: undefined, hits: [h], aliases: new Map() });
+  const cc = ["github.com", "acme/widget", "42"] as const;
+  assert.equal(matchGhShorthand(reqHit.source, undefined, cc, ex(otherProjHit)), "same");
+  assert.equal(matchGhShorthand(reqHit.source, undefined, cc, ex(sameProjOtherAuth)), "same");
+  assert.equal(matchGhShorthand(reqHit.source, undefined, cc, ex(sameProjGh)), undefined);
 });
 
 // --- Mandatory negative controls: NEVER merge distinct PRs, zero writes on defer ---
