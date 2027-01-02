@@ -11,7 +11,7 @@ import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 import { sameRun } from "./resolutions.ts";
 import { reviewRows } from "./review-rows.ts";
-import { reviewRow } from "./row-types.ts";
+import { plainRow, reviewRow } from "./row-types.ts";
 import { need, PythonRaises } from "./values.ts";
 
 export interface ViewPorts {
@@ -44,17 +44,15 @@ export type View =
 
 const SELECTION = ["event", "role", "repo", "ref", "effective", "requested"];
 
-/** The fields `_selected_rung` reads from a selection row; any other JSON type defers. */
+/** Validate the fields `_selected_rung` reads and keep the full row for `shadowMatch` digests. */
 function selection(raw: Entry[1]): Row {
-  const row: Record<string, unknown> = {};
   for (const key of SELECTION) {
     const value = raw.get(key);
     if (value === undefined) continue;
     if (value !== null && typeof value !== "string" && typeof value !== "boolean")
       throw new Defer("a selection row field is not a string");
-    row[key] = value;
   }
-  return row;
+  return plainRow(raw);
 }
 
 function reportRows(entries: readonly Entry[]): Positioned<number>[] {

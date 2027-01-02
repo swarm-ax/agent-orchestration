@@ -70,6 +70,11 @@ export function reviewRow(row: PyObject, { allowFloat = false } = {}): Row {
   return plain(row, allowFloat, true) as Row;
 }
 
+/** Full plain copy of a ledger row with floats preserved (e.g. `select` rows for `shadowMatch`). */
+export function plainRow(row: PyObject): Row {
+  return plain(row, true, true) as Row;
+}
+
 function checkFields(row: PyObject): void {
   for (const [key, check] of Array.from(FIELDS)) {
     const value = row.get(key);
