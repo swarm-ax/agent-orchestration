@@ -7,8 +7,18 @@ import { runKey } from "../shared/run-id.ts";
 import { capRefKey } from "./review-rows.ts";
 import type { classifySubject } from "./subject-identity.ts";
 
-type Subject = ReturnType<typeof classifySubject>;
-type Item = Subject["rows"][number];
+type Full = ReturnType<typeof classifySubject>;
+type Keys =
+  | "row"
+  | "position"
+  | "digest"
+  | "relation"
+  | "reason"
+  | "prefix"
+  | "linked"
+  | "linkedOnly";
+type Item = Pick<Full["rows"][number], Keys>;
+type Subject = Pick<Full, "raw" | "project" | "aliases"> & { readonly rows: readonly Item[] };
 type CountMode = "patch" | "review";
 type Options = {
   roundCounting?: CountMode;

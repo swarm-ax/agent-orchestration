@@ -271,6 +271,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
       return true;
     },
     defer: h.defer,
+    budget: rs.mixedBudget(assets.map, a, typedDir, path),
   });
   const buildFor = (repo: string, scanned: rs.ScopeScan) => {
     let loaded = false;
@@ -315,7 +316,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
       return undefined;
     }
     const found = sc.conflict ? { plan: undefined } : overlap(plans, sc);
-    if (found === undefined) return undefined;
+    if (found === undefined) return sc.unres?.inspectHold;
     const at = { cwd, env, assets: h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "") };
     const text = po.planHold(found, a, { ...at, declared: verified, repoDir: typedDir, aliases });
     // Queue new diagnostics behind target warnings. Keep existing plan output order.
@@ -342,6 +343,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
       latest.hold !== undefined ||
       !sameShadow(latest.capShadow, capShadow) ||
       sc?.conflict === true ||
+      sc?.unres?.inspectHold !== undefined ||
       (sc !== undefined && overlap(latest.plans, sc) !== undefined)
     )
       throw new h.Changed("review inputs changed");
@@ -388,6 +390,8 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     resetShadow: () => active?.resetShadow(),
     hasMixed: (repo: string) =>
       ref.raw === "" || hold !== undefined ? false : scopeFor(repo).hasMixed,
+    capBundle: () => active?.unres?.capBundle,
+    unresolvedLastSlot: () => active?.unres?.unresolvedLastSlot === true,
   };
 }
 export type Admission = ReturnType<typeof inspectRound>;

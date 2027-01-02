@@ -6,15 +6,15 @@ import { repository } from "../ledger/forge-ref.ts";
 import { complete, derive, type Decoded, type SourceRow } from "../shared/identity-sources.ts";
 import { foreignEvidence, recordedCommits, type Evidence } from "./foreign-rows.ts";
 import { localPr, ownLabel } from "./identity-witnesses.ts";
-import { matchMixed, mixedPre } from "./mixed-ref-spellings.ts";
+import * as mx from "./mixed-ref-spellings.ts";
 import * as ad from "./round-adapters.ts";
 import { rawClaim } from "./round-claim.ts";
+
+export { mixedBudget } from "./mixed-ref-spellings.ts";
 
 const R = ad.pythonRegex;
 const ITEM = R(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const NUM = R(String.raw`^[1-9][0-9]*\Z`);
-const CLEAN = R(String.raw`[^A-Za-z0-9._#:-]+`, "g");
-const DASH = R(String.raw`^-+|-+\Z`, "g");
 const LPATH = R(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:[/\\])`);
 const PR_RT = ["pull", "pulls", "pull-requests", "merge_requests"];
 const PARENTS = ["parent_digest", "parent_row_id", "amendment_of", "amends"];
@@ -23,8 +23,7 @@ const str = (r: Py, k: string) => (typeof r.get(k) === "string" ? (r.get(k) as s
 const valid = (v: unknown): v is string => ne(v) && ad.strip(v) !== "" && isPrintableText(v);
 export const canonProj = (v: unknown, al: ad.Aliases): string | undefined =>
   valid(v) ? (al.get(v) ?? v) : undefined;
-const sClean = (v: string) =>
-  ad.strip(v).replaceAll(CLEAN, "-").replaceAll(DASH, "").slice(0, 64) || "item";
+const sClean = mx.cleanSpelling;
 const fv = (f: SourceRow["derivation"]["kind"]) => (f.ok ? f.value : undefined);
 type Py = ad.PyObject;
 type Claim = readonly [string, string | null, string];
@@ -38,6 +37,7 @@ type Deps = Evidence & {
   reqId: (r: string) => ad.PyObject | undefined;
   fetched: () => Names;
   isDisjoint: (o: string | undefined, r: string) => boolean;
+  budget?: mx.MixedBudget;
 };
 export type RoundScope = {
   /** The request as `derive` reads it, for the local-plan overlap. */
@@ -49,6 +49,7 @@ export type RoundScope = {
   conflict: boolean;
   recheck: () => boolean;
   hasMixed: boolean;
+  unres?: mx.UnresolvedSummary | undefined;
 };
 const toPy = (v: unknown): ad.PyJson => {
   if (v === null || v === undefined) return null;
@@ -193,13 +194,7 @@ export function provenMatch(req: SourceRow, cand: SourceRow, al: ad.Aliases): Ma
   }
   return ri !== ci ? "distinct" : provenForge(req, cand, rk, ck, rp === cp);
 }
-type Entry = Record<"rv" | "proj", string | undefined> & {
-  row: ad.PyObject;
-  digest: string;
-  decoded: Decoded | undefined;
-  source: SourceRow;
-  hit: readonly [boolean, boolean];
-};
+type Entry = mx.MixedForgeEntry;
 export type ScopeScan = { visit: (r: Py) => void; hits: Entry[]; parents: string[]; n: number };
 export function scopeScanner(raw: string): ScopeScan {
   const rm = new Map<string, ad.PyJson>([["ref", cleanRef(raw) ?? "item"]]);
@@ -228,21 +223,16 @@ const isExact = (e: Entry, q: Req, al: ad.Aliases) => {
   const okK = x !== undefined && (x[0] === "local" || (x[0] === "legacy" && e.rv === q.trimmed));
   return okK && x[2] === q.raw && canonProj(x[1], al) === q.repo;
 };
-/**
- * A numbered item on a non-GitHub forge, stored without a kind, so it never completes a derivation.
- * Request, row and label must all be typed as `authority/path#item`: any other spelling is counted
- * differently by Python, so it defers. Admitted once the request proves the identical identity.
- */
 const ownForge = (e: Entry, q: Req) => {
   const [kind, repo, item] = e.decoded ?? [];
   const stored = e.row.get("ref_identity");
-  const typed = `${repo}#${item}`;
   return (
     kind === "unknown" &&
+    repo?.startsWith("github.com/") !== true &&
     ad.isDict(stored) &&
     str(stored, "kind") === "unknown" &&
     NUM.test(item ?? "") &&
-    [e.rv, q.raw, q.label].every((spelling) => spelling === typed)
+    [e.rv, q.raw, q.label].every((s) => s === `${repo}#${item}`)
   );
 };
 const sameDecoded = (a?: Decoded, b?: Decoded) =>
@@ -252,15 +242,14 @@ const deferWhy = (q: Req, raw: string | undefined, forge: boolean) => {
     return q.raw.includes("://") ? "--ref URL needs argparse" : "mixed review ref spellings";
   return forge ? "unverified review history" : "local ref collision";
 };
-const ownPr = (e: Entry, q: Req) =>
-  e.row.has("ref_identity") && e.proj === q.repo && e.decoded?.[1] === q.repo;
 function checkLocalPr(e: Entry, cc: string | undefined, q: Req, d: Deps) {
   if (e.rv !== q.label) d.defer("mixed review ref spellings");
   if (q.self) d.defer("local ref collision");
   if ((!q.cap && !q.round) || cc !== q.repo) d.defer("unported review history");
   const okId = ownLabel(e.row, q.trimmed, true) && canonProj(e.decoded?.[1], d.aliases) === q.repo;
   if (!(e.row.has("ref_identity") ? okId : e.rv === q.trimmed)) d.defer("local ref collision");
-  if (!q.cap && !ownPr(e, q)) d.defer("unported review history");
+  if (!q.cap && !(e.row.has("ref_identity") && e.proj === q.repo && e.decoded?.[1] === q.repo))
+    d.defer("unported review history");
 }
 function isLocalClash(e: Entry, q: Req): boolean {
   const [k, it] = [fv(e.source.derivation.kind), fv(e.source.derivation.item)];
@@ -274,8 +263,9 @@ function preGitCheck(q: Req, d: Deps, scan: ScopeScan, isPr: boolean, forge: boo
   }
   for (const e of scan.hits) {
     const cc = canonProj(e.proj ?? e.source.project, d.aliases);
+    const ok = (cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases);
     if (isPr) checkLocalPr(e, cc, q, d);
-    else if ((cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases) && !mixedPre(e, q)) {
+    else if (ok && !mx.mixedPre(e, q)) {
       if (e.hit[1] || !complete(e.source.derivation) || routeBad(e.source) || isLocalClash(e, q))
         d.defer(deferWhy(q, e.rv, forge));
     }
@@ -293,8 +283,8 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
   const reqSrc = derive(bareReq, () => reqDec, { raw: q.raw, position: scan.n });
   const [rAuth, rPath] = epOf(reqSrc);
   const rEp = epKey(rAuth, rPath);
-  const [byDig, sameRefs] = [new Map<string, "same" | "distinct">(), new Set<string>()];
-  let hasMixed = false;
+  const [byDig, sameRefs] = [new Map<string, mx.MixedRes>(), new Set<string>()];
+  let [hasMixed, hasUnres] = [false, false];
   const isTied = (e: Entry, cEp: string | undefined, cc: string) => {
     const ri = e.row.get("ref_identity");
     const pr = ad.isDict(ri) ? ri.get("proof") : undefined;
@@ -325,18 +315,21 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
     const hitSame = own || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
     const hit = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
-    const res = hit ?? matchMixed(reqSrc, e, same, reqDec);
-    if (res === undefined) d.defer(deferWhy(q, e.rv, forge));
-    if (res === "same" && e.rv !== q.label) hasMixed = true;
-    return res;
+    const res = hit ?? mx.matchMixed(reqSrc, e, same, reqDec, { q, reqId, hits: scan.hits });
+    return res ?? d.defer(deferWhy(q, e.rv, forge));
   };
   for (const e of scan.hits) {
     const res = evalOne(e);
     if (byDig.has(e.digest) && byDig.get(e.digest) !== res) d.defer("unported review history");
     byDig.set(e.digest, res);
-    if (res === "same") sameRefs.add(e.rv ?? "");
+    if (res === "unresolved") hasMixed = hasUnres = true;
+    else if (res === "same") {
+      sameRefs.add(e.rv ?? "");
+      if (e.rv !== q.label) hasMixed = true;
+    }
   }
-  return { byDig, sameRefs, reqDec, reqSrc, hasMixed, foreign };
+  const unres = hasUnres ? mx.summarizeUnresolved(scan.hits, byDig, q, d) : undefined;
+  return { byDig, sameRefs, reqDec, reqSrc, hasMixed, foreign, unres };
 }
 const isSkip = (r: ad.PyObject) =>
   (!ad.pyTruthy(r.get("ref")) && !r.has("ref_identity")) ||
@@ -356,26 +349,26 @@ function advisoryLabel(raw: string, claim?: Claim): string {
 }
 export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
   const claim = q.trimmed === "" ? undefined : rawClaim(q.trimmed);
-  const { byDig, sameRefs, reqDec, reqSrc, hasMixed, foreign } = evalScope(q, d, scan, claim);
+  const ev = evalScope(q, d, scan, claim);
   let reported = false;
   const differences: Mark[] = [];
-  const sameRow = (r: Py) =>
-    sameRefs.has(str(r, "ref") ?? "") && byDig.get(rowDigest(r)) === "same";
-  const isSame = (raw: Row, r = asPyRow(raw)) => !isSkip(r) && sameRow(r);
+  const isSame = (raw: Row, r = asPyRow(raw)) =>
+    !isSkip(r) && ev.sameRefs.has(str(r, "ref") ?? "") && ev.byDig.get(rowDigest(r)) === "same";
   const shadowMatch: RoundScope["shadowMatch"] = (raw, ok, reader, print, ns) => {
     const r = asPyRow(raw);
     if (isSkip(r)) return false;
-    const allowed = sameRow(r);
+    const allowed = mx.allowRow(ev.byDig.get(rowDigest(r)), ev.sameRefs, r, reader);
     if (["rounds", "finding_total"].includes(reader)) return allowed;
     // #618: reconcile missing checkout advisories on newly admitted foreign rows.
-    if (reader === "checkout" && foreign.has(() => rowDigest(r))) return allowed;
+    if (reader === "checkout" && ev.foreign.has(() => rowDigest(r))) return allowed;
     const prior = decodeRow(r);
-    const ans = compareRefs(prior, reqDec, mergeAliases(d.aliases, prior, reqDec, ns));
+    const ans = compareRefs(prior, ev.reqDec, mergeAliases(d.aliases, prior, ev.reqDec, ns));
     const [old, item] = [ok ? "same" : "distinct", claim?.[2]];
     if (ans === "unresolved" && !ok && (!ne(item) || item !== candidateNumber(r))) return allowed;
     const eq = (x: Mark) => x.reader === reader && x.current === old && x.shadow === ans;
     if (ans !== old && !differences.some(eq)) {
-      const rep = prior?.[0] === "claim" && reqDec?.[1] === prior[1] && reqDec[2] === prior[2];
+      const rep =
+        prior?.[0] === "claim" && ev.reqDec?.[1] === prior[1] && ev.reqDec[2] === prior[2];
       if (!reported && !rep) {
         reported = true;
         const lbl = advisoryLabel(q.raw, claim);
@@ -385,15 +378,15 @@ export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
     }
     return allowed;
   };
-  const resetShadow = () => ((reported = false), (differences.length = 0));
   return {
-    request: reqSrc,
+    request: ev.reqSrc,
     shadowMatch,
     isSame,
     differences,
-    resetShadow,
-    hasMixed,
-    conflict: foreign.conflict(),
-    recheck: () => foreign.conflict(),
+    resetShadow: () => ((reported = false), (differences.length = 0)),
+    hasMixed: ev.hasMixed,
+    unres: ev.unres,
+    conflict: ev.foreign.conflict(),
+    recheck: () => ev.foreign.conflict(),
   };
 }

@@ -340,6 +340,7 @@ export function nodeRecordPorts(
     historyLines.splice(0).forEach(print);
     o.onReviewWrite?.(repo);
   };
+  const unres = (_active: boolean) => o.admission?.unresolvedLastSlot() === true;
   return {
     reconcile: (dry) =>
       reconcileMergedLineage({
@@ -383,7 +384,7 @@ export function nodeRecordPorts(
     adjudicationHistory: () => ad.readAdjudicationRows(inp.path),
     shadowMatch: match,
     turn,
-    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd, match),
+    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd, match, unres),
     tail,
     redesignRounds: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases, match).rounds,
     decorate: (row) =>

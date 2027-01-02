@@ -216,6 +216,7 @@ export const nodeCapHooks = (
   assets: h.RoundAssets = { map: new Map(), text: "" },
   cwd?: string,
   shadowMatch?: (row: h.Row, admitted: boolean, reader: string) => boolean,
+  unresolvedSlot: (active: boolean) => boolean = (_active: boolean) => false,
 ): ad.CapHooks => {
   const p5 = () => h.defer("cap step is handled in P5");
   const ref = h.isStr(inp.record.ref) ? inp.record.ref : h.isStr(a.ref) ? a.ref : "";
@@ -272,7 +273,7 @@ export const nodeCapHooks = (
       ),
     history: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases, shadowMatch),
     correctionPolicy: correction.correctionPolicy,
-    unresolvedSlot: () => false,
+    unresolvedSlot,
     prCoordinates: () => correction.prCoordinates(ref),
   };
 };
