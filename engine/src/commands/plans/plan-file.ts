@@ -160,22 +160,29 @@ export function locateItem(env: PlansEnv, name: string): string | undefined {
 export const unreadableItem = (): CommandResult =>
   handled(1, ["action: use a readable plan file and grant write access for item updates"]);
 
+const UNRESOLVABLE = new Set(["ENOENT", "ELOOP", "ENOTDIR", "EACCES", "EPERM", "ENAMETOOLONG"]);
+
+function resolveExisting(path: string): string | undefined {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (typeof code === "string" && UNRESOLVABLE.has(code)) return undefined;
+    throw error;
+  }
+}
+
 /**
  * `_item_path(slug) == realpath(plan)`: a name that exists beside the caller is that file, any
- * other name is `<assets dir>/plans/<name>.md`, links followed either way.
+ * other name is `<assets dir>/plans/<file>` (keeping an existing `.md`), links followed either way.
+ * Mirrors Python's `os.path.exists` and `os.path.realpath(..., strict=False)`: broken symlinks,
+ * symlink loops, missing targets, and unreadable parents never match `plan` and return `false`.
  */
 export function namesPlan(env: PlansEnv, assets: string, slug: string, plan: string): boolean {
-  let here = resolve(env.cwd, slug);
-  if (isAbsent(here)) {
-    const file = slug.endsWith(".md") ? slug : `${slug}.md`;
-    here = resolve(dirname(resolve(env.cwd, assets)), "plans", file);
-    if (isAbsent(here)) return false;
-  }
-  try {
-    return realpathSync.native(here) === plan;
-  } catch {
-    return deferNow("plan name is a dangling link or unreadable");
-  }
+  const here = resolveExisting(resolve(env.cwd, slug));
+  if (here !== undefined) return here === plan;
+  const file = slug.endsWith(".md") ? slug : `${slug}.md`;
+  return resolveExisting(resolve(dirname(resolve(env.cwd, assets)), "plans", file)) === plan;
 }
 
 /** Bounded, non-blocking read of a plain file: a FIFO, `/dev/zero` or a huge file defers at once. */

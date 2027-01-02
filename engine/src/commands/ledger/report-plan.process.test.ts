@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { ASSETS, c, d, runCases, rx, type Box } from "./harness.process.test.ts";
@@ -338,6 +338,45 @@ await runCases([
       home: {
         ...withPlan(plan + '<!-- orch:paused {"plan":"waiting"} -->\n').home,
         "assets.yaml": 'preferences: {board: {state_prefixes: "invalid"}}\n',
+      },
+    },
+  ),
+  c(
+    "R5: broken symlink and symlink loop in plans/ do not break a .md.md plan report",
+    [
+      [...report("e1", "sub/garden.md.md"), "--item", "g1", "--state", "done"],
+      [...report("e2", "sub/loop.md.md"), "--item", "g1", "--state", "done"],
+    ],
+    {
+      work: {
+        "state/assets.yaml": "preferences: {}\n",
+        "sub/garden.md.md": plan + table + "| g1 | Broken | pending | no |\n",
+        "sub/loop.md.md": plan + table + "| g1 | Loop | pending | no |\n",
+      },
+      env: () => ({ [ASSETS]: "state/assets.yaml" }),
+      setup: ({ work }: Box) => {
+        mkdirSync(join(work, "state/plans"), { recursive: true });
+        symlinkSync("missing.md", join(work, "state/plans/garden.md"));
+        symlinkSync("loop.md", join(work, "state/plans/loop.md"));
+        utimesSync(join(work, "sub/garden.md.md"), OLD, OLD);
+        utimesSync(join(work, "sub/loop.md.md"), OLD, OLD);
+      },
+    },
+  ),
+  c(
+    "R5: broken symlink at cwd falls through to valid symlink in plans/",
+    [[...report("e1", "sub/garden.md.md"), "--item", "g1", "--state", "done"]],
+    {
+      work: {
+        "state/assets.yaml": "preferences: {}\n",
+        "sub/garden.md.md": plan + table + "| g1 | Fallback | pending | no |\n",
+      },
+      env: () => ({ [ASSETS]: "state/assets.yaml" }),
+      setup: ({ work }: Box) => {
+        mkdirSync(join(work, "state/plans"), { recursive: true });
+        symlinkSync("missing.md", join(work, "garden.md"));
+        symlinkSync(join(work, "sub/garden.md.md"), join(work, "state/plans/garden.md"));
+        utimesSync(join(work, "sub/garden.md.md"), OLD, OLD);
       },
     },
   ),
