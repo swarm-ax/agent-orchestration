@@ -39,7 +39,7 @@ export function stampNow(stamp: string): { ms: number; offsetMinutes: number } {
   return { ms: Date.parse(stamp), offsetMinutes: zone.startsWith("-") ? -mins : mins };
 }
 
-function sortJson(v: unknown, allowFloats: boolean): string {
+export function sortJson(v: unknown, allowFloats: boolean): string {
   if (v === null || v === undefined || typeof v === "boolean") return JSON.stringify(v ?? null);
   if (typeof v === "string") return dump(v);
   if (v instanceof PyFloat) return dump(v);

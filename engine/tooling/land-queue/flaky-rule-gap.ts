@@ -140,7 +140,9 @@ export async function record(
   const annotations = jobs.flatMap((job) => job.annotations ?? []);
   const logs = await Promise.all(
     jobs
-      .filter(({ name }) => name.startsWith("typescript / "))
+      .filter(
+        ({ name }) => name.startsWith("typescript / ") || name.startsWith("typescript-unit / "),
+      )
       .slice(0, 3)
       .map(async ({ id }) => (id === undefined ? "" : actions.jobLogTail?.(id).catch(() => ""))),
   );

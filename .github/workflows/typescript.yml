@@ -22,9 +22,13 @@ on:
         description: The batch merge commit to check out and validate
         required: true
         type: string
+      queue_part:
+        description: Optional land-queue split (unit or heavy); empty runs the full workflow
+        required: false
+        type: string
 
 concurrency:
-  group: typescript-${{ github.event_name }}-${{ inputs.head_sha || github.event.pull_request.number || github.ref }}
+  group: typescript-${{ github.event_name }}-${{ inputs.head_sha || github.event.pull_request.number || github.ref }}${{ inputs.queue_part != '' && format('-{0}', inputs.queue_part) || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -39,8 +43,8 @@ jobs:
     outputs:
       run_suite: ${{ steps.changes.outputs.run_suite }}
       run_references: ${{ steps.changes.outputs.run_references }}
-      queue_shards: ${{ github.event_name != 'pull_request' && steps.queue-process-selection.outputs.shards || '' }}
-      queue_process_full: ${{ github.event_name != 'pull_request' && steps.queue-process-selection.outputs.full || '' }}
+      queue_shards: ${{ github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.queue-process-selection.outputs.shards || '' }}
+      queue_process_full: ${{ github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.queue-process-selection.outputs.full || '' }}
     steps:
       # A stalled HTTP transfer (under 1000 B/s for 30 s) fails the git command, so actions/checkout retries it
       # (3 attempts, 10-20 s apart) instead of hanging until the job timeout.
@@ -85,12 +89,20 @@ jobs:
         env:
           BATCH_BASE: ${{ inputs.base_sha }}
           BATCH_HEAD: ${{ inputs.head_sha }}
+          QUEUE_PART: ${{ inputs.queue_part }}
           SOURCE: ${{ steps.prior-validation.outputs.verified == 'true' && '.validation-source' || '.' }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             echo "::error::A pull_request caller would select partial suites. Call this workflow from workflow_dispatch or schedule."
             exit 1
           fi
+          case "$QUEUE_PART" in
+            ""|unit|heavy) ;;
+            *)
+              echo "::error::queue_part must be empty, unit, or heavy."
+              exit 1
+              ;;
+          esac
           for sha in "$BATCH_BASE" "$BATCH_HEAD"; do
             if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
               echo "::error::base_sha and head_sha must be full lowercase commit SHAs."
@@ -361,19 +373,19 @@ jobs:
             echo 'run_references=false' >> "$GITHUB_OUTPUT"
           fi
       - name: Set up Node for queue shard selection
-        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        if: github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.changes.outputs.run_suite != 'false'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
       - name: Set up pnpm for queue shard selection
-        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        if: github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.changes.outputs.run_suite != 'false'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: engine/package.json
       - name: Locate pnpm store and metadata cache
         id: pnpm-paths
-        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        if: github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.changes.outputs.run_suite != 'false'
         working-directory: engine
         run: |
           store=$(pnpm store path)
@@ -385,18 +397,18 @@ jobs:
       - name: Restore pnpm cache for queue shard selection
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: pnpm-cache
-        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        if: github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.changes.outputs.run_suite != 'false'
         with:
           path: |
             ${{ steps.pnpm-paths.outputs.store }}
             ${{ steps.pnpm-paths.outputs.metadata }}
           key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
-      - if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+      - if: github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.changes.outputs.run_suite != 'false'
         working-directory: engine
         run: bash ../scripts/worktree-setup.sh
       - name: Select queue process test shards
         id: queue-process-selection
-        if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'
+        if: github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.changes.outputs.run_suite != 'false'
         working-directory: engine
         env:
           EVENT_NAME: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
@@ -409,7 +421,7 @@ jobs:
   ts-unit-and-gates:
     needs: ts-selection
     # A missing selection cannot suppress checks.
-    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ inputs.queue_part != 'heavy' && needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults: &engine-defaults
@@ -540,7 +552,7 @@ jobs:
 
   ts-bridge:
     needs: ts-selection
-    if: ${{ needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ inputs.queue_part != 'unit' && needs.ts-selection.outputs.run_suite != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults: *engine-defaults
@@ -628,7 +640,7 @@ jobs:
   # ts-unit-and-gates before admission, and the typescript aggregate still requires all of them to succeed.
   ts-process-queue:
     needs: ts-selection
-    if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}
+    if: ${{ github.event_name != 'pull_request' && inputs.queue_part != 'unit' && needs.ts-selection.outputs.run_suite != 'false' }}
     runs-on: ubuntu-latest
     # A saturated pool still gets 4 shards (about 20 minutes each); jobs over the 30-runner ceiling wait for a runner.
     timeout-minutes: 35
@@ -658,7 +670,7 @@ jobs:
   # Runs only the engine tests that read references/ or SKILL.md when just those skill files changed.
   ts-references:
     needs: ts-selection
-    if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ inputs.queue_part != 'unit' && needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -685,7 +697,7 @@ jobs:
 
   typescript:
     needs: [ts-selection, ts-references, ts-unit-and-gates, ts-bridge, ts-process, ts-process-queue]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ !cancelled() && inputs.queue_part == '' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -812,3 +824,48 @@ jobs:
           path: ${{ runner.temp }}/validation-key.txt
           retention-days: 1
           if-no-files-found: error
+
+  # Fail-closed verifier for the heavy land-queue split (ts-unit-and-gates runs in parallel under queue_part=unit).
+  ts-queue-verify:
+    needs: [ts-selection, ts-references, ts-bridge, ts-process-queue]
+    if: ${{ !cancelled() && inputs.queue_part == 'heavy' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify queue suite results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          RUN_SUITE: ${{ needs.ts-selection.outputs.run_suite }}
+          RUN_REFERENCES: ${{ needs.ts-selection.outputs.run_references }}
+          QUEUE_SHARDS: ${{ needs.ts-selection.outputs.queue_shards }}
+          PROCESS_FULL: ${{ needs.ts-selection.outputs.queue_process_full }}
+        run: |
+          case "$RUN_SUITE/$RUN_REFERENCES" in
+            true/false)
+              bridge=success
+              process_queue=success
+              references=skipped
+              if [ "$PROCESS_FULL" != true ]; then
+                echo "::error::Queue runs must run the full process suite."
+                exit 1
+              fi
+              shards=$QUEUE_SHARDS
+              if [ -z "$shards" ]; then
+                shards='["1/12","2/12","3/12","4/12","5/12","6/12","7/12","8/12","9/12","10/12","11/12","12/12"]'
+              fi
+              jq -se 'length == 1 and (.[0] | type == "array" and (length as $n | $n >= 2 and $n <= 12 and . == [range(1; $n + 1) | "\(.)/\($n)"]))' <<< "$shards" >/dev/null
+              ;;
+            false/false) bridge=skipped process_queue=skipped references=skipped ;;
+            false/true) bridge=skipped process_queue=skipped references=success ;;
+            *) echo "::error::Missing or invalid TypeScript suite selection."; exit 1 ;;
+          esac
+          jq -e \
+            --arg bridge "$bridge" \
+            --arg process_queue "$process_queue" \
+            --arg references "$references" '
+            .["ts-selection"].result == "success" and
+            .["ts-references"].result == $references and
+            .["ts-bridge"].result == $bridge and
+            .["ts-process-queue"].result == $process_queue and
+            (keys | length == 4)
+          ' <<< "$RESULTS"

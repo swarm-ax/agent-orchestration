@@ -86,7 +86,11 @@ void test("a stopped enabled service keeps registration even when wake fails", a
   const warnings = t.mock.method(console, "error", () => {});
   assert.equal(await queue({ env, fail: "POST" }).run(...enqueue), 1);
   assert.equal(records(dir)[0]?.watch?.thread, env.T3CODE_THREAD_ID);
-  assert.match(String(warnings.mock.calls[0]?.arguments[0]), /queue-watch.*stopped.*action:/u);
+  assert.ok(
+    warnings.mock.calls.some((call) =>
+      /queue-watch.*stopped.*action:/u.test(String(call.arguments[0])),
+    ),
+  );
 });
 
 void test("R1: retries after wake preserve replacements and newer completed watches", async (t) => {
@@ -164,7 +168,9 @@ void test("unreadable registration state keeps bytes and the wake result", async
   assert.equal(await q.run(...enqueue), 0);
   assert.equal(q.posts(), 1);
   assert.equal(readFileSync(path, "utf8"), "invalid");
-  assert.match(String(warnings.mock.calls[0]?.arguments[0]), /queue-watch.*action:/u);
+  assert.ok(
+    warnings.mock.calls.some((call) => /queue-watch.*action:/u.test(String(call.arguments[0]))),
+  );
 });
 
 // Only a healthy service with active delivery and a successful hook can replace the hint.

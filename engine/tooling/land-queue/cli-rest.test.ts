@@ -138,14 +138,15 @@ const PASSING = {
 void test("enqueue lands a clean pull while GraphQL is exhausted", async () => {
   const f = forge();
   assert.equal(await f.run(...enqueue), 0);
-  assert.deepEqual(f.lines.slice(0, -1), [
+  assert.deepEqual(f.lines.slice(0, -2), [
     `enqueued: #5 head=${HEAD} label=land`,
     `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
   ]);
   assert.deepEqual(f.reads.slice(0, 2), ["GET pulls/5", "GET pulls/5/comments?per_page=1"]);
   assert.deepEqual(f.writes, [`POST statuses/${HEAD}`, "PATCH pulls/5", "POST issues/5/labels"]);
   assert.equal(f.graphql(), 1);
-  assert.match(f.lines.at(-1) ?? "", /read incomplete/u);
+  assert.match(f.lines.at(-2) ?? "", /read incomplete/u);
+  assert.match(f.lines.at(-1) ?? "", /^stale-main: unavailable \(/u);
 });
 
 void test("enqueue never assumes that review comments are resolved", async () => {

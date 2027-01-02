@@ -418,8 +418,12 @@ jobs:
                 engine/src/slice-router/host-shape/ engine/tooling/parity/must-native.ts \
                 engine/tooling/parity/must-native-host.ts engine/tooling/parity/must-native-ledger.ts \
                 engine/tooling/parity/must-native-static.test.ts engine/tooling/parity/write-guard.ts \
+                engine/tooling/run-tests.ts \
+                engine/tooling/run-test-files.ts \
+                engine/tooling/test-timing/cpu-hook.ts \
                 engine/src/commands/board/tick-runs-native.process.test.ts \
                 engine/src/commands/review/git-watch-native.process.test.ts \
+                engine/src/commands/review/manifest-native.process.test.ts \
                 engine/src/commands/review/read-journal-host-native.process.test.ts \
                 engine/src/commands/review/read-journal-ledger-native.process.test.ts \
                 engine/src/core/policy-native.process.test.ts \
