@@ -121,6 +121,22 @@ async function waitForNext({
   if (!retry && backoff === 0 && pauseMs === 0) await events.nap(interval - GAP, true);
 }
 
+function reportWarnings(
+  reported: Set<string>,
+  warnings: readonly { id: string; message: string }[],
+  prune: boolean,
+): void {
+  for (const warning of warnings) {
+    if (!reported.has(warning.id)) {
+      console.error(warning.message);
+      reported.add(warning.id);
+    }
+  }
+  if (!prune) return;
+  const activeIds = new Set(warnings.map(({ id }) => id));
+  for (const id of reported) if (!activeIds.has(id)) reported.delete(id);
+}
+
 export async function serve(
   dir: string,
   github: Transport,
@@ -148,13 +164,14 @@ export async function serve(
     const stopped = () => stop.signal.aborted;
     let errors = 0;
     let reported = "";
+    const reportedWarnings = new Set<string>();
     let deliveryReported = "";
     try {
       while (!stopped()) {
         reload();
         if (stopped()) break;
         events.reset();
-        const { error, retry } = await check(stop.signal);
+        const { error, warnings, retry } = await check(stop.signal);
         if (stopped()) break;
         reload();
         if (stopped()) break;
@@ -168,6 +185,7 @@ export async function serve(
         if (delivery.error !== "" && delivery.error !== deliveryReported)
           console.error(delivery.error);
         deliveryReported = delivery.error;
+        reportWarnings(reportedWarnings, warnings, error === "" && reader.pause() === 0);
         errors = error === "" ? 0 : errors + 1;
         if (error !== "" && error !== reported) console.error(error);
         reported = error;
