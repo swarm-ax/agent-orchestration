@@ -154,11 +154,34 @@ const R1_SHAPES = [
       },
       ts: TS,
     },
+    ["remote", "add", "mirror", `https://${B_EP}.git`],
+  ],
+  [
+    "short #N + mutating existing origin remote URL",
+    "#1403",
+    {
+      event: "implementation",
+      repo: "app-two",
+      ref: "#1403",
+      ref_identity: {
+        version: 1,
+        kind: "issue",
+        authority: "github.com",
+        repo_path: "org-b/app-two",
+        item_id: "1403",
+        proof: { fetch: B_EP, route: "issues" },
+      },
+      ts: TS,
+    },
+    ["remote", "set-url", "origin", `https://${B_EP}.git`],
   ],
 ] as const;
 
-for (const [label, ref, seedRow] of R1_SHAPES) {
-  void test(`R1: adding matching remote at lock acquisition defers with 0 writes (${label})`, (t) => {
+for (const entry of R1_SHAPES) {
+  const [label, ref, seedRow] = entry;
+  const mutation: readonly string[] =
+    entry.length === 4 ? entry[3] : ["remote", "add", "mirror", `https://${B_EP}.git`];
+  void test(`R1: mutating remotes at lock acquisition defers with 0 writes (${label})`, (t) => {
     const repo = makeRepo("app-one", "https://github.com/org-a/app-one.git");
     const sb = makeBox([seedRow]);
     const held = holdLockDb(`${realpathSync(sb.tsLedger)}.reviews.lock.sqlite`);
@@ -174,7 +197,7 @@ for (const [label, ref, seedRow] of R1_SHAPES) {
     t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
       if (!mutated) {
         mutated = true;
-        repo.git("remote", "add", "mirror", `https://${B_EP}.git`);
+        repo.git(...mutation);
         release();
       }
       return wait(...args);

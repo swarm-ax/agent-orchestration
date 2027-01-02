@@ -1,5 +1,5 @@
 // Watched Git fetch-remote tracker for review-round admission. Ensures any caller consulting
-// fetched() registers watchPlainGit and can refresh remotes cleanly on prepare()/verify().
+// fetched() registers watchPlainGit so journal.verify() catches remote changes without re-spawning git.
 import { fetchRepositories } from "../landing/forge/remotes.ts";
 import { remoteNames } from "../landing/target-facts.ts";
 import { watchPlainGit } from "./git-watch.ts";
@@ -12,8 +12,7 @@ export type RemoteTracker = {
   readonly git: Git;
   readonly fetched: Set<string>;
   readonly watch: () => void;
-  readonly load: (fresh?: boolean) => Set<string>;
-  readonly isLoaded: () => boolean;
+  readonly load: () => Set<string>;
 };
 
 export function createRemoteTracker(
@@ -35,12 +34,7 @@ export function createRemoteTracker(
     watched = true;
     watchPlainGit(journal, top, env, ROUND_GIT);
   };
-  const load = (fresh = false): Set<string> => {
-    if (fresh) {
-      listing = undefined;
-      fetchedDone = false;
-      fetched.clear();
-    }
+  const load = (): Set<string> => {
     if (!fetchedDone) {
       watch();
       fetchedDone = true;
@@ -48,5 +42,5 @@ export function createRemoteTracker(
     }
     return fetched;
   };
-  return { git, fetched, watch, load, isLoaded: (): boolean => fetchedDone };
+  return { git, fetched, watch, load };
 }

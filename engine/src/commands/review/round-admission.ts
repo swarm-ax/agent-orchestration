@@ -328,7 +328,6 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     fresh: () => boolean,
   ): void => {
     if (!journal.verify()) throw new h.Changed("review inputs changed");
-    if (remotes.isLoaded()) remotes.load(true);
     const [latest, sc] = h.rechecked(() => {
       const seen = history(env, path, a.brief === true, ref, rawRef, aliases, lines);
       if (seen.hold !== undefined || seen.scopeScan === undefined)
