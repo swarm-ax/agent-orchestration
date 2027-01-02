@@ -238,6 +238,8 @@ export function nodeRecordPorts(
       options: inp.options as unknown as ad.ReviewOptions,
       retry,
     };
+    const rec = ad.scopeReceiptOpts(input, match, o.admission?.identity?.kind);
+    const { implementers: im } = t;
     if (eff.scope === "merge-resolution")
       return h.validateReviewEvidence({
         ...input,
@@ -246,9 +248,9 @@ export function nodeRecordPorts(
           repoDir: dir,
           path: inp.path,
           aliases: inp.aliases,
-          implementerRuns: t.implementers,
+          implementerRuns: im,
           orchestratorRuns,
-          preserves: (source, target) => ad.preservesPatch(git, source, target),
+          preserves: (s, d) => ad.preservesPatch(git, s, d),
           requested: t.requested,
           a,
           catalog,
@@ -256,6 +258,7 @@ export function nodeRecordPorts(
           chainAutomaticMerges: h.isSet(inp.options.chain_automatic_merges),
           crossFamilyHighRisk: h.isSet(inp.options.cross_family_high_risk),
           allowSameFamily,
+          ...rec,
         },
       });
     return h.validateReviewEvidence({
@@ -265,11 +268,9 @@ export function nodeRecordPorts(
         repoDir: dir,
         commandArgs: a,
         catalog,
-        authorFor: ad.implementationReceipts(path, String(eff.repo), String(eff.ref), aliases),
-        implementerRuns: t.implementers,
-        rangeAuthorRuns: ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(eff, k))
-          ? new Set([...t.implementers, ...orchestratorRuns()])
-          : t.implementers,
+        authorFor: ad.implementationReceipts(path, String(eff.repo), String(eff.ref), aliases, rec),
+        implementerRuns: im,
+        rangeAuthorRuns: ad.hasRangeDiff(eff) ? new Set([...im, ...orchestratorRuns()]) : im,
         allowSameFamily,
         chainAutomaticMerges: inp.options.chain_automatic_merges === true,
         crossFamilyHighRisk: inp.options.cross_family_high_risk,

@@ -17,6 +17,8 @@ export interface MergeEvidenceContext extends mh.MergeBase {
   readonly orchestratorRuns: () => ReadonlySet<string>;
   readonly requested?: readonly [unknown, unknown] | undefined;
   readonly catalog: () => Catalog;
+  readonly shadowMatch?: ((row: mc.Row, admitted: boolean, reader: string) => boolean) | undefined;
+  readonly legacy?: boolean | undefined;
 }
 
 /** Validates `scope: "merge-resolution"` evidence matching `validate_review_evidence` in Python. */
@@ -30,7 +32,10 @@ export function validateMergeEvidence(
   ctx: MergeEvidenceContext,
 ): string | undefined {
   const [repo, ref] = [String(effective.repo), String(effective.ref)];
-  const authorFor = mp.implementationReceipts(ctx.path, repo, ref, ctx.aliases);
+  const authorFor = mp.implementationReceipts(ctx.path, repo, ref, ctx.aliases, {
+    shadowMatch: ctx.shadowMatch,
+    legacy: ctx.legacy,
+  });
   const authorRuns = new Set<string>([...ctx.implementerRuns, ...ctx.orchestratorRuns()]);
   let loaded: Catalog;
   try {

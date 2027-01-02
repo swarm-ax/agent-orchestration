@@ -216,6 +216,7 @@ export function buildLinkedEvidence(p: LinkedEvidenceBuildInput): LinkedEvidence
         chainAutomaticMerges: h.isSet(inp.options.chain_automatic_merges),
         crossFamilyHighRisk: h.isSet(inp.options.cross_family_high_risk),
         allowSameFamily,
+        ...(shadowMatch ? { shadowMatch } : {}),
       },
     };
   }
@@ -229,6 +230,7 @@ export function buildLinkedEvidence(p: LinkedEvidenceBuildInput): LinkedEvidence
         String(eff.repo),
         String(eff.ref),
         inp.aliases,
+        shadowMatch ? { shadowMatch } : undefined,
       ),
       implementerRuns: p.turn.implementers,
       rangeAuthorRuns: new Set([...p.turn.implementers, ...orchestratorRuns()]),

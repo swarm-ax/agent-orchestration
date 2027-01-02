@@ -1,4 +1,5 @@
 // Pure-git patch preservation/comparison and ledger receipt helpers for `merge-resolution` turns.
+import { cleanRef } from "../../projection/clean-ref.ts";
 import { aliasRepo, type Aliases } from "../landing/identity.ts";
 import { reviewEntries } from "./ledger-read.ts";
 import {
@@ -58,16 +59,51 @@ function stripIdentity(row: Row): Row {
   return out;
 }
 
+export type ReceiptOptions = {
+  readonly shadowMatch?: ((row: Row, admitted: boolean, reader: string) => boolean) | undefined;
+  readonly legacy?: boolean | undefined;
+  readonly active?: boolean | undefined;
+};
+
+export function scopeReceiptOpts(
+  inp: Readonly<{ effective: Row; rows: readonly Row[]; n: number; explicit: readonly string[] }>,
+  shadowMatch: ReceiptOptions["shadowMatch"],
+  idKind: unknown,
+): ReceiptOptions {
+  const active =
+    hasRangeDiff(inp.effective) ||
+    (inp.explicit.length > 0 &&
+      inp.rows.slice(0, inp.n - 1).some((r) => r.scope === "merge-resolution"));
+  return {
+    shadowMatch,
+    legacy: typeof idKind === "string" && ["pr", "issue", "unknown"].includes(idKind),
+    active,
+  };
+}
+
+const refKey = (v: unknown) => (typeof v === "string" ? cleanRef(v) : null);
+
 /** `_implementation_receipts` (`orch_scope.py`): range-keyed scope receipts with conflict check. */
-export function implementationReceipts(path: string, repo: string, ref: string, aliases: Aliases) {
+export function implementationReceipts(
+  path: string,
+  repo: string,
+  ref: string,
+  aliases: Aliases,
+  opts?: ReceiptOptions,
+) {
+  if (opts?.active === false) return (): Row => ({});
   const byRange = new Map<string, Row[]>();
+  const legacy = opts?.legacy === true;
+  const expected = legacy ? refKey(ref) : ref;
   for (const [, raw] of reviewEntries(path, { events: ["implementation"], strict: true })) {
     const row = Object.fromEntries(raw) as Row;
-    if (aliasRepo(row.repo, aliases) !== repo || row.ref !== ref) continue;
+    const actual = legacy ? refKey(row.ref) : row.ref;
+    const hit = aliasRepo(row.repo, aliases) === repo && actual === expected;
+    if (!(opts?.shadowMatch ? opts.shadowMatch(row, hit, "scope") : hit)) continue;
     if (typeof row.base !== "string" || typeof row.head !== "string") continue;
     const key = `${row.base}\0${row.head}`;
     const list = byRange.get(key) ?? [];
-    list.push(row);
+    list.push(legacy ? { ...row, ref } : row);
     byRange.set(key, list);
   }
   return (base: string, head: string): Row => {

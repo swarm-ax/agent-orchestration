@@ -1,6 +1,7 @@
 // Differential tests (native TS vs Python `orch.py review-round`) for R4a B1-B4 + LRC bridge (#618).
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { makeBox, makeRepo, NOW, pinUuid, runPython } from "./cra5a-fixtures.process.test.ts";
@@ -335,6 +336,116 @@ void test("LRC bridge: exact-subject proven GH PR review-round matches Python (r
   // Cross-project row tied by fetched remote defers with zero writes (never counted as own).
   const tiedOther = roundRow(reqRef, { repo: "other-project", ref_identity: id });
   expectDefer(t, gh([tiedOther], reqRef, ["round"]));
+});
+
+void test("ord=1797 shape: range-diff review-round emits scope unresolved ref_shadow entry matching Python", (t) => {
+  pinUuid(t);
+  const { cwd, base, head, git } = makeRepo({ remote: GH });
+  // Advance main to base2 and cherry-pick head onto base2 for a clean range-diff rebase.
+  git("checkout", "-B", "new-base", base);
+  writeFileSync(join(cwd, "main-only.txt"), "m\n");
+  git("add", "main-only.txt");
+  git("commit", "-m", "main");
+  const base2 = git("rev-parse", "HEAD");
+  git("cherry-pick", head);
+  const head2 = git("rev-parse", "HEAD");
+  const id = ghId("acme/widget", "42");
+  const implMeta = {
+    role: "implementer",
+    provider: "p1",
+    model: "impl-a",
+    effort: "high",
+    family: "fam-a",
+  };
+  const seed = [
+    roundRow("https:-github.com-acme-widget-pull-42", {
+      role: "reviewer",
+      provider: "p2",
+      model: "rev-b",
+      effort: "high",
+      family: "fam-b",
+      implementer: "impl-a",
+      author_family: "fam-a",
+      relation: "cross-family",
+      evidence: ["ev0"],
+      result: "clean",
+      base,
+      head,
+      ref_identity: id,
+    }),
+    implRow("https:-github.com-acme-widget-pull-42", {
+      base,
+      head,
+      ref_identity: unvId("", ""),
+    }),
+    implRow("github.com/acme/widget#42", { base, head, ...implMeta, ref_identity: id }),
+    implRow("#42", { base: base2, head: head2, ...implMeta, ref_identity: unvId("", "42") }),
+    implRow("github.com/acme/widget#42", {
+      base: base2,
+      head: head2,
+      ...implMeta,
+      ref_identity: id,
+    }),
+  ];
+  const seedText = seed.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  const assetsText = "preferences:\n  review:\n    max_rounds: 3\n    on_cap: ask\n";
+  const { env, assets, tsLedger } = makeBox(assetsText, seedText);
+  const catalog = join(env.HOME ?? cwd, "catalog.yaml");
+  writeFileSync(
+    catalog,
+    "models:\n  - id: impl-a\n    family: fam-a\n    provider: p1\n    effort: high\n  - id: rev-b\n    family: fam-b\n    provider: p2\n    effort: high\n",
+  );
+  const argv = [
+    "--ref",
+    "github.com/acme/widget#42",
+    "--run-id",
+    "r2",
+    "--result",
+    "clean",
+    "--base",
+    base2,
+    "--head",
+    head2,
+    "--rebase-from",
+    `${base}..${head}`,
+    "--implementer",
+    "p1:impl-a@high",
+    "--reviewer",
+    "p2:rev-b@high",
+    "--catalog",
+    catalog,
+    "--evidence",
+    "ev",
+    "--repo-dir",
+    cwd,
+    "--assets",
+    assets,
+    "--ledger",
+    tsLedger,
+    "--now",
+    NOW,
+  ];
+  writeFileSync(tsLedger, seedText);
+  const py = runPython(cwd, argv, env);
+  const pyLedger = readFileSync(tsLedger, "utf8");
+  writeFileSync(tsLedger, seedText);
+  const ts = runReviewRoundCommand(argv, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+  const tsLedgerOut = readFileSync(tsLedger, "utf8");
+  assert.equal(ts.status, "handled", JSON.stringify(ts));
+  assert.equal(py.rc, 0, `py rc=${py.rc}: ${py.stdout} ${py.stderr}`);
+  assert.equal(ts.exitCode, py.rc, `${ts.stdout} vs ${py.stdout}`);
+  assert.equal(ts.stdout, py.stdout);
+  assert.equal(stripLineage(ts.stderr), py.stderr);
+  assert.equal(stripKeys(tsLedgerOut), stripKeys(pyLedger));
+  const appended = JSON.parse(tsLedgerOut.trim().split("\n").at(-1) ?? "{}") as {
+    ref_shadow?: readonly Record<string, string>[];
+  };
+  assert.ok(
+    appended.ref_shadow?.some(
+      (d) => d.reader === "scope" && d.current === "distinct" && d.shadow === "unresolved",
+    ) === true,
+    JSON.stringify(appended.ref_shadow),
+  );
 });
 
 void test("distinct PR with same number never merges", (t) => {
