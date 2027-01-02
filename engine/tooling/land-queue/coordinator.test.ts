@@ -60,6 +60,37 @@ void test("parses the workflow command lines", () => {
   assert.throws(() => parseCommand(["finalize", ...args, ...results], 9, "1"), /candidate-sha/u);
 });
 
+void test("transitional legacy finalize omits --typescript-unit while explicit flags fail closed", async () => {
+  const base = ["finalize", "--mode=live", "--batch-id=s1", `--candidate-sha=${SHA}`];
+  const three = ["--validate=success", "--typescript=success", "--native-engine=success"];
+  const legacy = parseCommand([...base, ...three], 9, "1", "live");
+  assert.deepEqual(legacy.results, {
+    validate: "success",
+    typescript: "success",
+    "native-engine": "success",
+  });
+  const deps = {
+    now: () => 0,
+    actions: { run: () => Promise.resolve(undefined), badJobs: () => Promise.resolve([]) },
+  };
+  assert.deepEqual((await sharedSteps.judge(deps, wal, legacy)).decision, { action: "pass" });
+  for (const invalid of ["", "bogus"]) {
+    assert.throws(
+      () => parseCommand([...base, ...three, `--typescript-unit=${invalid}`], 9, "1", "live"),
+      /typescript-unit/u,
+    );
+  }
+  for (const nonSuccess of ["skipped", "cancelled"]) {
+    const parsed = parseCommand(
+      [...base, ...three, `--typescript-unit=${nonSuccess}`],
+      9,
+      "1",
+      "live",
+    );
+    assert.notEqual((await sharedSteps.judge(deps, wal, parsed)).decision.action, "pass");
+  }
+});
+
 void test("early verdicts accept only the named failed suite, including engine-build", () => {
   const command = ["finalize", "--mode=shadow", `--candidate-sha=${SHA}`];
   for (const suite of [

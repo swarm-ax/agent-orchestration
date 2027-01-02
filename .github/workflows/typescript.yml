@@ -28,7 +28,7 @@ on:
         type: string
 
 concurrency:
-  group: typescript-${{ github.event_name }}-${{ inputs.head_sha || github.event.pull_request.number || github.ref }}
+  group: typescript-${{ github.event_name }}-${{ inputs.head_sha || github.event.pull_request.number || github.ref }}${{ inputs.queue_part != '' && format('-{0}', inputs.queue_part) || '' }}
   cancel-in-progress: true
 
 permissions:

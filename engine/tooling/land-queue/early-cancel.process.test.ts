@@ -108,6 +108,50 @@ void test("early typescript-unit hook judges fast-gate defects immediately and c
   assert.match(deferred.lines.join("\n"), /deferring to the final judge/u);
 });
 
+void test("certify-and-land lands legacy 3-suite invocations and fails closed on explicit non-success --typescript-unit", async (t) => {
+  const legacy = liveFixture(t);
+  legacy.open(1);
+  await legacy.plan(10);
+  const { batchId, candidateSha } = legacy.active();
+  const base = [
+    "finalize",
+    "--mode=live",
+    `--batch-id=${batchId}`,
+    `--candidate-sha=${candidateSha}`,
+    "--validate=success",
+    "--typescript=success",
+    "--native-engine=success",
+  ];
+  const legacyInput = parseCommand(base, 10, "1", "live");
+  const landed = await finalizeLiveCycle(legacy.deps, legacyInput);
+  assert.match(landed.join("\n"), /^LANDED/mu);
+
+  for (const bad of ["skipped", "cancelled"]) {
+    const blocked = liveFixture(t);
+    blocked.open(1);
+    await blocked.plan(10);
+    const active = blocked.active();
+    const input = parseCommand(
+      [
+        "finalize",
+        "--mode=live",
+        `--batch-id=${active.batchId}`,
+        `--candidate-sha=${active.candidateSha}`,
+        "--validate=success",
+        `--typescript-unit=${bad}`,
+        "--typescript=success",
+        "--native-engine=success",
+      ],
+      10,
+      "1",
+      "live",
+    );
+    const log = await finalizeLiveCycle(blocked.deps, input);
+    assert.doesNotMatch(log.join("\n"), /^LANDED/mu);
+    assert.equal(blocked.active().batchId, active.batchId);
+  }
+});
+
 void test("early hook skips run cancellation when no sibling suite is active while still marking handled", async (t) => {
   const f = liveFixture(t);
   f.open(1);
