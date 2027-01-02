@@ -72,6 +72,42 @@ void test("early hooks bisect once on defects and defer to certify-and-land on i
   assert.equal(infra.dispatches.length, 1);
 });
 
+void test("early typescript-unit hook judges fast-gate defects immediately and cancels running shards", async (t) => {
+  const f = liveFixture(t);
+  f.open(1, { file: "engine/src/clean.ts" });
+  f.open(2, { file: "engine/src/round-scope.ts" });
+  await f.plan(10);
+  const { batchId, candidateSha } = f.active();
+  const annotation = {
+    path: "engine/src/round-scope.ts",
+    annotation_level: "failure",
+    message: "Function complexity 21 exceeds max 20",
+  };
+  f.fail(
+    job({
+      id: 42,
+      name: "typescript-unit / ts-unit-and-gates",
+      steps: [{ name: "Run fast gates", conclusion: "failure" }],
+      annotations: [annotation],
+    }),
+  );
+  const outcome = await runHook(f, batchId, candidateSha, ["--failed-suite=typescript-unit"]);
+  assert.deepEqual([outcome.cancel, outcome.handled, f.wal()?.batchId], [true, true, null]);
+  assert.match(outcome.lines.join("\n"), /typescript-unit \/ ts-unit-and-gates: Run fast gates/u);
+  assert.match(outcome.lines.join("\n"), /bisect attribution: suspect #2/u);
+  assert.equal(f.dispatches.length, 2);
+
+  const oom = liveFixture(t);
+  oom.open(1);
+  oom.open(2);
+  await oom.plan(10);
+  const { batchId: oomId, candidateSha: oomSha } = oom.active();
+  oom.fail(job({ ...OOM, name: "typescript-unit / ts-unit-and-gates" }));
+  const deferred = await runHook(oom, oomId, oomSha, ["--failed-suite=typescript-unit"]);
+  assert.deepEqual([deferred.cancel, deferred.handled], [false, false]);
+  assert.match(deferred.lines.join("\n"), /deferring to the final judge/u);
+});
+
 void test("early hook skips run cancellation when no sibling suite is active while still marking handled", async (t) => {
   const f = liveFixture(t);
   f.open(1);

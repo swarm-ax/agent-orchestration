@@ -114,10 +114,14 @@ class Contract(unittest.TestCase):
             with self.subTest(workflow=name):
                 call = text(name).split("\n  workflow_call:\n", 1)[1].split("\n\n", 1)[0]
                 inputs = dict(re.findall(r"(?m)^      (\w+):\n((?:        .+(?:\n|\Z))+)", call))
-                self.assertEqual(list(inputs), ["base_sha", "head_sha"])
-                for body in inputs.values():
-                    self.assertIn("        required: true\n        type: string", body)
-                    self.assertNotIn("default:", body)
+                expected = ["base_sha", "head_sha", "queue_part"] if name == "typescript" else ["base_sha", "head_sha"]
+                self.assertEqual(list(inputs), expected)
+                for key in ("base_sha", "head_sha"):
+                    self.assertIn("        required: true\n        type: string", inputs[key])
+                    self.assertNotIn("default:", inputs[key])
+                if name == "typescript":
+                    self.assertIn("        required: false\n        type: string", inputs["queue_part"])
+                    self.assertNotIn("default:", inputs["queue_part"])
 
     def test_land_queue_requires_positive_behaviour_proof_for_successful_validation(self):
         validate = text("validate")
@@ -254,6 +258,17 @@ class Contract(unittest.TestCase):
             started = {name for name, guard in guards.items()
                        if expression(guard, context("typescript", event, batch=True, **needs))}
             self.assertEqual(started, {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process-queue", "typescript"})
+            unit_started = {
+                name for name, guard in guards.items()
+                if expression(guard, context("typescript", event, batch=True, **needs, **{"inputs.queue_part": "unit"}))
+            }
+            self.assertEqual(unit_started, {"ts-selection", "ts-unit-and-gates"})
+            heavy_started = {
+                name for name, guard in guards.items()
+                if expression(guard, context("typescript", event, batch=True, **needs, **{"inputs.queue_part": "heavy"}))
+            }
+            self.assertEqual(heavy_started, {"ts-selection", "ts-bridge", "ts-process-queue", "ts-queue-verify"})
+            self.assertEqual(unit_started & heavy_started, {"ts-selection"})
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "requires bash and git from the workflow runner")
@@ -302,6 +317,13 @@ class Scripts(unittest.TestCase):
                 env = {"BATCH_BASE": self.base, "GITHUB_EVENT_NAME": "schedule", "SOURCE": ".validation-source"}
                 self.assertEqual(run(command, self.root, env | {"BATCH_HEAD": self.base}).returncode, 0)
                 self.assertEqual(run(command, self.root, env | {"BATCH_HEAD": self.head}).returncode, 1)
+            if name == "typescript":
+                for part, allowed in (("", True), ("unit", True), ("heavy", True), ("fast", False), ("unit\n", False)):
+                    with self.subTest(queue_part=part):
+                        env = {"BATCH_BASE": self.base, "BATCH_HEAD": self.head, "GITHUB_EVENT_NAME": "workflow_dispatch",
+                               "SOURCE": ".", "QUEUE_PART": part}
+                        checked = run(command, self.root, env)
+                        self.assertEqual(checked.returncode, 0 if allowed else 1, checked.stdout + checked.stderr)
 
     def test_oxlint_never_compares_a_batch_with_the_previous_commit(self):
         command = script(job("typescript", "ts-unit-and-gates")[0]["oxlint"])

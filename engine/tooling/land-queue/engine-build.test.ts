@@ -16,6 +16,7 @@ const BUILT = { sourceHash: HASH, artifact: "4711", digest: DIGEST };
 void test("engine-build blocks nothing when skipped and is judged when it runs", () => {
   const required = {
     validate: "success",
+    "typescript-unit": "success",
     typescript: "success",
     "native-engine": "success",
   } as const;

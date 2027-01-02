@@ -10,6 +10,8 @@ import tempfile
 import textwrap
 import unittest
 
+from tests._isolation import PROCESS_HANG_TIMEOUT
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -49,7 +51,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "AO_PROCESS_WEIGHT_OVERRIDES",
         ):
             self.assertNotIn(removed, self.workflow_text)
-        guard = "if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'"
+        guard = "if: github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.changes.outputs.run_suite != 'false'"
         queue_steps = selection.split("- name: Check whether the candidate changes suite paths\n", 1)[1]
         for marker in (
             "uses: actions/setup-node@",
@@ -62,8 +64,8 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             step = next(part for part in queue_steps.split("\n      - ") if marker in part)
             self.assertIn(guard, step, marker)
         for output in (
-            "queue_shards: ${{ github.event_name != 'pull_request' && steps.queue-process-selection.outputs.shards || '' }}",
-            "queue_process_full: ${{ github.event_name != 'pull_request' && steps.queue-process-selection.outputs.full || '' }}",
+            "queue_shards: ${{ github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.queue-process-selection.outputs.shards || '' }}",
+            "queue_process_full: ${{ github.event_name != 'pull_request' && inputs.queue_part != 'unit' && steps.queue-process-selection.outputs.full || '' }}",
             "RUNNER_POOL_CONFIG: .github/runner-pool.json",
             "GH_TOKEN: ${{ github.token }}",
         ):
@@ -119,7 +121,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertIn("    needs: ts-selection\n", queue_process)
         self.assertNotIn("ts-unit-and-gates", queue_process)
         self.assertIn(
-            "if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}",
+            "if: ${{ github.event_name != 'pull_request' && inputs.queue_part != 'unit' && needs.ts-selection.outputs.run_suite != 'false' }}",
             queue_process,
         )
         self.assertIn("timeout-minutes: 35\n", queue_process)
@@ -148,15 +150,24 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertIn("command -v clang\n", native_smoke.split("- name:", 1)[0])
         self.assertIn("--group native", native_smoke.split("- name:", 1)[0])
         aggregate = jobs["typescript"]
-        self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", aggregate)
+        self.assertIn(
+            "if: ${{ !cancelled() && inputs.queue_part == '' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+            aggregate,
+        )
         self.assertCountEqual(
             re.search(r"needs: \[(.+)\]", aggregate)[1].split(", "),
             ["ts-selection", "ts-references", "ts-unit-and-gates", "ts-bridge", "ts-process", "ts-process-queue"],
         )
         self.assertIn(
-            "if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+            "if: ${{ inputs.queue_part != 'unit' && needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
             jobs["ts-references"],
         )
+        queue_verify = jobs["ts-queue-verify"]
+        self.assertCountEqual(
+            re.search(r"needs: \[(.+)\]", queue_verify)[1].split(", "),
+            ["ts-selection", "ts-references", "ts-bridge", "ts-process-queue"],
+        )
+        self.assertIn("if: ${{ !cancelled() && inputs.queue_part == 'heavy' }}", queue_verify)
         self.assertIn("timeout-minutes: 15\n", jobs["ts-references"])
         self.assertIn(
             "    strategy:\n      fail-fast: false\n      matrix:\n"
@@ -452,3 +463,28 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
                     )
                     self.assertEqual(checked.returncode, 0, checked.stderr)
                     self.assertIn(f"run_suite={expected}\n", output.read_text())
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
+    def test_ts_queue_verify_fails_closed_for_heavy_queue_part(self):
+        script = textwrap.dedent(self.jobs["ts-queue-verify"].split("        run: |\n", 1)[1])
+
+        def run_verify(shards, full, results, *, run_suite="true", run_references="false"):
+            env = {**os.environ, "RUN_SUITE": run_suite, "RUN_REFERENCES": run_references,
+                   "QUEUE_SHARDS": shards, "PROCESS_FULL": full, "RESULTS": json.dumps(results)}
+            return subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=PROCESS_HANG_TIMEOUT)
+
+        shards = '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]'
+        green = {"ts-selection": {"result": "success"}, "ts-references": {"result": "skipped"},
+                 "ts-bridge": {"result": "success"}, "ts-process-queue": {"result": "success"}}
+        self.assertEqual(run_verify(shards, "true", green).returncode, 0)
+        self.assertEqual(run_verify("", "true", green).returncode, 0)
+        self.assertNotEqual(run_verify(shards, "false", green).returncode, 0)
+        self.assertNotEqual(run_verify("[]", "true", green).returncode, 0)
+        for job_name in ("ts-selection", "ts-bridge", "ts-process-queue"):
+            for bad in ("skipped", "failure", "cancelled"):
+                self.assertNotEqual(run_verify(shards, "true", {**green, job_name: {"result": bad}}).returncode, 0)
+        skipped = {**green, "ts-bridge": {"result": "skipped"}, "ts-process-queue": {"result": "skipped"}}
+        self.assertEqual(run_verify("", "", skipped, run_suite="false").returncode, 0)
+        self.assertEqual(run_verify("", "", {**skipped, "ts-references": {"result": "success"}},
+                                    run_suite="false", run_references="true").returncode, 0)
+        self.assertNotEqual(run_verify("", "", skipped, run_suite="false", run_references="true").returncode, 0)

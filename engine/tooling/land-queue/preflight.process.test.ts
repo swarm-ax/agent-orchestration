@@ -11,6 +11,7 @@ function results(...flags: string[]) {
     "--mode=live",
     `--candidate-sha=${"a".repeat(40)}`,
     "--validate=skipped",
+    "--typescript-unit=skipped",
     "--typescript=skipped",
     "--native-engine=skipped",
     ...flags,
@@ -34,6 +35,7 @@ void test("omitted preflight results and explicit skips both leave the heavy sui
     await f.plan(10);
     const suites = results(
       "--validate=success",
+      "--typescript-unit=success",
       "--typescript=success",
       "--native-engine=success",
       ...flags,
