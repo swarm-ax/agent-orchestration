@@ -135,12 +135,8 @@ function itemCall(
         ? "auto"
         : undefined,
     paths: resolvedPaths,
-    ...(override === undefined
-      ? {}
-      : {
-          override,
-          ...(flags.has("--surface-rule") ? { surfaceRule: text(flags, "--surface-rule") } : {}),
-        }),
+    ...(override === undefined ? {} : { override }),
+    ...(flags.has("--surface-rule") ? { surfaceRule: text(flags, "--surface-rule") } : {}),
     rubric: flags.has("--rubric") ? text(flags, "--rubric") : undefined,
   };
   const reviews = (role === "" || role === "reviewer") && call.implementer !== "";

@@ -313,9 +313,32 @@ export const offerReader = (
         return bytes;
       };
 
+const TRACKED_SURFACE_EXCLUDED = [
+  "--plan",
+  "--phase",
+  "--current",
+  "--repo",
+  "--repo-dir",
+  "--coordination",
+  "--ui",
+];
+
+/** Tracked item selection carrying `--surface-rule` (and reviewer `--prefer-family`). */
+function trackedSurfaceForm(flags: ReadonlyMap<string, string | true>): boolean {
+  if (!flags.has("--ref") || !flags.has("--run-id")) return false;
+  if (TRACKED_SURFACE_EXCLUDED.some((key) => flags.has(key))) return false;
+  const role = flags.get("--role");
+  const hasImpl = flags.has("--implementer");
+  const reviewer = (role === undefined || role === "reviewer") && hasImpl;
+  const implementer = (role === undefined || role === "implementer") && !hasImpl;
+  if (flags.has("--prefer-family")) return reviewer;
+  return reviewer || implementer;
+}
+
 /** Keep unbound plan implementers on the existing read-only path. */
 export function specialImplementer(flags: ReadonlyMap<string, string | true>): boolean {
-  if (flags.has("--surface-rule") || flags.has("--prefer-family")) return true;
+  if (flags.has("--surface-rule") || flags.has("--prefer-family"))
+    return !trackedSurfaceForm(flags);
   return (
     flags.has("--plan") &&
     !(flags.has("--ref") && (flags.has("--run-id") || flags.has("--implementer")))

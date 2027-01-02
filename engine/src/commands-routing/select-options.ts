@@ -88,6 +88,16 @@ function catalogRecording(flags: Flags): boolean {
   return ["--catalog", "--run-id", "--ref"].every((key) => flags.has(key));
 }
 
+function pathsNeedPython(flags: Flags, paths: readonly string[]): boolean {
+  if (paths.length === 0) return false;
+  if (flags.has("--repo-dir") && hasReviewRange(flags)) return true;
+  if (text(flags, "--role") === "orchestrator") return true;
+  return (
+    !flags.has("--override") &&
+    (specialImplementer(flags) || flags.has("--surface-rule") || flags.has("--prefer-family"))
+  );
+}
+
 export function parseSelectOptions(
   original: readonly string[],
   trailingHelp = false,
@@ -114,13 +124,7 @@ export function parseSelectOptions(
   // Python reads Review-skip from the cwd policy unless a target checkout (`--repo-dir`) with a
   // review target (`--base`/`--head`/`--final-review`) sets `_target_policy`, and repeats
   // `--ledger` in a final review's commands.
-  if (
-    paths.length > 0 &&
-    ((flags.has("--repo-dir") && hasReviewRange(flags)) ||
-      text(flags, "--role") === "orchestrator" ||
-      (!flags.has("--override") && specialImplementer(flags)))
-  )
-    deferNow("--paths needs Python");
+  if (pathsNeedPython(flags, paths)) deferNow("--paths needs Python");
   if (ledger !== undefined && !catalogRecording(flags) && hasReviewRange(flags))
     deferNow("--ledger needs Python");
   return { flags, excluded, paths, clock, ledger };
