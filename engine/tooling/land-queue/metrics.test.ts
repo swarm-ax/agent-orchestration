@@ -91,6 +91,14 @@ void test("backoff timers are excluded regardless of verdict or job visibility",
   }
 });
 
+void test("a batch that lists the wake job as skipped is still measured", () => {
+  const listed = run("success", [
+    ["wake-after-backoff", "skipped", 0, 0],
+    ["validate", "success", 1, 9],
+  ]);
+  assert.equal(compute([listed]).batches.total, 1);
+});
+
 void test("a failed plan is a red batch even when every other job was skipped", () => {
   for (const conclusion of ["failure", "cancelled"]) {
     const failed = run(conclusion, [

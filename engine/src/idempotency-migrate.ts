@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 
 import { atomicExchange, scanLocks } from "./atomic-exchange.ts";
 import { checkSidecars, openReceipts, requirePrivate, sync } from "./idempotency-database.ts";
-import { parseReceipt, type IdempotencyBackend } from "./idempotency-receipt.ts";
+import { refused, parseReceipt, type IdempotencyBackend } from "./idempotency-receipt.ts";
 import { sqliteWithin } from "./idempotency-sqlite.ts";
 import { deadline, locked, transaction, type Deadline } from "./index-store/locks.ts";
 import { pythonRegex } from "./parity/regex.ts";
@@ -233,7 +233,7 @@ function resume(root: string, path: string, inode: string, limit: Deadline): voi
   sync(parent);
 }
 
-/** @public Internal migration candidate. No public command selects it. */
+/** Share one deadline between migration and reservation. */
 export function migrateReceipts(root: string): IdempotencyBackend {
   const limit = deadline({ timeout: 20000, min: 5, max: 25 });
   try {
@@ -286,3 +286,19 @@ export function migrateReceipts(root: string): IdempotencyBackend {
   budget(limit, "admission " + root, 0);
   return sqliteWithin(limit);
 }
+
+/** @public Post-cut CLI only. A migration failure must never defer to a legacy writer. */
+export const postCutReceipts: IdempotencyBackend = (
+  root,
+  key,
+  days,
+  reservation,
+  invoke,
+  options,
+) => {
+  try {
+    return migrateReceipts(root)(root, key, days, reservation, invoke, options);
+  } catch (error) {
+    return refused(String(error));
+  }
+};
