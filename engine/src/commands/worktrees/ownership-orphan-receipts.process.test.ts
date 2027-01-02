@@ -366,6 +366,12 @@ void test("orphan receipt guard (f) preserves receipt identity when pass 2 drops
   writeReceipts(plan, {
     [key1]: { item: "i-first", step: "impl", state: "running", thread: "t-pass1" },
     [key2]: { item: "i-second", step: "impl", state: "running", thread: "t-pass2" },
+    ["launch-" + "c".repeat(32)]: {
+      item: "i-absent",
+      step: "impl",
+      state: "running",
+      thread: "t-absent",
+    },
   });
   const exporter = join(fx.root, "export-drop.mjs");
   writeFileSync(
@@ -405,6 +411,9 @@ process.stdout.write(JSON.stringify({
   // t-pass2 appeared in the latest export; it must NOT be reported as missing.
   assert.ok(!finalErr.includes("thread t-pass2 is not in the sessions export"), finalErr);
   assert.ok(finalErr.includes("thread t-pass2 changed between sessions observations"), finalErr);
+  // t-absent was missing from both passes; it must NOT be dropped on unstable retry.
+  assert.ok(finalErr.includes("missing item i-absent"), finalErr);
+  assert.ok(finalErr.includes("thread t-absent is not in the sessions export"), finalErr);
   // The sessions error block must not leak the literal "ownership: plans:" prefix.
   const sessionLines = errorLines.filter((line) => line.startsWith("ownership: sessions:"));
   assert.ok(sessionLines.length > 0, finalErr);
@@ -426,11 +435,14 @@ void test("orphan receipt guard (f) preserves receipt identity when expanded loo
     `
 const args = process.argv.slice(2);
 const expanded = args.includes("--thread-id");
+  const sessions = expanded
+    ? [{ id: "t-inc", state: "completed", settled: true }]
+    : [];
 process.stdout.write(JSON.stringify({
   repo: ${JSON.stringify("example.test/owner/repo")},
   complete: !expanded,
   observed_at: new Date().toISOString(),
-  sessions: [],
+  sessions,
 }));
 `,
   );
@@ -448,6 +460,11 @@ process.stdout.write(JSON.stringify({
     assert.ok(block.includes(`receipt ${key1} in ${plan}.dispatch.json`), block);
     assert.ok(block.includes("missing item i-inc"), block);
     assert.ok(block.includes("thread t-inc"), block);
+    assert.ok(
+      block.includes("could not be verified because the sessions export is incomplete"),
+      block,
+    );
+    assert.ok(!block.includes("is not in the sessions export"), block);
     assert.ok(block.includes(`action: restore item i-inc to ${plan}`), block);
   }
   assert.ok(!sessionLines.includes("ownership: plans:"), sessionLines);
@@ -524,7 +541,8 @@ void test("invalid receipt field types report receipt key, item, reason, and act
     assert.ok(stderr.includes(`receipt ${key1}`), `${label}: ${stderr}`);
     assert.ok(stderr.includes("item i-bad"), `${label}: ${stderr}`);
     assert.ok(stderr.includes(expected), `${label}: ${stderr}`);
-    assert.ok(stderr.includes("action:"), `${label}: ${stderr}`);
+    assert.ok(stderr.includes("action: fix the indicated field"), `${label}: ${stderr}`);
+    assert.ok(!stderr.includes("or retire"), `${label}: ${stderr}`);
   }
 });
 

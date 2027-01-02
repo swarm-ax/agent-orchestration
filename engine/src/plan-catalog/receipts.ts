@@ -70,7 +70,7 @@ export function parseReceipts(text: string): Map<string, Record> {
     const issue = recordIssue(key, record);
     if (issue !== undefined) {
       throw new Error(
-        `Invalid dispatch receipts (${issue}); action: fix or retire the invalid receipt and restore the plan's dispatch receipts before retrying`,
+        `Invalid dispatch receipts (${issue}); action: fix the indicated field or remove the invalid receipt and restore the plan's dispatch receipts before retrying`,
       );
     }
   }

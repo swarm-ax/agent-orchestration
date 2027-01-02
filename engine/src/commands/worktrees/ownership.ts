@@ -282,7 +282,7 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
       const next = read(ids);
       if (next === undefined) {
         const orphanErrors = threads.flatMap((id) =>
-          (host.orphanThreads.get(id) ?? []).map((entry) => entry.missing),
+          (host.orphanThreads.get(id) ?? []).map((entry) => entry.unverified),
         );
         if (orphanErrors.length > 0) {
           const base = failure instanceof Error ? failure.message : String(failure);
@@ -305,7 +305,7 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
       if (changed(live)) {
         const latestIds = live.ids;
         const orphanErrors = threads
-          .filter((id) => before?.rows.get(id) !== live?.rows.get(id))
+          .filter((id) => before?.rows.get(id) !== live?.rows.get(id) || !latestIds.has(id))
           .flatMap((id) =>
             (host.orphanThreads.get(id) ?? []).map((entry) =>
               latestIds.has(id) ? entry.changed : entry.missing,

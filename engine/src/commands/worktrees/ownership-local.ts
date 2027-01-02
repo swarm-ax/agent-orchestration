@@ -198,7 +198,7 @@ function itemLine({ source, start, columns }: Table, id: string): number {
   return found + 1 || 1;
 }
 /** What only the caller knows: this checkout's names, and a valid export's session IDs. */
-export type OrphanThreadDiagnostic = { missing: string; changed: string };
+export type OrphanThreadDiagnostic = { missing: string; changed: string; unverified: string };
 export type PlanHost = {
   mentions: (content: string) => boolean;
   ids: ReadonlySet<string> | undefined;
@@ -350,9 +350,16 @@ function checkOrphanReceipt(
   context.named.add(thread);
   const missingMsg = fail(`thread ${thread} is not in the sessions export`).message;
   const changedMsg = fail(`thread ${thread} changed between sessions observations`).message;
+  const unverifiedMsg = fail(
+    `thread ${thread} could not be verified because the sessions export is incomplete`,
+  ).message;
   const prior = context.orphanThreads?.get(thread);
-  if (prior !== undefined) prior.push({ missing: missingMsg, changed: changedMsg });
-  else context.orphanThreads?.set(thread, [{ missing: missingMsg, changed: changedMsg }]);
+  if (prior !== undefined)
+    prior.push({ missing: missingMsg, changed: changedMsg, unverified: unverifiedMsg });
+  else
+    context.orphanThreads?.set(thread, [
+      { missing: missingMsg, changed: changedMsg, unverified: unverifiedMsg },
+    ]);
   if (!context.ids.has(thread)) {
     if (context.request !== undefined) {
       context.request.add(thread);
