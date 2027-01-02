@@ -612,7 +612,7 @@ def _rotate_locked(path, limit):
     with open(path, "rb") as stream:
         os.fsync(stream.fileno())
     os.replace(path, f"{path}.archive-{number:016d}")
-    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o666)
     os.close(fd)
     _record_stream(path)
     _sync_directory(os.path.dirname(path))

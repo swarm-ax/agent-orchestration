@@ -567,10 +567,12 @@ class StrictUnaffectedAndSnapshotAdvanceTest(unittest.TestCase):
                 fh.write((json.dumps({"event": "review-round", "repo": "demo", "ref": "PR-1"}) + "\n").encode("utf-8"))
             self.assertFalse(snap.advance_if_unaffected(self.store, lambda r: r.get("event") != "usage"))
 
-    def test_rotate_locked_creates_empty_0600_active_file_and_syncs_dir(self):
+    def test_rotate_locked_creates_empty_active_file_matching_umask_and_syncs_dir(self):
         import stat
         self.path.write_text(json.dumps({"event": "usage", "run_key": "rot-1"}) + "\n", encoding="utf-8")
         real = os.path.realpath(str(self.path))
+        mask = os.umask(0o022)
+        os.umask(mask)
         with patch.object(ledger, "_sync_directory", wraps=ledger._sync_directory) as sync_spy:
             rotated = ledger._rotate_locked(real, 1)
         self.assertTrue(rotated)
@@ -580,5 +582,5 @@ class StrictUnaffectedAndSnapshotAdvanceTest(unittest.TestCase):
         st = os.lstat(real)
         self.assertTrue(stat.S_ISREG(st.st_mode))
         self.assertEqual(st.st_size, 0)
-        self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o666 & ~mask)
         sync_spy.assert_called_once_with(os.path.dirname(real))
