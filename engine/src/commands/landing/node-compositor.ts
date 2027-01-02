@@ -61,15 +61,15 @@ export function nodeCompositorPorts(
     reloadUnlocked: () => ((plan ?? direct)?.reloading(), snap.reloadUnlocked()),
   };
   const retryLock = () => (direct?.retrying() === true ? locks.shared : undefined);
-  const writer = (lp: string, pre: NodePre, key?: string) => {
+  const writer = (lp: string, pre: NodePre, key?: string, dk?: readonly string[]) => {
     const [sa, lk] = [{ map: pre.assets, text: pre.decidedAssets.decided }, retryLock()];
-    const wEnv = { env: o.env, skillVersion: rh.installedVersion(), ...(lk ? { locks: lk } : {}) };
+    const wEnv = { env: o.env, skillVersion: rh.installedVersion(), locks: lk, dedupKeys: dk };
     return reviewWriter(lp, sa, key === undefined ? { ...wEnv } : { ...wEnv, key: () => key });
   };
   const ctxOf = (c: Ctx): nr.RC => {
     const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
-    const defMC = (_: string, e: Ns, _keys: readonly string[], key?: string) => {
-      const h = writer(pol.ledgerPath, pre, key)(e, () => undefined);
+    const defMC = (_: string, e: Ns, keys: readonly string[], key?: string) => {
+      const h = writer(pol.ledgerPath, pre, key, keys)(e, () => undefined);
       if (h !== undefined) throw new f.PyOSError(h);
     };
     const rawMC = opts.mergeChainAppend ?? defMC;

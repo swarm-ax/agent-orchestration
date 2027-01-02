@@ -17,6 +17,7 @@ import {
   stringifyJsonAscii,
   type LedgerLock,
 } from "../ledger/store.ts";
+import { dedupScansBoth, hasDuplicate } from "./ledger-dedup.ts";
 import { isMap, put, truthy, type Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 import { appendReviewStream, reviewRotation, type StorageAssets } from "./review-storage.ts";
@@ -139,13 +140,17 @@ export interface WriterEnv {
   /** fsync the row (default true). */
   readonly durable?: boolean;
   readonly key?: () => string;
-  readonly locks?: LedgerLock;
+  readonly locks?: LedgerLock | undefined;
   /** Only callers prepared for layout transitions may opt in. */
   readonly ordered?: boolean;
+  /** Skip appending when an existing row on the canonical ledger matches all keys (`_append_ledger`). */
+  readonly dedupKeys?: readonly string[] | undefined;
 }
 
 /** The admission's hold, thrown inside the writers' lock so that nothing is written. */
 class Held extends Error {}
+/** A duplicate row detected under the writers' lock so that nothing is written. */
+class Deduped extends Error {}
 
 /** The store's append of one review row, and `check`, what defers it with no lock and no row. */
 export interface ReviewWrite {
@@ -245,6 +250,10 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
         });
       const line = env.ordered === true ? undefined : lineOf();
       if (env.ordered !== true) unlocked(real, rotateAt);
+      const dedupKeys = env.dedupKeys ?? [];
+      const skipDedup = () => {
+        if (hasDuplicate(real, row, dedupKeys)) throw new Deduped();
+      };
       const admitted = () => {
         const held = admit();
         if (held !== undefined) throw new Held(held);
@@ -256,27 +265,48 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
         ready?.();
       };
       if (line === undefined) {
-        let hold: string | undefined;
+        const outcome: { hold: string | undefined; skipped: boolean } = {
+          hold: undefined,
+          skipped: false,
+        };
         appendReviewStream(
           assets,
           real,
           {
             rotateAt,
             durable: env.durable !== false,
+            skipBothLocks: dedupScansBoth(row, dedupKeys),
+            skip: () => {
+              if (!hasDuplicate(real, row, dedupKeys)) return false;
+              outcome.skipped = true;
+              return true;
+            },
             guard: () => {
-              hold = admit();
-              return hold === undefined;
+              outcome.hold = admit();
+              return outcome.hold === undefined;
             },
             ready: begin,
-            locks: env.locks,
+            ...(env.locks === undefined ? {} : { locks: env.locks }),
           },
           (ordered) => [lineOf(ordered)],
         );
-        if (hold !== undefined) return hold;
-      } else appendLine(real, line, env.durable !== false, admitted, begin, rotateAt, env.locks);
+        if (outcome.skipped) return undefined;
+        if (outcome.hold !== undefined) return outcome.hold;
+      } else
+        appendLine(
+          real,
+          line,
+          env.durable !== false,
+          admitted,
+          begin,
+          rotateAt,
+          env.locks,
+          skipDedup,
+        );
       env.written?.();
       return undefined;
     } catch (error) {
+      if (error instanceof Deduped) return undefined;
       if (error instanceof Held) return error.message;
       // Only a failure after the rotation's rename or the first byte is an AppendFailed; anything
       // earlier changed nothing.
