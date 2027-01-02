@@ -14,6 +14,7 @@ import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { runQueueWatch } from "./cli.ts";
+import { runServiceInstall } from "./service-install.ts";
 import { tryLock } from "./store.ts";
 
 /*
@@ -350,4 +351,79 @@ void test("a new uncached skill uses fallback and can replace the owned unit", (
   assert.doesNotMatch(text, pythonRegex("AO_NATIVE|unrelated-bin|test-token"));
   assert.ok(f.readLog().includes("fallback"));
   assert.ok(f.readLog().includes("daemon-reload"));
+});
+
+void test("refuses non-temp unit paths even when XDG_STATE_HOME is inside temp dir (Cap-F1)", (t) => {
+  const linux = fixture(t, "linux");
+  const linuxEnv = {
+    ...linux.env,
+    NODE_TEST_CONTEXT: "child",
+    XDG_CONFIG_HOME: "/nonexistent-ao-custom-xdg-config",
+  };
+  for (const action of ["install", "uninstall"] as const) {
+    assert.equal(runQueueWatch([action, "--apply"], linuxEnv, "linux"), 2);
+    assert.throws(
+      () => runServiceInstall(action, true, linuxEnv, "linux"),
+      pythonRegex("refusing to access queue-watch"),
+    );
+  }
+  assert.equal(linux.readLog(), "");
+  assert.equal(existsSync(linux.dir), false);
+
+  const darwin = fixture(t, "darwin");
+  const darwinEnv = {
+    ...darwin.env,
+    NODE_TEST_CONTEXT: "child",
+    HOME: "/nonexistent-ao-decoy-home",
+  };
+  for (const action of ["install", "uninstall"] as const) {
+    assert.equal(runQueueWatch([action, "--apply"], darwinEnv, "darwin"), 2);
+    assert.throws(
+      () => runServiceInstall(action, true, darwinEnv, "darwin"),
+      pythonRegex("refusing to access queue-watch"),
+    );
+  }
+  assert.equal(darwin.readLog(), "");
+  assert.equal(existsSync(darwin.dir), false);
+});
+
+void test("refuses symlinked systemd/user or unit file escaping temp root", (t) => {
+  const f = fixture(t, "linux");
+  const systemdDir = join(f.env.XDG_CONFIG_HOME, "systemd");
+  const userDir = join(systemdDir, "user");
+  const env = { ...f.env, NODE_TEST_CONTEXT: "child" };
+
+  // Existing outside-temp target on systemd/user
+  mkdirSync(systemdDir, { recursive: true });
+  symlinkSync("/etc", userDir);
+  for (const action of ["install", "uninstall"] as const) {
+    assert.equal(runQueueWatch([action, "--apply"], env, "linux"), 2);
+    assert.throws(
+      () => runServiceInstall(action, true, env, "linux"),
+      pythonRegex("refusing to access queue-watch"),
+    );
+  }
+  assert.equal(f.readLog(), "");
+
+  // Dangling outside-temp target on systemd/user
+  rmSync(userDir);
+  symlinkSync("/nonexistent-ao-decoy-config", userDir);
+  assert.throws(
+    () => runServiceInstall("install", true, env, "linux"),
+    pythonRegex("refusing to access queue-watch"),
+  );
+  assert.equal(f.readLog(), "");
+
+  // Symlinked unit file escaping temp root
+  rmSync(userDir);
+  mkdirSync(userDir, { recursive: true });
+  symlinkSync("/etc/hosts", f.unit);
+  for (const action of ["install", "uninstall"] as const) {
+    assert.equal(runQueueWatch([action, "--apply"], env, "linux"), 2);
+    assert.throws(
+      () => runServiceInstall(action, true, env, "linux"),
+      pythonRegex("refusing to access queue-watch"),
+    );
+  }
+  assert.equal(f.readLog(), "");
 });

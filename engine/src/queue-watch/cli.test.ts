@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { runQueueWatch } from "./cli.ts";
+import { isBlockedTestPath, isBlockedTestStateDir } from "./state-dir.ts";
 
 const HEAD = "a".repeat(40);
 const WAIT = "action: keep watching with cli.ts wait (or your PR-watch tool)";
@@ -89,4 +90,90 @@ void test("remove refuses a thread instead of cancelling the watch of another on
   assert.equal(code, 2);
   assert.match(line, pythonRegex("^error: remove does not use --thread; action: "));
   assert.equal(run("status")[2], "watches: 1");
+});
+
+void test("refuses non-temp decoy paths for CLI commands under NODE_TEST_CONTEXT", (t) => {
+  const lines: string[] = [];
+  t.mock.method(console, "log", (line: string) => void lines.push(line));
+  t.mock.method(console, "error", (line: string) => void lines.push(line));
+  const decoyEnv = {
+    NODE_TEST_CONTEXT: "child",
+    HOME: "/nonexistent-ao-decoy-home",
+    XDG_STATE_HOME: "/nonexistent-ao-custom-xdg-state",
+    XDG_CONFIG_HOME: "/nonexistent-ao-custom-xdg-config",
+  };
+  const commands: string[][] = [
+    ["status"],
+    ["add", "1", "--repo", "o/r", "--thread", "t1"],
+    ["remove", "1", "--repo", "o/r"],
+    ["install"],
+    ["install", "--apply"],
+    ["uninstall"],
+    ["uninstall", "--apply"],
+  ];
+  for (const args of commands) {
+    lines.length = 0;
+    const code = runQueueWatch(args, decoyEnv);
+    assert.equal(code, 2, JSON.stringify(args));
+    assert.match(lines.at(-1) ?? "", pythonRegex("refusing to access queue-watch"));
+  }
+  // TMPDIR=/ override must never widen allowed roots on POSIX
+  lines.length = 0;
+  const tmpOverrideCode = runQueueWatch(["add", "1", "--repo", "o/r", "--thread", "t1"], {
+    ...decoyEnv,
+    TMPDIR: "/",
+  });
+  assert.equal(tmpOverrideCode, 2);
+  assert.match(lines.at(-1) ?? "", pythonRegex("refusing to access queue-watch"));
+});
+
+void test("refuses symlinked watches, service.lock, or enabled escaping temp state dir", (t) => {
+  const state = mkdtempSync(join(tmpdir(), "ao-qw-symlink-state-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  const dir = join(state, "agent-orchestration", "queue-watch");
+  const env = {
+    NODE_TEST_CONTEXT: "child",
+    HOME: "/nonexistent-ao-decoy-home",
+    XDG_STATE_HOME: state,
+  };
+  const lines: string[] = [];
+  t.mock.method(console, "log", (line: string) => void lines.push(line));
+  t.mock.method(console, "error", (line: string) => void lines.push(line));
+  for (const child of ["watches", "service.lock", "enabled"] as const) {
+    mkdirSync(dir, { recursive: true });
+    const childPath = join(dir, child);
+    symlinkSync("/etc", childPath);
+    lines.length = 0;
+    const code = runQueueWatch(["status"], env);
+    assert.equal(code, 2, child);
+    assert.match(lines.at(-1) ?? "", pythonRegex("refusing to access queue-watch"));
+    rmSync(childPath);
+  }
+});
+
+void test("isBlockedTestStateDir and isBlockedTestPath guard real home and decoy paths", (t) => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "ao-qw-pred-"));
+  t.after(() => rmSync(tempRoot, { recursive: true, force: true }));
+  const realHome = userInfo().homedir;
+  const env = { NODE_TEST_CONTEXT: "child", TMPDIR: "/" };
+  assert.equal(
+    isBlockedTestStateDir(
+      join(realHome, ".local", "state", "agent-orchestration", "queue-watch"),
+      env,
+      realHome,
+    ),
+    true,
+  );
+  assert.equal(
+    isBlockedTestPath(join(realHome, ".config", "systemd", "user"), env, realHome),
+    true,
+  );
+  assert.equal(isBlockedTestPath(join(realHome, "Library", "LaunchAgents"), env, realHome), true);
+  assert.equal(isBlockedTestStateDir("/nonexistent-ao-custom-xdg-state", env, realHome), true);
+  assert.equal(isBlockedTestPath("/nonexistent-ao-custom-xdg-config", env, realHome), true);
+  assert.equal(isBlockedTestStateDir(join(tempRoot, "state"), env, realHome), false);
+  assert.equal(
+    isBlockedTestPath(join(tempRoot, "config", "systemd", "user"), env, realHome),
+    false,
+  );
 });
