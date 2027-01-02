@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { runReviewRoundCommand } from "./review-round-cli.ts";
+
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const NATIVE = fileURLToPath(new URL("../../native.ts", import.meta.url));
 const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
@@ -158,22 +160,6 @@ function makeFixture(name: string, extraPrefs = "") {
 
 const runNative = (cwd: string, argv: readonly string[], env: Readonly<Record<string, string>>) =>
   spawnSync(process.execPath, [NATIVE, ...argv], { cwd, env, encoding: "utf8" });
-
-const snapshotTree = (root: string, prefix = ""): string[] => {
-  const out: string[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) =>
-    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-  )) {
-    const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-    if (entry.isDirectory()) {
-      out.push(`${rel}/`);
-      out.push(...snapshotTree(join(root, entry.name), rel));
-    } else {
-      out.push(rel);
-    }
-  }
-  return out;
-};
 
 const readRows = (path: string): Record<string, unknown>[] =>
   !existsSync(path)
@@ -370,7 +356,7 @@ void test("F2 gate row order: TS review-round --land writes gate rows in the exa
   assert.deepEqual(tsGates, pyGates);
 });
 
-void test("F1 pre-write defer: --merge-from with --land defers cleanly with 0 writes and queues via Python", () => {
+void test("--merge-from with --land matches Python on first attempt and retry", () => {
   const fx = makeFixture("merge-from-land");
   const git = (...args: string[]) => {
     const res = spawnSync("git", args, { cwd: fx.repo, env: COMMIT_ENV, encoding: "utf8" });
@@ -453,7 +439,7 @@ void test("F1 pre-write defer: --merge-from with --land defers cleanly with 0 wr
     "--ledger",
     fx.tsLedger,
   ];
-  const r1 = runNative(fx.repo, r1Args, { ...fx.env, AO_ALLOW_PYTHON: "0" });
+  const r1 = native(r1Args);
   assert.equal(r1.status, 0, `${r1.stdout}\n${r1.stderr}`);
   const seed = readFileSync(fx.tsLedger, "utf8");
 
@@ -464,30 +450,101 @@ void test("F1 pre-write defer: --merge-from with --land defers cleanly with 0 wr
   // Invalid --land args (missing --adapter) must still be rejected natively without deferring.
   const noAdapterIdx = r2Args.indexOf("--adapter");
   const missingAdapterArgs = [...r2Args.slice(0, noAdapterIdx), ...r2Args.slice(noAdapterIdx + 2)];
-  const badLand = runNative(fx.repo, missingAdapterArgs, { ...fx.env, AO_ALLOW_PYTHON: "0" });
+  const badLand = native(missingAdapterArgs);
   assert.equal(badLand.status, 3, `${badLand.stdout}\n${badLand.stderr}`);
   assert.ok(badLand.stdout.includes("held:adapter-required"), badLand.stdout);
   assert.equal(readFileSync(fx.tsLedger, "utf8"), seed);
 
-  // Valid --merge-from + --land with AO_ALLOW_PYTHON=0 must defer pre-write with 0 files/locks/rows written.
-  const beforeTree = snapshotTree(fx.dir);
-  const noPy = runNative(fx.repo, r2Args, { ...fx.env, AO_ALLOW_PYTHON: "0" });
-  assert.equal(noPy.status, 1, `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`);
-  assert.equal(noPy.stdout, "", noPy.stdout);
-  assert.ok(
-    noPy.stderr.includes("error: --merge-from with --land is not ported"),
-    `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`,
+  const calls = join(fx.dir, "calls");
+  const adapter = join(fx.dir, "adapter.sh");
+  writeFileSync(
+    adapter,
+    readFileSync(adapter, "utf8").replace('case "$REQ"', `echo "$REQ" >> "${calls}"\ncase "$REQ"`),
   );
-  assert.ok(
-    noPy.stderr.includes("rerun with AO_ALLOW_PYTHON unset"),
-    `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`,
-  );
-  assert.equal(noPy.stderr.includes("engine failed after writing"), false, noPy.stderr);
-  assert.deepEqual(snapshotTree(fx.dir), beforeTree);
-  assert.equal(readFileSync(fx.tsLedger, "utf8"), seed);
-
-  // With Python fallback enabled, it must fall back cleanly and queue (rc=0).
-  const withPy = runNative(fx.repo, r2Args, fx.env);
-  assert.equal(withPy.status, 0, `STDOUT:\n${withPy.stdout}\nSTDERR:\n${withPy.stderr}`);
-  assert.equal(withPy.stdout.trim().split("\n").at(-1), "queued");
+  function native(args: string[]) {
+    const answer = runReviewRoundCommand(args.slice(1), { cwd: fx.repo, env: fx.env });
+    assert.equal(answer.status, "handled", JSON.stringify(answer));
+    return { ...answer, status: answer.exitCode };
+  }
+  const cfg = join(fx.dir, "home", ".config/agent-orchestration");
+  const receipts = () =>
+    readdirSync(cfg)
+      .filter((f) => f.startsWith("land-attempt.") || f.includes(".landing-"))
+      .sort();
+  const lateFile = join(fx.dir, "late.jsonl");
+  const script = readFileSync(adapter, "utf8");
+  const prior = readRows(fx.tsLedger).at(-1);
+  function trace(python: boolean, block = false) {
+    rmSync(fx.tsLedger + ".gates.json", { force: true });
+    if (block) {
+      const late = {
+        ...prior,
+        base: b1,
+        head: h1,
+        run_id: "late",
+        result: "findings",
+        finding_classes: { security: 1 },
+      };
+      writeFileSync(lateFile, JSON.stringify(late) + "\n");
+      writeFileSync(
+        adapter,
+        script.replace(
+          'case "$REQ"',
+          `if [ -f "${lateFile}" ]; then cat "${lateFile}" >> "${fx.tsLedger}"; rm "${lateFile}"; fi\ncase "$REQ"`,
+        ),
+      );
+    }
+    for (const f of receipts()) rmSync(join(cfg, f));
+    writeFileSync(fx.tsLedger, seed);
+    return [1, 2].map(() => {
+      writeFileSync(calls, "");
+      const { status, stdout, stderr } = python
+        ? spawnSync("python3", [ORCH, ...r2Args], {
+            cwd: fx.repo,
+            env: { ...fx.env, AO_ENGINE: "python" },
+            encoding: "utf8",
+          })
+        : native(r2Args);
+      return {
+        status,
+        stdout,
+        stderr,
+        receipts: receipts().map((f) => JSON.parse(readFileSync(join(cfg, f), "utf8")) as unknown),
+        rows: readRows(fx.tsLedger).map(({ ts: _ts, idempotency_key: _key, ...r }) => r),
+        calls: readFileSync(calls, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as unknown),
+      };
+    });
+  }
+  // Unsupported admission must leave the prior round and adapter untouched.
+  for (const flags of [["--dirty"], []]) {
+    if (!flags.length) writeFileSync(join(fx.repo, ".git/shallow"), h0 + "\n");
+    const result = runReviewRoundCommand([...r2Args.slice(1), ...flags], {
+      cwd: fx.repo,
+      env: fx.env,
+    });
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(readFileSync(fx.tsLedger, "utf8"), seed);
+    assert.equal(existsSync(calls), false);
+    assert.deepEqual(receipts(), []);
+  }
+  rmSync(join(fx.repo, ".git/shallow"));
+  const actual = trace(false);
+  const expected = trace(true);
+  assert.deepEqual(actual, expected);
+  for (const result of actual) {
+    assert.equal(result.status, 0);
+    assert.equal(result.rows.filter((r) => r.event === "merge-review-chain").length, 1);
+    assert.equal(result.stdout.trim().split("\n").at(-1), "queued");
+  }
+  const held = trace(false, true);
+  assert.deepEqual(held, trace(true, true));
+  for (const result of held) {
+    assert.equal(result.status, 3);
+    assert.ok(result.stdout.includes("held:review-findings"));
+    assert.deepEqual(result.receipts, []);
+  }
 });

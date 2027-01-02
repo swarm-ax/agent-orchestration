@@ -33,7 +33,7 @@ import {
   stopHold,
   foreignRows,
   observationOnly,
-  deferredFields,
+  checkRow,
   type Catalog,
   type RC,
 } from "./node-review-context.ts";
@@ -60,22 +60,9 @@ type G = rev.Git;
 type Apart = (row: Row) => boolean;
 export type RevEv = Extract<p6b.LandingReviewEvidenceResult, { kind: "evidence" }>["evidence"];
 export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
-const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
-function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void {
-  if (r.event === "review-cap" && sC && r.ref !== ref) defer("review-cap label");
-  if (SCOPE.has(r.event)) defer("scope event");
-  if (r.event !== "review-round") return;
-  if (r.ref !== ref || !rev.truthy(r.base) || r.dirty !== false) defer("alt-unbound-dirty");
-  for (const k of deferredFields) if (Object.hasOwn(r, k)) defer("review " + k);
-  if (
-    (r.base !== b || r.head !== h || rev.truthy(r.delta_from) || r.resolves !== undefined) &&
-    (!rev.reviewRowShape(r) || rev.runKey(r.run_id) === undefined)
-  )
-    defer("cross-range");
-}
 function skipEntry(r: Row, p: LP): boolean {
   if (r.event === "identity-correction") defer("identity-correction");
   if (rev.isTelemetry(r.event) || r.event === "friction" || r.ref === undefined || r.ref === null)
@@ -90,7 +77,15 @@ function sameRef(r: Row, p: LP, pNum: Str, n: Str, sC: boolean): boolean {
   const eq = r.ref === p.ref || r.ref === p.legacyItem?.ref || sC || (pNum !== null && n === pNum);
   return eq || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
 }
-function checkEntry(r: Row, p: LP, pNum: Str, ap: Apart, bArg: string, hSha?: string): void {
+function checkEntry(
+  r: Row,
+  p: LP,
+  pNum: Str,
+  ap: Apart,
+  bArg: string,
+  hSha?: string,
+  mergeRun?: unknown,
+): void {
   const [n, sC] = [ld.prNum(r.ref), rev.capRefKey(r.ref) === rev.capRefKey(p.ref)];
   const ok = r.ref === p.ref || n !== null || ld.isPlainRef(r.ref);
   const same = sameRef(r, p, pNum, n, sC);
@@ -100,7 +95,7 @@ function checkEntry(r: Row, p: LP, pNum: Str, ap: Apart, bArg: string, hSha?: st
   if (same && repo !== p.repo) defer("repo");
   if (repo === null || !p.names.has(repo)) return;
   if (!ok) defer("complex ref");
-  if (same) checkRow(r, p.ref, sC, bArg, hSha);
+  if (same) checkRow(r, p.ref, sC, bArg, hSha, mergeRun);
 }
 
 export function entryCheck(
@@ -152,7 +147,7 @@ export function entryCheck(
       if (skipEntry(r, sp) || own) return;
       if (!withoutPython() && localScopeClaim(a, sp, r, base, head)) return;
       const row = raw !== undefined && r.ref === raw ? { ...r, ref: lookup.ref } : r;
-      checkEntry(row, lookup, num, apart, base, head);
+      checkEntry(row, lookup, num, apart, base, head, a["_merge_run"]);
       checkShort(row);
     });
     if (advice && checkAlternate(r)) later?.(check);
@@ -223,7 +218,7 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
           }
         };
       },
-      checkedRangeDiffs: () => defer("range-diff"),
+      checkedRangeDiffs: (rows, ctx) => p6b.checkedMerge(rc, rows, ctx),
       evidenceProjection: () => p6b.CAP_PROJECTION,
       landingReview: (rows, allow, _errs, chain, ctx) => {
         if (prepared && (rows.length > 0 || allow)) {
@@ -309,9 +304,6 @@ const followupCtx = (rc: RC) => ({
   now: rc.pol.lp.now,
 });
 
-const identified = (append: RC["appendMC"], id: Row | null | undefined): RC["appendMC"] =>
-  id ? (l, e, k) => append(l, { ...e, ref_identity: id }, k) : append;
-
 export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em: Emit): number {
   const [{ o, a, pre }, { lp: p, ledgerPath: lp, parsed }] = [rc, rc.pol];
   const [files, clock] = [f.nodeStateFiles(o.cwd), () => p9a.nodeClock({ ...o }).monotonic()];
@@ -372,7 +364,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
       void (a["_landing_evidence_revision"] = rc.entries ? rc.recheck.revision() : r),
     onRevalidatedChainState: tr.onRevalidatedChainState,
     revalidatedChainState: readRev,
-    mergeChain: p9a.nodeMergeChainPorts(o, identified(rc.appendMC, id), mcO),
+    mergeChain: p9a.nodeMergeChainPorts(o, p6b.identified(rc.appendMC, id), mcO),
     ...p8b.followupPorts(fu, gate, pre.gateInputs, em, replay, followupCtx(rc)),
     checkTarget: (head, capRecovery, capFinal) => {
       if (li.targetTip === null) return undefined;

@@ -68,7 +68,12 @@ function rangeAuthor(read: (b: string, h: string) => Row, cat: sel.Catalog, r: C
     : { author: { ...author, model: id }, fam };
 }
 
-function sameFamily(rc: RC, read: (b: string, h: string) => Row, cat: sel.Catalog, fam: string) {
+export function sameFamily(
+  rc: RC,
+  read: (b: string, h: string) => Row,
+  cat: sel.Catalog,
+  fam: string,
+): boolean {
   const { lp, parsed } = rc.pol;
   const raw = ld.optStr(rc.a, "available") ?? "";
   const avail = raw
@@ -188,6 +193,39 @@ function verifyMerges(ctx: Ctx, rawGit: Git, merges: readonly CommitRange[], ful
   }
 }
 
+function resolutionChain(
+  rc: RC,
+  rows: Rows,
+  resolution: Row,
+  target: Range,
+  chain: Record<string, unknown> | undefined,
+) {
+  // A full independent review of this exact range stands on its own.
+  if (
+    rows.some(
+      (r) =>
+        r.base === target.base &&
+        r.head === target.head &&
+        !Object.hasOwn(r, "scope") &&
+        !rev.truthy(r.delta_from) &&
+        !rev.truthy(r._implementer_run) &&
+        r.dirty === false &&
+        rev.reviewRowShape(r),
+    )
+  )
+    return;
+  const old: CommitRange = [String(resolution.old_base), String(resolution.old_head)];
+  const path = rev.mergeChain(rc.git, rc.pre.repoDir, old, [target.base, target.head]);
+  if (chain)
+    Object.assign(chain, {
+      base: target.base,
+      review_base: old[0],
+      review_head: old[1],
+      merges: path.merges.map(([, sha]) => sha),
+      resolution_run: resolution.run_id,
+    });
+}
+
 export function landingMergeChain(
   rc: RC,
   rawGit: Git,
@@ -203,6 +241,18 @@ export function landingMergeChain(
     if (probe) checkEffects(rc, rows, target, []);
     return none;
   };
+  const resolution = rows.find(
+    (r) =>
+      typeof rc.a["_merge_run"] === "string" &&
+      r.scope === "merge-resolution" &&
+      r.run_id === rc.a["_merge_run"] &&
+      r.base === target.base &&
+      r.head === target.head,
+  );
+  if (resolution) {
+    if (!probe) resolutionChain(rc, rows, resolution, target, chain);
+    return unmatched();
+  }
   const source = pickSource(rows, target);
   if (source === undefined) return unmatched();
   const old: CommitRange = [String(source.base), String(source.head)];

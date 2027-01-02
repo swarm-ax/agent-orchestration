@@ -62,6 +62,11 @@ function splitCapturedLines(printed: readonly string[]): string[] {
   return out;
 }
 
+export function supportsMergeLand(a: LandArgs, admitted: boolean): boolean {
+  if (a.land !== true || a.merge_from === undefined || a.merge_from === null) return true;
+  return admitted && typeof a.ref === "string" && parseForgeItem(a.ref) !== undefined;
+}
+
 /** `orch_review_land.validate_land_args`: `--land` needs an independent round and an adapter. */
 export function validateLandArgs(a: LandArgs): LandValidation | undefined {
   if (a.land !== true) return undefined;

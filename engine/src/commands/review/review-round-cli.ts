@@ -102,13 +102,16 @@ export function runReviewRoundCommand(
           print: (l) => void out.push(l),
           warn: (l) => void err.push(l),
           precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { env }),
-          landCheck: (landArgs, print) =>
-            landCheckNamespace(
+          landCheck: (landArgs, print) => {
+            if (typeof parsed.namespace.merge_from === "string")
+              landArgs["_merge_run"] = parsed.namespace.run_id;
+            return landCheckNamespace(
               landArgs,
               { cwd: ctx.cwd, env, ...(ctx.home === undefined ? {} : { home: ctx.home }) },
               print,
               { meter: ctx.lockMeter },
-            ),
+            );
+          },
         }),
       );
       return {

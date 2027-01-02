@@ -20,7 +20,7 @@ import {
   runNodeRecord,
   type NodeRoundOptions,
 } from "./node-round-ports.ts";
-import { validateLandArgs } from "./round-land.ts";
+import { validateLandArgs, supportsMergeLand } from "./round-land.ts";
 
 export { deferralReason } from "./node-round-helpers.ts";
 export { expandAvailable } from "./caller-view.ts";
@@ -71,8 +71,7 @@ export function deferCapFlags(a: rev.Row, admitted = false): void {
       continue;
     if (h.isSet(a[k])) h.defer(`${k} is not ported`);
   }
-  if (a.land === true && a.merge_from !== undefined && a.merge_from !== null)
-    h.defer("--merge-from with --land is not ported");
+  if (!supportsMergeLand(a, admitted)) h.defer("--merge-from with --land is not ported");
 }
 
 function precheckDecide(
