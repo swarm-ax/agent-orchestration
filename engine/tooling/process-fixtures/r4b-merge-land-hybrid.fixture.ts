@@ -268,7 +268,15 @@ function assertEngineCallRecord(
     `unexpected keys in engine-calls row: ${JSON.stringify(Object.keys(row).sort())}`,
   );
   assert.equal(row.v, 1);
-  assert.match(String(row.at), ENGINE_CALL_AT_RE, `unexpected at timestamp: ${String(row.at)}`);
+  const at = row.at;
+  if (typeof at !== "string") assert.fail(`at must be a string: ${JSON.stringify(at)}`);
+  assert.match(at, ENGINE_CALL_AT_RE, `unexpected at timestamp: ${at}`);
+  const parsedAt = Date.parse(at);
+  assert.equal(
+    !Number.isNaN(parsedAt) && new Date(parsedAt).toISOString() === at,
+    true,
+    `non-canonical or invalid at timestamp: ${at}`,
+  );
   assert.equal(row.command, "review-round");
   assert.deepEqual(
     row.flags,
@@ -277,11 +285,10 @@ function assertEngineCallRecord(
   assert.equal(row.stage, null);
   assert.equal(row.defer, "stage not approved");
   assert.equal(typeof row.ms === "number" && Number.isInteger(row.ms) && row.ms >= 0, true);
-  assert.match(
-    String(row.skill_version),
-    SEMVER_RE,
-    `unexpected skill_version: ${String(row.skill_version)}`,
-  );
+  const skillVersion = row.skill_version;
+  if (typeof skillVersion !== "string")
+    assert.fail(`skill_version must be a string: ${JSON.stringify(skillVersion)}`);
+  assert.match(skillVersion, SEMVER_RE, `unexpected skill_version: ${skillVersion}`);
 }
 
 export function assertMergeFromLandHybrid(t: TestContext, mode: "node" | "native"): void {
