@@ -78,9 +78,13 @@ function ran(python: boolean, prepare: () => void, line = args, env: Env = {}) {
   return { ...answer, asked: operations(), files: left() };
 }
 
+/** TypeScript publishes a receipt under the writer lock of the ledger (#3800). Python takes no such lock. */
+const published = (files: string[]) => [...files, "ledger.jsonl.write.lock.sqlite 600"].sort();
+
 function assertLikePython(name: string, prepare: () => void, line = args, env: Env = {}) {
   const python = ran(true, prepare, line, env);
-  assert.deepEqual(ran(false, prepare, line, env), python, name);
+  const expected = { ...python, files: published(python.files) };
+  assert.deepEqual(ran(false, prepare, line, env), expected, name);
   return python;
 }
 const saved = (files: string[]) => files.filter((file) => file.startsWith("ledger.jsonl.ci-"));
