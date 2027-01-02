@@ -1,7 +1,7 @@
 // Shared fixture for the R4b binary activation test suite (Python oracle vs Node vs native binary).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -11,6 +11,7 @@ import {
   makeRepoFixture,
 } from "../../src/commands/landing/node-compositor-fixture.test.ts";
 import { testCliEntry } from "../test-cli-entry.ts";
+import { writeLandingShellAdapter, writePythonStubs } from "./landing-shell-stubs.fixture.ts";
 
 export { cleanRow, git };
 
@@ -24,6 +25,8 @@ export const TIMEOUT_MS = 60_000;
 const POLICY = "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n";
 const NATIVE_BIN = process.env.AO_TEST_NATIVE_BIN;
 const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/u;
+const IDEMPOTENCY_KEY_RE = /^[0-9a-f]{32}$/u;
+const KEYED_EVENTS = new Set(["review-round", "gate", "friction"]);
 
 export type Engine = "python" | "node" | "native";
 export type Row = Record<string, unknown>;
@@ -31,9 +34,13 @@ export type Snapshot = {
   rc: number | null;
   stdout: string;
   stderr: string;
+  ledgerExists: boolean;
+  ledgerBytes: string | undefined;
+  seedBytes: string;
   ledgerDelta: unknown[];
   gates: unknown;
   receipt: unknown;
+  opsLog: string;
   pyStubCalled: boolean;
 };
 type CallOpts = {
@@ -74,28 +81,8 @@ function writeFixtureFiles(dir: string, forgeFile: string, opsLog: string, merge
     catalog,
     "models:\n  - {id: engine-a, family: fam-a, tier: high}\n  - {id: engine-b, family: fam-b, tier: high}\n",
   );
-  mkdirSync(stubBin, { recursive: true });
-  const stub = `#!/bin/sh\nprintf '%s %s\\n' "$0" "$*" >> ${JSON.stringify(pyStubLog)}\nexit 99\n`;
-  for (const name of ["python3", "python"]) {
-    writeFileSync(join(stubBin, name), stub, "utf8");
-    chmodSync(join(stubBin, name), 0o755);
-  }
-  const adp = [
-    "#!/bin/sh",
-    "set -eu",
-    'REQ="$(cat)"',
-    `printf '%s\\n' "$REQ" >> ${JSON.stringify(opsLog)}`,
-    'case "$REQ" in',
-    `  *'"operation": "read"'*|*'"operation":"read"'*) cat ${JSON.stringify(forgeFile)} ;;`,
-    `  *'"operation": "status"'*|*'"operation":"status"'*) printf '{"status":"not admitted"}\\n' ;;`,
-    `  *'"operation": "queue"'*|*'"operation":"queue"'*) printf '{"status":"queued"}\\n' ;;`,
-    `  *'"operation": "merge"'*|*'"operation":"merge"'*) printf '{"status":"merged","sha":"%s"}\\n' ${JSON.stringify(mergedSha)} ;;`,
-    "  *) exit 2 ;;",
-    "esac",
-    "",
-  ].join("\n");
-  writeFileSync(adapter, adp, "utf8");
-  chmodSync(adapter, 0o755);
+  writePythonStubs(stubBin, pyStubLog);
+  writeLandingShellAdapter(adapter, forgeFile, opsLog, mergedSha);
   return { catalog, stubBin, pyStubLog, adapter };
 }
 
@@ -123,23 +110,44 @@ function normalizeReceipt(value: unknown): unknown {
   return copy;
 }
 
-function parseLedgerDelta(path: string, seedText: string, normalizeTs: boolean): unknown[] {
-  if (!existsSync(path)) return [];
+function parseLedgerDelta(
+  path: string,
+  seedText: string,
+  normalizeTs: boolean,
+): { exists: boolean; bytes: string | undefined; delta: unknown[] } {
+  if (!existsSync(path)) {
+    assert.equal(seedText, "", `seeded ledger disappeared: ${path}`);
+    return { exists: false, bytes: undefined, delta: [] };
+  }
   const full = readFileSync(path, "utf8");
   assert.ok(full.startsWith(seedText), `ledger truncated or rewritten: ${path}`);
-  return full
+  const delta = full
     .slice(seedText.length)
     .split("\n")
     .filter((line) => line !== "")
     .map((line) => {
       const parsed = JSON.parse(line) as Row;
-      delete parsed.idempotency_key;
+      const event = typeof parsed.event === "string" ? parsed.event : "";
+      if (KEYED_EVENTS.has(event) || Object.hasOwn(parsed, "idempotency_key")) {
+        assert.equal(
+          typeof parsed.idempotency_key,
+          "string",
+          `missing idempotency_key on ${event} row: ${line}`,
+        );
+        assert.match(
+          parsed.idempotency_key as string,
+          IDEMPOTENCY_KEY_RE,
+          `malformed idempotency_key on ${event} row: ${String(parsed.idempotency_key)}`,
+        );
+        parsed.idempotency_key = "<IDEMPOTENCY_KEY>";
+      }
       if (normalizeTs && typeof parsed.ts === "string") {
         assert.match(parsed.ts, ISO_TS_RE, `unexpected ts format: ${parsed.ts}`);
         parsed.ts = "<TS>";
       }
       return parsed;
     });
+  return { exists: true, bytes: full, delta };
 }
 
 export function makeCaseFixture(t: TestContext, policyExtra = ""): CaseFx {
@@ -246,17 +254,22 @@ export function makeCaseFixture(t: TestContext, policyExtra = ""): CaseFx {
     });
     assert.ifError(res.error);
     const norm = (s: string) => s.replaceAll(ledger, "<LEDGER>").replaceAll(receipt, "<RECEIPT>");
+    const ledgerInfo = parseLedgerDelta(ledger, seedText, opts.withNow !== true);
     const gatesRaw = readJsonOrRaw(ledger + ".gates.json");
     return {
       rc: res.status,
       stdout: norm(res.stdout),
       stderr: norm(res.stderr),
-      ledgerDelta: parseLedgerDelta(ledger, seedText, opts.withNow !== true),
+      ledgerExists: ledgerInfo.exists,
+      ledgerBytes: ledgerInfo.bytes,
+      seedBytes: seedText,
+      ledgerDelta: ledgerInfo.delta,
       gates:
         gatesRaw !== undefined
           ? (JSON.parse(norm(JSON.stringify(gatesRaw))) as unknown)
           : undefined,
       receipt: normalizeReceipt(readJsonOrRaw(receipt)),
+      opsLog: existsSync(opsLog) ? readFileSync(opsLog, "utf8") : "",
       pyStubCalled: existsSync(pyStubLog),
     };
   };
@@ -296,6 +309,7 @@ export function assertMatches(
   assert.deepEqual(actual.ledgerDelta, expected.ledgerDelta, `${label}: ledger delta mismatch`);
   assert.deepEqual(actual.gates, expected.gates, `${label}: gates mismatch`);
   assert.deepEqual(actual.receipt, expected.receipt, `${label}: receipt mismatch`);
+  assert.equal(actual.opsLog, expected.opsLog, `${label}: adapter opsLog mismatch`);
 }
 
 export function commitFile(repo: string, file: string, body: string, msg: string): string {

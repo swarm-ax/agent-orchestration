@@ -3,7 +3,7 @@
 // under AO_ENGINE=ts + AO_ALLOW_PYTHON=0 across rc, stdout/stderr, and writes (ledger, gates, receipt).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -71,7 +71,7 @@ type Scenario = {
   readonly tsStderr?: string;
   readonly prepare: (fx: CaseFx) => (who: Engine) => Snapshot;
   readonly checkDefer?: (actual: Snapshot, expected: Snapshot, label: string) => void;
-  readonly verify: (expected: Snapshot) => void;
+  readonly verify: (expected: Snapshot, fx: CaseFx) => void;
 };
 
 const SCENARIOS: readonly Scenario[] = [
@@ -110,10 +110,8 @@ const SCENARIOS: readonly Scenario[] = [
     name: "github head advance (review-round --land holds when live PR head differs)",
     tsStderr: LINEAGE_OFF_NOTE,
     prepare: (fx) => {
-      fx.setForge({
-        head: commitFile(fx.repo, "extra.txt", "later\n", "advance"),
-        base: fx.base,
-      });
+      const head2 = commitFile(fx.repo, "extra.txt", "later\n", "advance");
+      fx.setForge({ head: head2, base: fx.base });
       const args = [
         "--ref",
         REF,
@@ -141,10 +139,28 @@ const SCENARIOS: readonly Scenario[] = [
         "--target",
         REF,
       ];
-      return (who) => fx.run(who, "review-round", args, { withReceipt: false, withNow: true });
+      return (who) => fx.run(who, "review-round", args, { withReceipt: false, withNow: false });
     },
-    verify: (s) => {
-      expectHold("held:")(s);
+    verify: (s, fx) => {
+      const head2 = git(fx.repo, ["rev-parse", "HEAD"]);
+      assert.notEqual(head2, fx.head, "fixture head must advance past reviewed head");
+      expectHold("held:landing-hold:")(s);
+      assert.ok(
+        s.opsLog.includes('"operation": "read"') || s.opsLog.includes('"operation":"read"'),
+        s.opsLog,
+      );
+      assert.ok(
+        s.opsLog.includes(head2),
+        `adapter status must see advanced head ${head2}: ${s.opsLog}`,
+      );
+      assert.ok(
+        s.stdout.includes(`evidence: ${fx.base}..${fx.head} (full)`),
+        `expected reviewed range ${fx.base}..${fx.head} in stdout:\n${s.stdout}`,
+      );
+      assert.ok(
+        s.stdout.includes(`live review range is ${fx.base}..${head2}`),
+        `expected live advanced range ${fx.base}..${head2} in stdout:\n${s.stdout}`,
+      );
       assert.deepEqual(
         s.ledgerDelta.map((row) => (row as Row).event),
         ["review-round", "gate", "friction"],
@@ -217,6 +233,8 @@ const SCENARIOS: readonly Scenario[] = [
         [1, "", MERGE_CHAIN_DEFER],
         label,
       );
+      assert.equal(actual.ledgerExists, true, `${label}: seeded ledger must still exist`);
+      assert.equal(actual.ledgerBytes, actual.seedBytes, `${label}: seeded ledger bytes changed`);
       assert.deepEqual(
         [actual.ledgerDelta, actual.gates, actual.receipt],
         [[], undefined, undefined],
@@ -342,7 +360,7 @@ for (const scenario of SCENARIOS) {
     const label = `${scenario.name} (${engine} vs python)`;
     if (scenario.checkDefer !== undefined) scenario.checkDefer(actual, expected, label);
     else assertMatches(actual, expected, label, scenario.tsStderr);
-    scenario.verify(expected);
+    scenario.verify(expected, fx);
   };
   void test(`R4b node vs python: ${scenario.name}`, runFor("node"));
   void test(`native-safe: R4b native vs python: ${scenario.name}`, runFor("native"));
@@ -350,17 +368,20 @@ for (const scenario of SCENARIOS) {
 
 void test("R4b hybrid gate: land-check defers cleanly while stage is not approved", (t) => {
   const fx = makeCaseFixture(t);
-  const [ledger, home, state] = [
-    join(fx.work, "hybrid-ledger.jsonl"),
-    join(fx.work, "hybrid-home"),
-    join(fx.work, "hybrid-state"),
-  ];
-  mkdirSync(home, { recursive: true });
-  mkdirSync(state, { recursive: true });
-  writeFileSync(ledger, JSON.stringify(cleanRow(REF, fx.base, fx.head, "r-hyb")) + "\n");
-  const res = spawnSync(
-    process.execPath,
-    [
+  const seed = JSON.stringify(cleanRow(REF, fx.base, fx.head, "r-hyb")) + "\n";
+  const runHybrid = (label: string, extraEnv: Record<string, string>) => {
+    const dir = join(fx.work, `hybrid-${label}`);
+    const [ledger, receipt, home, state] = [
+      join(dir, "ledger.jsonl"),
+      join(dir, "receipt.json"),
+      join(dir, "home"),
+      join(dir, "state"),
+    ];
+    mkdirSync(home, { recursive: true });
+    mkdirSync(state, { recursive: true });
+    writeFileSync(ledger, seed);
+    rmSync(fx.pyStubLog, { force: true });
+    const argv = [
       testCliEntry(),
       "land-check",
       ...frozenArgs(fx, fx.base, fx.head),
@@ -368,8 +389,10 @@ void test("R4b hybrid gate: land-check defers cleanly while stage is not approve
       ledger,
       "--assets",
       fx.assets,
-    ],
-    {
+      "--write-receipt",
+      receipt,
+    ];
+    const res = spawnSync(process.execPath, argv, {
       cwd: fx.repo,
       encoding: "utf8",
       input: "",
@@ -381,11 +404,48 @@ void test("R4b hybrid gate: land-check defers cleanly while stage is not approve
         AO_ENGINE: "hybrid",
         AO_ENGINE_SHADOW: "0",
         PATH: fx.stubPath,
+        ...extraEnv,
       },
-    },
+    });
+    assert.ifError(res.error);
+    return { res, ledger, receipt };
+  };
+
+  // With Python fallback enabled, hybrid defers unapproved R4b land-check with 0 output/writes and 1 shim call.
+  const fb = runHybrid("fallback", {});
+  assert.equal(fb.res.status, 99, fb.res.stdout + fb.res.stderr);
+  assert.equal(fb.res.stdout, "", "hybrid must not emit stdout before delegating to Python");
+  assert.equal(fb.res.stderr, "", "hybrid must not emit stderr before delegating to Python");
+  assert.equal(existsSync(fb.ledger), true, "seeded ledger must still exist");
+  assert.equal(readFileSync(fb.ledger, "utf8"), seed, "seeded ledger bytes must stay unchanged");
+  assert.equal(existsSync(fb.ledger + ".gates.json"), false, "gates sidecar must not be written");
+  assert.equal(existsSync(fb.receipt), false, "receipt must not be written");
+  assert.equal(existsSync(fx.pyStubLog), true, "hybrid must invoke Python shim once");
+  const lines = readFileSync(fx.pyStubLog, "utf8").split("\n").filter(Boolean);
+  assert.equal(
+    lines.length,
+    1,
+    `expected exactly 1 Python shim call, got ${lines.length}: ${lines.join("\n")}`,
   );
-  assert.ifError(res.error);
-  assert.equal(res.status, 99, res.stdout + res.stderr);
-  assert.equal(existsSync(fx.pyStubLog), true, "hybrid must defer unapproved R4b land-check");
-  assert.ok(readFileSync(fx.pyStubLog, "utf8").includes("land-check"));
+  for (const token of [
+    "land-check",
+    "--ref",
+    "--target",
+    "--forge-state",
+    "--ledger",
+    "--assets",
+    "--write-receipt",
+  ]) {
+    assert.ok((lines[0] ?? "").includes(token), `shim args missing ${token}: ${lines[0]}`);
+  }
+
+  // With AO_ALLOW_PYTHON=0, hybrid runs the ported TS engine directly without calling Python.
+  const noPy = runHybrid("no-python", { AO_ALLOW_PYTHON: "0" });
+  assert.equal(noPy.res.status, 0, noPy.res.stdout + noPy.res.stderr);
+  assert.equal(noPy.res.stdout, "action: pass the receipt to the repository's landing process\n");
+  assert.equal(noPy.res.stderr, "");
+  assert.equal(existsSync(fx.pyStubLog), false, "AO_ALLOW_PYTHON=0 must never call Python shim");
+  assert.equal(readFileSync(noPy.ledger, "utf8"), seed, "clean land-check must not append rows");
+  assert.equal(existsSync(noPy.ledger + ".gates.json"), false, "gates sidecar must not be written");
+  assert.equal(existsSync(noPy.receipt), true, "receipt must be written when AO_ALLOW_PYTHON=0");
 });
