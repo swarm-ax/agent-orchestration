@@ -1,6 +1,8 @@
 import { pyStrip } from "../../commands-dispatch/pycompat.ts";
 import type { AliasRequest, Subject } from "./alias-request.ts";
+import { optStr } from "./command.ts";
 import { claim } from "./plan-identity.ts";
+import { unknownPlan } from "./plan-ref.ts";
 
 type PlanEdge = {
   readonly subject: Subject;
@@ -19,9 +21,6 @@ export function planEdge(request: AliasRequest, subject: Subject): PlanEdge | un
     if (row.get("event") === "implementation") worked.add(ref);
     else if (row.get("event") === "review-round" && worked.has(ref)) return undefined;
   }
-  return { subject, action: null };
+  const label = optStr(request.a, "plan_ref");
+  return { subject, action: label === undefined ? null : unknownPlan(label, request.given) };
 }
-
-/** Whether a row without a proven authority may be another project's. `undefined` keeps main's answer. */
-export const uncertainExternal = (raw: string): boolean | undefined =>
-  raw.includes("/") ? true : undefined;

@@ -6,6 +6,7 @@ import { recordedCommits } from "./foreign-rows.ts";
 import type { Entry } from "./ledger-read.ts";
 import { isDict, pyTruthy, type Aliases, type PyObject } from "./round-adapters.ts";
 import * as scope from "./round-scope.ts";
+import { rowSource, type Corrected } from "./subject-corrections.ts";
 
 type Base = { branch: string; sha: string; current: boolean; name: string | null };
 export type SubjectSnapshot = {
@@ -20,6 +21,8 @@ export type SubjectSnapshot = {
   history: readonly string[];
   live?: boolean;
   linked?: ReadonlyMap<number, "same" | "unresolved">;
+  /** The identities that correction rows change, by row digest. */
+  decoded?: Corrected["decoded"];
 };
 
 const skip = new Set<unknown>(["gate", "usage", "quota-sample", "identity-correction"]);
@@ -81,24 +84,9 @@ function locality(
   return { local: witnesses.length > 0, denyOnly: witnesses.length > 0 && !strong, witnesses };
 }
 
-function rowSource(row: PyObject, position: number, digest: string) {
-  const decoded = scope.decodeRow(row);
-  if (
-    decoded?.[0] === "legacy" &&
-    Array.from(decoded[2]).length < 64 &&
-    cleanRef(decoded[2]) === decoded[2]
-  ) {
-    const [, namespace, local_id] = decoded;
-    const copy = new Map(row);
-    copy.set("ref_identity", scope.asPyRow({ version: 1, kind: "local", namespace, local_id }));
-    return derive(copy, () => scope.decodeRow(copy), { position, digest });
-  }
-  return derive(row, () => decoded, { position, digest });
-}
-
 function observe(q: SubjectSnapshot, req: SourceRow, [position, row]: Entry) {
   const digest = scope.rowDigest(row);
-  const source = rowSource(row, position, digest);
+  const source = rowSource(row, position, digest, q.decoded);
   const project = scope.canonProj(source.project, q.aliases);
   const [hit, prefix] = scope.directHit(req, source);
   const url = q.raw.includes("://") && (q.raw.includes("?") || q.raw.includes("#"));

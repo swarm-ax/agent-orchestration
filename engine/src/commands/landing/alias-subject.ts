@@ -2,6 +2,7 @@ import { presentCommits } from "../review/entry.ts";
 import { committedRepoHistory, recordedCommits } from "../review/foreign-rows.ts";
 import { aliasRepo, fetchRepositories, forgeIdentity } from "../review/round-adapters.ts";
 import { asPyRow } from "../review/round-scope.ts";
+import { corrections } from "../review/subject-corrections.ts";
 import { classifySubject } from "../review/subject-identity.ts";
 import type { AliasRequest, Subject } from "./alias-request.ts";
 import {
@@ -33,7 +34,7 @@ function sourceOf(a: LandArgs): AliasRequest["source"] {
 
 export function aliasRequest(
   project: string,
-  { prepared }: LandingInputs,
+  { prepared, localTip }: LandingInputs,
   ctx: Context,
 ): AliasRequest | undefined {
   const { a, assets, owners, replay } = ctx;
@@ -42,8 +43,9 @@ export function aliasRequest(
   const [, repo = "", itemId] = pull.exec(raw) ?? [];
   const item = prepared?.item ?? (itemId === undefined ? undefined : { repo, itemId });
   if (item === undefined) return undefined;
+  const [plan, entries] = [ctx.planned(), ctx.load()];
   return {
-    ...ctx.planned(),
+    ...plan,
     a,
     given: a["plan"] === true ? replay : a,
     assets,
@@ -54,9 +56,11 @@ export function aliasRequest(
     source: sourceOf(a),
     base: optStr(a, "base") ?? "",
     head: optStr(a, "head") ?? "",
+    baseTip: prepared ? prepared.state.base : localTip,
     tip: prepared && { branch: prepared.state.base_ref, sha: prepared.state.base },
     links: prepared?.state.linked_issues ?? [],
-    entries: ctx.load(),
+    entries,
+    corrected: corrections(entries, plan.aliases),
   };
 }
 
@@ -75,7 +79,7 @@ export function acquireSubject(
     return own !== null && own !== project;
   });
   const past = foreign
-    ? committedRepoHistory(request.repoDir, git, tip?.sha ?? null, aliases)
+    ? committedRepoHistory(request.repoDir, git, request.baseTip, aliases)
     : undefined;
   const at = tip ?? { branch: "", sha: request.base };
   const snapshot = {
@@ -84,6 +88,7 @@ export function acquireSubject(
     aliases,
     fetched,
     linked,
+    decoded: request.corrected.decoded,
     identity: asPyRow(proof),
     base: { ...at, current: true, name: past?.current ?? null },
     present: ids.size > 0 ? presentCommits(git, ids) : new Set<string>(),

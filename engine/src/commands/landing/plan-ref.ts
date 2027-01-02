@@ -148,6 +148,11 @@ export function requireExactPlan(
     throw new Defer("plan transfer requires bound reviews");
 }
 
+/** The refusal of a `--plan-ref` that no reviewed plan of this range answers to. */
+export const unknownPlan = (label: string, replay: LandArgs): string =>
+  `hold landing; --plan-ref ${shellQuote(label)} is not the one plan reviewed for this range; find it with ` +
+  landCheckCommand(replay, ["--plan"], DISCOVERY_OMIT);
+
 type Binding = { readonly label: string };
 export function planBinding(
   a: LandArgs,
@@ -170,8 +175,5 @@ export function planBinding(
     const retry = landCheckCommand(replay, ["--plan-ref", match], ["plan_ref"]);
     return `hold landing; local plan ${shellQuote(match)} overlaps ${shellQuote(ref)}; run ${retry}`;
   }
-  return (
-    `hold landing; --plan-ref ${shellQuote(label)} is not the one plan reviewed for this range; find it with ` +
-    landCheckCommand(replay, ["--plan"], DISCOVERY_OMIT)
-  );
+  return unknownPlan(label, replay);
 }

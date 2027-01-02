@@ -1,5 +1,6 @@
 import type { YamlMap } from "../../core/yaml.ts";
 import type { Entry } from "../review/entry.ts";
+import type { Corrected } from "../review/subject-corrections.ts";
 import type { classifySubject } from "../review/subject-identity.ts";
 import type { LandArgs } from "./command.ts";
 import type { ForgeItem } from "./forge-item.ts";
@@ -23,9 +24,12 @@ export type AliasRequest = Readonly<
     /** The merge base of the review range, which can be older than the forge's `tip`. */
     base: string;
     head: string;
+    /** Where Python reads the committed names from: the forge's base, or the remote tip it inferred. */
+    baseTip: string | null;
     tip: { branch: string; sha: string } | null;
     links: readonly string[];
     owners: readonly LegacyOwner[];
     entries: readonly Entry[];
+    corrected: Corrected;
   }
 >;
