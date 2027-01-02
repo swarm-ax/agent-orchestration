@@ -171,6 +171,76 @@ void test("ratchet rejects root and override weakening for every retained rule",
     assert.ok(result.stderr.includes(`rules["${rule}"]`), rule);
 });
 
+void test("guard rejects narrowing global rules into overrides and allows preset root inheritance", (t) => {
+  const { root } = fixture(t);
+  const preset = JSON.parse(
+    readFileSync(join(engine, "node_modules/@swarm-ax/swarmready/presets/node-cli.json"), "utf8"),
+  ) as { rules: Record<string, unknown> };
+  const base = git(root, "rev-parse", "HEAD");
+  const oxlint = join(engine, "node_modules/.bin/oxlint");
+  const nonPresetRetained = retained.filter((rule) => !(rule in preset.rules));
+
+  if (
+    nonPresetRetained.includes("import/no-cycle") &&
+    nonPresetRetained.includes("import/no-commonjs")
+  ) {
+    const narrowedNew = JSON.parse(
+      readFileSync(join(root, "engine/.oxlintrc.json"), "utf8"),
+    ) as Config;
+    delete narrowedNew.rules["import/no-cycle"];
+    delete narrowedNew.rules["import/no-commonjs"];
+    narrowedNew.overrides.push({
+      files: ["**/*.test.ts"],
+      rules: { "import/no-cycle": "error", "import/no-commonjs": "error" },
+    });
+    writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(narrowedNew));
+    commit(root);
+    const printedNew = JSON.parse(runBin(root, oxlint, "--print-config", "src/main.ts").stdout) as {
+      rules?: Record<string, unknown>;
+    };
+    assert.equal(printedNew.rules?.["import/no-cycle"], undefined);
+    assert.equal(printedNew.rules?.["import/no-commonjs"], undefined);
+    const guardNew = run(root, guard);
+    assert.equal(guardNew.status, 1, guardNew.stderr);
+    assert.ok(guardNew.stderr.includes("import/no-cycle"), guardNew.stderr);
+    assert.ok(guardNew.stderr.includes("import/no-commonjs"), guardNew.stderr);
+
+    git(root, "reset", "--hard", "-q", base);
+    const narrowedExisting = JSON.parse(
+      readFileSync(join(root, "engine/.oxlintrc.json"), "utf8"),
+    ) as Config;
+    delete narrowedExisting.rules["import/no-cycle"];
+    const srcOverride = narrowedExisting.overrides.find((entry) =>
+      entry.files.includes("src/**/*"),
+    );
+    assert.ok(srcOverride);
+    srcOverride.rules["import/no-cycle"] = "error";
+    writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(narrowedExisting));
+    commit(root);
+    const guardExisting = run(root, guard);
+    assert.equal(guardExisting.status, 1, guardExisting.stderr);
+    assert.ok(guardExisting.stderr.includes("import/no-cycle"), guardExisting.stderr);
+  }
+
+  git(root, "reset", "--hard", "-q", base);
+  writeFileSync(
+    join(root, "engine/preset-011.json"),
+    JSON.stringify({
+      extends: ["./node_modules/@swarm-ax/swarmready/presets/node-cli.json"],
+      rules: { "import/no-commonjs": "error", "import/no-cycle": "error" },
+    }),
+  );
+  const inherited = JSON.parse(
+    readFileSync(join(root, "engine/.oxlintrc.json"), "utf8"),
+  ) as Config & { extends?: string[] };
+  inherited.extends = ["./preset-011.json"];
+  delete inherited.rules["import/no-commonjs"];
+  delete inherited.rules["import/no-cycle"];
+  writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(inherited));
+  commit(root);
+  assert.equal(run(root, guard).status, 0);
+});
+
 void test("guard rejects disabled type options and unapproved nested configs", (t) => {
   const { root, config } = fixture(t);
   const path = join(root, "engine/.oxlintrc.json");

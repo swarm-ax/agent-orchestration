@@ -68,34 +68,48 @@ if (JSON.stringify(config.ignorePatterns) !== '["**/node_modules/**"]')
 // Oxlint names the files it will lint; git's reading of ignore rules differs (e.g. braces).
 const engineDir = join(root, "engine");
 
+const SCOPED_LOCAL_OVERRIDE_RULES = new Set([
+  "parity/no-raw-regex",
+  "parity/no-unguarded-write",
+  "swarmready/no-internal-barrels",
+]);
+
+const layers = loadConfigLayers(join(engineDir, ".oxlintrc.json"));
+const presetLayers = layers.slice(0, -1);
+const localLayer = layers.at(-1);
 const rootRules = new Map<string, boolean>();
-const overrideActive = new Set<string>();
-for (const layer of loadConfigLayers(join(engineDir, ".oxlintrc.json"))) {
+for (const layer of layers) {
   for (const [rule, entry] of Object.entries(layer.rules ?? {})) {
     rootRules.set(rule, isRuleEnabled(entry));
   }
+}
+const presetOverrideActive = new Set<string>();
+for (const layer of presetLayers) {
   for (const override of layer.overrides ?? []) {
     for (const [rule, entry] of Object.entries(override.rules ?? {})) {
-      if (isRuleEnabled(entry)) overrideActive.add(rule);
+      if (isRuleEnabled(entry)) presetOverrideActive.add(rule);
     }
   }
 }
+const localOverrideActive = new Set<string>();
+for (const override of localLayer?.overrides ?? []) {
+  for (const [rule, entry] of Object.entries(override.rules ?? {})) {
+    if (isRuleEnabled(entry)) localOverrideActive.add(rule);
+  }
+}
+const testTimingActive = new Set<string>();
 const testTimingConfig = join(engineDir, "tooling/test-timing/oxlint.json");
 if (existsSync(testTimingConfig)) {
   for (const layer of loadConfigLayers(testTimingConfig)) {
     for (const [rule, entry] of Object.entries(layer.rules ?? {})) {
-      if (isRuleEnabled(entry)) overrideActive.add(rule);
+      if (isRuleEnabled(entry)) testTimingActive.add(rule);
     }
     for (const override of layer.overrides ?? []) {
       for (const [rule, entry] of Object.entries(override.rules ?? {})) {
-        if (isRuleEnabled(entry)) overrideActive.add(rule);
+        if (isRuleEnabled(entry)) testTimingActive.add(rule);
       }
     }
   }
-}
-const activeRules = new Set<string>(overrideActive);
-for (const [rule, enabled] of rootRules) {
-  if (enabled) activeRules.add(rule);
 }
 const policyRule = config.rules?.["swarmready/no-policy-suppression"];
 const protectedRules =
@@ -109,7 +123,13 @@ const protectedRules =
         (rule): rule is string => typeof rule === "string",
       )
     : [];
-const missingRules = protectedRules.filter((rule) => !activeRules.has(rule));
+const missingRules = protectedRules.filter(
+  (rule) =>
+    rootRules.get(rule) !== true &&
+    !presetOverrideActive.has(rule) &&
+    !testTimingActive.has(rule) &&
+    !(SCOPED_LOCAL_OVERRIDE_RULES.has(rule) && localOverrideActive.has(rule)),
+);
 if (missingRules.length > 0)
   throw new Error(
     `engine/.oxlintrc.json: protected rules listed in swarmready/no-policy-suppression are not active in the effective Oxlint config: ${missingRules.join(", ")}. Enable them in engine/.oxlintrc.json or in an extended on-disk preset.`,
