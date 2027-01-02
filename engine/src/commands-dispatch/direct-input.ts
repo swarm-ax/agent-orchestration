@@ -27,7 +27,6 @@ function expectation(args: Args): "implementer" | "reviewer" | "orchestrator" {
   const role = flagValue(args, "--role") ?? "implementer";
   if (role !== "implementer" && role !== "reviewer" && role !== "orchestrator")
     deferNow("dispatch role");
-  if (args.flags.has("--final-review") && role !== "reviewer") deferNow("final reviewer");
   return role;
 }
 
