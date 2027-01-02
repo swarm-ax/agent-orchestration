@@ -58,7 +58,7 @@ function directRun(
 }
 
 function evidence(
-  { args, expected, assets, assetsPath }: ReturnType<typeof directInput>,
+  { args, readExpected, assets, assetsPath }: ReturnType<typeof directInput>,
   env: DispatchEnv,
 ) {
   const off = verificationOff(assets);
@@ -71,14 +71,16 @@ function evidence(
       ? "direct-final"
       : "first";
   // With verification off and no receipt: non-final reads neither `--expected` nor `--observed`;
-  // final skips `--expected` but still reads `--observed` for turn binding.
-  const skipObserved = final ? !off && "problem" in expected : off || "problem" in expected;
-  const observed = skipObserved ? undefined : normalizeObserved(args, env, assets, assetsPath, use);
+  // final skips `--expected` but still reads `--observed` (with an empty catalog) for turn binding.
+  const skipObserved = off ? !final : "problem" in readExpected();
+  const observed = skipObserved
+    ? undefined
+    : normalizeObserved(args, env, assets, assetsPath, use, off);
   return { off, use, observed };
 }
 
 function compareDirect(
-  { args, expected, assets, assetsPath, journal }: ReturnType<typeof directInput>,
+  { args, readExpected, assets, assetsPath, journal }: ReturnType<typeof directInput>,
   { off, observed }: ReturnType<typeof evidence>,
   aliasHarness: string | undefined,
   env: DispatchEnv,
@@ -91,6 +93,7 @@ function compareDirect(
       : { settings: offSettings("none:none@none", undefined), fingerprint: undefined };
   }
   requirePlainChecks(assets);
+  const expected = readExpected();
   if ("problem" in expected) return handled(1, [action(expected.problem)]);
   if (observed?.problem !== undefined) return handled(1, [action(observed.problem)]);
   const catalog = catalogOf(observed, args, env.cwd, assetsPath, journal);
@@ -118,6 +121,7 @@ function finalizeDirect(
   loaded: ReturnType<typeof directInput>,
   comparison: CheckedSettings,
   state: {
+    use: DirectUse;
     now: string;
     harness: string;
     run: string;
@@ -127,7 +131,7 @@ function finalizeDirect(
   },
 ): PreparedAttempt {
   const { args, role, assets, assetsPath, ref, repo, subject, view, journal, ancestry } = loaded;
-  const { now, harness, run, advisoryRun, slot, claim } = state;
+  const { use, now, harness, run, advisoryRun, slot, claim } = state;
   const { settings } = comparison;
   const stop = missingTurnStopFor(args, ref, slot, run, settings);
   journal.addCheck(ancestry.unchanged);
@@ -139,7 +143,7 @@ function finalizeDirect(
     args.flags.has("--final-review"),
   );
   checkHeldGateWrite(settings, view.real);
-  if (slot !== undefined)
+  if (use === "direct-final" || stop !== undefined)
     requireClaimLocks(view.real, stop === undefined && exists && settings.missing.length === 0);
   const advisory =
     harness === "t3" && settings.missing.length > 0
@@ -195,7 +199,15 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
   }
   const comparison = compareDirect(loaded, ev, aliasHarness, env);
   if ("status" in comparison) return comparison;
-  return finalizeDirect(loaded, comparison, { now, harness, run, advisoryRun, slot, claim });
+  return finalizeDirect(loaded, comparison, {
+    use: ev.use,
+    now,
+    harness,
+    run,
+    advisoryRun,
+    slot,
+    claim,
+  });
 }
 
 export function directObserved(

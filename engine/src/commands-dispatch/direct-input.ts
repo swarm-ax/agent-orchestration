@@ -48,7 +48,8 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
   const ref = flagValue(args, "--ref") ?? "";
   if (args.positionals.length || !ref || ref.length > 160) deferNow("dispatch arguments");
   const role = expectation(args);
-  const expected = expectedSettings(args, env);
+  let cachedExpected: ReturnType<typeof expectedSettings> | undefined;
+  const readExpected = () => (cachedExpected ??= expectedSettings(args, env));
   const vars = env.env ?? deferNow("no environment");
   const prepared = prepareReceiptInput(
     { ref, ledger: flagValue(args, "--ledger"), now: flagValue(args, "--now") },
@@ -90,7 +91,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
   return {
     args,
     role,
-    expected,
+    readExpected,
     vars,
     assets,
     assetsPath,

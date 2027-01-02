@@ -1,3 +1,6 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { pythonRegex } from "../parity/regex.ts";
 import {
   argv,
@@ -25,6 +28,12 @@ const askOnCap = withPreference("  review:\n    on_cap: ask\n");
 const exactRounds = rounds(3).map((row) => ({ ...row, exact_run: true }));
 const exactLedger = lines(...exactRounds, cap());
 const t3Turn = "run:thread:thread%3Aabc:turn%3A1";
+const bigExpected = () =>
+  JSON.stringify({
+    event: "select",
+    requested: "claude:claude-opus-5-5@high",
+    pad: "x".repeat(300 * 1024),
+  });
 
 const nonReviewerRows: Row[] = [
   {
@@ -87,6 +96,14 @@ const nonReviewerRows: Row[] = [
     exit: 3,
     oracle: action("run orch\\.py --harness t3 review-round --cap "),
   },
+  {
+    name: "implementer role holds without reading oversized --expected @FILE",
+    args: argv({ "--role": "implementer", "--expected": "@big-expected.json" }),
+    prepare: (repo) => writeFileSync(join(repo.work, "big-expected.json"), bigExpected()),
+    expect: "answered",
+    exit: 3,
+    oracle: action("run orch\\.py --harness t3 review-round --cap "),
+  },
 ];
 
 const verifyOffRows: Row[] = [
@@ -142,6 +159,24 @@ const verifyOffRows: Row[] = [
     oracle: action(
       'run orch\\.py .*dispatch-check --final-review .* --worker-run "\\$REVIEW_RUN_ID"$',
     ),
+  },
+  {
+    name: "verify off ignores oversized --expected @FILE and claims turn",
+    args: argv({ "--expected": "@big-expected.json" }),
+    files: { "assets.yaml": verifyOff },
+    prepare: (repo) => writeFileSync(join(repo.work, "big-expected.json"), bigExpected()),
+    expect: "answered",
+    exit: 0,
+    oracle: pythonRegex("^dispatch-check: off$", "mu"),
+  },
+  {
+    name: "verify off with valid --observed skips nonexistent --catalog",
+    args: fileArgs({ "--worker-run": null, "--catalog": "missing-catalog.yaml" }),
+    files: { "assets.yaml": verifyOff },
+    observation: { childRunId: "obs-off-nocat-1", provider: "codex", model: "other" },
+    expect: "answered",
+    exit: 0,
+    oracle: pythonRegex("^dispatch-check: off$", "mu"),
   },
 ];
 
@@ -227,6 +262,19 @@ const controlRows: Row[] = [
     expect: "deferred",
     exit: 3,
     oracle: pythonRegex(String.raw`^dispatch-check: mismatch \(model_policy\)$`, "mu"),
+  },
+  {
+    name: "control: verify check with valid --observed and nonexistent --catalog defers cleanly",
+    args: fileArgs({ "--catalog": "missing-catalog.yaml" }),
+    observation: {
+      provider: "claude",
+      model: "claude-opus-5-5",
+      service_tier: "default",
+      childRunId: "run-1",
+    },
+    expect: "deferred",
+    exit: 1,
+    oracle: action("restore the selection catalog before checking dispatch"),
   },
 ];
 
