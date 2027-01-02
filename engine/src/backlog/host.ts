@@ -4,7 +4,7 @@ import { deferNow } from "../commands/shared/result.ts";
 import { admitBacklogConfig, itemConfig } from "./config.ts";
 import { attributeBacklog } from "./evidence.ts";
 import { decodeForgeCache } from "./forge-cache.ts";
-import { absolute, assetsText, backlogRows, optional, type Saves } from "./host-files.ts";
+import { absolute, assetsText, backlogRows, forgeCacheBytes, type Saves } from "./host-files.ts";
 import { policyContext, policyIdentity } from "./host-policy.ts";
 import { BacklogIdentity } from "./identity.ts";
 import { loadPlanEvidence, PlanReadError } from "./plans.ts";
@@ -44,7 +44,7 @@ export function loadBacklog(
   const now = query.now === undefined ? Date.now() * 1000 : backlogMicros(query.now, true);
   if (now === null) deferNow("backlog clock needs Python");
   const cache = decodeForgeCache(
-    optional(join(dir, ".forge-states.json")),
+    forgeCacheBytes(join(dir, ".forge-states.json")),
     now,
     config.prefs.forgeCacheTtlSeconds,
   );

@@ -10,8 +10,6 @@ import { offerParts } from "./followups-readiness.ts";
 import { historyTime } from "./probe-clock.ts";
 import type { ParsedLiveProbe } from "./probe-live-args.ts";
 
-export { hasInvalidGroupValues } from "./probe-merge.ts";
-
 const DATES = ["recorded_at", "after", "seen_at"];
 
 /** `_followup_date` compares ledger-style instants, including naive dates in UTC. */

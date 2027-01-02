@@ -1,7 +1,6 @@
 // Which `scope --ref` labels the engine files itself, and what the ledger already holds for one.
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { pyShown } from "../assets/probe-text.ts";
 import { parseForgeItem } from "../landing/forge-item.ts";
 import { pyEq } from "../landing/forge/py-value.ts";
 import { isCleanScopeRefUrl } from "../shared/scope-url.ts";
@@ -10,6 +9,12 @@ import * as h from "./node-round-helpers.ts";
 import { planOverlap, planRows, planSha, type PlanRows } from "./plan-overlap.ts";
 import * as sr from "./scope-ref.ts";
 import { createScopeRelation, type ScopeRelation } from "./scope-related.ts";
+import {
+  createVerifiedForgeMatcher,
+  isPlainControlFree,
+  pyShown,
+  type VerifiedForgeMatcher,
+} from "./scope-verified-forge.ts";
 
 export { createScopeRelation };
 export { inputAdvisory, resolveScopeInput, shQuote, type Git } from "./scope-ref.ts";
@@ -30,6 +35,7 @@ type Ctx = {
   r: sr.ResolvedScopeRef;
   canon: CanonRepo;
   related?: ScopeRelation | undefined;
+  vf?: VerifiedForgeMatcher | undefined;
 };
 type Scan = {
   evidence?: PyObject;
@@ -54,16 +60,12 @@ const UNPROVEN = pythonRegex(String.raw`pull|issue|merge_request|^item\Z|[@?]|[^
 const PATH_PREFIX = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:[\\/])`);
 const SHORT_NUM = pythonRegex(String.raw`\A(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const PLAIN_WORK = new Set<unknown>(["select", "select-receipt", "dispatch-check", "complete"]);
-const BLOCKING_RESULTS = new Set<unknown>(
-  "findings blocking blocked fail failed redesign hold error".split(" "),
-);
-const DISALLOWED_FIELDS =
-  "amendment_of amends parent_digest parent_row_id parent_conflict pin pinned disputed_authorship author_conflict cap_decision obligation disappearing_obligation obligations blocking".split(
-    " ",
-  );
 const isUnproven = (raw: string, ref: string): boolean => UNPROVEN.test(ref) || UNPROVEN.test(raw);
 const addPr = (s: Scan, pos: number, e: PyObject, r: sr.ResolvedScopeRef): void => {
   // Both callers require identical forge identities. Only GitHub shares issue and PR numbers.
+  // Python's `_plan_proven_forge_coords` requires a `fetch` or `live` (adapter) proof source;
+  // legacy rows without `ref_identity` never establish an independent PR boundary.
+  if (!hasProvenForgeSource(e.get("ref_identity"))) return;
   if (r.identity.kind === "issue" && r.identity.authority !== "github.com") return;
   const [b, hd] = [planSha(e.get("base")), planSha(e.get("head"))];
   if (e.get("event") === "implementation" && b !== undefined && hd !== undefined)
@@ -84,6 +86,11 @@ const isVerifiedForge = (id: unknown): id is PyObject =>
   id.get("version") === 1 &&
   id.get("proof") instanceof Map &&
   ["authority", "repo_path", "item_id"].every((k) => h.isStr(id.get(k)));
+const hasProvenForgeSource = (id: unknown): boolean => {
+  if (!isVerifiedForge(id)) return false;
+  const proof = id.get("proof");
+  return proof instanceof Map && (h.isStr(proof.get("fetch")) || h.isStr(proof.get("adapter")));
+};
 const sameImplRange = (e: PyObject, r: Receipt): boolean =>
   e.get("event") === "implementation" && e.get("base") === r.base && e.get("head") === r.head;
 const isLocalPlan = (entry: PyObject, id: unknown, r: sr.ResolvedScopeRef): id is PyObject =>
@@ -94,23 +101,6 @@ const isLocalPlan = (entry: PyObject, id: unknown, r: sr.ResolvedScopeRef): id i
   !id.has("external") &&
   (entry.get("event") === "implementation" || entry.get("event") === "review-round") &&
   (h.isStr(entry.get("base")) || h.isStr(entry.get("head")));
-const isAltVerified = (entry: PyObject, id: unknown, c: Ctx): boolean => {
-  if (c.raw.includes("://")) return false;
-  const [auth, path, label] = [c.r.identity.authority, c.r.identity.repo_path, entry.get("ref")];
-  const f = (s: string) => (auth === "github.com" ? s.toLowerCase() : s);
-  const short = h.isStr(path) ? f(`${path}#${c.r.itemId}`) : "";
-  return (
-    c.r.verified &&
-    c.r.identity.kind !== "unknown" &&
-    isVerifiedForge(id) &&
-    sr.sameIdentity(id, c.r.identity) &&
-    entry.get("repo") === c.row.repo &&
-    h.isStr(label) &&
-    short !== "" &&
-    h.isStr(auth) &&
-    [f(`${auth}/${short}`), short, sr.cleanRef(short)].includes(f(label))
-  );
-};
 
 /** Exact `plan_refsw` single-plan overlap: `undefined` (none), `planRef`, or `null` (defer). */
 function matchPlan(s: Scan, row: Receipt, git?: sr.Git): string | null | undefined {
@@ -258,10 +248,10 @@ function scanLocalPlan(
 
 function scanOther(s: Scan, pos: number, entry: PyObject, id: unknown, c: Ctx) {
   if (isLocalPlan(entry, id, c.r)) return scanLocalPlan(s, pos, entry, id, c);
-  if (isAltVerified(entry, id, c)) {
+  if (c.vf?.matches(entry) === true) {
     if (entry.get("event") === "implementation") {
       addPr(s, pos, entry, c.r);
-      s.adv = `advisory: ${c.raw} (scope) current=distinct shadow=same\n`;
+      s.adv = c.vf.advisory;
     }
     if (sameImplRange(entry, c.row)) recordEvidence(s, entry, c.row);
   } else if (
@@ -290,17 +280,6 @@ const isUnverifiedId = (id: unknown): boolean => {
   );
 };
 
-const isPlainControlFree = (e: PyObject): boolean => {
-  if (DISALLOWED_FIELDS.some((k) => Boolean(e.get(k)))) return false;
-  const links: unknown = e.get("linked_issues");
-  if (links !== undefined && links !== null && (!Array.isArray(links) || links.length > 0))
-    return false;
-  const findings: unknown = e.get("findings");
-  if (Array.isArray(findings) && findings.length > 0) return false;
-  const result = e.get("result");
-  return !(h.isStr(result) && BLOCKING_RESULTS.has(result.toLowerCase()));
-};
-
 const isPlainSameWork = (e: PyObject, id: unknown, c: Ctx): boolean =>
   PLAIN_WORK.has(e.get("event")) &&
   e.get("ref") === c.raw &&
@@ -315,16 +294,17 @@ const exactUnverifiedSubject = (e: PyObject, c: Ctx, unv: boolean): boolean =>
   (c.row.ref === c.raw || (c.r.claimName !== "" && c.r.itemId !== "") || unv);
 
 const sameOk = (e: PyObject, id: unknown, c: Ctx, unv: boolean): boolean =>
-  e.get("repo") === c.row.repo &&
-  (!c.r.hasClaim || sr.POS_INT.test(c.r.itemId) || (unv && c.r.itemId === "")) &&
-  !(sr.PR_DASH.test(c.row.ref) && !sr.PR_DASH.test(c.raw)) &&
-  (!isUnproven(c.raw, c.row.ref) ||
-    (c.r.verified &&
-      isCleanScopeRefUrl(c.raw) &&
-      (c.row.ref.length < 64 || !UNPROVEN.test(c.r.claimName)))) &&
-  (sr.sameIdentity(id, c.r.identity)
-    ? c.r.verified || exactUnverifiedSubject(e, c, unv)
-    : isPlainSameWork(e, id, c));
+  (e.get("repo") === c.row.repo &&
+    (!c.r.hasClaim || sr.POS_INT.test(c.r.itemId) || (unv && c.r.itemId === "")) &&
+    !(sr.PR_DASH.test(c.row.ref) && !sr.PR_DASH.test(c.raw)) &&
+    (!isUnproven(c.raw, c.row.ref) ||
+      (c.r.verified &&
+        isCleanScopeRefUrl(c.raw) &&
+        (c.row.ref.length < 64 || !UNPROVEN.test(c.r.claimName)))) &&
+    (sr.sameIdentity(id, c.r.identity)
+      ? c.r.verified || exactUnverifiedSubject(e, c, unv)
+      : isPlainSameWork(e, id, c))) ||
+  c.vf?.matches(e) === true;
 
 function finishPrior(s: Scan, row: Receipt, verified: boolean, git?: sr.Git): PriorResult {
   if ((s.evidence !== undefined || s.unresolved) && !verified && s.plans.works.length > 0)
@@ -357,7 +337,14 @@ export function prior(
   related?: ScopeRelation,
   git?: sr.Git,
 ): PriorResult {
-  const c: Ctx = { row, raw, r, canon, related };
+  const c: Ctx = {
+    row,
+    raw,
+    r,
+    canon,
+    related,
+    vf: createVerifiedForgeMatcher(row.repo, raw, r, canon),
+  };
   const s: Scan = {
     inconsistent: false,
     unresolved: false,

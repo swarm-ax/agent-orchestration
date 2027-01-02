@@ -1,7 +1,7 @@
 // `board_ranking` for `board_cmd`: recurring and quiet lines and the filing proposal.
 import { dirname, join, resolve } from "node:path";
 
-import { assetsText, optional, type Saves } from "../../backlog/host-files.ts";
+import { assetsText, forgeCacheBytes, type Saves } from "../../backlog/host-files.ts";
 import { openPlans } from "../../host/plans.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow, type SelectionResult } from "../selection/types.ts";
@@ -49,7 +49,8 @@ export function boardBacklog(
   const cacheSeen = stampOf(cachePath);
   const seen = reconciling || ask.evidence || mine || cacheSeen !== "" ? planStamps(ask.pdir) : "";
   return (plans, now, preview, lagIdsByPlan) => {
-    if (stampOf(cachePath) !== cacheSeen) deferNow("forge cache changed while the board was read");
+    if (preview === undefined && stampOf(cachePath) !== cacheSeen)
+      deferNow("forge cache changed while the board was read");
     if (!reconciling && cacheSeen === "" && !ask.evidence && !(mine && plans.length > 0))
       return { lines: [], proposal: null };
     const assetsPath = resolve(env.cwd, env.assetsPath);
@@ -80,7 +81,7 @@ export function boardBacklog(
           .map((plan) => [plan.slug, [plan, {}] as const]),
       ),
       assetsText: assetsText(assetsPath),
-      forgeCache: preview ?? optional(cachePath) ?? new Uint8Array(),
+      forgeCache: preview ?? forgeCacheBytes(cachePath) ?? new Uint8Array(),
       now: at,
       options: { reconcile: false },
       flags: {
@@ -94,7 +95,8 @@ export function boardBacklog(
     // What the answer depends on, as it is after the reads above.
     if (planStamps(ask.pdir) !== seen) deferNow("a plan changed while the board was read");
     if (stampOf(assetsPath) !== ask.assetsSeen) deferNow("assets changed while the board was read");
-    if (stampOf(cachePath) !== cacheSeen) deferNow("forge cache changed while the board was read");
+    if (preview === undefined && stampOf(cachePath) !== cacheSeen)
+      deferNow("forge cache changed while the board was read");
     checkPriorityPolicy(env);
     return { lines, proposal };
   };

@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 
+import { readCacheBytes } from "../commands/plans/forge-file.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { RETAINED } from "../host/ledger.ts";
@@ -49,7 +50,14 @@ function bounded(path: string, limit: number): Uint8Array {
     fd = openSync(path, NO_WAIT);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ELOOP" || code === "ENXIO") deferNow("backlog file needs Python");
+    if (
+      code === "ELOOP" ||
+      code === "ENXIO" ||
+      code === "EACCES" ||
+      code === "EPERM" ||
+      code === "EISDIR"
+    )
+      deferNow("backlog file needs Python");
     throw error;
   }
   try {
@@ -67,8 +75,13 @@ function bounded(path: string, limit: number): Uint8Array {
   }
 }
 
-export function optional(path: string): Uint8Array | undefined {
+function optional(path: string): Uint8Array | undefined {
   return isAbsent(path) ? undefined : bounded(path, RETAINED);
+}
+
+/** `.forge-states.json` bytes via the shared cache-file classification, bounded to `RETAINED`. */
+export function forgeCacheBytes(path: string): Uint8Array | undefined {
+  return readCacheBytes(path, RETAINED);
 }
 
 export function assetsText(path: string): string {

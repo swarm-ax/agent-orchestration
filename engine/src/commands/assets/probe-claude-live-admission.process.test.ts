@@ -140,7 +140,7 @@ void test("a usage-cache link into another home is rejected before request or pu
   assert.equal(fs.existsSync(f.ledger), false);
 });
 
-void test("help, invalid argv and capability mode avoid the configured Claude transport", (t) => {
+void test("help, invalid argv and keyed capability mode avoid the configured Claude transport", (t) => {
   const f = claudeFixture(t);
   account(f.accountDir);
   const before = snapshot(f.home);
@@ -150,9 +150,13 @@ void test("help, invalid argv and capability mode avoid the configured Claude tr
   const invalid = f.probe([...f.argv, TARGET, "--ledger="]);
   assert.equal(invalid.exitCode, 1);
   assert.ok((invalid.stdout + invalid.stderr).includes("--ledger requires a non-empty path"));
-  assertDeferred(f, ["--capabilities"], "needs Python");
+  assertDeferred(f, ["--capabilities", "--idempotency-key=test"], "needs Python");
   assert.deepEqual(f.attempts(), []);
   assert.deepEqual(snapshot(f.home), before);
+  const cap = f.probe([...f.argv, "--capabilities"]);
+  assert.equal(cap.exitCode, 3, cap.stdout + cap.stderr);
+  assert.ok(cap.stdout.includes("claude: low (90% of 5h"), cap.stdout);
+  assert.equal(f.attempts().length, 1);
 });
 
 for (const claudeFirst of [true, false]) {

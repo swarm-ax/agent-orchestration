@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import process from "node:process";
@@ -40,6 +40,15 @@ export async function run(
   child.stdin.end(input);
   const [status] = (await once(child, "close")) as [number | null];
   return { status, stdout, stderr };
+}
+
+// The other stamp `resolveBuildStamp` gives: a tree, and the version that SKILL.md carries. The
+// launcher accepts only a source hash, so this bundle is started directly.
+export function versionedBundle(sourceTree: string): Promise<string> {
+  const skill = join(repoRoot, "skills", "agent-orchestration", "SKILL.md");
+  const engineVersion = /version: "([^"]+)"/u.exec(readFileSync(skill, "utf8"))?.[1];
+  assert.ok(engineVersion !== undefined);
+  return bundleSource(engineRoot, { engineVersion, sourceTree });
 }
 
 // A signed install with the signature check and the release host replaced by local ones.

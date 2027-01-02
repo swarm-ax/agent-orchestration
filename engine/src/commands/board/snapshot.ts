@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { markAtomicWrite } from "../../slice-router/wrote.ts";
+import { markAtomicWrite, markLock } from "../../slice-router/wrote.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, pathArg, pathFlag } from "./args.ts";
 import { conversation, dump, UNREADABLE, type Json } from "./listing.ts";
@@ -33,6 +33,7 @@ const failed = (decision: string): SelectionResult =>
  * is mode 0600 (as `mkstemp` makes it) and is removed when anything fails. False means an OSError.
  */
 export function writeAtomic(path: string, text: string, mode = 0o600, exactMode = false): boolean {
+  markLock();
   const temp = join(dirname(path), ".orch-" + randomBytes(6).toString("hex"));
   let fd: number | undefined;
   try {

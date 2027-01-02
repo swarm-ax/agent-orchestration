@@ -15,7 +15,7 @@ export const MAX_TWO_LANE_SHARDS = 6;
 export const POST_SELECTION_FIXED_JOBS = 2;
 export const PRE_SELECTION_FIXED_JOBS = 5;
 export const FIXED_LANE_JOBS = PRE_SELECTION_FIXED_JOBS + POST_SELECTION_FIXED_JOBS;
-const SECOND_LANE_COST = MAX_TWO_LANE_SHARDS + FIXED_LANE_JOBS;
+const MIN_SECOND_LANE_COST = MIN_QUEUE_SHARDS + FIXED_LANE_JOBS;
 
 export type QueueShardBudget = { maxShards: number; degradedReason: string | null };
 
@@ -31,25 +31,18 @@ export function decideQueueShards(
     maxShards: MAX_QUEUE_SHARDS,
     fixedLaneJobs,
     maxTwoLaneShards: MAX_TWO_LANE_SHARDS,
-    secondLaneCost: SECOND_LANE_COST,
+    secondLaneCost: MIN_SECOND_LANE_COST,
     firstLanePending: true,
   });
   if (decision.degraded) {
     return { maxShards: MAX_TWO_LANE_SHARDS, degradedReason: decision.degradedReason ?? "unknown" };
   }
-  // maxTwoLaneShards only informs allowSecondLane. Shards above it must leave room for another lane.
-  // Extra own demand can be a lane still starting its fixed jobs, so a shared pool reserves both lanes in full.
-  const sharedPool = snapshot.ownDemand > PRE_SELECTION_FIXED_JOBS && snapshot.peerDemand > 0;
-  const besideSecondLane =
-    decision.availableSlots - (sharedPool ? FIXED_LANE_JOBS : fixedLaneJobs) - SECOND_LANE_COST;
+  const besideSecondLane = decision.availableSlots - fixedLaneJobs - MIN_SECOND_LANE_COST;
   // The other lane may be selecting now and see the same free slots; its selector's own slot is reused.
-  const simultaneousCap =
-    snapshot.ownDemand > PRE_SELECTION_FIXED_JOBS
-      ? Math.max(
-          MIN_QUEUE_SHARDS,
-          Math.floor((decision.availableSlots + 1) / 2) - POST_SELECTION_FIXED_JOBS,
-        )
-      : MAX_QUEUE_SHARDS;
+  const simultaneousCap = Math.max(
+    MIN_QUEUE_SHARDS,
+    Math.floor((decision.availableSlots + 1) / 2) - POST_SELECTION_FIXED_JOBS,
+  );
   return {
     maxShards: Math.min(
       decision.recommendedShards,
