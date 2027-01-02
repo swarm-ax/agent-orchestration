@@ -241,7 +241,7 @@ export function createScopeRelation(
       keepEnv: ["GIT_*"],
     });
   const foreign = createForeignScope(row, raw, r, aliases, ctx, remoteGit);
-  const vf = createVerifiedForgeMatcher(row, raw, r, (rawRepo) => aliasRepo(rawRepo, aliases));
+  const vf = createVerifiedForgeMatcher(row.repo, raw, r, (rawRepo) => aliasRepo(rawRepo, aliases));
   const allowLegacy = r.verified || (!UNPROVEN_LOCAL.test(raw) && !UNPROVEN_LOCAL.test(row.ref));
   const matcher: ItemRelationMatcher = {
     names,

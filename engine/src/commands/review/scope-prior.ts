@@ -343,7 +343,7 @@ export function prior(
     r,
     canon,
     related,
-    vf: createVerifiedForgeMatcher(row, raw, r, canon),
+    vf: createVerifiedForgeMatcher(row.repo, raw, r, canon),
   };
   const s: Scan = {
     inconsistent: false,

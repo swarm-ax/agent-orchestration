@@ -168,7 +168,7 @@ export interface VerifiedForgeMatcher {
 
 /** Builds a pure per-scan verified-forge matcher for `scope-prior` and `scope-related`. */
 export function createVerifiedForgeMatcher(
-  row: { readonly repo: string },
+  repo: string,
   raw: string,
   r: sr.ResolvedScopeRef,
   canon: (raw: unknown) => string | null,
@@ -184,7 +184,7 @@ export function createVerifiedForgeMatcher(
   )
     return undefined;
   const reqMap = new Map<string, PyJson>([
-    ["repo", row.repo],
+    ["repo", repo],
     ["ref", sr.cleanRef(raw) ?? "item"],
     ["ref_identity", asPyRow(r.identity)],
   ]);
@@ -194,7 +194,7 @@ export function createVerifiedForgeMatcher(
   if (coords === undefined) return undefined;
   const [auth, path, item, reqKind] = coords;
   const target: ForgeTarget = {
-    repo: row.repo,
+    repo,
     auth,
     path,
     item,
