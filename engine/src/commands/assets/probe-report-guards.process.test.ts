@@ -231,3 +231,99 @@ void test("F2: dir-0300 preserves marker and cache checks matching dir-0700", (t
     chmodSync(sub, 0o700);
   }
 });
+
+void test("F1+F2: dir-0300 still rejects structural failures in active ledger and .rollup pre-effect and post-publish", (t) => {
+  if (process.geteuid?.() === 0) return;
+  const cases = ["directory", "fifo", "invalid-rollup", "missing-bundle"] as const;
+  const apply = (ledger: string, kind: (typeof cases)[number]) => {
+    if (kind === "directory") {
+      rmSync(ledger, { force: true });
+      mkdirSync(ledger);
+    } else if (kind === "fifo") {
+      rmSync(ledger, { force: true });
+      assert.equal(spawnSync("mkfifo", [ledger]).status, 0);
+    } else if (kind === "invalid-rollup") {
+      writeFileSync(ledger + ".rollup", "{}");
+    } else {
+      writeFileSync(ledger + ".rollup", VALID_INDEX);
+    }
+  };
+  for (const kind of cases) {
+    for (const mode of [0o300, 0o700] as const) {
+      const box = fixture(t, EMPTY_ASSETS + FAST_EXPIRED);
+      const sub = join(box.cwd, "sub");
+      mkdirSync(sub);
+      const ledger = join(sub, "ledger.jsonl");
+      writeFileSync(ledger, "");
+      apply(ledger, kind);
+      chmodSync(sub, mode);
+      try {
+        const beforeAssets = readFileSync(join(box.cwd, "assets.yaml"));
+        const res = node(
+          [
+            "probe",
+            "--assets",
+            "assets.yaml",
+            "--ledger",
+            "sub/ledger.jsonl",
+            "--now",
+            NOW,
+            "--capabilities",
+          ],
+          box.cwd,
+          cliEnv(box, { AO_LEDGER_CACHE: "0" }),
+        );
+        assert.equal(res.status, 1, `pre/${kind}/${mode.toString(8)}: ${res.stdout}${res.stderr}`);
+        assert.ok(!res.stdout.includes(READ_ADV), `pre/${kind}/${mode.toString(8)}: ${res.stdout}`);
+        assert.deepEqual(readFileSync(join(box.cwd, "assets.yaml")), beforeAssets);
+        assert.ok(!existsSync(join(box.cwd, "assets.yaml.lock.sqlite")));
+      } finally {
+        chmodSync(sub, 0o700);
+      }
+    }
+
+    const lateBox = fixture(t, EMPTY_ASSETS + "  - id: claude\n");
+    mkdirSync(join(lateBox.cwd, ".claude"));
+    const sub = join(lateBox.cwd, "sub");
+    mkdirSync(sub);
+    const ledger = join(sub, "ledger.jsonl");
+    writeFileSync(ledger, "");
+    try {
+      const out = runProbeCommand(
+        [
+          "--assets",
+          "assets.yaml",
+          "--ledger",
+          "sub/ledger.jsonl",
+          "--now",
+          NOW,
+          "--capabilities",
+          "--available",
+          "claude:m",
+        ],
+        {
+          cwd: lateBox.cwd,
+          env: {
+            ...lateBox.env,
+            AGENT_ORCHESTRATION_HARNESS: "t3",
+            AO_HOST_ID: "p17-guards",
+            AO_LEDGER_CACHE: "0",
+          },
+          samplers: { claude: () => ({ ok: true as const, result: SAMPLE_OK }) },
+          onQuotaSamples: () => {
+            apply(ledger, kind);
+            chmodSync(sub, 0o300);
+          },
+        },
+      );
+      assert.equal(out.status, "handled", `late/${kind}`);
+      assert.equal(out.exitCode, 1, `late/${kind}: ${out.stdout}${out.stderr}`);
+      assert.ok(!out.stdout.includes(READ_ADV), `late/${kind}: ${out.stdout}`);
+      assert.ok(
+        readFileSync(join(lateBox.cwd, "assets.yaml"), "utf8").includes("used_percent: 42"),
+      );
+    } finally {
+      chmodSync(sub, 0o700);
+    }
+  }
+});

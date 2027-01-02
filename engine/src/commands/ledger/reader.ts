@@ -69,9 +69,7 @@ export function suffixesOf(real: string, fail: Fail = defers): string[] {
   try {
     names = readdirSync(dirname(real));
   } catch (error) {
-    const code = codeOf(error);
-    const cause = permCause(code);
-    return fail(cause ? "access" : "defer", "the ledger folder cannot be listed", cause);
+    return fail("defer", "the ledger folder cannot be listed", permCause(codeOf(error)));
   }
   const name = basename(real);
   return names

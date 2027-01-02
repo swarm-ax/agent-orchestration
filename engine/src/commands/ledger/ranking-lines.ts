@@ -35,9 +35,42 @@ const changed = (): never => deferNow("ledger changed while reading evidence");
 const revision = (s: BigIntStats): string =>
   `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.mode}`;
 
+function statUnlisted(real: string, suffix: string): SegmentState | undefined {
+  let info: BigIntStats | undefined;
+  try {
+    info = lstatSync(real + suffix, { bigint: true, throwIfNoEntry: false });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM") return undefined;
+    throw error;
+  }
+  if (!info) return undefined;
+  if (!info.isFile() && !info.isDirectory()) deferNow("unsafe ledger segment");
+  return { revision: revision(info), size: Number(info.size) };
+}
+
+function checkUnlistedStructure(real: string, fail: Fail): void {
+  const active = statUnlisted(real, "");
+  if (active !== undefined) closeSync(openVersion(real, active, fail));
+  const index = statUnlisted(real, ".rollup");
+  if (index === undefined) return;
+  const published = readIndex(real, index, fail);
+  if (!published.through) return;
+  const bundle = ".rollup-" + published.through;
+  const bState = statUnlisted(real, bundle);
+  if (!bState) return fail("access", "published ledger rollup is missing");
+  const data = published.data;
+  if (data !== undefined && (!Array.isArray(data) || data[2] !== bState.size))
+    deferNow("ledger rollup size does not match its index");
+  closeSync(openVersion(real + bundle, bState, fail));
+}
+
 function inventory(real: string, request: Request): Map<string, SegmentState> {
   const suffixes = suffixesOf(real, (kind, reason, cause) => {
-    if (cause === "permission") request.onUnlisted?.(real);
+    if (cause === "permission" && request.onUnlisted !== undefined) {
+      request.onUnlisted(real);
+      checkUnlistedStructure(real, request.fail);
+    }
     return request.fail(kind, reason, cause);
   });
   request.checkLayout(suffixes);
