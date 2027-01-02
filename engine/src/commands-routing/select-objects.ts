@@ -114,8 +114,14 @@ export function objectProbe(
     if (check.code !== 1) deferNow("Git object lookup failed");
     return conflictDefer("Git loose object disappeared during lookup");
   };
-  const checkPresent = (oid: string): boolean =>
-    isLooseAbsent(loosePath(oid)) ? verifyPresent(oid) : true;
+  const checkPresent = (oid: string): boolean => {
+    try {
+      if (!missing(loosePath(oid))) return true;
+    } catch {
+      // Unreadable loose fanout dir must not defer a healthy packed object; verify with git.
+    }
+    return verifyPresent(oid);
+  };
   const singleLookup = (oid: string): boolean => {
     const found = git(["cat-file", "-e", oid]);
     if (found.code === 0) return true;
@@ -125,10 +131,12 @@ export function objectProbe(
   };
   const parseBatch = (
     unique: readonly string[],
-    found: { code: number; stdout: string; stderr: string },
+    code: number,
+    stdout: string,
+    stderr: string,
   ): { present: string[]; missing: string[]; requestedPresent: boolean } | undefined => {
-    if (found.code !== 0 || found.stderr !== "" || !found.stdout.endsWith("\n")) return undefined;
-    const lines = found.stdout.slice(0, -1).split("\n");
+    if (code !== 0 || stderr !== "" || !stdout.endsWith("\n")) return undefined;
+    const lines = stdout.slice(0, -1).split("\n");
     if (lines.length !== unique.length) return undefined;
     const present: string[] = [];
     const missingOids: string[] = [];
@@ -165,7 +173,7 @@ export function objectProbe(
     const unique = collectBatch(requested, extras);
     const input = Buffer.from(unique.join("\n") + "\n");
     const found = git(["cat-file", "--batch-check=%(objectname)"], input);
-    const parsed = parseBatch(unique, found);
+    const parsed = parseBatch(unique, found.code, found.stdout, found.stderr);
     if (parsed === undefined) {
       // Never let a speculative candidate, trace, or warning poison lookup or retry a broken batch per row.
       batchBroken = true;

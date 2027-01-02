@@ -255,7 +255,7 @@ await test("truncated pack file falls back to cat-file -e (exit 1 -> false, matc
   }
 });
 
-await test("F1: unreadable loose fanout dir only defers when the OID itself is queried", async () => {
+await test("F1 (#3844): unreadable loose fanout dir lets healthy packed OID return true while missing OID in same fanout defers", async () => {
   const root = mkdtempSync(join(tmpdir(), "select-unreadable-fanout-"));
   let fanoutDir: string | undefined;
   try {
@@ -288,11 +288,20 @@ await test("F1: unreadable loose fanout dir only defers when the OID itself is q
 
     const journal = new ReadJournal();
     const missingOid = "1".padStart(40, "0");
-    const probe = objectProbe(git, {}, journal, () => [missingOid, packed]);
+    const missingInUnreadableFanout = packed.slice(0, 2) + "f".repeat(38);
+    const probe = objectProbe(git, {}, journal, () => [
+      missingOid,
+      packed,
+      missingInUnreadableFanout,
+    ]);
     assert.equal(probe(missingOid), false);
     assert.equal(journal.verify(), true);
-    // Counterexample: querying the OID whose fanout directory is unreadable still defers.
-    assert.throws(() => probe(packed), {
+    // Healthy packed OID matches base (`git cat-file -e` exits 0 -> true) even with unreadable loose fanout dir.
+    assert.equal(git(["cat-file", "-e", packed]).code, 0);
+    assert.equal(probe(packed), true);
+    assert.equal(journal.verify(), true);
+    // Counterexample: sealing a missing OID in the unreadable fanout dir still defers because absence cannot be proven.
+    assert.throws(() => probe(missingInUnreadableFanout), {
       message: "Git loose object is not readable",
     });
   } finally {
