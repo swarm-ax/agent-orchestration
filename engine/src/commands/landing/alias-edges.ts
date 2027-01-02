@@ -36,12 +36,12 @@ export function scopedEdges(request: AliasRequest): ScopedEdges | undefined {
     !isCommitSha(head)
   )
     return found;
-  const owner = owners.find((o) => policyKey(o.item) === policyKey(item))?.row;
-  if (!owner || aliasRepo(owner.repo, aliases) !== project) return found;
+  const owner = owners.find((o) => policyKey(o.item) === policyKey(item));
+  if (!owner || aliasRepo(owner.row.repo, aliases) !== project) return found;
   for (const [position, row] of entries) {
     if (
       aliasRepo(row.get("repo"), aliases) === project &&
-      matchesOwnerLabel(item, owner.ref, spelling(row, position)) &&
+      matchesOwnerLabel(owner.item, owner.row.ref, spelling(row, position)) &&
       sha(row.get("base")) === base &&
       sha(row.get("head")) === head &&
       !found.has(position)
