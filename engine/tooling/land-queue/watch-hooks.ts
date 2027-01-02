@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
 import type { ExitWatch } from "../../src/queue-watch/hook-record.ts";
-import { stateDir, type Env } from "../../src/queue-watch/state-dir.ts";
+import { isBlockedTestStateDir, stateDir, type Env } from "../../src/queue-watch/state-dir.ts";
 import type { Watch } from "../../src/queue-watch/store.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 import { waitForQueue, type WaitDeps } from "./wait.ts";
@@ -17,9 +17,14 @@ const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 function identify(env: Env): Identity {
   const thread = env["T3CODE_THREAD_ID"] ?? "";
   const dir = stateDir(env);
-  return thread.trim() === "" || dir === undefined
-    ? { kind: "unknown" }
-    : { kind: "thread", thread, dir };
+  if (thread.trim() === "" || dir === undefined) return { kind: "unknown" };
+  if (isBlockedTestStateDir(dir, env)) {
+    console.error(
+      "warning: queue-watch skipped host state directory under NODE_TEST_CONTEXT; action: set HOME or XDG_STATE_HOME to a temporary directory in the test",
+    );
+    return { kind: "unknown" };
+  }
+  return { kind: "thread", thread, dir };
 }
 
 function register(repo: string, pr: number, head: string, thread: string) {
@@ -114,7 +119,7 @@ export async function changeAroundWake<T>(
 
 async function healthyDelivery(env: Env): Promise<boolean> {
   const dir = stateDir(env);
-  if (dir === undefined) return false;
+  if (dir === undefined || isBlockedTestStateDir(dir, env)) return false;
   try {
     const { inspectService } = await import("../../src/queue-watch/health.ts");
     if (inspectService(dir, Date.now()).delivery !== true) return false;

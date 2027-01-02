@@ -148,13 +148,14 @@ export async function serve(
     const stopped = () => stop.signal.aborted;
     let errors = 0;
     let reported = "";
+    let reportedWarnings = new Set<string>();
     let deliveryReported = "";
     try {
       while (!stopped()) {
         reload();
         if (stopped()) break;
         events.reset();
-        const { error, retry } = await check(stop.signal);
+        const { error, warnings, retry } = await check(stop.signal);
         if (stopped()) break;
         reload();
         if (stopped()) break;
@@ -168,6 +169,10 @@ export async function serve(
         if (delivery.error !== "" && delivery.error !== deliveryReported)
           console.error(delivery.error);
         deliveryReported = delivery.error;
+        for (const warning of warnings) {
+          if (!reportedWarnings.has(warning)) console.error(warning);
+        }
+        reportedWarnings = new Set(warnings);
         errors = error === "" ? 0 : errors + 1;
         if (error !== "" && error !== reported) console.error(error);
         reported = error;

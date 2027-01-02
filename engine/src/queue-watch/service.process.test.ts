@@ -499,3 +499,25 @@ void test(
     assert.equal(existsSync(f.sent), false);
   },
 );
+
+void test("a single 404 watch keeps the service healthy while another watch finishes", (t) => {
+  const secondPull = JSON.stringify({ ...PR, number: 2 });
+  const gh = `case "$*" in
+  *state=open*) printf 'HTTP/2.0 200 OK\nETag: "1"\r\n\r\n[]';;
+  */pulls/1*) printf 'HTTP/2.0 404 Not Found\r\n\r\n{}'; exit 1;;
+  */pulls/2*) printf 'HTTP/2.0 200 OK\nETag: "2"\r\n\r\n%s' '${secondPull}';;
+esac`;
+  const f = fixture(t, gh);
+  addWatch(f.dir, { ...WATCH, pr: 1 }, Date.now());
+  addWatch(f.dir, { ...WATCH, pr: 2 }, Date.now());
+  const run = f.run(["serve", "--once"]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readFileSync(join(f.dir, "watches", "health"), "utf8"), "ok");
+  assert.ok(run.stderr.includes("warning: queue-watch o/r#1 not found on GitHub"), run.stderr);
+  const records = readRecords(f.dir);
+  assert.equal(records.find(({ path }) => path.endsWith("o~r~1.json"))?.record?.watch?.pr, 1);
+  assert.equal(
+    records.find(({ path }) => path.endsWith("o~r~2.json"))?.record?.pending[0]?.outcome,
+    "closed",
+  );
+});

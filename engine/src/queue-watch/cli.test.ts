@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { runQueueWatch } from "./cli.ts";
+import { assertIsolatedTestState, isBlockedTestStateDir } from "./state-dir.ts";
 
 const HEAD = "a".repeat(40);
 const WAIT = "action: keep watching with cli.ts wait (or your PR-watch tool)";
@@ -89,4 +90,44 @@ void test("remove refuses a thread instead of cancelling the watch of another on
   assert.equal(code, 2);
   assert.match(line, pythonRegex("^error: remove does not use --thread; action: "));
   assert.equal(run("status")[2], "watches: 1");
+});
+
+void test("test context blocks the decoy host queue-watch state dir even through a symlink", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ao-state-guard-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const decoyHome = join(root, "real-home");
+  const linkHome = join(root, "link-home");
+  const tempHome = join(root, "temp-home");
+  mkdirSync(decoyHome);
+  symlinkSync(decoyHome, linkHome);
+  const decoyState = join(decoyHome, ".local", "state", "agent-orchestration", "queue-watch");
+  const linkState = join(linkHome, ".local", "state", "agent-orchestration", "queue-watch");
+  const tempState = join(tempHome, ".local", "state", "agent-orchestration", "queue-watch");
+
+  assert.equal(
+    isBlockedTestStateDir(decoyState, { NODE_TEST_CONTEXT: "child-v8" }, decoyHome),
+    true,
+  );
+  assert.equal(
+    isBlockedTestStateDir(linkState, { NODE_TEST_CONTEXT: "child-v8" }, decoyHome),
+    true,
+  );
+  assert.equal(
+    isBlockedTestStateDir(tempState, { NODE_TEST_CONTEXT: "child-v8" }, decoyHome),
+    false,
+  );
+  assert.throws(
+    () => assertIsolatedTestState(linkState, { NODE_TEST_CONTEXT: "child-v8" }, decoyHome),
+    pythonRegex("refusing to access the host queue-watch state directory"),
+  );
+  const errors: string[] = [];
+  t.mock.method(console, "error", (line: string) => void errors.push(line));
+  assert.equal(
+    runQueueWatch(["status"], { HOME: userInfo().homedir, NODE_TEST_CONTEXT: "child-v8" }),
+    2,
+  );
+  assert.match(
+    errors[0] ?? "",
+    pythonRegex("refusing to access the host queue-watch state directory"),
+  );
 });

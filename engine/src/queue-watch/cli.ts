@@ -5,6 +5,7 @@ import { healthStatus, RETRY_ACTION } from "./health.ts";
 // `orch queue-watch`: register pull requests to watch, cancel a watch, or list them.
 import { heldNoticeLine } from "./held-health.ts";
 import { runServiceInstall } from "./service-install.ts";
+import { assertIsolatedTestState } from "./state-dir.ts";
 import { addWatch, readRecords, removeWatch, REPO_SLUG, SHA, stateDir, type Env } from "./store.ts";
 
 export const USAGE =
@@ -78,6 +79,7 @@ function dispatch(args: string[], env: Env): number {
   const [command = "", pr = "", ...extra] = positionals;
   const dir = stateDir(env);
   if (dir === undefined) throw new Error("set HOME or XDG_STATE_HOME to an absolute path");
+  assertIsolatedTestState(dir, env);
   if (command !== "add") refuseUnused(command, values);
   if (command === "status" && positionals.length === 1) return status(dir, env);
   const number = NUMBER.test(pr) && extra.length === 0 ? Number(pr) : 0;

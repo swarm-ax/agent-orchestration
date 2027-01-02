@@ -30,7 +30,11 @@ void test("the CLI process distinguishes closed pulls from argument and API fail
       {
         encoding: "utf8",
         timeout: 5000,
-        env: { ...process.env, GH_TOKEN: "fixture", GITHUB_REPOSITORY: "o/r" },
+        env: {
+          PATH: process.env["PATH"],
+          GH_TOKEN: "fixture",
+          GITHUB_REPOSITORY: "o/r",
+        },
       },
     );
   };
