@@ -1,14 +1,14 @@
-// Native scriptc probe for PR-J1: verifies normStamp (no bigint[] error in select --run-id) and
+// Native scriptc probe for PR-J1: verifies normStamp / sameStamp / unaffectedTail and
 // createLedgerRecorder (scanLedger / verify) in a real compiled binary.
+// (`select --run-id` with existing ledger + bigint stamps is verified in the compiled `orch`
+// binary via `AO_TEST_NATIVE_BIN` in `read-journal-ledger-native.process.test.ts`.)
 import { Buffer } from "node:buffer";
-import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   closeSync,
   ftruncateSync,
   mkdirSync,
   openSync,
-  readFileSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -17,7 +17,6 @@ import {
 import { join } from "node:path";
 import process from "node:process";
 
-import { runSelect } from "../../src/commands-routing/select.ts";
 import {
   captureLedgerRevision,
   createInvalidates,
@@ -28,69 +27,9 @@ import {
   unaffectedTail,
 } from "../../src/commands/review/entry-e1.ts";
 
-const ASSETS = [
-  "version: 1",
-  "providers:",
-  "  - id: claude",
-  "    status: ok",
-  "  - id: codex",
-  "    status: ok",
-  "",
-].join("\n");
-
 const dir = process.argv[2] ?? "/tmp";
-const home = join(dir, "home");
-const work = join(dir, "work");
-mkdirSync(home, { recursive: true });
-mkdirSync(work, { recursive: true });
 
-const assetsPath = join(home, "assets.yaml");
-const selectLedger = join(home, "ledger.jsonl");
-writeFileSync(assetsPath, ASSETS);
-writeFileSync(selectLedger, '{"event":"usage"}\n');
-const env: Record<string, string | undefined> = {
-  PATH: process.env.PATH,
-  HOME: home,
-  XDG_STATE_HOME: join(home, "state"),
-  XDG_CACHE_HOME: join(home, "cache"),
-  AGENT_ORCHESTRATION_ASSETS: assetsPath,
-  AO_HOST_ID: "native-probe",
-};
-spawnSync("git", ["init", "-q"], { cwd: work, env });
-spawnSync("git", ["remote", "add", "origin", "https://github.com/acme/orchard.git"], {
-  cwd: work,
-  env,
-});
-writeFileSync(join(work, "AGENTS.md"), "## Orchestration\n\n- Repo-name: orchard\n");
-
-// 1. select --run-id with an existing ledger (bigint stamps in normStamp) writes select-receipt natively.
-const sel = runSelect(
-  [
-    "--role",
-    "reviewer",
-    "--available",
-    "claude:claude-opus-5-5,codex:gpt-6-2-sol",
-    "--implementer",
-    "claude-opus-5-5",
-    "--complexity",
-    "standard",
-    "--risk",
-    "low",
-    "--repo",
-    "orchard",
-    "--ref",
-    "#101",
-    "--run-id",
-    "auto",
-  ],
-  { cwd: work, assetsPath, repoRoot: work, env },
-);
-if (sel.kind !== "handled" || sel.exitCode !== 0)
-  throw new Error(`select --run-id failed in native binary: ${JSON.stringify(sel)}`);
-if (!readFileSync(selectLedger, "utf8").includes('"select-receipt"'))
-  throw new Error("select --run-id did not write select-receipt");
-
-// 2. tail-guard normStamp / sameStamp / unaffectedTail + ledger-scan (L1, L6, L13, L16, L18).
+// tail-guard normStamp / sameStamp / unaffectedTail + ledger-scan (L1, L6, L13, L16, L18).
 const ledger = join(dir, "scan-ledger.jsonl");
 const inv = createInvalidates({
   targetRepos: ["orchard"],
