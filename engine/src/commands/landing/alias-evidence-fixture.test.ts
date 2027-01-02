@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -31,8 +31,12 @@ export type Call = {
   rows: (kit: Kit) => Row[];
   linked?: boolean;
   ref?: (kit: Kit) => string;
-  /** The `--target` as typed; the forge answers with the canonical one. */
+  /** The `--target` as typed. GitHub answers with the canonical one, another forge with this one. */
   target?: (kit: Kit) => string;
+  /** Runs in the checkout without `--repo`. */
+  here?: boolean;
+  /** Names the assets through a symbolic link. */
+  link?: boolean;
   more?: string[];
   renamed?: string[];
   /** The policy of the head: `example`, unless this names another or deletes it. */
@@ -138,16 +142,20 @@ export function answers(
     calls: join(dir, "calls"),
   };
   const linked = call.linked === true ? { linked_issues: [kit.issue] } : {};
+  const typed = call.target?.(kit) ?? target;
   const state = JSON.stringify({
     repo: project,
-    target,
+    target: call.host === "github" ? target : typed,
     base: tip,
     head: pull,
     base_ref: "main",
     ...linked,
   });
-  const args = ["--repo", repo, "--ref", call.ref?.(kit) ?? target, "--risk", "low"];
-  args.push("--repo-name", "candidate", "--ledger", files.ledger, "--assets", assets);
+  const named = call.link === true ? join(dir, "link.yaml") : assets;
+  if (call.link === true) symlinkSync(assets, named);
+  const args = call.here === true ? [] : ["--repo", repo];
+  args.push("--ref", call.ref?.(kit) ?? target, "--risk", "low", "--repo-name", "candidate");
+  args.push("--ledger", files.ledger, "--assets", named);
   let env = fx.env;
   if (call.source === "live" && call.host === "github") {
     const bin = join(dir, "bin");
@@ -166,8 +174,7 @@ export function answers(
     writeFileSync(join(dir, "forge.json"), state);
     args.push("--forge-state", join(dir, "forge.json"));
   }
-  if (call.source !== "absent")
-    args.push("--target", call.target?.(kit) ?? target, "--write-receipt", files.receipt);
+  if (call.source !== "absent") args.push("--target", typed, "--write-receipt", files.receipt);
   args.push(...(call.more ?? []));
   const settings =
     readFileSync(assets, "utf8") +

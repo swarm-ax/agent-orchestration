@@ -10,6 +10,7 @@ import { needsCorrection } from "./correction-needs.ts";
 import {
   correctionEdge,
   landCheckCommand,
+  normalizeCanonicalTarget,
   optStr,
   stop,
   type LandingInputs,
@@ -28,7 +29,7 @@ function conflictAction(
     for (const alias of aliases.keys()) if (aliases.get(alias) === verified) names.add(alias);
     emit("verified projects: " + [...names].sort().map(shellQuote).join(", "));
   }
-  const root = shellQuote(optStr(replay, "_repo_spelling") ?? request.repoDir);
+  const root = shellQuote(optStr(replay, "_repo_spelling") ?? optStr(replay, "repo") ?? ".");
   const ref = ' --repo-name "$CANONICAL_PROJECT" --ref ' + shellQuote(raw);
   const ledger = shellQuote(optStr(replay, "ledger") ?? request.ledger);
   const paths = ` --ledger ${ledger} --catalog ${shellQuote(request.catalog)}`;
@@ -64,9 +65,12 @@ function admission(request: AliasRequest, ctx: Context): LandingStop | undefined
   const end = (action: string): LandingStop => stop(action, a["plan"] !== true ? 3 : tag ? 0 : 1);
   const moved = subject.rows.find((r) => r.reason === "move");
   if (moved !== undefined) return end(moveAction(subject, moved, ctx));
-  const proven = raw.startsWith("github.com/") || subject.rows.some((r) => r.relation === "same");
+  const proven =
+    raw.toLowerCase().startsWith("github.com/") || subject.rows.some((r) => r.relation === "same");
   const target = request.source === "saved" ? (optStr(a, "target") ?? "") : "";
   if (target !== "" && !tag && !proven && view.unresolved.length > 0) {
+    // Python asks for another `--target` instead when this one names no numeric item.
+    if (normalizeCanonicalTarget(target) === null) return undefined;
     const retry = landCheckCommand(given, ["--target", target], ["target", "ref"]);
     return end(`hold landing; retry: ${retry} --ref "$CHANGE_REQUEST_URL"`);
   }

@@ -269,7 +269,7 @@ export function nodeCompositorPorts(
       const loaded = { invalid: li.loaded.invalid, identity: li.loaded.identity };
       const planned = () => nf.planContext(env, { ...pfO });
       const own = { direct: opts.direct, owners: pre.owners, planned, load, emit };
-      const assetsPath = files.abspath(pre.assetsPath);
+      const assetsPath = files.realpath(pre.assetsPath);
       const history = nf.aliasHistory(li, { ...pfO, ...own, assetsPath });
       const res = ld.landingPolicy({ ...li, ...inputs, loaded, projectConflict: history.conflict });
       if ("rc" in res) {

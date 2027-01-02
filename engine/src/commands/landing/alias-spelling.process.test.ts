@@ -6,17 +6,18 @@ import { answers, three, type Call, type Host, type Kit } from "./alias-evidence
 const says = {
   alias: "whether to map candidate to example",
   move: "if the owner confirms this repository move, add",
+  retry: '"$REVIEW_BASE"',
   correction: "correct-identity",
 };
 type Answer = keyof typeof says;
 type Cell = [cell: string, answer: Answer, host: Host, call: Omit<Call, "host">];
 type Spell = (k: Kit) => string;
 
-const capital = (path: string) => path.replaceAll(/(^|\/)([a-z])/g, (found) => found.toUpperCase());
-const upper: Spell = (k) => k.target.replace(k.path, capital(k.path));
+const upper: Spell = (k) => k.target.replace("org/demo", "Org/Demo");
 const git: Spell = (k) => k.target.replace("#", ".git#");
 const port: Spell = (k) => k.target.replace("/", ":443/");
 const short: Spell = (k) => k.path + ".git#7";
+const padded: Spell = (k) => k.target.replace("#7", "#007");
 
 const own = (k: Kit) => [k.row()];
 const reviews = (k: Kit) => three((run_id) => k.row({ result: "clean", run_id }));
@@ -45,12 +46,7 @@ const refs: Cell[] = [
   ],
   ["--ref PATH.git#7, a moved repository", "move", "github", absent(short, moved)],
   ["--ref PATH.git#7, a moved repository", "move", "forge", absent(short, moved)],
-  [
-    "--ref REPO#007, a moved repository",
-    "correction",
-    "github",
-    absent((k) => k.target.replace("#7", "#007"), moved),
-  ],
+  ["--ref REPO#007, a moved repository", "correction", "github", absent(padded, moved)],
 ];
 
 // Python folds a GitHub `--target` before it asks the forge.
@@ -64,6 +60,13 @@ const targets = (["live", "saved"] as const).flatMap((source): Cell[] => [
     "github",
     { source, target: upper, rows: (k) => [k.row({ ref: "PR-7", ref_identity: undefined })] },
   ],
+]);
+
+targets.push([
+  "--target PATH#007, a finding",
+  "correction",
+  "forge",
+  { source: "live", target: padded, ref: padded, rows: own },
 ]);
 
 // The owner can write the key of `legacy_item_refs` in every spelling that the policy folds.
@@ -87,13 +90,20 @@ const keys = (["live", "saved"] as const).flatMap((source) =>
   ),
 );
 
+// The action repeats the paths as Python does: the checkout as typed, and the real assets file.
+const past = (k: Kit) => [k.row({ ref: "PR-7", ref_identity: undefined, repo: "oldname" })];
+const paths = (["github", "forge"] as const).flatMap((host): Cell[] => [
+  ["no --repo", "retry", host, { source: "live", here: true, rows: past }],
+  ["a link to the assets", "move", host, { source: "live", link: true, rows: moved }],
+]);
+
 const plain = (text: string) =>
   text
     .split("\n")
     .filter((line) => !line.startsWith("advisory: "))
     .join("\n");
 
-for (const [cell, answer, host, given] of [...refs, ...targets, ...keys])
+for (const [cell, answer, host, given] of [...refs, ...targets, ...keys, ...paths])
   void test(`alias spelling ${cell}: ${given.source} ${host}`, (t) => {
     const { python, native } = answers(t, { ...given, host });
     assert.ok(python.reply.stdout.includes(says[answer]), python.reply.stdout);
@@ -107,3 +117,12 @@ for (const [cell, answer, host, given] of [...refs, ...targets, ...keys])
     assert.equal(native.wrote, python.wrote);
     assert.equal(native.calls, python.calls);
   });
+
+// Python asks for a numeric `--target` there. Main proposes the alias, and this port does not read it yet.
+void test("alias spelling a saved --target PATH#007 keeps main's alias: forge", (t) => {
+  const call = { target: padded, ref: padded, rows: own };
+  const { native } = answers(t, { ...call, host: "forge", source: "saved" });
+  assert.ok(native.reply.status === "handled");
+  assert.ok(native.reply.stdout.includes(says.alias), native.reply.stdout);
+  assert.equal(native.reply.exitCode, 3);
+});
