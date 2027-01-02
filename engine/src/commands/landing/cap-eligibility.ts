@@ -6,7 +6,7 @@ import { capAuthor } from "../review/node-cap-update.ts";
 import { entryRole, parsePme, PyValueError, shellQuote } from "../review/node-round-adapters.ts";
 import { freshContextEligible } from "../review/review-models.ts";
 import { lookup, validBinding } from "../review/selection-receipt.ts";
-import { runsDriver } from "./cap-patch.ts";
+import { requireIsolatedMerge } from "./cap-patch.ts";
 import * as ld from "./entry.ts";
 import { ledgerRefKey, loadCat, reviewOnlyForgeRef, type RC } from "./node-reviews.ts";
 
@@ -19,7 +19,7 @@ class MergeScopeError extends PyValueError {}
 
 /** `_verified_automatic_merge` (orch_cap_update.py). What it writes or fetches stays in the replay store. */
 function automaticMerge(rc: RC, sha: string) {
-  if (runsDriver(rc)) throw new Defer("cap automatic merge");
+  requireIsolatedMerge(rc, sha);
   try {
     return remergeEmpty(rc.git, rc.pre.repoDir, sha, rc.o.env);
   } catch (error) {

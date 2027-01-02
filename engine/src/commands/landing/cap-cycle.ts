@@ -2,7 +2,7 @@
 import * as rev from "../review/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { pending, validate } from "./cap-eligibility.ts";
-import { patchRefusal, runsDriver } from "./cap-patch.ts";
+import { patchRefusal } from "./cap-patch.ts";
 import {
   same,
   invalid,
@@ -34,7 +34,8 @@ function nonblocking(row: Row, options: Row) {
 function cycleOf({ rc, seen, ref }: Input, spend: Row) {
   const env = rc.o.env;
   const git = rev.reviewGit(rc.exec, { cwd: rc.pre.repoDir, env, keepEnv: Object.keys(env) });
-  const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, { ...rc.pre.li.target });
+  const target = { ...rc.pre.li.target };
+  const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, target, { env });
   const patchChanged: PatchChanged = (prior, base, head) => {
     const { kind, error } = observation.transition(prior, base, head, { allowUnionConflict: true });
     if (error)
@@ -162,7 +163,7 @@ export function afterRebase(
       if (probe === "changed") changed = refusal(false);
     }
   }
-  const observation = new c.VersionObservation(git, rc.pre.repoDir, ref);
+  const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, null, { env: rc.o.env });
   const result = observation.transition(seen.final, base, head, { allowUnionConflict: true });
   if (result.error) {
     const { missing, endpoints, recovery } = result.error;
@@ -177,7 +178,6 @@ export function afterRebase(
     (result.kind !== "base-update-preserving-patch" && result.kind !== "base-update-union-conflict")
   ) {
     if (changed) return changed;
-    if (result.replay && runsDriver(rc)) throw new Defer("cap patch range");
     // A forward replay ran, so its object store is in place.
     return refusal(result.replay?.forward === true);
   }
