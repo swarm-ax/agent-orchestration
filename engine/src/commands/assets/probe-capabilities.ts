@@ -71,14 +71,14 @@ export function planProbeEvidence(
   },
   pendingWork: () => boolean,
 ): (committed?: boolean) => string[] {
-  const lines = (): string[] => {
+  const lines = (committed: boolean): string[] => {
     try {
       const stamps = new Map<string, bigint>();
       const { rows, cachePresent } = readEvidence(ledger, {
         useCache: env.AO_LEDGER_CACHE !== "0",
         fresh: p.fresh,
-        fail: (kind, reason, cacheDependent) => {
-          if (isRecoverableReadFailure(kind, reason) && !cacheDependent)
+        fail: (kind, reason, cacheDependent, cause) => {
+          if (isRecoverableReadFailure(kind, cause, pendingWork(), committed) && !cacheDependent)
             throw new EvidenceUnavailable();
           deferNow(reason);
         },
@@ -92,8 +92,8 @@ export function planProbeEvidence(
       throw error;
     }
   };
-  const initial = lines();
-  return (committed) => (committed === true ? lines() : initial);
+  const initial = lines(false);
+  return (committed) => (committed === true ? lines(true) : initial);
 }
 
 export function checkCapabilityConfiguration(

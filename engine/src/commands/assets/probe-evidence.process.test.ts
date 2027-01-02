@@ -147,7 +147,7 @@ void test("retired storage refuses before reading the ledger or creating locks",
   }
 });
 void test("unsafe or incomplete reads with pending edits do not commit", (t) => {
-  for (const suffix of [".rollup.pending", ".archive-0000000000000001"]) {
+  for (const suffix of [".rollup", ".rollup.pending", ".archive-0000000000000001"]) {
     const box = fixture(t, "");
     const path = join(box.cwd, "log");
     if (suffix.startsWith(".archive")) symlinkSync("missing", path + suffix);
@@ -156,7 +156,7 @@ void test("unsafe or incomplete reads with pending edits do not commit", (t) => 
   }
 });
 
-void test("recoverable encoding errors with pending edits save assets and match Python", (t) => {
+void test("recoverable UTF-8 decoding errors with pending edits save assets and match Python", (t) => {
   const layout = (cwd: string) =>
     readdirSync(cwd)
       .sort()
@@ -165,18 +165,15 @@ void test("recoverable encoding errors with pending edits save assets and match 
         const mode = lstatSync(full).mode & 0o777;
         return [name, mode, name.endsWith(".lock.sqlite") ? "sqlite" : readFileSync(full)];
       });
-  for (const suffix of [".rollup", ""]) {
-    const oracle = fixture(t, "");
-    const engine = fixture(t, "");
-    for (const box of [oracle, engine])
-      writeFileSync(join(box.cwd, "log" + suffix), Buffer.from([255]));
-    const expected = python(args, oracle);
-    assert.equal(expected.exitCode, 0, expected.stderr);
-    assert.match(expected.stdout, pythonRegex("^advisory: restore read access"));
-    const actual = runProbeCapabilities(args, engine);
-    assert.deepEqual(actual, expected, suffix);
-    assert.deepEqual(layout(engine.cwd), layout(oracle.cwd), suffix);
-  }
+  const oracle = fixture(t, "");
+  const engine = fixture(t, "");
+  for (const box of [oracle, engine]) writeFileSync(join(box.cwd, "log"), Buffer.from([255]));
+  const expected = python(args, oracle);
+  assert.equal(expected.exitCode, 0, expected.stderr);
+  assert.match(expected.stdout, pythonRegex("^advisory: restore read access"));
+  const actual = runProbeCapabilities(args, engine);
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(layout(engine.cwd), layout(oracle.cwd));
 });
 
 void test("a changed generation under an unchanged name invalidates the entire read", (t) => {

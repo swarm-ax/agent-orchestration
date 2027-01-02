@@ -25,6 +25,7 @@ export type RankingSidecars = {
 type Request = {
   fail: Fail;
   checkLayout: (suffixes: readonly string[]) => void;
+  onUnlisted?: (real: string) => void;
   sidecars?: RankingSidecars;
   afterRead?: () => void;
 };
@@ -35,7 +36,10 @@ const revision = (s: BigIntStats): string =>
   `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.mode}`;
 
 function inventory(real: string, request: Request): Map<string, SegmentState> {
-  const suffixes = suffixesOf(real, request.fail);
+  const suffixes = suffixesOf(real, (kind, reason, cause) => {
+    if (cause === "permission") request.onUnlisted?.(real);
+    return request.fail(kind, reason, cause);
+  });
   request.checkLayout(suffixes);
   const files = new Map<string, SegmentState>();
   for (const suffix of ["", ...suffixes]) {
@@ -47,7 +51,7 @@ function inventory(real: string, request: Request): Map<string, SegmentState> {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EACCES" && code !== "EPERM") throw error;
-      return request.fail("access", "ledger unreadable");
+      return request.fail("access", "ledger unreadable", "permission");
     }
     if (!info) {
       if (suffix) changed();
