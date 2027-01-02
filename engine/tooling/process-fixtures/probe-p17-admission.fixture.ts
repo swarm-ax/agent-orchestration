@@ -50,7 +50,7 @@ export const QUARANTINE_LEDGER =
   ).join("\n") + "\n";
 
 export type Runner = "python" | "node" | "native";
-export type CacheFile = { mode: number; body: unknown };
+type CacheFile = { mode: number; body: unknown };
 export type SelectionCaches = { active: CacheFile | undefined; archives: CacheFile | undefined };
 export type RunOut = {
   exitCode: number | null;
