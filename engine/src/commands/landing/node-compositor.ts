@@ -60,8 +60,8 @@ export function nodeCompositorPorts(
   };
   const writer = (lp: string, pre: NodePre, key?: string) => {
     const sa = { map: pre.assets, text: pre.decidedAssets.decided };
-    const wEnv = { env: o.env, skillVersion: rh.installedVersion() };
-    return reviewWriter(lp, sa, key === undefined ? wEnv : { ...wEnv, key: () => key });
+    const wEnv = { env: o.env, skillVersion: rh.installedVersion(), locks: locks.shared };
+    return reviewWriter(lp, sa, key === undefined ? { ...wEnv } : { ...wEnv, key: () => key });
   };
   const ctxOf = (c: Ctx): nr.RC => {
     const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
@@ -112,8 +112,7 @@ export function nodeCompositorPorts(
       },
     },
     settle: (c, decide) => {
-      const [a, pre] = [c[0], c[1] as NodePre];
-      const session = plan ?? direct;
+      const [a, pre, session] = [c[0], c[1] as NodePre, plan ?? direct];
       if (session === undefined) return decide();
       const hold = (reason: string, action: string, rec = true) => {
         a["_last_hold_reason"] = reason;
@@ -198,6 +197,7 @@ export function nodeCompositorPorts(
         () => repoDir,
         emit,
         opts.reportReason,
+        locks.shared,
       );
       const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);

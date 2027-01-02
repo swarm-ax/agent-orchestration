@@ -65,15 +65,17 @@ export const nodeGatePorts = (
   cwd: string,
   print: h.Print,
   shadow: () => ReturnType<typeof refShadow> = refShadow,
+  shared?: forge.Locks,
 ): GatePorts => ({
   files: gateFiles(cwd),
-  locks: forge.nodeLocks({ sleep }),
+  locks: shared ?? forge.nodeLocks({ sleep }),
   ledger,
   print,
   clock: { monotonic: () => performance.now() / 1000, sleep },
   append: (row, comp) => {
     try {
-      const w = reviewWriter(ledger, assets, { env, skillVersion: h.installedVersion() });
+      const o = { env, skillVersion: h.installedVersion(), ...(shared ? { locks: shared } : {}) };
+      const w = reviewWriter(ledger, assets, { ...o });
       const marks = shadow();
       const held = w(toMap(row, marks), () => undefined, undefined, comp && toMap(comp, marks));
       if (held !== undefined) throw new AppendFailed(`gate append held: ${held}`);
