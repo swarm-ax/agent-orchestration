@@ -90,8 +90,14 @@ void test("two busy lanes with a busy peer stay inside the fair share", () => {
 });
 
 void test("fixed jobs that have not started are reserved once", () => {
-  assert.equal(budget(0, 40), budget(PRE_SELECTION_FIXED_JOBS, 40));
-  assert.equal(budget(PRE_SELECTION_FIXED_JOBS, 40), 12);
+  assert.equal(budget(0, 40), 12);
+  assert.equal(budget(PRE_SELECTION_FIXED_JOBS, 40), 11);
+  assert.ok(0 + FIXED_LANE_JOBS + budget(0, 40) + MIN_QUEUE_SHARDS + FIXED_LANE_JOBS <= FAIR_SHARE);
+  const tighter = { ...config, poolCapacity: 52 };
+  const tighterBudget = (own: number) => decideQueueShards(tighter, snapshot(own, 40)).maxShards;
+  assert.equal(tighterBudget(0), 8);
+  assert.equal(tighterBudget(3), 8);
+  assert.equal(tighterBudget(PRE_SELECTION_FIXED_JOBS), 8);
 });
 
 void test("a second lane that is still starting reserves minimum shards without double-counting", () => {
@@ -103,6 +109,13 @@ void test("a second lane that is still starting reserves minimum shards without 
 void test("live run 53238523547 avoids the sharedPool double-count and peer cliff", () => {
   assert.equal(budget(26, 1), 10);
   assert.ok(budget(23, 0) - budget(23, 1) <= 1);
+});
+
+void test("simultaneous selectors at low ownDemand stay inside targetCap", () => {
+  assert.equal(budget(5, 20), 11);
+  assert.ok(4 + 2 * (budget(5, 20) + POST_SELECTION_FIXED_JOBS) <= FAIR_SHARE);
+  assert.equal(budget(4, 20), 11);
+  assert.ok(3 + 2 * (budget(4, 20) + POST_SELECTION_FIXED_JOBS) <= FAIR_SHARE);
 });
 
 void test("exhaustive grid sweep enforces pool cap, simultaneous cap, monotonicity, and continuity", () => {
@@ -117,7 +130,7 @@ void test("exhaustive grid sweep enforces pool cap, simultaneous cap, monotonici
         shards <= MIN_QUEUE_SHARDS || own + fixedLaneJobs + shards <= targetCap,
         `single-lane cap: own=${own} peer=${peerDemand} shards=${shards} targetCap=${targetCap}`,
       );
-      if (own > PRE_SELECTION_FIXED_JOBS) {
+      if (own >= 1) {
         const otherJobs = own - 1;
         assert.ok(
           shards <= MIN_QUEUE_SHARDS ||
@@ -195,7 +208,7 @@ void test("two simultaneous selectors stay inside the pool share for any peer de
   const usable = config.poolCapacity - config.burstReserve;
   for (let peerDemand = 0; peerDemand <= 40; peerDemand++) {
     const share = Math.max(FAIR_SHARE, usable - peerDemand);
-    for (let otherJobs = PRE_SELECTION_FIXED_JOBS; otherJobs <= share - 4; otherJobs++) {
+    for (let otherJobs = 0; otherJobs <= share - 4; otherJobs++) {
       // Each selector excludes its own job and sees the other one.
       const shards = budget(otherJobs + 1, peerDemand);
       assert.ok(

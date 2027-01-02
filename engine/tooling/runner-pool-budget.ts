@@ -39,13 +39,10 @@ export function decideQueueShards(
   }
   const besideSecondLane = decision.availableSlots - fixedLaneJobs - MIN_SECOND_LANE_COST;
   // The other lane may be selecting now and see the same free slots; its selector's own slot is reused.
-  const simultaneousCap =
-    snapshot.ownDemand > PRE_SELECTION_FIXED_JOBS
-      ? Math.max(
-          MIN_QUEUE_SHARDS,
-          Math.floor((decision.availableSlots + 1) / 2) - POST_SELECTION_FIXED_JOBS,
-        )
-      : MAX_QUEUE_SHARDS;
+  const simultaneousCap = Math.max(
+    MIN_QUEUE_SHARDS,
+    Math.floor((decision.availableSlots + 1) / 2) - POST_SELECTION_FIXED_JOBS,
+  );
   return {
     maxShards: Math.min(
       decision.recommendedShards,
