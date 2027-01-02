@@ -22,13 +22,20 @@ class CIRecoveryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_runtime_matches_the_pinned_installed_package(self):
-        package = ROOT / "engine/node_modules/@swarm-ax/swarmready/dist/ci-recovery"
-        if not package.is_dir():
+        node_modules = ROOT / "engine/node_modules"
+        if not node_modules.is_dir():
             self.skipTest("engine dependencies are not installed")
-        for name in ("classifier.js", "github.js"):
+        package_root = node_modules / "@swarm-ax/swarmready-tools"
+        package = package_root / "dist/ci-recovery"
+        self.assertTrue(package.is_dir(), f"missing {package}; run bash scripts/worktree-setup.sh")
+        for name in ("classifier.js", "flaky-artifact.js", "github-zip.js", "github.js"):
             with self.subTest(name=name):
-                self.assertEqual((RUNTIME / name).read_bytes(), (package / name).read_bytes())
-        self.assertEqual((RUNTIME / "LICENSE").read_bytes(), (package.parent.parent / "LICENSE").read_bytes())
+                source = package / name
+                self.assertTrue(source.is_file(), f"missing {source}")
+                self.assertEqual((RUNTIME / name).read_bytes(), source.read_bytes())
+        license_source = package_root / "LICENSE"
+        self.assertTrue(license_source.is_file(), f"missing {license_source}")
+        self.assertEqual((RUNTIME / "LICENSE").read_bytes(), license_source.read_bytes())
 
     def test_workflow_scopes_recovery_to_the_existing_pr_policy(self):
         workflow = (ROOT / ".github/workflows/ci-recovery.yml").read_text()
