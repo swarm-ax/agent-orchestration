@@ -10,7 +10,7 @@ import {
   type Kit,
 } from "./alias-evidence-fixture.test.ts";
 
-type Answer = "retry" | "cap" | "alias";
+type Answer = "retry" | "cap" | "alias" | "move";
 type Cell = [cell: string, answer: Answer, hosts: readonly Host[], call: Omit<Call, "host">];
 
 const both = ["github", "forge"] as const;
@@ -18,6 +18,7 @@ const gh = ["github"] as const;
 const says = {
   retry: '"$REVIEW_BASE"',
   cap: "review-round --cap",
+  move: "if the owner confirms this repository move, add",
   alias: "whether to map candidate to example",
 };
 const review = (repo: string) => (k: Kit) => [
@@ -33,6 +34,11 @@ const limit = (k: Kit) => three((run_id) => ({ ...review("example")(k)[0], run_i
 const hash = () => "#7";
 const mapped = (repo: string, ref: string) => (k: Kit) =>
   `    legacy_item_refs: {${k.target}: {repo: ${repo}, ref: ${ref}}}\n`;
+
+const moved = (k: Kit) =>
+  k.row({ ref: k.target.replace(k.path, "other/path"), ref_identity: undefined });
+const capped = (k: Kit) => k.row({ repo: "example", event: "review-cap", result: undefined });
+const event = (name: string) => (k: Kit) => [k.row({ repo: "example", event: name })];
 
 const owned = { rows: review("example"), assets: mapped("example", "PR-7") };
 const [live, saved, absent] = [
@@ -89,6 +95,39 @@ const cells: Cell[] = [
       rows: (k) => k.plan("work", { repo: "example" }).slice(1),
       assets: mapped("example", "work"),
     },
+  ],
+  ["a moved repository", "move", both, { source: "live", rows: (k) => [moved(k)] }],
+  [
+    "a moved repository, relative assets",
+    "move",
+    gh,
+    { ...absent, more: ["--assets", "../state/assets.yaml"], assets: "", rows: (k) => [moved(k)] },
+  ],
+  [
+    "a moved repository after a cap decision",
+    "move",
+    ["forge"],
+    { source: "live", rows: (k) => [capped(k), moved(k)] },
+  ],
+  [
+    "a moved repository with --plan",
+    "move",
+    ["forge"],
+    { source: "live", more: ["--plan"], rows: (k) => [moved(k), capped(k)] },
+  ],
+  ["a cap decision of the checkout", "cap", both, { source: "live", rows: (k) => [capped(k)] }],
+  [
+    "a cap decision with --plan",
+    "cap",
+    both,
+    { source: "live", more: ["--plan"], rows: (k) => [capped(k)] },
+  ],
+  ["gate telemetry", "alias", both, { source: "live", rows: event("gate") }],
+  [
+    "one review without a project",
+    "alias",
+    gh,
+    { source: "live", rows: (k) => [k.row({ repo: undefined })] },
   ],
 ];
 

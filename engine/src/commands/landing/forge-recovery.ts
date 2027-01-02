@@ -2,20 +2,27 @@ import { reviewOptions } from "../review/entry.ts";
 import { cleanRef, shellQuote } from "../review/node-round-adapters.ts";
 import { isEligibleReview, possibleReviewSpend } from "../review/possible-spend.ts";
 import { pyTruthy } from "../review/round-adapters.ts";
+import { epKey, epOf } from "../review/round-scope.ts";
 import { scopedEdges } from "./alias-edges.ts";
 import { planEdge, uncertainExternal } from "./alias-plans.ts";
 import type { AliasRequest, Subject } from "./alias-request.ts";
-import { acquireSubject, aliasRequest, type Context, type Inputs } from "./alias-subject.ts";
-import { correctionEdge, landCheckCommand, optStr, stop, type LandingStop } from "./entry.ts";
+import { acquireSubject, aliasRequest, type Context } from "./alias-subject.ts";
+import {
+  correctionEdge,
+  landCheckCommand,
+  optStr,
+  stop,
+  type LandingInputs,
+  type LandingStop,
+} from "./entry.ts";
 
 type View = ReturnType<typeof possibleReviewSpend>;
 
 function conflictAction(
   request: AliasRequest,
-  { replay }: Inputs,
   subject: Subject,
   spent: boolean,
-  emit: Context["emit"],
+  { replay, emit }: Context,
 ) {
   const { verified, aliases, raw } = subject;
   if (verified !== undefined) {
@@ -32,6 +39,15 @@ function conflictAction(
   const risk = shellQuote(optStr(replay, "risk") ?? "low");
   const range = `--risk ${risk} --base "$REVIEW_BASE" --head "$REVIEW_HEAD"`;
   return `hold landing; run orch.py land-check --repo ${root}${ref} ${range}${paths}`;
+}
+
+function moveAction(subject: Subject, { source }: Subject["rows"][number], ctx: Context) {
+  const path = ctx.assetsPath;
+  const [old, now] = [epKey(...epOf(source)) ?? "", epKey(...epOf(subject.request)) ?? ""];
+  const entry = `"${old}": "${now}"`;
+  const at = "preferences.review.repo_transfers";
+  for (const line of [`assets: ${path}`, `location: ${at}`, `  ${entry}`]) ctx.emit(line);
+  return `hold landing; if the owner confirms this repository move, add ${entry} under ${at} in ${path} and rerun the original command`;
 }
 
 /** Whether Python would ask to correct an identity. `undefined` keeps main's answer. */
@@ -69,7 +85,7 @@ function needsCorrection(view: View, { raw, rows }: Subject): boolean | undefine
   });
 }
 
-function admission(request: AliasRequest, pre: Inputs, ctx: Context): LandingStop | undefined {
+function admission(request: AliasRequest, ctx: Context): LandingStop | undefined {
   const linked = scopedEdges(request);
   const plan = linked && planEdge(request, acquireSubject(request, linked));
   if (plan === undefined) return undefined;
@@ -83,10 +99,8 @@ function admission(request: AliasRequest, pre: Inputs, ctx: Context): LandingSto
   const reasons = view.controllingReasons;
   const tag = subject.rows.some((r) => r.reason === "label_conflict" && r.component === "project");
   const end = (action: string): LandingStop => stop(action, a["plan"] !== true ? 3 : tag ? 0 : 1);
-  if (reasons.includes("move_hold"))
-    return end(
-      "hold landing; ask the owner to confirm the repository move before retrying on the canonical ref",
-    );
+  const moved = subject.rows.find((r) => r.reason === "move");
+  if (moved !== undefined) return end(moveAction(subject, moved, ctx));
   const proven = raw.startsWith("github.com/") || subject.rows.some((r) => r.relation === "same");
   const target = request.source === "saved" ? (optStr(a, "target") ?? "") : "";
   if (target !== "" && !tag && !proven && view.unresolved.length > 0) {
@@ -95,10 +109,9 @@ function admission(request: AliasRequest, pre: Inputs, ctx: Context): LandingSto
   }
   if (plan.action !== null) return end(plan.action);
   const spent = view.possibleSpend >= view.spendLimit || reasons.includes("cap_decision");
-  if (reasons.includes("label_conflict"))
-    return end(conflictAction(request, pre, subject, spent, ctx.emit));
+  if (reasons.includes("label_conflict")) return end(conflictAction(request, subject, spent, ctx));
   const correction = needsCorrection(view, subject);
-  return correction === true ? end("hold landing; " + correctionEdge(pre.replay)) : undefined;
+  return correction === true ? end("hold landing; " + correctionEdge(ctx.replay)) : undefined;
 }
 
 type History = {
@@ -107,7 +120,7 @@ type History = {
 };
 
 /** What the ledger says about a `--repo-name` that is not the checkout's, before any alias. */
-export function aliasHistory(pre: Inputs, ctx: Context): History {
+export function aliasHistory(pre: LandingInputs, ctx: Context): History {
   let held: LandingStop | undefined;
   return {
     report: (result, out) => {
@@ -117,7 +130,7 @@ export function aliasHistory(pre: Inputs, ctx: Context): History {
     },
     conflict: (requested) => {
       const request = ctx.direct === true ? aliasRequest(requested, pre, ctx) : undefined;
-      held = request && admission(request, pre, ctx);
+      held = request && admission(request, ctx);
       return held;
     },
   };

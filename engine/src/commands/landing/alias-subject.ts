@@ -15,9 +15,11 @@ import {
 import { pull } from "./plan-identity.ts";
 import type { PlanContext } from "./plan-overlap.ts";
 
-export type Inputs = Pick<LandingInputs, "prepared" | "replay">;
 export type Context = Pick<AliasRequest, "a" | "assets" | "owners"> & {
   readonly direct: boolean | undefined;
+  /** The arguments as given: with `--plan`, without the range that preflight inferred. */
+  readonly replay: LandArgs;
+  readonly assetsPath: string;
   readonly targetPolicy: JsonObject;
   readonly planned: () => PlanContext;
   readonly load: () => AliasRequest["entries"];
@@ -29,9 +31,12 @@ function sourceOf(a: LandArgs): AliasRequest["source"] {
   return named(a, "adapter") ? "live" : "absent";
 }
 
-export function aliasRequest(project: string, pre: Inputs, ctx: Context): AliasRequest | undefined {
-  const { a, assets, owners } = ctx;
-  const { replay, prepared } = pre;
+export function aliasRequest(
+  project: string,
+  { prepared }: LandingInputs,
+  ctx: Context,
+): AliasRequest | undefined {
+  const { a, assets, owners, replay } = ctx;
   const raw = optStr(replay, "target") ?? optStr(replay, "ref") ?? "";
   if (prepared && raw !== forgeRef(prepared.item)) return undefined;
   const [, repo = "", itemId] = pull.exec(raw) ?? [];
