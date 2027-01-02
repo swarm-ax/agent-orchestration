@@ -18,6 +18,7 @@ import {
   assertCleanDefer,
   assertParity,
   type Fixture,
+  flowReply,
   forge,
   ghStub,
   NOW,
@@ -159,6 +160,91 @@ void test("case 4: signature replace failure emits note and still saves issue fl
       res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
       assets,
     );
+  }
+});
+
+// R1-F1: ledger phase retries refs that plan phase failed to persist on replace #1.
+void test("f1: ledger phase saves unpersisted plan ref when first replace hits ENOSPC", () => {
+  const ledger =
+    '{"ts":"2026-03-19T10:00:00+00:00","event":"failure","repo":"acme/widgets","issue":"1"}\n';
+  for (const assets of [PLAIN, PREFERENCE]) {
+    const res = runPair(RUN, {
+      assets,
+      plans: ALPHA,
+      ledger,
+      gh: forge(openStates(CREATED), flowReply(CREATED)),
+      prepare: present,
+      fault: "replace-first",
+    });
+    assert.equal(res.tsRes.status, "handled", assets);
+    assert.equal(res.tsRes.exitCode, 0, assets);
+    assert.equal(res.pyRes.status, 0, assets);
+    assert.ok(res.tsCache?.includes('"acme/widgets"') === true, res.tsCache);
+    assert.ok(res.tsCache.includes('"_board_issue_flow"'), res.tsCache);
+    assert.equal(res.tsCache, res.pyCache, assets);
+    assert.equal(
+      res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
+      res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
+      assets,
+    );
+  }
+});
+
+// R1-F2: multi-repo signatures lock and replace per repo, isolating first-repo ENOSPC.
+void test("f2: multi-repo signatures save per repo when first replace hits ENOSPC", () => {
+  const plans = { "a.md": plan("acme/one", []), "b.md": plan("acme/two", []) };
+  const cache = '{"acme/one": {}, "acme/two": {}}';
+  const ledger =
+    '{"ts":"2026-03-19T10:00:00+00:00","event":"friction","repo":"acme/one","signature":"example:worker:retry"}\n';
+  const sigOpen = ghStub(`if (q.includes("states:OPEN")) console.log(JSON.stringify({ data: {
+    repository: { issues: { nodes: [{ number: 2, issueState: "OPEN", createdAt: "${CREATED}",
+      body: "<!-- orch:friction-signature example:worker:retry -->" }],
+      pageInfo: { hasNextPage: false, endCursor: null } } },
+    search: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } }));
+  else process.exit(1);`);
+  for (const assets of [PLAIN, PREFERENCE]) {
+    const out = assertParity(
+      RUN,
+      { assets, plans, cache, ledger, gh: sigOpen, prepare: present, fault: "replace-first" },
+      assets,
+    );
+    assert.ok(out.includes("note: forge reconciliation incomplete for acme/one\n"), out);
+    assert.ok(!out.includes("note: forge reconciliation incomplete for acme/two\n"), out);
+    assert.ok(out.includes("quiet: acme/two#2\n"), out);
+  }
+});
+
+// R1-F3: intermediate state after partial write failure never defers post-write.
+void test("f3: nonboolean signature_unverified on intermediate closed state defers before write", () => {
+  const cache = JSON.stringify({
+    "acme/widgets": {
+      "1": {
+        state: "open",
+        ts: "2026-03-01T00:00:00+00:00",
+        signatures: [],
+        signature_unverified: 1,
+      },
+    },
+  });
+  const closedPlanOpenSig =
+    ghStub(`if (q.includes("issueOrPullRequest")) {${openStates(CREATED).replace("OPEN", "CLOSED")}}
+  else if (q.includes("states:OPEN")) console.log(JSON.stringify({ data: {
+    repository: { issues: { nodes: [{ number: 1, issueState: "OPEN", createdAt: "${CREATED}", body: "" }],
+      pageInfo: { hasNextPage: false, endCursor: null } } } } }));
+  else process.exit(1);`);
+  for (const assets of [PLAIN, PREFERENCE]) {
+    const res = runPair(FORGE, {
+      assets,
+      plans: ALPHA,
+      cache,
+      gh: closedPlanOpenSig,
+      fault: "replace-second",
+    });
+    assert.equal(res.tsRes.status, "defer", assets);
+    assert.equal(res.tsCache, cache, assets);
+    assert.equal(res.tsLockExists, false, assets);
+    assert.equal(res.pyRes.status, 0, assets);
+    assert.ok(res.pyRes.stdout.includes(NOTE), res.pyRes.stdout);
   }
 });
 

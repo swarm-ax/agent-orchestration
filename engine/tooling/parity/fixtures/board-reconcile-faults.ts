@@ -10,9 +10,15 @@ export const LOCK = CACHE + ".lock.sqlite";
 /**
  * `busy`: another writer holds the lock throughout. `late`: it takes the lock, and creates the file
  * if there is none, once the board ranks. `replace`: every cache replace hits ENOSPC.
- * `replace-large`: replaces over 60 bytes hit ENOSPC. `replace-first`: the first replace hits ENOSPC.
+ * `replace-large`: replaces over 60 bytes hit ENOSPC. `replace-first`/`replace-second`: the 1st/2nd replace hits ENOSPC.
  */
-export type Fault = "busy" | "late" | "replace" | "replace-large" | "replace-first";
+export type Fault =
+  | "busy"
+  | "late"
+  | "replace"
+  | "replace-large"
+  | "replace-first"
+  | "replace-second";
 
 /** A permanent lock file as either writer leaves it. */
 export function guard(home: string): DatabaseSync {
@@ -54,6 +60,7 @@ export function withFault<T>(home: string, fault: Fault | undefined, run: () => 
       const fail =
         fault === "replace" ||
         (fault === "replace-first" && replaces === 1) ||
+        (fault === "replace-second" && replaces === 2) ||
         (fault === "replace-large" && fs.statSync(from).size > 60);
       if (fail) throw Object.assign(new Error("no space left"), { code: "ENOSPC" });
     }
@@ -96,6 +103,7 @@ def faulty_replace(source, target, **kwargs):
         fail = (
             fault == "replace"
             or (fault == "replace-first" and replaces == 1)
+            or (fault == "replace-second" and replaces == 2)
             or (fault == "replace-large" and os.stat(source).st_size > 60)
         )
         if fail:

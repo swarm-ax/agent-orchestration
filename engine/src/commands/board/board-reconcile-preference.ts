@@ -3,7 +3,11 @@ import { pyDumps } from "../landing/forge/executable.ts";
 import type { PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
 import { admitCache, type Instant, prepareForgeStates } from "../plans/forge-cache.ts";
-import { applyIssueSignatures, readIssueSignatures } from "../plans/forge-reconcile.ts";
+import {
+  applyIssueSignatures,
+  readIssueSignatures,
+  type SignatureRead,
+} from "../plans/forge-reconcile.ts";
 import * as rf from "./board-reconcile-flow.ts";
 import { ledgerReconcile, missingLedgerIssues } from "./board-reconcile-ledger.ts";
 import { admitBoardCache, saveBoardCache } from "./board-reconcile-lock.ts";
@@ -36,6 +40,62 @@ const confirmed = (r: ReconcileRead, w: ReconcileRead["wanted"], s: Obs): boolea
   const opts = { ...r.opts, ttlSeconds: 0 };
   const live = prepareForgeStates(r.ctx, w, opts, r.at, r.pre).states;
   return live.size === s.states.size && [...s.states].every(([k, v]) => live.get(k) === v);
+};
+
+type Rerank = NonNullable<ReturnType<Rank>["rerank"]>;
+const checkStates = (
+  rerank: Rerank,
+  expected: PyObject,
+  bases: readonly PyObject[],
+  sigs: SignatureRead["seen"],
+  apply: (l: PyObject, s: SignatureRead["seen"]) => PyObject,
+): void => {
+  const checked: PyObject[] = [expected];
+  const check = (s: PyObject): void => {
+    if (checked.some((c) => sameItem(c, s))) return;
+    checked.push(s);
+    rerank(Buffer.from(pyDumps(s)));
+  };
+  const preSigs: PyObject[] = [];
+  for (const s of bases) if (!preSigs.some((p) => sameItem(p, s))) preSigs.push(s);
+  for (const b of preSigs) {
+    check(b);
+    if (sigs.length === 0) continue;
+    check(apply(b, sigs));
+    if (sigs.length < 2) continue;
+    let cur = b;
+    for (const sig of sigs) {
+      check(apply(b, [sig]));
+      check((cur = apply(cur, [sig])));
+    }
+  }
+};
+
+const savePhases = (
+  r: Pick<ReconcileRead, "path" | "pre" | "observation" | "at">,
+  issueStates: Obs,
+  sigs: SignatureRead["seen"],
+  flow: ReturnType<typeof rf.planFlow>,
+  oldest: string | undefined,
+): { actual: PyObject; unwritten: string[] } => {
+  let actual = r.pre;
+  for (const s of [r.observation, issueStates])
+    if (s.lock) actual = saveBoardCache(r.path, diff(s.merge)).written ?? actual;
+  const unwritten: string[] = [];
+  for (const sig of sigs) {
+    const saved = saveBoardCache(r.path, (latest) => {
+      const out = applyIssueSignatures(latest, [sig], r.at, oldest);
+      return out.changed.length > 0 ? out.cache : undefined;
+    });
+    if (!saved.stored) unwritten.push(sig[0]);
+    actual = saved.written ?? actual;
+  }
+  if (flow.entries.size > 0)
+    saveBoardCache(
+      r.path,
+      diff((l) => rf.mergeFlow(l, flow.entries, r.at.micros)),
+    );
+  return { actual, unwritten };
 };
 
 /** Stage all `board --reconcile` reads and save each cache phase in Python's exact order. */
@@ -71,9 +131,10 @@ export function preparePreference(
   const origin = () => checkoutOrigin(ctx.cwd, ctx.env);
   const ledger = ledgerReconcile(read.ledger, read.assets, planRepos, explicitForge, at, origin);
   admitCache(path, ledger.wanted.keys());
-  const issueStates = prepareForgeStates(ctx, ledger.wanted, opts, at, observation.merge(pre));
+  const obsMerged = observation.merge(pre);
+  const issueStates = prepareForgeStates(ctx, ledger.wanted, opts, at, obsMerged, pre);
   const signatures = readIssueSignatures(ctx, opts, ledger.signatures, ledger.oldest);
-  const after = issueStates.merge(observation.merge(pre));
+  const after = issueStates.merge(obsMerged);
   const merged = applyIssueSignatures(after, signatures.seen, at, ledger.oldest).cache;
   const flow = rf.planFlow(ctx, pre, flowRecs, explicitRaw, at.micros, opts);
   const sigs = signatures.seen;
@@ -94,28 +155,19 @@ export function preparePreference(
   const expected = cache.writable ? merged : pre;
   const plans = views.map((v) => v.plan);
   const first = rank(plans, at.iso, Buffer.from(pyDumps(expected)), read.lagIdsByPlan, read.ledger);
-  if (cache.locks && !sameItem(expected, pre)) first.rerank?.(Buffer.from(pyDumps(pre)));
+  if (cache.locks && first.rerank !== undefined) {
+    const bases = [pre, obsMerged, after, ...(issueStates.lock ? [issueStates.merge(pre)] : [])];
+    checkStates(
+      first.rerank,
+      expected,
+      bases,
+      sigs,
+      (l, s) => applyIssueSignatures(l, s, at, ledger.oldest).cache,
+    );
+  }
   const save = (): Answer | undefined => {
     if (!cache.locks) return undefined;
-    let actual = pre;
-    if (observation.lock) actual = saveObs().written ?? actual;
-    if (issueStates.lock) actual = saveBoardCache(path, diff(issueStates.merge)).written ?? actual;
-    let unwritten: readonly string[] = [];
-    if (hasSig) {
-      let pending = sigs.map(([repo]) => repo);
-      const sig = saveBoardCache(path, (latest) => {
-        const out = applyIssueSignatures(latest, sigs, at, ledger.oldest);
-        pending = out.changed;
-        return out.changed.length > 0 ? out.cache : undefined;
-      });
-      if (!sig.stored) unwritten = pending;
-      actual = sig.written ?? actual;
-    }
-    if (flow.entries.size > 0)
-      saveBoardCache(
-        path,
-        diff((l) => rf.mergeFlow(l, flow.entries, at.micros)),
-      );
+    const { actual, unwritten } = savePhases(read, issueStates, sigs, flow, ledger.oldest);
     const same = sameItem(actual, expected);
     if (unwritten.length === 0 && same) return undefined;
     const ranked = same || !first.rerank ? first : first.rerank(Buffer.from(pyDumps(actual)));
