@@ -24,7 +24,7 @@ export function runLedgerMutation(
     blankPathOption(argv, ["--assets", "--catalog", "--ledger", "--repo-dir"])
   )
     return { status: "defer", reason: "blank path needs Python" };
-  // Python strips URL credentials from `--ref` and says so on stderr. Admit only known URL forms.
+  // Python strips URL credentials from `--ref` and says so on stderr. Notes have their own redactor.
   if (command === "log" && argv.some(isForeignUrl))
     return { status: "defer", reason: "URL text needs Python" };
   const first = runLedgerCommand(command, argv, {
@@ -41,9 +41,11 @@ export function runLedgerMutation(
   );
 }
 
-/** A URL outside a recognized `--ref` or `--issue` spelling. */
+/** A URL outside a supported reference or note argument. */
 const isForeignUrl = (token: string, at: number, argv: readonly string[]): boolean => {
   if (!token.includes("://")) return false;
+  if (token.startsWith("--note=") || (argv[at - 1] === "--note" && !token.startsWith("-")))
+    return false;
   const issue = token.startsWith("--issue=");
   if (issue || argv[at - 1] === "--issue") return !isIssueUrl(issue ? token.slice(8) : token);
   const glued = token.startsWith("--ref=");

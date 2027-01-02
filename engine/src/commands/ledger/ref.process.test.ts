@@ -201,7 +201,7 @@ const cases: Case[] = [
   d("friction --issue with a credential URL", [
     rub({}, "--issue", "https://u:p@github.com/o/r/issues/7"),
   ]),
-  d("friction note with a URL", [rub({ note: "see https://u:p@h/x" })]),
+  c("friction note with a URL", [rub({ note: "see https://u:p@h/x" })]),
   ...[
     "Pr_5",
     "-x",

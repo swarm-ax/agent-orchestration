@@ -231,7 +231,7 @@ const cases: Case[] = [
   d("select of a forge ref", [sel({}, ...ref(SHORT))], { setup: hub }),
   d("select of a URL", [sel({}, ...ref(URL))], { setup: hub }),
   d("revert of a forge ref", [["log", "--event", "revert", "--ref", SHORT]], { setup: hub }),
-  d("a URL beside a URL ref", [rub({ ref: URL, note: `see ${URL}` })], { setup: hub }),
+  c("a URL beside a URL ref", [rub({ ref: URL, note: `see ${URL}` })], { setup: hub }),
 ];
 
 await runCases(cases);

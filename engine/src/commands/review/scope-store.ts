@@ -2,8 +2,8 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
 import { deferralReason, type CommandResult } from "../shared/result.ts";
 import { realPathOf } from "../shared/sandbox.ts";
+import { inputGit } from "./node-cap-hooks.ts";
 import * as h from "./node-round-helpers.ts";
-import type { Git } from "./refs.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
 import { ReviewsLockTimeoutError, scopeLocks, type ReviewsLock } from "./reviews-lock.ts";
 import * as pre from "./scope-preflight.ts";
@@ -14,6 +14,7 @@ import {
   resolveScopeInput,
   shQuote,
   type CanonRepo,
+  type Git,
   type Receipt,
 } from "./scope-prior.ts";
 
@@ -80,6 +81,12 @@ export function recordScope(
   const run = (): CommandResult => {
     const real = ledgerPath(realPathOf(path), true);
     const canon = options?.canonRepo;
+    const git = inputGit(where.cwd, where.env);
+    const ancestry: Git = (args) => {
+      const result = git(args);
+      if (result.code !== 0 && result.code !== 1) h.defer("scope receipt identity");
+      return result;
+    };
     const readPrior = (locked = false) => {
       const related = createScopeRelation(row, raw, resolved, {
         locked,
@@ -89,7 +96,16 @@ export function recordScope(
         currentHarness: options?.currentHarness,
       });
       return pre.scopeRead(real, where.env, () =>
-        prior(real, row, raw, resolved, canon, allowUnverified, related),
+        prior(
+          real,
+          row,
+          raw,
+          resolved,
+          canon,
+          allowUnverified,
+          related,
+          locked ? undefined : ancestry,
+        ),
       );
     };
     const unchanged = pre.scopeRevision(real);
