@@ -13,6 +13,7 @@ import {
 import { asPyRow } from "../review/round-scope.ts";
 import {
   correctionEdge,
+  landCheckCommand,
   named,
   optStr,
   forgeRef,
@@ -23,28 +24,30 @@ import {
   type PolicyInput,
   type LandingInputs,
 } from "./entry.ts";
-import { identity } from "./plan-identity.ts";
+import { identity, pull } from "./plan-identity.ts";
 import { planRefusal, type Local, type PlanContext } from "./plan-overlap.ts";
 
 type Subject = ReturnType<typeof classifySubject>;
+type Options = Record<"a" | "replay" | "targetPolicy", LandArgs> & Pick<PolicyInput, "assets">;
+type Range = Pick<Prepared["state"], "base" | "head" | "base_ref" | "linked_issues">;
+type Input = Options &
+  Record<"raw" | "base" | "head" | "base_ref", string> & {
+    item: Prepared["item"];
+    links: readonly string[];
+    fields: LandingInputs["loaded"]["identity"];
+    present: Set<string>;
+    emit: (line: string) => void;
+  };
 
-function acquireSubject(
-  prepared: Prepared,
-  repo: string,
-  name: string | null,
-  ctx: PlanContext,
-  entries: readonly Entry[],
-  present: Set<string>,
-) {
+function acquireSubject(repo: string, input: Input, ctx: PlanContext, entries: readonly Entry[]) {
   const { git, aliases, repoDir } = ctx;
-  const { item, state } = prepared;
-  const raw = forgeRef(item);
+  const { raw, item, base, base_ref: branch, present } = input;
   const remotes = git(["remote"]).text.trim().split("\n");
   const fetched = new Set(fetchRepositories(git, remotes).map(([, path]) => path));
-  const proof = forgeIdentity({ name: item.repo, item: item.itemId, ref: raw }, fetched, true);
+  const read = named(input.a, "adapter");
+  const proof = forgeIdentity({ name: item.repo, item: item.itemId, ref: raw }, fetched, read);
   const ids = new Set<string>();
-  const change = { raw, project: repo, base: state.base, head: state.head, aliases };
-  const linked = linkedIssueRows(state.linked_issues ?? [], change, entries);
+  const linked = linkedIssueRows(input, repo, aliases, entries);
   let historyNeeded = false;
   for (const [, row] of entries) {
     const project = aliasRepo(row.get("repo"), aliases);
@@ -52,20 +55,15 @@ function acquireSubject(
     for (const sha of recordedCommits(row)) ids.add(sha);
   }
   if (ids.size) for (const sha of presentCommits(git, ids)) present.add(sha);
-  const history = historyNeeded ? (declaredNames(repoDir, git, state.base) ?? []) : [];
-  const base = { branch: state.base_ref, sha: state.base, current: true, name };
-  const request = { raw, requested: repo, identity: asPyRow(proof), base, aliases };
-  const live = fetched.has(item.repo);
+  const history = historyNeeded ? (declaredNames(repoDir, git, base) ?? []) : [];
+  const tip = { branch, sha: base, current: true, name: optStr(input.fields, "Repo-name") ?? null };
+  const request = { raw, requested: repo, identity: asPyRow(proof), base: tip, aliases };
+  const live = read && fetched.has(item.repo);
   return classifySubject({ ...request, fetched, present, history, linked, live }, entries);
 }
 
-function conflictAction(
-  a: LandArgs,
-  ctx: PlanContext,
-  subject: Subject,
-  spent: boolean,
-  emit: (s: string) => void,
-) {
+function conflictAction(input: Input, ctx: PlanContext, subject: Subject, spent: boolean) {
+  const { replay: a, emit } = input;
   const { verified, aliases, raw } = subject;
   if (verified !== undefined) {
     const names = new Set([verified]);
@@ -125,10 +123,8 @@ function overlap(a: LandArgs, entries: readonly Entry[], ctx: PlanContext, subje
   if (!named(a, "plan_ref") && !local.some(([, r]) => r.get("event") === "implementation"))
     return null;
   try {
-    const hold = planRefusal(a, subject.project ?? "", local, {
-      ...ctx,
-      ownWork: ownWork(subject),
-    });
+    const own = { ...ctx, ownWork: ownWork(subject) };
+    const hold = planRefusal(a, subject.project ?? "", local, own);
     return typeof hold === "string" ? hold : null;
   } catch (error) {
     // The plan reader cannot establish overlap on incomplete local history.
@@ -171,31 +167,24 @@ function needsCorrection(view: ReturnType<typeof possibleReviewSpend>, subject: 
   });
 }
 
-type Input = {
-  a: LandArgs;
-  replay: LandArgs;
-  prepared: Prepared;
-  fields: LandingInputs["loaded"]["identity"];
-  targetPolicy: LandArgs;
-  assets: PolicyInput["assets"];
-};
+/** A PR or issue number named without a forge read, at the checkout's range. */
+function unreadPull(raw: string, a: LandArgs): { item: Input["item"]; state: Range } | undefined {
+  const [, repo = "", itemId] = pull.exec(raw) ?? [];
+  const [base, head] = [optStr(a, "base") ?? "", optStr(a, "head") ?? ""];
+  if (itemId === undefined) return undefined;
+  return { item: { repo, itemId }, state: { base, head, base_ref: "" } };
+}
 
-function forgeAdmission(
-  repo: string,
-  input: Input,
-  ctx: PlanContext,
-  entries: readonly Entry[],
-  present: Set<string>,
-  emit: (s: string) => void,
-): LandingStop | undefined {
-  const { a, replay, prepared, fields, targetPolicy, assets } = input;
-  const name = optStr(fields, "Repo-name") ?? null;
-  let subject = acquireSubject(prepared, repo, name, ctx, entries, present);
+function forgeAdmission(repo: string, input: Input, ctx: PlanContext, entries: readonly Entry[]) {
+  const { a, replay, targetPolicy, assets } = input;
+  let subject = acquireSubject(repo, input, ctx, entries);
   const options = reviewOptions({ map: assets, text: "" }, targetPolicy);
   const plans: Local[] = [];
-  const plan = overlap(a, entries, { ...ctx, plans }, subject);
-  if (plan !== null || plans.length > 1)
-    subject = holdPlans(subject, plans, optStr(a, "target") ?? "");
+  const given = a["plan"] === true ? replay : a;
+  const request = { given, raw: input.raw, live: named(a, "adapter") };
+  const plan = overlap(a, entries, { ...ctx, plans, request }, subject);
+  const target = optStr(a, "target") ?? "";
+  if (plan !== null || plans.length > 1) subject = holdPlans(subject, plans, target);
   const view = possibleReviewSpend(subject, {
     spendLimit: options.max_rounds,
     roundCounting: options.round_counting === "review" ? "review" : "patch",
@@ -209,16 +198,23 @@ function forgeAdmission(
     return end(
       "hold landing; ask the owner to confirm the repository move before retrying on the canonical ref",
     );
+  // Python asks for the change request URL when a saved forge state proves no review.
+  const proven =
+    input.raw.startsWith("github.com/") || subject.rows.some((r) => r.relation === "same");
+  if (named(a, "forge_state") && target !== "" && !tag && !proven && view.unresolved.length > 0) {
+    const retry = landCheckCommand(given, ["--target", target], ["target", "ref"]);
+    return end(`hold landing; retry: ${retry} --ref "$CHANGE_REQUEST_URL"`);
+  }
   if (plan !== null) return end(plan);
   const spent = view.possibleSpend >= view.spendLimit || reasons.includes("cap_decision");
-  if (conflict) return end(conflictAction(replay, ctx, subject, spent, emit));
+  if (conflict) return end(conflictAction(input, ctx, subject, spent));
   if (needsCorrection(view, subject)) return end("hold landing; " + correctionEdge(replay));
   return undefined;
 }
 
 export function forgeHistory(
   context: () => PlanContext,
-  opts: Omit<Input, "prepared" | "fields">,
+  opts: Options,
   pre: { prepared: Prepared | null; li: LandingInputs },
   direct: boolean | undefined,
   load: () => readonly Entry[],
@@ -237,15 +233,14 @@ export function forgeHistory(
       return true;
     },
     conflict: (repo: string) => {
-      if (direct !== true || !prepared || !named(opts.a, "adapter")) return undefined;
-      if (optStr(opts.replay, "ref") !== forgeRef(prepared.item)) return undefined;
-      history.present = new Set<string>();
-      const input = {
-        ...opts,
-        prepared: { item: prepared.item, state: prepared.state },
-        fields: li.loaded.identity,
-      };
-      return forgeAdmission(repo, input, context(), load(), history.present, emit);
+      const raw = optStr(opts.replay, "target") ?? optStr(opts.replay, "ref") ?? "";
+      const own = direct === true ? (prepared ?? unreadPull(raw, opts.a)) : undefined;
+      if (!own || (prepared && raw !== forgeRef(prepared.item))) return undefined;
+      const present = (history.present = new Set<string>());
+      const { base, head, base_ref, linked_issues: links = [] } = own.state;
+      const range = { raw, base, head, base_ref, links, item: own.item };
+      const input = { ...opts, ...range, present, emit, fields: li.loaded.identity };
+      return forgeAdmission(repo, input, context(), load());
     },
   };
   return history;

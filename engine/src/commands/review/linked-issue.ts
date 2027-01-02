@@ -1,14 +1,18 @@
-// Rows of the issues the adapter says this change closes: `evaluate_linked_issue_edge`.
-import { cleanRef } from "../../projection/clean-ref.ts";
+// Ledger rows for `linked-issue-edge.ts`, which owns every verdict on a linked issue.
 import { isList } from "../landing/forge/py-json.ts";
 import type { SourceRow } from "../shared/identity-sources.ts";
 import type { Entry } from "./ledger-read.ts";
+import {
+  classifyLiveSource,
+  collectLinkedIssueBlockers,
+  evaluateLinkedIssueEdge,
+  parseCanonicalIssueTarget,
+} from "./linked-issue-edge.ts";
 import type { Aliases, PyObject } from "./round-adapters.ts";
-import { canonProj, rowDigest } from "./round-scope.ts";
-import { provenRef, rowSource } from "./subject-identity.ts";
+import { rowDigest } from "./round-scope.ts";
+import { rowSource } from "./subject-identity.ts";
 
 const blockingResults = new Set(["findings", "blocking", "blocked", "fail", "failed", "redesign"]);
-const unfit = new Set(["ambiguous", "contradictory", "malformed"]);
 
 export function isBlocking(row: PyObject): boolean {
   const [result, findings] = [row.get("result"), row.get("findings")];
@@ -28,48 +32,40 @@ export const isEligibleReview = (row: PyObject): boolean =>
 export const isIssue = ({ derivation: { route } }: SourceRow): boolean =>
   route.ok && route.value.toLowerCase() === "issues";
 
-function names(source: SourceRow, issue: string) {
-  const { authority, kind, route } = source.derivation;
-  const github = issue.startsWith("github.com/");
-  if (!kind.ok && kind.code === "contradictory") return false;
-  if (route.ok ? !isIssue(source) && !github : unfit.has(route.code)) return false;
-  if (authority.ok && authority.source.shape !== "legacy") return provenRef(source) === issue;
-  if (!isIssue(source)) return false;
-  // A label keeps the URL or its flattened form, and a cut label has no spelling key.
-  const url = cleanRef(issue.replace("#", "/issues/"));
-  return source.keys.some((key) => {
-    const label = github ? key.toLowerCase() : key;
-    const path = label.replace("spelling:https:-", "").replace("spelling:http:-", "");
-    return path.replace("---issues-", "-issues-") === url;
-  });
-}
+const text = (row: PyObject, key: string) => {
+  const value = row.get(key);
+  return typeof value === "string" ? value : "";
+};
+type Change = Record<"raw" | "base" | "head", string> & { links: readonly string[] };
 
-type Change = { raw: string; project: string; base: string; head: string; aliases: Aliases };
-
-/** Blockers stay unresolved. One implementation and one clean review at the range prove the edge. */
+/** The ledger positions that the verified PR-to-issue edge, or a possible blocker on it, covers. */
 export function linkedIssueRows(
-  links: readonly string[],
-  { raw, project, base, head, aliases }: Change,
+  { raw: prTarget, base, head, links: liveLinks }: Change,
+  prProject: string,
+  aliases: Aliases,
   entries: readonly Entry[],
 ): Map<number, "same" | "unresolved"> {
   const found = new Map<number, "same" | "unresolved">();
-  const repo = raw.slice(0, raw.indexOf("#") + 1);
-  const issues = links.filter((l) => l !== raw && l.startsWith(repo));
-  if (issues.length === 0) return found;
-  const exact: number[] = [];
-  const [work, reviews] = [new Set<string>(), new Set<string>()];
-  for (const [position, row] of entries) {
-    if (canonProj(row.get("repo"), aliases) !== project) continue;
+  if (liveLinks.length === 0) return found;
+  const rows = entries.map(([position, row]) => {
     const digest = rowDigest(row);
-    const source = rowSource(row, position, digest);
-    if (!issues.some((issue) => names(source, issue))) continue;
-    if (isBlocking(row)) found.set(position, "unresolved");
-    if (row.get("base") !== base || row.get("head") !== head) continue;
-    exact.push(position);
-    if (row.get("event") === "implementation") work.add(digest);
-    else if (isEligibleReview(row)) reviews.add(digest);
-  }
-  if (found.size === 0 && new Set(links).size === 1 && work.size === 1 && reviews.size === 1)
-    for (const position of exact) found.set(position, "same");
+    const [event, from, to] = [text(row, "event"), text(row, "base"), text(row, "head")];
+    const marks = { eligibleReview: isEligibleReview(row), blocking: isBlocking(row) };
+    const { keys, derivation } = rowSource(row, position, digest);
+    return { ...marks, row: { keys, derivation }, event, base: from, head: to, digest, position };
+  });
+  const mark = (digests: readonly string[], relation: "same" | "unresolved") => {
+    for (const r of rows) if (digests.includes(r.digest)) found.set(r.position, relation);
+  };
+  const query = { prTarget, prProject, liveLinks, liveSource: classifyLiveSource("adapter") };
+  const scope = { rows, aliases, verifiedBase: base, verifiedHead: head };
+  const verdict = evaluateLinkedIssueEdge({ ...query, ...scope });
+  mark(verdict.possibleBlockers, "unresolved");
+  const issue = parseCanonicalIssueTarget(verdict.edge?.issueTarget);
+  if (issue === undefined) return found;
+  // A granted edge has no blockers, so the collector can list its rows at the range.
+  const exact = rows.filter((r) => r.base === base && r.head === head);
+  const listed = exact.map((r) => ({ ...r, blocking: true }));
+  mark(collectLinkedIssueBlockers(listed, [issue], prProject, aliases), "same");
   return found;
 }

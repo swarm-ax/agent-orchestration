@@ -23,6 +23,8 @@ export type PlanContext = {
   ownWork?: readonly Range[];
   /** Collects the plan that matches, or every reviewed plan at any base when several do. */
   plans?: Local[];
+  /** The arguments to repeat and the item, as the request names them; `live` with a forge read. */
+  request?: { given: LandArgs; raw: string; live: boolean };
 };
 type Request = { project: string; base: string; head: string };
 type Range = Request & { position: number };
@@ -36,6 +38,7 @@ function sha(value: unknown) {
 }
 
 const text = (a: LandArgs, key: string) => optStr(a, key) ?? "";
+const projectOf = (repo: string | null, ctx: PlanContext) => aliasRepo(repo, ctx.aliases) ?? "";
 const ownWork = (ctx: PlanContext): Range[] => [...(ctx.ownWork ?? [])];
 const canonicalLinks = (links: unknown): links is unknown[] =>
   Array.isArray(links) && links.every((link) => normalizeCanonicalTarget(link) !== null);
@@ -191,9 +194,9 @@ export function planRefusal(
 ): string | null | PlanEvidence {
   const target = text(a, "target");
   const label = text(a, "plan_ref");
-  const project = aliasRepo(repo, ctx.aliases);
+  const project = projectOf(repo, ctx);
   const [base, head] = [sha(a["base"]), sha(a["head"])];
-  if (project === null || project === "" || base === head || !canonicalLinks(ctx.links))
+  if (project === "" || base === head || !canonicalLinks(ctx.links))
     throw new Defer("plan transfer live proof");
   const rows = index(entries, target, ctx);
   const plan = match(rows, { project, base, head }, ctx);
@@ -214,9 +217,11 @@ export function planRefusal(
         "operation receipt write_receipt adapter forge_state target merge_method".split(" "),
       )
     );
-  const prefix = `hold landing; local plan ${shellQuote(plan.label)} overlaps ${shellQuote(target)}; run `;
-  const retry = landCheckCommand(a, ["--plan-ref", plan.label], ["plan_ref"]);
-  if (plan.project === project && plan.tip === head) {
+  const { given, raw, live } = ctx.request ?? { given: a, raw: target, live: true };
+  const prefix = `hold landing; local plan ${shellQuote(plan.label)} overlaps ${shellQuote(raw)}; run `;
+  const retry = landCheckCommand(given, ["--plan-ref", plan.label], ["plan_ref"]);
+  const own = live && plan.project === project;
+  if (own && plan.tip === head) {
     if (plan.label === label) {
       if (!existingTransfer(entries, plan, target, ctx, rows.extended || ctx.links.length !== 0))
         return projection(entries, plan, target, ctx);
@@ -224,8 +229,8 @@ export function planRefusal(
     }
     return prefix + retry;
   }
-  const cap = formatRefswHoldAction(a, plan.label, target, base, head, ctx);
-  return plan.project === project ? cap + "; then run " + retry : cap;
+  const cap = formatRefswHoldAction(a, plan.label, raw, base, head, ctx);
+  return own ? cap + "; then run " + retry : cap;
 }
 
 function formatRefswHoldAction(
