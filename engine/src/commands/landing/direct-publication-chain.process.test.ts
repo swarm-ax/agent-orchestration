@@ -3,9 +3,9 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS } from "../../../tooling/process-timeout.fixture.ts";
 import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
 import { parseLandCheck } from "../shared/namespace.ts";
-import { runWithoutPython } from "../shared/standalone.ts";
 import * as p8 from "./entry-p8.ts";
 import { landCheckCmd, nodeCompositorPorts } from "./entry-p9b.ts";
 import {
@@ -138,13 +138,11 @@ export function makeDirectFixture(
     writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
   };
   const native: DirectFx["native"] = (more = {}) =>
-    (mode === "external" ? runWithoutPython : <T>(run: () => T) => run())(() =>
-      landCheckCmd(["land-check", ...args], {
-        cwd: repo,
-        env: { ...env, ...more.env },
-        ...(more.exec ? { exec: more.exec } : {}),
-      }),
-    );
+    landCheckCmd(["land-check", ...args], {
+      cwd: repo,
+      env: { ...env, ...more.env },
+      ...(more.exec ? { exec: more.exec } : {}),
+    });
   const python: DirectFx["python"] = (more = {}) => runPy(args, repo, { ...env, ...more });
   const receiptText = () => readFileSync(receipt, "utf8");
   const lateFinding = (runId = "late-block") => {
@@ -178,7 +176,7 @@ export function makeDirectFixture(
       ],
       cwd: repo,
       env: { ...env, AO_ENGINE: "python" },
-      timeoutMs: 40_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
       input: new Uint8Array(),
     });
     assert.ok(res.kind === "exit" && res.status === 0, JSON.stringify(res));
@@ -196,7 +194,7 @@ with base.reviews_lock(orch, ${JSON.stringify(ledger)}):
       args: ["-c", code],
       cwd: repo,
       env: { ...env, AO_ENGINE: "python" },
-      timeoutMs: 40_000,
+      timeoutMs: PROCESS_HANG_TIMEOUT_MS,
       input: new Uint8Array(),
     });
     assert.ok(res.kind === "exit" && res.status === 0, JSON.stringify(res));
