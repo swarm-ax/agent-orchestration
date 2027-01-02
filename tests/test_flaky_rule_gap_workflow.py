@@ -28,12 +28,13 @@ class FlakyRuleGapWorkflow(unittest.TestCase):
         self.text = read("flaky-rule-gap")
         self.jobs = jobs(self.text)
 
-    def test_triggers_scope_push_to_engine_and_preserve_dispatch(self):
+    def test_triggers_keep_unfiltered_main_push_and_preserve_dispatch(self):
         triggers = self.text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["push", "workflow_dispatch"])
         push = triggers.split("  push:\n", 1)[1].split("  workflow_dispatch:\n", 1)[0]
         self.assertIn("    branches: [main]\n", push)
-        self.assertEqual(re.findall(r"(?m)^      - (.+)$", push), ["engine/**"])
+        self.assertNotIn("paths:", push)
+        self.assertNotIn("paths-ignore:", push)
         dispatch = triggers.split("  workflow_dispatch:\n", 1)[1]
         self.assertIn("green_pair:", dispatch)
 

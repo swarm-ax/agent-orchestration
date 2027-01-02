@@ -2,8 +2,6 @@ name: Flaky test rule-gap pilot
 on:
   push:
     branches: [main]
-    paths:
-      - engine/**
   workflow_dispatch:
     inputs:
       green_pair: { type: string, required: true, description: "Validated bisection evidence" }
