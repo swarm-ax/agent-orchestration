@@ -13,6 +13,32 @@ export type ProbeTarget = ReturnType<typeof defaults.prepareTargets>[number];
 export const listP = (a: YamlMap): YamlMap[] =>
   Array.isArray(a.get("providers")) ? (a.get("providers") as YamlValue[]).filter(h.isMap) : [];
 
+const WINDOW_KEYS = [
+  "used_percent",
+  "window",
+  "resets_at",
+  "observed_at",
+  "informational",
+  "status",
+] as const;
+
+function orderedWindow(w: Record<string, unknown>): Map<string, pe.YamlFieldValue> {
+  const out = new Map<string, pe.YamlFieldValue>();
+  for (const k of WINDOW_KEYS)
+    if (Object.hasOwn(w, k) && w[k] !== undefined) out.set(k, w[k] as pe.YamlFieldValue);
+  for (const [k, v] of Object.entries(w))
+    if (!out.has(k) && v !== undefined) out.set(k, v as pe.YamlFieldValue);
+  return out;
+}
+
+function orderedFields(raw: Record<string, unknown>): pe.ProviderFields {
+  if (!Array.isArray(raw["windows"])) return raw as pe.ProviderFields;
+  return {
+    ...(raw as Record<string, pe.YamlFieldValue>),
+    windows: (raw["windows"] as Record<string, unknown>[]).map(orderedWindow),
+  };
+}
+
 export function mergeActs(
   { next: nextIn, assets: admitted }: Pick<ProbeContext["refresh"], "next" | "assets">,
   st: ProbeContext,
@@ -52,7 +78,7 @@ export function mergeActs(
     next = pe.editProviderLines(
       next,
       act.pid,
-      m.fields as pe.ProviderFields,
+      orderedFields(m.fields),
       st.nowIso,
       m.clear,
       admitted,

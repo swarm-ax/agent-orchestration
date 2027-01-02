@@ -44,7 +44,7 @@ export function planProbeEvidence(
       const stamps = new Map<string, bigint>();
       const { rows, cachePresent } = readEvidence(ledger, {
         useCache: env.AO_LEDGER_CACHE !== "0",
-        fresh: p.fresh && !pendingWork() && !committed,
+        fresh: p.fresh,
         fail: (kind, reason, cacheDependent, cause) => {
           if (isRecoverableReadFailure(kind, cause, pendingWork(), committed) && !cacheDependent)
             throw new EvidenceUnavailable();
@@ -62,6 +62,15 @@ export function planProbeEvidence(
   };
   const initial = lines(false);
   return (committed) => (committed === true ? lines(true) : initial);
+}
+
+export function checkFreshCapabilityCache(
+  p: { capabilities: boolean; fresh: boolean },
+  env: NonNullable<ProbeCapabilitiesOptions["env"]>,
+  historyKind: string,
+): void {
+  if (p.capabilities && p.fresh && env.AO_LEDGER_CACHE !== "0" && historyKind === "append")
+    deferNow("capability cache refresh needs Python");
 }
 
 export function checkCapabilityConfiguration(

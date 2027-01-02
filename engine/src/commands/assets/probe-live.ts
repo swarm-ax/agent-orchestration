@@ -327,6 +327,7 @@ export function runLiveProbeCommand(
       live ? undefined : known.rows,
       options?.onQuotaSamples,
     );
+    defaults.checkFreshCapabilityCache(p, env, history.kind);
     return defaults
       .readyProbe(pre.raw, live, (mark) => {
         const state = { ...initial, ...known, history };
