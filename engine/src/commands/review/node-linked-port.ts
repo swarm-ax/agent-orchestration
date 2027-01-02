@@ -303,10 +303,10 @@ function checkRangePairs(
     return undefined;
   }
   try {
-    if (rev.truthy(row.delta_from)) {
-      const adv = emptyDeltaAction(pair, row, pairs, options, earlierRows);
-      if (adv !== undefined) return `hold review; ${adv}`;
-    }
+    const adv = rev.truthy(row.delta_from)
+      ? emptyDeltaAction(pair, row, pairs, options, earlierRows)
+      : undefined;
+    if (adv !== undefined) return `hold review; ${adv}`;
     validateResolutionRanges(pair, row, pairs, options, earlierRows);
     return undefined;
   } catch (err) {
@@ -315,35 +315,58 @@ function checkRangePairs(
   }
 }
 
+function assertDistinctRuns(
+  all: readonly rev.Recorded[],
+  turn: Pick<rev.Recorded, "ref" | "row">,
+  idx: number,
+): void {
+  const seen = new Map<string, string>();
+  const add = (ref: string, row: rev.Row) => {
+    const k = rev.runKey(row.run_id);
+    if (k !== undefined && (seen.get(k) ?? ref) !== ref) throw new rev.Defer("run under two refs");
+    if (k !== undefined) seen.set(k, ref);
+  };
+  for (let j = 0; j < all.length; j++) {
+    const entry = all[j];
+    if (entry !== undefined) add(entry.ref, j === idx ? turn.row : entry.row);
+  }
+  if (idx < 0) add(turn.ref, turn.row);
+}
+
+function checkEarlierHistory(
+  row: rev.Row,
+  earlierEntries: readonly rev.Recorded[],
+  earlierRows: readonly rev.Row[],
+): void {
+  if (earlierEntries.some((r) => r.row.scope === "merge-resolution"))
+    throw new rev.Defer("merge-resolution resolution history is not ported");
+  if (earlierRows.some((r) => hasRangeDiff(r)))
+    throw new rev.Defer("range-diff resolution history is not ported");
+  if (rev.truthy(row.delta_from) && earlierRows.some((r) => rev.truthy(r.delta_from)))
+    throw new rev.Defer("chained delta resolution history requires Python");
+}
+
 /** Validates `--resolves` across PR and linked-issue rounds at the turn's original `at` position. */
 export function validateLinkedResolutions(i: LinkedValidateInput): string | undefined {
   const { turn: t, runs: rs, linked: l, options: o, retry: ry } = i;
   const all = rev.linkedRows(l.pr, l.issues);
   const idx = all.findIndex((r) => r.ref === t.ref && rev.sameRun(r.row.run_id, t.row.run_id));
-  const earlierEntries = idx < 0 ? all : all.slice(0, idx);
-  const own = new Set(l.pr);
+  if (rs.length > 0 || hasRangeDiff(t.row)) assertDistinctRuns(all, t, idx);
+  const [earlierEntries, own] = [idx < 0 ? all : all.slice(0, idx), new Set(l.pr)];
   const earlierRows = earlierEntries
     .filter((r) => !own.has(r) || r.ref === t.ref)
     .map((r) => r.row);
+  if (rs.length > 0) checkEarlierHistory(t.row, earlierEntries, earlierRows);
   if (hasRangeDiff(t.row)) {
     const rangeErr = checkRangeDiffTurn(i, earlierEntries, earlierRows);
     if (rangeErr !== undefined) return rangeErr;
   }
   if (rs.length === 0) return undefined;
-  if (earlierEntries.some((r) => r.row.scope === "merge-resolution"))
-    throw new rev.Defer("merge-resolution resolution history is not ported");
   const pair = resolvePair(i);
   const rng = (pairs: readonly (readonly [number, rev.Row])[]) =>
     checkRangePairs(pair, t.row, pairs, o, earlierRows);
   if (idx < 0) return rev.linkedResolutions(t, rs, l, o, ry, rng);
-  const seen = new Map<string, string>();
-  const rounds = all.map((r, j) => (j === idx ? { ...r, row: t.row } : r));
-  for (const { ref, row } of rounds) {
-    const k = rev.runKey(row.run_id);
-    if (k !== undefined && (seen.get(k) ?? ref) !== ref) throw new rev.Defer("run under two refs");
-    if (k !== undefined) seen.set(k, ref);
-  }
-  const up = rounds.slice(0, idx + 1);
+  const up = all.slice(0, idx + 1).map((r, j) => (j === idx ? { ...r, row: t.row } : r));
   const cts = rev.refRounds(
     up.map((r) => r.row),
     up.map((r) => r.ref),

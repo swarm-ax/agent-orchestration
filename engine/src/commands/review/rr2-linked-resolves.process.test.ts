@@ -73,6 +73,7 @@ function makeRepo(name: string) {
     "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n";
   const head1 = commit("app.ts", v1, "feat");
   const head2 = commit("app.ts", v1.replace("e = 5", "e = 6"), "fix");
+  const head3 = commit("app.ts", v1.replace("e = 5", "e = 8"), "fix-2");
   git("checkout", "-b", "empty-succ", head1);
   git("commit", "--allow-empty", "-m", "empty-followup");
   const emptyHead = git("rev-parse", "HEAD");
@@ -92,6 +93,7 @@ function makeRepo(name: string) {
     base,
     head1,
     head2,
+    head3,
     emptyHead,
     base2,
     mergeHead,
@@ -184,7 +186,16 @@ const findingRow = (
   });
 const cleanRow = (ref: string, runId: string, base: string, head: string, extra: Row = {}): Row =>
   roundRow(ref, runId, base, head, "clean", extra);
-
+const qualClean = (ref: string, runId: string, base: string, head: string): Row =>
+  cleanRow(ref, runId, base, head, {
+    provider: "p2",
+    model: "rev-b",
+    effort: "high",
+    family: "fam-b",
+    implementer: "impl-a",
+    author_family: "fam-a",
+    relation: "cross-family",
+  });
 const scopeRow = (ref: string, base: string, head: string, ts: string): Row => ({
   event: "implementation",
   repo: "demo",
@@ -199,12 +210,10 @@ const scopeRow = (ref: string, base: string, head: string, ts: string): Row => (
   ts,
   ref_identity: refIdentity("demo", ref),
 });
-
 const rnd = (ref: string, id: string, base: string, head: string, extra: readonly string[] = []) =>
   `--ref ${ref} --run-id ${id} --result clean --base ${base} --head ${head} --evidence ev-${id} --now 2026-12-25T10:00:00Z`
     .split(" ")
     .concat(extra);
-
 function runTs(
   argv: readonly string[],
   cwd: string,
@@ -226,7 +235,6 @@ function runTs(
   );
   return { rc, stdout: out.map((l) => `${l}\n`).join("") };
 }
-
 function runPy(argv: readonly string[], cwd: string, sb: Sandbox) {
   const r = spawnSync(
     "python3",
@@ -235,7 +243,6 @@ function runPy(argv: readonly string[], cwd: string, sb: Sandbox) {
   );
   return { rc: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
 }
-
 function pyEmptyDelta(
   cwd: string,
   sb: Sandbox,
@@ -259,7 +266,6 @@ function pyEmptyDelta(
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout) as string | null;
 }
-
 const pairOf = (cwd: string, env: Record<string, string>) => ({
   git: inputGit(cwd, env),
   repoDir: cwd,
@@ -280,6 +286,20 @@ const checkRes = (
     retry: () => "<retry>",
     ...extra,
   });
+const expectDeferNoWrite = (
+  argv: readonly string[],
+  cwd: string,
+  sb: Sandbox,
+  seed: string,
+  needle?: string,
+) => {
+  assert.throws(
+    () => runTs(argv, cwd, sb),
+    (e: unknown) => e instanceof Defer && (needle === undefined || e.message.includes(needle)),
+  );
+  assert.equal(fs.readFileSync(sb.ledger, "utf8"), seed);
+  assert.equal(fs.existsSync(`${sb.ledger}.reviews.lock.sqlite`), false);
+};
 
 void test("delta resolution across linked PR/issue rounds matches Python (valid, empty, missing diff)", () => {
   const repo = makeRepo("delta");
@@ -288,8 +308,6 @@ void test("delta resolution across linked PR/issue rounds matches Python (valid,
       findingRow(asIssue ? ISSUE_REF : "PR-1", "iss-r1", repo.base, repo.head1, asIssue),
       cleanRow("PR-1", "pr-base", repo.base, repo.head1),
     ]);
-
-  // 1. Non-empty valid delta resolves linked-issue finding.
   const [sbTs1, sbPy1] = sandboxes("delta-ok");
   seed(sbTs1, true);
   seed(sbPy1, false);
@@ -306,7 +324,6 @@ void test("delta resolution across linked PR/issue rounds matches Python (valid,
   assert.ok(tsOk.stdout.includes("resolved findings: iss-r1\naction: review complete\n"));
   assert.deepEqual(readRows(sbTs1.ledger).at(-1)?.resolves, ["iss-r1"]);
 
-  // 2. Empty delta is refused with byte-for-byte Python-matching message and zero writes.
   const [sbTs2, sbPy2] = sandboxes("delta-empty");
   const before = seed(sbTs2, true);
   seed(sbPy2, false);
@@ -322,10 +339,9 @@ void test("delta resolution across linked PR/issue rounds matches Python (valid,
   assert.ok(tsEmpty.stdout.includes(`delta ${repo.head1}..${repo.emptyHead} is empty`));
   assert.equal(fs.readFileSync(sbTs2.ledger, "utf8"), before);
 
-  // 3. Missing/failed git diff SHA returns byte-for-byte Python-matching refusal.
   const missingSha = "d".repeat(40);
   const prior = findingRow(ISSUE_REF, "iss-r1", repo.base, repo.head1, true);
-  const turnRow: Row = cleanRow("PR-1", "pr-r4", repo.base, repo.head2, { delta_from: missingSha });
+  const turnRow = cleanRow("PR-1", "pr-r4", repo.base, repo.head2, { delta_from: missingSha });
   const tsMissing = checkRes(
     "PR-1",
     turnRow,
@@ -339,14 +355,13 @@ void test("delta resolution across linked PR/issue rounds matches Python (valid,
 
 void test("cross-range resolution across linked PR/issue rounds matches Python", () => {
   const repo = makeRepo("cross");
-  const cases: readonly [string, string, string, number][] = [
+  for (const [label, base, head, wantRc] of [
     ["same-tree-succ", repo.base, repo.emptyHead, 0],
     ["auto-merge", repo.base2, repo.mergeHead, 0],
     ["rebased-cross-base", repo.base2, repo.rebasedAmended, 0],
     ["out-of-range", repo.base, repo.head2, 1],
     ["unpaired-cross-base", repo.base2, repo.unpairedHead, 1],
-  ];
-  for (const [label, base, head, wantRc] of cases) {
+  ] as const) {
     const [sbTs, sbPy] = sandboxes(`x-${label}`);
     const seedTs = writeRows(sbTs.ledger, [
       findingRow(ISSUE_REF, "iss-r1", repo.base, repo.head1, true),
@@ -375,15 +390,15 @@ const rdArgs = (
   repo: ReturnType<typeof makeRepo>,
   extra: readonly string[],
 ) =>
-  rnd(ref, "pr-r2", repo.base2, repo.rebasedFix, [
-    "--rebase-from",
-    `${repo.base}..${repo.head1}`,
-    "--resolves",
-    "iss-r1",
-    "--catalog",
-    sb.catalog,
-    ...extra,
-  ]);
+  rnd(
+    ref,
+    "pr-r2",
+    repo.base2,
+    repo.rebasedFix,
+    `--rebase-from ${repo.base}..${repo.head1} --resolves iss-r1 --catalog ${sb.catalog}`
+      .split(" ")
+      .concat(extra),
+  );
 
 void test("range-diff linked-issue resolution turn (valid & rejected) matches Python", () => {
   const repo = makeRepo("rangediff");
@@ -392,15 +407,7 @@ void test("range-diff linked-issue resolution turn (valid & rejected) matches Py
     writeRows(sb.ledger, [
       scopeRow(ref, repo.base, repo.head1, "2026-12-25T08:50:00+00:00"),
       scopeRow(ref, repo.base2, repo.rebasedFix, "2026-12-25T08:55:00+00:00"),
-      cleanRow(ref, "pr-r1", repo.base, repo.head1, {
-        provider: "p2",
-        model: "rev-b",
-        effort: "high",
-        family: "fam-b",
-        implementer: "impl-a",
-        author_family: "fam-a",
-        relation: "cross-family",
-      }),
+      qualClean(ref, "pr-r1", repo.base, repo.head1),
       findingRow(
         asIssue ? ISSUE_REF : ref,
         "iss-r1",
@@ -410,8 +417,6 @@ void test("range-diff linked-issue resolution turn (valid & rejected) matches Py
         "2026-12-25T09:10:00+00:00",
       ),
     ]);
-
-  // 1. Valid range-diff + linear delta resolving linked-issue finding on base2..rebasedHead.
   const [sbTs1, sbPy1] = sandboxes("rd-ok");
   seed(sbTs1, true);
   seed(sbPy1, false);
@@ -427,7 +432,6 @@ void test("range-diff linked-issue resolution turn (valid & rejected) matches Py
   const written = readRows(sbTs1.ledger).at(-1);
   assert.deepEqual([written?.scope, written?.resolves], ["range-diff", ["iss-r1"]]);
 
-  // 2. Rejected: --rebase-from + --resolves without --delta-from, and wrong --implementer.
   for (const [label, flags, expectText] of [
     [
       "nodelta",
@@ -453,7 +457,6 @@ void test("range-diff linked-issue resolution turn (valid & rejected) matches Py
     assert.equal(fs.readFileSync(sbT.ledger, "utf8"), before, label);
   }
 
-  // 3. Direct merge-resolution turn with MergeEvidenceContext rejects --resolves cleanly.
   const mergeCtx: MergeEvidenceContext = {
     git: inputGit(repo.cwd, sbTs1.env),
     repoDir: repo.cwd,
@@ -489,45 +492,39 @@ void test("negative controls: missing PairCtx, adjudication_ids, two-ref run def
   const issFinding = findingRow(ISSUE_REF, "iss-r1", repo.base, repo.head1, true);
   const linked = { pr: [], issues: [{ at: 0, ref: ISSUE_REF, row: issFinding }] };
 
-  // 1. Missing PairCtx still defers cleanly for delta and cross-range.
   for (const row of [
     cleanRow("PR-1", "r2", repo.base, repo.head2, { delta_from: repo.head1 }),
     cleanRow("PR-1", "r2", repo.base, repo.emptyHead),
   ])
     assert.throws(() => checkRes("PR-1", row, ["iss-r1"], linked), Defer);
 
-  // 2. adjudication_ids on linked issue keeps deferring with zero writes and zero lockfiles.
-  const adjSeed = `${JSON.stringify({ ...issFinding, adjudication_ids: ["adj-1"] })}\n`;
-  fs.writeFileSync(sb.ledger, adjSeed);
-  assert.throws(
-    () =>
-      runTs(
-        rnd("PR-1", "pr-r2", repo.base, repo.emptyHead, ["--resolves", "iss-r1"]),
-        repo.cwd,
-        sb,
-      ),
-    Defer,
+  const adjSeed = writeRows(sb.ledger, [{ ...issFinding, adjudication_ids: ["adj-1"] }]);
+  expectDeferNoWrite(
+    rnd("PR-1", "pr-r2", repo.base, repo.emptyHead, ["--resolves", "iss-r1"]),
+    repo.cwd,
+    sb,
+    adjSeed,
   );
-  assert.equal(fs.readFileSync(sb.ledger, "utf8"), adjSeed);
-  assert.equal(fs.existsSync(`${sb.ledger}.reviews.lock.sqlite`), false);
 
-  // 3. Same run_id under both PR and issue still defers even when PairCtx is provided.
   const prSame = findingRow("PR-1", "iss-r1", repo.base, repo.head1, false);
   const twoRef = {
     pr: [{ at: 0, ref: "PR-1", row: prSame }],
     issues: [{ at: 1, ref: ISSUE_REF, row: issFinding }],
   };
-  const emptyPr = cleanRow("PR-1", "pr-r2", repo.base, repo.emptyHead);
-  assert.throws(() => checkRes("PR-1", emptyPr, ["iss-r1"], twoRef, { pair }), Defer);
+  assert.throws(
+    () =>
+      checkRes("PR-1", cleanRow("PR-1", "pr-r2", repo.base, repo.emptyHead), ["iss-r1"], twoRef, {
+        pair,
+      }),
+    Defer,
+  );
 
-  // 4. #1729 r2 rule intact: an issue round cannot clear a PR finding even with valid PairCtx.
   const prFinding = findingRow("PR-1", "pr-f1", repo.base, repo.head1, false);
-  const prOnly = { pr: [{ at: 0, ref: "PR-1", row: prFinding }], issues: [] };
   const refused = checkRes(
     ISSUE_REF,
     cleanRow(ISSUE_REF, "iss-r2", repo.base, repo.emptyHead),
     ["pr-f1"],
-    prOnly,
+    { pr: [{ at: 0, ref: "PR-1", row: prFinding }], issues: [] },
     { pair },
   );
   assert.ok(
@@ -535,4 +532,68 @@ void test("negative controls: missing PairCtx, adjudication_ids, two-ref run def
       refused.startsWith("--resolves pr-f1 requires an earlier findings run for this item"),
     refused,
   );
+});
+
+void test("R1 F1: unverified linked range-diff/delta history never widens deltaCoverage", () => {
+  const repo = makeRepo("r1-f1");
+  const f1Args = rnd(
+    "PR-1",
+    "pr-r3",
+    repo.base,
+    repo.head3,
+    `--delta-from ${repo.head2} --resolves iss-f1`.split(" "),
+  );
+  const sbRd = makeSandbox("r1-f1-rd");
+  const rdSeed = writeRows(sbRd.ledger, [
+    findingRow(ISSUE_REF, "iss-f1", repo.base, repo.head1, true),
+    cleanRow(ISSUE_REF, "iss-bad-rd", repo.base, repo.head2, {
+      scope: "range-diff",
+      old_base: repo.base2,
+      old_head: repo.rebasedHead,
+      delta_from: repo.head1,
+      ref_identity: ISSUE_ID,
+    }),
+    cleanRow("PR-1", "pr-base", repo.base, repo.head2),
+  ]);
+  expectDeferNoWrite(f1Args, repo.cwd, sbRd, rdSeed, "range-diff resolution history");
+
+  const sbChain = makeSandbox("r1-f1-chain");
+  const chainSeed = writeRows(sbChain.ledger, [
+    findingRow(ISSUE_REF, "iss-f1", repo.base, repo.head1, true),
+    cleanRow(ISSUE_REF, "iss-d2", repo.base, repo.head2, {
+      delta_from: repo.head1,
+      ref_identity: ISSUE_ID,
+    }),
+    cleanRow("PR-1", "pr-base", repo.base, repo.head2),
+  ]);
+  expectDeferNoWrite(f1Args, repo.cwd, sbChain, chainSeed, "chained delta resolution history");
+});
+
+void test("R1 F2: duplicate run_id across PR + linked issue + --rebase-from without delta defers before lock", () => {
+  const repo = makeRepo("r1-f2");
+  const sb = makeSandbox("r1-f2");
+  const ref = "feat-202";
+  const seed = writeRows(sb.ledger, [
+    scopeRow(ref, repo.base, repo.head1, "2026-12-25T08:50:00+00:00"),
+    scopeRow(ref, repo.base2, repo.rebasedFix, "2026-12-25T08:55:00+00:00"),
+    qualClean(ref, "dup-r1", repo.base, repo.head1),
+    findingRow(
+      ISSUE_REF,
+      "dup-r1",
+      repo.base2,
+      repo.rebasedHead,
+      true,
+      "2026-12-25T09:10:00+00:00",
+    ),
+  ]);
+  const f2Args = rnd(
+    ref,
+    "pr-r2",
+    repo.base2,
+    repo.rebasedFix,
+    `--rebase-from ${repo.base}..${repo.head1} --resolves dup-r1 --implementer impl-a --reviewer p:rev-b@high --catalog ${sb.catalog}`.split(
+      " ",
+    ),
+  );
+  expectDeferNoWrite(f2Args, repo.cwd, sb, seed, "run under two refs");
 });
