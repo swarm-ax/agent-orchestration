@@ -120,11 +120,12 @@ function assertParity(
   ref: string,
   mode: readonly string[],
   rows: readonly Row[],
-  opts: { assets?: string; rc?: number; lineage?: boolean } = {},
+  opts: { assets?: string; rc?: number; lineage?: boolean; holdRef?: string | undefined } = {},
 ) {
   const sb = makeBox(rows, opts.assets);
   const py = runPython(dir, argvFor(dir, ref, mode, sb.assets, sb.pyLedger), sb.env);
   assert.equal(py.rc, opts.rc ?? 0, py.stdout + py.stderr);
+  const beforeFiles = readdirSync(dirname(sb.tsLedger));
   const lockMeter = new LockMeter();
   const ts = runReviewRoundCommand(argvFor(dir, ref, mode, sb.assets, sb.tsLedger), {
     cwd: dir,
@@ -133,6 +134,20 @@ function assertParity(
     lockMeter,
   });
   assert.equal(ts.status, "handled", JSON.stringify({ ts, py }));
+  if (opts.holdRef !== undefined) {
+    assert.deepEqual([ts.exitCode, ts.stderr], [3, ""], ts.stdout);
+    assert.ok(
+      ts.stdout.startsWith("action: hold review-round; ") &&
+        ts.stdout.includes("names no verified repository") &&
+        ts.stdout.includes("nothing was written;") &&
+        ts.stdout.includes(`run orch.py review-round --ref '${opts.holdRef}' `),
+      ts.stdout,
+    );
+    assert.equal(readFileSync(sb.tsLedger, "utf8"), sb.content);
+    assert.deepEqual(readdirSync(dirname(sb.tsLedger)), beforeFiles);
+    assert.equal(lockMeter.attempts, 0);
+    return;
+  }
   assert.equal(ts.exitCode, py.rc);
   if (py.rc === 0) assert.ok(lockMeter.attempts > 0, `expected lock attempts > 0 on write`);
   const own = (s: string) => s.replaceAll(sb.pyLedger, "<L>").replaceAll(sb.tsLedger, "<L>");
@@ -216,7 +231,9 @@ void test("Family 1: issue, plain local, and !tied absent RI pass with parity; i
     { event: "select", repo: "app-two", ref: "#1403", ts: TS },
   ]);
   for (const ref of ["#1403", "1403", "PR-#1403"]) {
-    assertParity(appOne.cwd, ref, SELF, [foreignB({ ref_identity: issueIdB() })]);
+    assertParity(appOne.cwd, ref, SELF, [foreignB({ ref_identity: issueIdB() })], {
+      holdRef: A_REF,
+    });
   }
   assertDefer(appOne.cwd, A_REF, SELF, [
     {
