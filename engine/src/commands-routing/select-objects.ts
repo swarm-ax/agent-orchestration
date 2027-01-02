@@ -76,8 +76,7 @@ export function objectProbe(
   const alternates = join(dir, "info", "alternates");
   const pack = join(dir, "pack");
   const loose = new Set<string>();
-  const batchPresentLoose = new Set<string>();
-  const batchNeedsCheck = new Set<string>();
+  const batchPresent = new Set<string>();
   const batchMissing = new Set<string>();
   let batched = false;
   let batchBroken = false;
@@ -115,6 +114,8 @@ export function objectProbe(
     if (check.code !== 1) deferNow("Git object lookup failed");
     return conflictDefer("Git loose object disappeared during lookup");
   };
+  const checkPresent = (oid: string): boolean =>
+    isLooseAbsent(loosePath(oid)) ? verifyPresent(oid) : true;
   const singleLookup = (oid: string): boolean => {
     const found = git(["cat-file", "-e", oid]);
     if (found.stderr !== "" || (found.code !== 0 && found.code !== 1))
@@ -149,10 +150,7 @@ export function objectProbe(
     return { present, missing: missingOids, requestedPresent };
   };
   const isKnown = (oid: string): boolean =>
-    batchPresentLoose.has(oid) ||
-    batchNeedsCheck.has(oid) ||
-    batchMissing.has(oid) ||
-    loose.has(loosePath(oid));
+    batchPresent.has(oid) || batchMissing.has(oid) || loose.has(loosePath(oid));
   const collectBatch = (requested: string, extras: readonly string[]): string[] => {
     const seen = new Set<string>([requested]);
     const unique: string[] = [requested];
@@ -178,14 +176,12 @@ export function objectProbe(
       deferNow("Git object lookup failed");
     }
     for (const oid of parsed.missing) batchMissing.add(oid);
+    // Defer loose-object lstat until query time so an unreadable fanout dir on an
+    // unqueried speculative row cannot defer selection.
     for (const oid of parsed.present) {
-      // Never infer packed presence from an absent loose file: a concurrent git prune
-      // between batch-check and lstat looks identical to a packed object. Verify via cat-file -e.
-      if (!isLooseAbsent(loosePath(oid))) batchPresentLoose.add(oid);
-      else if (oid !== requested && batchNeedsCheck.size < MAX_BATCH_OIDS) batchNeedsCheck.add(oid);
+      if (oid !== requested && batchPresent.size < MAX_BATCH_OIDS) batchPresent.add(oid);
     }
-    if (parsed.requestedPresent)
-      return batchPresentLoose.has(requested) ? true : verifyPresent(requested);
+    if (parsed.requestedPresent) return checkPresent(requested);
     sealMissing(requested);
     return false;
   };
@@ -193,11 +189,7 @@ export function objectProbe(
     if (!isHexOid(oid, oidLength)) deferNow("unsupported Git object format");
     if (loose.has(loosePath(oid))) return false;
     if (batchBroken) return singleLookup(oid);
-    if (batchNeedsCheck.has(oid)) return verifyPresent(oid);
-    if (batchPresentLoose.has(oid)) {
-      if (!isLooseAbsent(loosePath(oid))) return true;
-      return verifyPresent(oid);
-    }
+    if (batchPresent.has(oid)) return checkPresent(oid);
     if (batchMissing.has(oid)) {
       batchMissing.delete(oid);
       sealMissing(oid);

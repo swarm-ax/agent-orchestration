@@ -254,3 +254,49 @@ await test("truncated pack file with stderr error defers instead of caching miss
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+await test("F1: unreadable loose fanout dir only defers when the OID itself is queried", async () => {
+  const root = mkdtempSync(join(tmpdir(), "select-unreadable-fanout-"));
+  let fanoutDir: string | undefined;
+  try {
+    const git: Parameters<typeof objectProbe>[0] = (args, input) => {
+      const r = spawnSync("git", args, { cwd: root, input, encoding: null });
+      const stdoutBytes = Buffer.from(r.stdout);
+      const stdout = stdoutBytes.toString("utf8");
+      return {
+        code: r.status ?? -1,
+        stdout,
+        stderr: Buffer.from(r.stderr).toString("utf8"),
+        text: stdout,
+        stdoutBytes,
+      };
+    };
+    assert.equal(git(["init"]).code, 0);
+    writeFileSync(join(root, "h.txt"), "healthy-packed\n");
+    const packed = git(["hash-object", "-w", "h.txt"]).stdout.trim();
+    const packDir = join(root, ".git", "objects", "pack");
+    mkdirSync(packDir, { recursive: true });
+    assert.equal(
+      git(["pack-objects", "-q", ".git/objects/pack/healthy"], Buffer.from(packed + "\n")).code,
+      0,
+    );
+    assert.equal(git(["prune-packed"]).code, 0);
+    fanoutDir = join(root, ".git", "objects", packed.slice(0, 2));
+    mkdirSync(fanoutDir, { recursive: true });
+    chmodSync(fanoutDir, 0o000);
+    await stablePack(packDir);
+
+    const journal = new ReadJournal();
+    const missingOid = "1".padStart(40, "0");
+    const probe = objectProbe(git, {}, journal, () => [missingOid, packed]);
+    assert.equal(probe(missingOid), false);
+    assert.equal(journal.verify(), true);
+    // Counterexample: querying the OID whose fanout directory is unreadable still defers.
+    assert.throws(() => probe(packed), {
+      message: "Git loose object is not readable",
+    });
+  } finally {
+    if (fanoutDir !== undefined) chmodSync(fanoutDir, 0o755);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

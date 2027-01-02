@@ -313,3 +313,42 @@ await test("F1: ignored quota-sample pointing to a truncated pack does not poiso
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+await test("F1: ignored quota-sample in healthy pack with unreadable loose fanout dir does not defer missing handback-receipt", async () => {
+  const root = mkdtempSync(join(tmpdir(), "select-f1-unreadable-fanout-"));
+  let fanoutDir: string | undefined;
+  try {
+    const f = baseFixture(root);
+    const g = (args: string[], input?: string) =>
+      execFileSync(
+        "git",
+        ["-c", "user.name=T", "-c", "user.email=t@e", "-c", "gc.auto=0", ...args],
+        { cwd: f.work, env: f.env, input, encoding: "utf8" },
+      ).trim();
+    const packed = g(["commit-tree", "HEAD^{tree}", "-m", "ignored-healthy-packed"]);
+    g(["pack-objects", "-q", ".git/objects/pack/healthy"], packed + "\n");
+    g(["prune-packed"]);
+    fanoutDir = join(f.objects, packed.slice(0, 2));
+    mkdirSync(fanoutDir, { recursive: true });
+    chmodSync(fanoutDir, 0o000);
+    await stablePack(join(f.objects, "pack"));
+
+    const rows = [
+      { ...HANDBACK, head: "1".padStart(40, "0") },
+      { event: "quota-sample", repo: "grove", ref: "#7", head: packed },
+    ];
+    writeFileSync(f.ledger, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    resetWrite();
+    const res = runSelect(ARGS, {
+      cwd: f.work,
+      repoRoot: f.work,
+      assetsPath: f.assetsPath,
+      env: f.env,
+    });
+    assert.equal(res.kind, "handled");
+    assert.equal(res.exitCode, 0);
+  } finally {
+    if (fanoutDir !== undefined) chmodSync(fanoutDir, 0o755);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
