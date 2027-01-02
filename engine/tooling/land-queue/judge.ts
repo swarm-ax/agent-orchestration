@@ -114,7 +114,7 @@ export async function finalizeFailedBatch(
   prefix: "land/batch-" | "land/shadow-",
   deps: Pick<Deps, "actions" | "now">,
   finalize: (verdict?: Verdict) => Promise<string[]>,
-): Promise<{ lines: string[]; cancel: boolean }> {
+): Promise<{ lines: string[]; cancel: boolean; handled: boolean }> {
   const { batchId, candidateSha, runId, runAttempt, failedSuite } = input;
   const { wal } =
     state
@@ -127,7 +127,11 @@ export async function finalizeFailedBatch(
           batch.tempBranch === `${prefix}${batchId}`,
       ) ?? {};
   if (wal === undefined)
-    return { lines: [`batch ${batchId} is no longer active; nothing to do`], cancel: false };
+    return {
+      lines: [`batch ${batchId} is no longer active; nothing to do`],
+      cancel: false,
+      handled: true,
+    };
   // These are written by the finalizers before requesting cancellation. A retry increments
   // the expected attempt; a backoff closes that attempt without requesting another retry.
   const expectedAttempt = wal.attempt + wal.infraRetries;
@@ -135,20 +139,36 @@ export async function finalizeFailedBatch(
     runAttempt < expectedAttempt ||
     (runAttempt === expectedAttempt && (wal.notBeforeMs ?? 0) > 0)
   )
-    return { lines: [`batch ${batchId} already judged in attempt ${runAttempt}`], cancel: false };
+    return {
+      lines: [`batch ${batchId} already judged in attempt ${runAttempt}`],
+      cancel: false,
+      handled: true,
+    };
   let verdict: Verdict | undefined;
   if (failedSuite !== undefined) {
     if (runAttempt !== expectedAttempt)
-      return { lines: ["manual rerun: the final judge will use all suite results"], cancel: false };
+      return {
+        lines: ["manual rerun: the final judge will use all suite results"],
+        cancel: false,
+        handled: false,
+      };
     verdict = await judge(deps, wal, input);
     const { decision } = verdict;
     if (decision.action !== "bisect" && decision.action !== "eject") {
       const detail =
         decision.action === "pass" ? "pass" : `${decision.action} (${decision.failureClass})`;
-      return { lines: [`${failedSuite}: ${detail}; deferring to the final judge`], cancel: false };
+      return {
+        lines: [`${failedSuite}: ${detail}; deferring to the final judge`],
+        cancel: false,
+        handled: false,
+      };
     }
   }
-  return { lines: await finalize(verdict), cancel: failedSuite !== undefined };
+  const lines = await finalize(verdict);
+  const cancel =
+    failedSuite !== undefined &&
+    ((await deps.actions.hasActiveSiblings?.(runId, failedSuite)) ?? true);
+  return { lines, cancel, handled: true };
 }
 
 export function parseResults(

@@ -5,9 +5,10 @@ import {
 } from "./dependency-download.ts";
 import type { FailureAnnotation } from "./failure-paths.ts";
 import { redact } from "./git-ops.ts";
-import type { StepObservation } from "./types.ts";
+import { DEFAULT_CONFIG as CONFIG, type StepObservation } from "./types.ts";
 
 const API = "https://api.github.com";
+const HOOK_SUITES = [...CONFIG.requiredSuites, ...CONFIG.optionalSuites];
 const AGGREGATES = [
   "validate / require-behaviour",
   "typescript / typescript",
@@ -37,6 +38,7 @@ type Run = { status: string; run_attempt: number; conclusion?: string | null };
 export type Actions = {
   run: (id: number) => Promise<Run | undefined>;
   badJobs: (id: number) => Promise<Job[]>;
+  hasActiveSiblings?: (id: number, failedSuite: string) => Promise<boolean>;
   jobLogTail?: (id: number) => Promise<string>;
 };
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
@@ -140,6 +142,21 @@ export function createActions(slug: string, token: string, transport: Transport 
       return Promise.all(
         page.jobs.filter(({ conclusion }) => !FINE.includes(conclusion)).map(annotate),
       );
+    },
+    async hasActiveSiblings(id, failedSuite) {
+      const url = `${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`;
+      try {
+        const page = (await get<{ total_count: number; jobs: RawJob[] }>(url))?.body;
+        if (page === undefined || !(page.total_count <= page.jobs.length)) return true;
+        const self = `on-fail-${failedSuite}`;
+        if (page.jobs.some((job) => job.name !== self && job.conclusion === null)) return true;
+        const done = new Set(
+          page.jobs.filter((job) => job.conclusion !== null).map((job) => job.name),
+        );
+        return HOOK_SUITES.some((suite) => suite !== failedSuite && !done.has(`on-fail-${suite}`));
+      } catch {
+        return true;
+      }
     },
   };
 }

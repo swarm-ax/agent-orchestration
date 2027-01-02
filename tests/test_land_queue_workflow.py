@@ -115,9 +115,9 @@ class LandQueueWorkflow(unittest.TestCase):
     def test_job_graph(self):
         self.assertEqual(set(self.jobs), {*CONTROL, *PREFLIGHT, *SUITES, "engine-build", *EARLY, "wake-after-backoff"})
         for name in FINAL:
-            dependencies = ("plan", *PREFLIGHT, *SUITES)
-            if name == "certify-and-land":
-                dependencies += ("engine-build",)
+            suites = (*SUITES, "engine-build") if name == "certify-and-land" else SUITES
+            hooks = tuple(f"on-fail-{suite}" for suite in suites)
+            dependencies = ("plan", *PREFLIGHT, *suites, *hooks)
             self.assertIn(f"    needs: [{', '.join(dependencies)}]\n", self.jobs[name])
         for suite in SUITES:
             self.assertIn("needs.%s.result" % suite, self.jobs["finalize"])
@@ -171,21 +171,129 @@ class LandQueueWorkflow(unittest.TestCase):
                 self.assertIn("vars.LAND_QUEUE_PAUSED != 'true'", condition(body))
                 self.assertIn("    environment: land-queue-publisher\n", body)
         first, *rest = EARLY
+        self.assertIn("    outputs: &early-outputs\n      handled: ${{ steps.judge.outputs.handled }}\n",
+                      self.jobs[first])
         self.assertIn("    steps: &early-verdict\n      - *checkout\n      - *node\n", self.jobs[first])
+        self.assertIn("      - name: Judge the failed suite and stop sibling jobs\n        id: judge\n",
+                      self.jobs[first])
         for name in rest:
+            self.assertIn("    outputs: *early-outputs\n", self.jobs[name])
             self.assertIn("    steps: *early-verdict\n", self.jobs[name])
         self.assertIn("          FAILED_JOB: ${{ github.job }}\n", self.jobs[first])
         self.assertIn('--failed-suite="${FAILED_JOB#on-fail-}"', coordinator(self.jobs[first]))
         self.assertNotIn("permission-statuses", self.jobs[first])
 
-    def test_final_judges_survive_normal_cancellation_and_have_no_hook_dependency(self):
+    def test_final_judges_wait_for_hooks_and_fail_closed_across_all_paths(self):
+        def eval_expr(expr, *, needs, vars_, cancelled=False):
+            def lookup(path):
+                parts = path.split(".")
+                cur = {"needs": needs, "vars": vars_}[parts[0]]
+                for part in parts[1:]:
+                    cur = cur.get(part, "") if isinstance(cur, dict) else ""
+                return cur
+
+            def eval_atom(atom):
+                atom = atom.strip()
+                if atom == "always()":
+                    return True
+                if atom == "failure()":
+                    return any(node.get("result") == "failure" for node in needs.values())
+                if atom == "!cancelled()":
+                    return not cancelled
+                match = re.fullmatch(r"([\w.-]+)\s*(==|!=)\s*'([^']*)'", atom)
+                self.assertIsNotNone(match, atom)
+                left, op, right = match.groups()
+                return lookup(left) == right if op == "==" else lookup(left) != right
+
+            return all(eval_atom(part) for part in expr.split(" && "))
+
         for name in FINAL:
             with self.subTest(job=name):
                 self.assertTrue(condition(self.jobs[name]).startswith("always() && "))
-                self.assertNotIn("on-fail-", self.jobs[name])
                 self.assertNotIn("--failed-suite", coordinator(self.jobs[name]))
         self.assertIn("--engine-build=", coordinator(self.jobs["certify-and-land"]))
         self.assertNotIn("force-cancel", self.text)
+
+        live_cond = condition(self.jobs["certify-and-land"])
+        shadow_cond = condition(self.jobs["finalize"])
+        base_live = {"LAND_QUEUE_LIVE": "true", "LAND_QUEUE_PAUSED": "false"}
+        base_shadow = {"LAND_QUEUE_LIVE": "false", "LAND_QUEUE_PAUSED": "false"}
+
+        def make_needs(mode, overrides=None):
+            node = {
+                "plan": {"result": "success", "outputs": {"has_batch": "true", "mode": mode}},
+                "preflight": {"result": "success", "outputs": {}},
+                "preflight-base-check": {"result": "skipped", "outputs": {}},
+                "validate": {"result": "success", "outputs": {"behaviour_verified": "true"}},
+                "typescript": {"result": "success", "outputs": {}},
+                "native-engine": {"result": "success", "outputs": {}},
+                "engine-build": {"result": "skipped", "outputs": {}},
+                **{hook: {"result": "skipped", "outputs": {}} for hook in EARLY},
+            }
+            if overrides:
+                node.update(overrides)
+            return node
+
+        with self.subTest("green path"):
+            self.assertTrue(eval_expr(live_cond, needs=make_needs("live"), vars_=base_live))
+            self.assertTrue(eval_expr(shadow_cond, needs=make_needs("shadow"), vars_=base_shadow))
+
+        with self.subTest("red suite handled by on-fail-* skips finalizer"):
+            for hook, suite in zip(EARLY, (*SUITES, "engine-build")):
+                overrides = {
+                    suite: {"result": "failure", "outputs": {}},
+                    hook: {"result": "success", "outputs": {"handled": "true"}},
+                }
+                self.assertFalse(eval_expr(live_cond, needs=make_needs("live", overrides), vars_=base_live), hook)
+                if hook != "on-fail-engine-build":
+                    self.assertFalse(
+                        eval_expr(shadow_cond, needs=make_needs("shadow", overrides), vars_=base_shadow), hook,
+                    )
+
+        with self.subTest("fallback when on-fail-* fails, cancels, times out, or defers"):
+            for state in (
+                {"result": "failure", "outputs": {}},
+                {"result": "cancelled", "outputs": {}},
+                {"result": "success", "outputs": {"handled": ""}},
+                {"result": "success", "outputs": {"handled": "false"}},
+            ):
+                overrides = {"typescript": {"result": "failure", "outputs": {}}, "on-fail-typescript": state}
+                self.assertTrue(eval_expr(live_cond, needs=make_needs("live", overrides), vars_=base_live), state)
+                self.assertTrue(eval_expr(shadow_cond, needs=make_needs("shadow", overrides), vars_=base_shadow), state)
+
+        with self.subTest("fallback on preflight failure"):
+            preflight_fail = {
+                "preflight": {"result": "failure", "outputs": {}},
+                "preflight-base-check": {"result": "success", "outputs": {}},
+                **{suite: {"result": "skipped", "outputs": {}} for suite in (*SUITES, "engine-build")},
+            }
+            self.assertTrue(eval_expr(live_cond, needs=make_needs("live", preflight_fail), vars_=base_live))
+            self.assertTrue(eval_expr(shadow_cond, needs=make_needs("shadow", preflight_fail), vars_=base_shadow))
+
+        with self.subTest("fallback when validate succeeds without behaviour_verified"):
+            unverified = {"validate": {"result": "success", "outputs": {"behaviour_verified": "false"}}}
+            self.assertTrue(eval_expr(live_cond, needs=make_needs("live", unverified), vars_=base_live))
+            self.assertTrue(eval_expr(shadow_cond, needs=make_needs("shadow", unverified), vars_=base_shadow))
+            self.assertIn(
+                "VALIDATE_RESULT: ${{ needs.validate.result == 'success' && "
+                "needs.validate.outputs.behaviour_verified != 'true' && 'failure' || needs.validate.result }}",
+                self.jobs["finalize"],
+            )
+
+        with self.subTest("fallback on normal or manual run cancellation"):
+            cancelled_run = {
+                "validate": {"result": "cancelled", "outputs": {}},
+                "typescript": {"result": "cancelled", "outputs": {}},
+                "native-engine": {"result": "cancelled", "outputs": {}},
+                "engine-build": {"result": "cancelled", "outputs": {}},
+                **{hook: {"result": "cancelled", "outputs": {}} for hook in EARLY},
+            }
+            self.assertTrue(
+                eval_expr(live_cond, needs=make_needs("live", cancelled_run), vars_=base_live, cancelled=True),
+            )
+            self.assertTrue(
+                eval_expr(shadow_cond, needs=make_needs("shadow", cancelled_run), vars_=base_shadow, cancelled=True),
+            )
 
     def test_the_kill_switch_and_the_mode_choose_exactly_one_final_job(self):
         self.assertEqual(condition(self.jobs["plan"]), " && ".join((*ENABLED, "github.ref == 'refs/heads/main'", "inputs.backoff_wake != 'true'")))
@@ -193,10 +301,18 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertIn(f"          MODE: {LIVE}\n", self.jobs["plan"])
         planned = "always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' && "
         unpaused = " && vars.LAND_QUEUE_PAUSED != 'true'"
-        self.assertEqual(condition(self.jobs["finalize"]), planned + "needs.plan.outputs.mode == 'shadow' && "
-                         "vars.LAND_QUEUE_LIVE != 'true'" + unpaused)
-        self.assertEqual(condition(self.jobs["certify-and-land"]), planned + "needs.plan.outputs.mode == 'live' && "
-                         "vars.LAND_QUEUE_LIVE == 'true'" + unpaused)
+        shadow_unhandled = " && ".join(f"needs.on-fail-{suite}.outputs.handled != 'true'" for suite in SUITES)
+        live_unhandled = " && ".join(f"needs.{hook}.outputs.handled != 'true'" for hook in EARLY)
+        self.assertEqual(
+            condition(self.jobs["finalize"]),
+            planned + "needs.plan.outputs.mode == 'shadow' && vars.LAND_QUEUE_LIVE != 'true'" + unpaused
+            + " && " + shadow_unhandled,
+        )
+        self.assertEqual(
+            condition(self.jobs["certify-and-land"]),
+            planned + "needs.plan.outputs.mode == 'live' && vars.LAND_QUEUE_LIVE == 'true'" + unpaused
+            + " && " + live_unhandled,
+        )
 
     def test_plan_a_batch_exports_the_engine_seal_flag(self):
         step = self.jobs["plan"].split("      - name: Plan a batch\n", 1)[1].split("\n      - ", 1)[0]
@@ -251,16 +367,18 @@ class LandQueueWorkflow(unittest.TestCase):
         plan = self.jobs["plan"]
         order = [plan.index(part) for part in (
             "with: { ref: refs/heads/main, fetch-depth: 0, persist-credentials: false }",
-            "- &pnpm\n        uses: pnpm/action-setup@",
+            "uses: pnpm/action-setup@",
             "with: { package_json_file: engine/package.json }",
-            "- &install\n        run: pnpm -C engine install --frozen-lockfile --ignore-scripts", app,
+            "run: pnpm -C engine install --frozen-lockfile --ignore-scripts", app,
         )]
         self.assertEqual(order, sorted(order))
         self.assertNotIn("        if:", plan[order[1]:order[-1]])
-        live = self.jobs["certify-and-land"]
-        order = [live.index(part) for part in ("- *checkout", "- *pnpm\n      - *install", app)]
-        self.assertEqual(order, sorted(order))
-        self.assertNotRegex(self.jobs["finalize"], r"pnpm|\*install")
+        for name in (*FINAL, *EARLY):
+            with self.subTest(job=name):
+                self.assertNotRegex(
+                    self.jobs[name],
+                    r"(?m)^\s*(?:-\s+\*(?:pnpm|install)\b|uses:\s+pnpm/action-setup@|run:.*pnpm\s+-C\s+engine\s+install)",
+                )
 
     def test_the_engine_build_runs_candidate_code_without_any_credential(self):
         body = self.jobs["engine-build"]
