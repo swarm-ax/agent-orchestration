@@ -17,7 +17,7 @@ import { test, type TestContext } from "node:test";
 import { pyJsonLoadsLenient } from "../landing/forge/py-json.ts";
 import { appendStream } from "../ledger/ordered-store.ts";
 import { appendLine, LEDGER_LOCK } from "../ledger/store.ts";
-import { hasDuplicate } from "./ledger-dedup.ts";
+import { dedupScansBoth, hasDuplicate } from "./ledger-dedup.ts";
 import { reviewWriter } from "./review-append.ts";
 
 type Row = Record<string, unknown>;
@@ -433,4 +433,118 @@ void test("F2a: line with 4301-digit integer is skipped like Python without defe
   const dup = { event: "match", id: "ok", ts: "2027-01-01T00:00:00+00:00" };
   assert.equal(pyAppend(pyFile, JSON.stringify(dup), keys, env), false);
   assert.equal(hasDuplicate(tsFile, dup, keys), true);
+});
+
+void test("PR3902-F1: bare CR-separated rows in a rotated archive deduplicate like Python", (t) => {
+  const { dir, env } = tempEnv(t);
+  const pyFile = join(dir, "py-cr.jsonl");
+  const tsFile = join(dir, "ts-cr.jsonl");
+  const archiveSuffix = ".archive-0000000000000001";
+  const raw =
+    JSON.stringify({ event: "other", id: "a" }) +
+    "\r" +
+    JSON.stringify({ event: "match", id: "b" }) +
+    "\r";
+  writeFileSync(pyFile, "");
+  writeFileSync(tsFile, "");
+  writeFileSync(pyFile + archiveSuffix, raw);
+  writeFileSync(tsFile + archiveSuffix, raw);
+  const keys = ["event", "id"];
+  const dup = { event: "match", id: "b", ts: "2027-01-01T00:00:00+00:00" };
+  const fresh = { event: "match", id: "c", ts: "2027-01-01T00:01:00+00:00" };
+  assert.equal(pyAppend(pyFile, JSON.stringify(dup), keys, env), false);
+  assert.equal(pyAppend(pyFile, JSON.stringify(fresh), keys, env), true);
+  assert.equal(hasDuplicate(tsFile, dup, keys), true);
+  assert.equal(hasDuplicate(tsFile, fresh, keys), false);
+});
+
+void test("PR3902-F2: non-string event with event in dedupKeys scans only the main stream like Python", (t) => {
+  const { dir, env } = tempEnv(t);
+  const pyLedger = join(dir, "py-null.jsonl");
+  const tsLedger = join(dir, "ts-null.jsonl");
+  const nullRow = { event: null, id: "n-1", ts: "2027-01-01T00:00:00+00:00" };
+  const intRow = { event: 123, id: "i-1", ts: "2027-01-01T00:00:00+00:00" };
+  for (const base of [pyLedger, tsLedger]) {
+    writeFileSync(base, "");
+    writeFileSync(base + ".order", "S");
+    writeFileSync(
+      base + ".usage.jsonl",
+      JSON.stringify(nullRow) + "\n" + JSON.stringify(intRow) + "\n",
+    );
+  }
+  const pyOpts =
+    "import json, sys; sys.path.insert(0, sys.argv[1]); import orch_store, orch_core as core; " +
+    "s = orch_store.JsonlStore(core._ledger, sys.argv[2], lambda: core._ledger._Settings('split', 0, 0, 4, False, 90, None)); " +
+    "print(json.dumps(s.append_decision(json.loads(sys.argv[3]), dedup_keys=('event','id'))))";
+  const pyRun = (row: Row) => {
+    const r = spawnSync("python3", ["-c", pyOpts, SCRIPTS, pyLedger, JSON.stringify(row)], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout) as boolean;
+  };
+  assert.equal(pyRun({ ...nullRow, ts: "2027-01-01T00:01:00+00:00" }), true);
+  assert.equal(pyRun({ ...intRow, ts: "2027-01-01T00:01:00+00:00" }), true);
+
+  assert.equal(dedupScansBoth(nullRow, ["event", "id"]), false);
+  assert.equal(dedupScansBoth(intRow, ["event", "id"]), false);
+  assert.equal(dedupScansBoth(nullRow, ["id"]), true);
+  assert.equal(hasDuplicate(tsLedger, nullRow, ["event", "id"]), false);
+  assert.equal(hasDuplicate(tsLedger, intRow, ["event", "id"]), false);
+});
+
+void test("PR3902-F3: appendLine rejects concurrent split layout activation before running skip", (t) => {
+  const { dir, env } = tempEnv(t);
+  const directLedger = join(dir, "direct.jsonl");
+  writeFileSync(directLedger, "");
+  let skipCalled = false;
+  assert.throws(
+    () =>
+      appendLine(
+        directLedger,
+        '{"event":"x"}\n',
+        false,
+        undefined,
+        undefined,
+        0,
+        {
+          lock: (_path, work) => {
+            writeFileSync(directLedger + ".order", "S");
+            writeFileSync(directLedger + ".usage.jsonl", '{"id":"dup-1"}\n');
+            return work();
+          },
+        },
+        () => {
+          skipCalled = true;
+        },
+      ),
+    (err: unknown) => err instanceof Error && err.message === "split or ordered ledger",
+  );
+  assert.equal(skipCalled, false, "skip must not run after split layout activated");
+
+  const writerLedger = join(dir, "writer.jsonl");
+  writeFileSync(writerLedger, "");
+  const row = { event: "merge-review-chain", id: "dup-1", ts: "2027-01-01T00:00:00+00:00" };
+  assert.throws(
+    () =>
+      reviewWriter(writerLedger, NO_ASSETS, {
+        env,
+        skillVersion: VERSION,
+        dedupKeys: ["id"],
+        locks: {
+          lock: (_path, work) => {
+            writeFileSync(writerLedger + ".order", "S");
+            writeFileSync(writerLedger + ".usage.jsonl", JSON.stringify(row) + "\n");
+            return work();
+          },
+        },
+      })(row, () => undefined),
+    (err: unknown) =>
+      err instanceof Error &&
+      err.constructor.name === "Defer" &&
+      err.cause instanceof Error &&
+      err.cause.message === "split or ordered ledger",
+  );
+  assert.equal(readFileSync(writerLedger, "utf8"), "", "must not write after layout activation");
 });

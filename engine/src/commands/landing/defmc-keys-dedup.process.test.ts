@@ -389,6 +389,22 @@ if (held !== undefined) throw new Error("unexpected hold: " + held);
   const c1 = runChild("1", "2027-01-01T00:00:00+00:00");
   const c2 = runChild("2", "2027-01-01T00:00:01+00:00");
   const results = [c1, c2];
+  const waitWithTimeout = async (
+    label: string,
+    ms: number,
+  ): Promise<{ code: number | null; stderr: string }[]> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.all(results),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
   let outcomes: { code: number | null; stderr: string }[];
   try {
     const deadline = Date.now() + 10_000;
@@ -418,12 +434,12 @@ if (held !== undefined) throw new Error("unexpected hold: " + held);
     }
     assert.equal(bothReady, true, "both concurrent children must reach barrier before timeout");
     writeFileSync(goFile, "go");
-    outcomes = await Promise.all(results);
+    outcomes = await waitWithTimeout("concurrent children exit", 30_000);
   } finally {
     writeFileSync(goFile, "go");
     for (const child of children)
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    await Promise.all(results);
+    await waitWithTimeout("concurrent children cleanup", 5_000).catch(() => undefined);
   }
   const [r1, r2] = outcomes;
   assert.ok(r1 !== undefined && r2 !== undefined);

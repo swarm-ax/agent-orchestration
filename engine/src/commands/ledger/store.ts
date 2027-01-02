@@ -488,6 +488,7 @@ export function appendLine(
   const fd = withLedgerLock(
     real,
     () => {
+      if (skip !== undefined) requireSingle(real);
       skip?.();
       guard?.();
       const opened = openLedger(real, durable, rotateAt);

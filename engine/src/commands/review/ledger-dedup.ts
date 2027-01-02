@@ -29,8 +29,7 @@ const STORE_TELEMETRY = new Set<unknown>(["usage", "quota-sample", "runtime-evid
 export function dedupScansBoth(row: Row, keys: readonly string[]): boolean {
   if (keys.length === 0) return false;
   if (!keys.includes("event")) return true;
-  const event = hasKey(row, "event") ? getKey(row, "event") : undefined;
-  return typeof event !== "string" || STORE_TELEMETRY.has(event);
+  return hasKey(row, "event") && STORE_TELEMETRY.has(getKey(row, "event"));
 }
 
 type DictLike = Row | ReadonlyMap<string, unknown>;
@@ -137,6 +136,7 @@ export function hasDuplicate(real: string, row: Row, keys: readonly string[]): b
   const event = matchEvent ? getKey(row, "event") : undefined;
   const request: ReadRequest = {
     fail: strictFail,
+    universal: true,
     ...(matchEvent && typeof event === "string" ? { events: [event] } : {}),
   };
   const streams = dedupScansBoth(row, keys) ? [real, real + ".usage.jsonl"] : [real];
