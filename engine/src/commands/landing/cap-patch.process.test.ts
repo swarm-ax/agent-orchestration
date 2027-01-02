@@ -123,6 +123,11 @@ for (const broken of ["fetched", "offline", "order"])
     const { actual } = fx.native(rows, base);
     assert.deepEqual(actual, { status: "defer", reason: "cap replay requires lazy fetch" });
     assert.deepEqual(objects(), before);
+    const { reason, py } = fx.compare(rows, base);
+    assert.equal(reason, "cap replay requires lazy fetch");
+    const pattern = broken === "fetched" ? "(later.ts)" : "--close-and-redesign";
+    assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+    assert.ok(py.stdout.includes(pattern), py.stdout);
   });
 
 // A merge absent from the reviewed range needs an author, or proof that Git made it alone.

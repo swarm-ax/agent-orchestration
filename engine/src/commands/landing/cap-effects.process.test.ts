@@ -9,7 +9,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { refIdentity } from "../ledger/attempt.ts";
@@ -604,4 +604,40 @@ void test("F1: core.fsmonitor marker never executes during probe or index attrib
   assertZeroReplayEffects(engine);
   assert.equal(engine.result.status, "defer");
   assert.equal(existsSync(marker), false, "core.fsmonitor ran before defer");
+});
+
+void test("F1: landing cycle defers with zero effects when git lacks --no-lazy-fetch", (t) => {
+  const box = prepare(t, "landing cycle", "driver");
+  box.reset();
+  const { g, obj } = makePromisor(box, "cycle-oldgit.git", box.oldHead);
+  const marker = join(box.run, "fsmonitor.log");
+  const fsmon = join(box.run, "fsmon.sh");
+  writeFileSync(fsmon, `#!/bin/sh\necho hit >> '${marker}'\nexit 1\n`, { mode: 0o755 });
+  g("config", "core.fsmonitor", fsmon);
+  const oldBin = join(box.run, "old-git-bin");
+  mkdirSync(oldBin, { recursive: true });
+  const savedPath = box.request.env.PATH;
+  const prevGit = join(savedPath.split(":")[0] ?? "", "git");
+  const rc129Log = join(dirname(box.run), "rc129.log");
+  writeFileSync(
+    join(oldBin, "git"),
+    `#!/bin/sh\ncase " $* " in *" --no-lazy-fetch "*) echo hit >> '${rc129Log}'; echo "error: unknown option \\\`no-lazy-fetch'" >&2; exit 129;; esac\nexec '${prevGit}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  box.request.env.PATH = `${oldBin}:${savedPath}`;
+  try {
+    const engine = box.observe(box.native);
+    assertZeroReplayEffects(engine);
+    assert.equal(engine.result.status, "defer");
+    assert.equal(
+      existsSync(rc129Log),
+      true,
+      "expected git --no-lazy-fetch rc=129 path to be exercised",
+    );
+    assert.equal(existsSync(obj), false, "missing commit was fetched on rc=129 fallback");
+    assert.equal(existsSync(marker), false, "core.fsmonitor ran on rc=129 fallback");
+  } finally {
+    box.request.env.PATH = savedPath;
+    if (existsSync(rc129Log)) unlinkSync(rc129Log);
+  }
 });

@@ -70,41 +70,19 @@ const REPLAY_DEFER_REASONS: Readonly<Record<EffectKind, string>> = {
 };
 const ATTR_NAME = new TextEncoder().encode(".gitattributes");
 const SLASH_ATTR = new TextEncoder().encode("/.gitattributes");
-const SAFE_FLAGS: readonly string[] = [
-  "--no-replace-objects",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "core.hooksPath=/dev/null",
-];
-const ISO_FLAGS: readonly string[] = [
-  "--no-replace-objects",
-  "--no-lazy-fetch",
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "core.hooksPath=/dev/null",
-];
+const SAFE_FLAGS = "--no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null".split(
+  " ",
+);
+const ISO_FLAGS = [SAFE_FLAGS[0] ?? "", "--no-lazy-fetch", ...SAFE_FLAGS.slice(1)];
 const PROMISOR_RE = String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`;
-const ENV_CACHE_KEYS: readonly string[] = [
-  "GIT_ATTR_NOSYSTEM",
-  "GIT_ATTR_SOURCE",
-  "GIT_COMMON_DIR",
-  "GIT_CONFIG",
-  "GIT_CONFIG_COUNT",
-  "GIT_CONFIG_GLOBAL",
-  "GIT_CONFIG_NOSYSTEM",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_SYSTEM",
-  "GIT_DIR",
-  "GIT_GRAFT_FILE",
-  "GIT_INDEX_FILE",
-  "GIT_REPLACE_REF_BASE",
-  "GIT_SHALLOW_FILE",
-  "GIT_WORK_TREE",
-  "HOME",
-  "XDG_CONFIG_HOME",
-];
+const ENV_A =
+  "GIT_ATTR_NOSYSTEM GIT_ATTR_SOURCE GIT_COMMON_DIR GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_CONFIG_PARAMETERS GIT_CONFIG_SYSTEM";
+const ENV_B =
+  "GIT_DIR GIT_GRAFT_FILE GIT_INDEX_FILE GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_WORK_TREE HOME XDG_CONFIG_HOME";
+const ENV_CACHE_KEYS = `${ENV_A} ${ENV_B}`.split(" ");
+type AttrProbe = readonly [args: readonly string[], input: Uint8Array | undefined, hash: string];
+const CACHE_PROBES = new WeakMap<ReplayCache, Map<string, readonly AttrProbe[]>>();
+const bytesHash = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 const endsWithBytes = (hay: Uint8Array, needle: Uint8Array): boolean =>
   hay.length >= needle.length && needle.every((b, i) => hay[hay.length - needle.length + i] === b);
 const eqBytes = (a: Uint8Array, b: Uint8Array): boolean =>
@@ -301,17 +279,16 @@ export class VersionObservation {
 
   /** Read-only Git with fsmonitor, hooks, replace refs, and lazy fetch disabled. */
   private isolatedGit(args: readonly string[], input?: Uint8Array): GitResult {
-    const flags = this.noLazySupported ? ISO_FLAGS : SAFE_FLAGS;
-    const res = this.rawGit([...flags, ...args], input);
-    if (this.noLazySupported && res.code === 129 && res.stderr.includes("no-lazy-fetch")) {
-      this.noLazySupported = false;
-      return this.rawGit([...SAFE_FLAGS, ...args], input);
-    }
-    return res;
+    const res = this.rawGit([...(this.noLazySupported ? ISO_FLAGS : SAFE_FLAGS), ...args], input);
+    if (!this.noLazySupported || res.code !== 129 || !res.stderr.includes("no-lazy-fetch"))
+      return res;
+    if (this.isPromisorRepo()) return defer("cap replay requires lazy fetch");
+    this.noLazySupported = false;
+    return this.rawGit([...SAFE_FLAGS, ...args], input);
   }
 
   private isPromisorRepo(): boolean {
-    return this.isolatedGit(["config", "--get-regexp", PROMISOR_RE]).code !== 1;
+    return this.rawGit([...SAFE_FLAGS, "config", "--get-regexp", PROMISOR_RE]).code !== 1;
   }
 
   private storeLoadedLine(name: string, line: string): boolean {
@@ -546,12 +523,15 @@ export class VersionObservation {
     forward: boolean,
     ends: readonly string[],
     union: boolean,
-  ): { treeReplay?: VersionReplay; configBytes?: Uint8Array } {
+  ): { treeReplay?: VersionReplay; configBytes?: Uint8Array; attrs: readonly AttrProbe[] } {
     let configBytes: Uint8Array | undefined;
+    const attrs: AttrProbe[] = [];
     const tap: Git = (args, input) => {
       const res = this.rawGit(args, input);
       if (res.code === 0 && args.includes("config") && args.includes("--show-scope"))
         configBytes = res.stdoutBytes;
+      else if (res.code === 0 && args.includes("check-attr"))
+        attrs.push([args, input, bytesHash(res.stdoutBytes)]);
       return res;
     };
     const report = detectReplayEffects(tap, {
@@ -567,37 +547,57 @@ export class VersionObservation {
         return defer("non-utf8 git output");
       const fast = this.tryTreeIdentityReplay(report, old, now, forward, ends);
       if (fast !== undefined)
-        return configBytes === undefined ? { treeReplay: fast } : { treeReplay: fast, configBytes };
+        return configBytes === undefined
+          ? { treeReplay: fast, attrs }
+          : { treeReplay: fast, configBytes, attrs };
       return defer(REPLAY_DEFER_REASONS[report.kinds[0] ?? "unreadable"]);
     }
     if (report.promisor && !this.indexAttrsLocal())
       return defer(REPLAY_DEFER_REASONS["partial-object"]);
-    return configBytes === undefined ? {} : { configBytes };
+    return configBytes === undefined ? { attrs } : { configBytes, attrs };
   }
 
-  private replayKey(
-    old: VersionFacts,
-    now: VersionFacts,
-    forward: boolean,
-    union: boolean,
-    digest: string,
-  ): string {
-    return JSON.stringify([
-      this.root,
-      this.subject,
-      this.target?.branch ?? null,
-      this.target?.tip ?? null,
-      this.target?.remote ?? null,
-      old.base,
-      old.head,
-      now.base,
-      now.head,
-      old.target?.ref ?? null,
-      now.target?.ref ?? null,
-      forward,
-      union,
-      digest,
-    ]);
+  private attrsMatch(key: string): boolean {
+    const probes = CACHE_PROBES.get(this.replayCache)?.get(key);
+    if (probes === undefined) return false;
+    return probes.every(([args, input, hash]) => {
+      const res = this.rawGit(args, input);
+      return res.code === 0 && bytesHash(res.stdoutBytes) === hash;
+    });
+  }
+
+  private replayKey(old: VersionFacts, now: VersionFacts, fwd: boolean, u: boolean, d: string) {
+    const t = this.target;
+    const base = [this.root, this.subject, t?.branch ?? null, t?.tip ?? null, t?.remote ?? null];
+    const ends = [old.base, old.head, now.base, now.head, old.target?.ref ?? null];
+    return `${JSON.stringify(base)}|${JSON.stringify(ends)}|${JSON.stringify(now.target?.ref ?? null)}|${fwd ? 1 : 0}|${u ? 1 : 0}|${d}`;
+  }
+
+  private cacheHit(keyArgs: readonly [VersionFacts, VersionFacts, boolean, boolean]) {
+    if (this.env === undefined || this.replayCache.size === 0) return undefined;
+    const cfg = this.isolatedGit(["config", "--list", "--show-scope", "-z"]);
+    const digest = cfg.code === 0 ? this.stateDigest(cfg.stdoutBytes) : undefined;
+    if (digest === undefined) return undefined;
+    const key = this.replayKey(...keyArgs, digest);
+    const cached = this.replayCache.get(key);
+    return cached !== undefined && this.attrsMatch(key) ? cached : undefined;
+  }
+
+  private saveCache(
+    keyArgs: readonly [VersionFacts, VersionFacts, boolean, boolean],
+    configBytes: Uint8Array | undefined,
+    attrs: readonly AttrProbe[],
+    outcome: VersionReplay | Unavailable,
+  ): VersionReplay | Unavailable {
+    const digest = this.env !== undefined ? this.stateDigest(configBytes) : undefined;
+    if (outcome.tag === "replay" && digest !== undefined) {
+      const key = this.replayKey(...keyArgs, digest);
+      this.replayCache.set(key, outcome);
+      const meta = CACHE_PROBES.get(this.replayCache) ?? new Map<string, readonly AttrProbe[]>();
+      meta.set(key, attrs);
+      CACHE_PROBES.set(this.replayCache, meta);
+    }
+    return outcome;
   }
 
   /** Replay the old change on the new base; only Git's own merge result proves it is preserved. */
@@ -617,22 +617,12 @@ export class VersionObservation {
       if (rejected !== undefined) return rejected;
     }
     const union = options.allowUnionConflict === true && forward && !retargeted(old, now);
-    if (this.replayCache.size > 0) {
-      const cfg = this.isolatedGit(["config", "--list", "--show-scope", "-z"]);
-      const digest = cfg.code === 0 ? this.stateDigest(cfg.stdoutBytes) : undefined;
-      if (digest !== undefined) {
-        const cached = this.replayCache.get(this.replayKey(old, now, forward, union, digest));
-        if (cached !== undefined) return cached;
-      }
-    }
+    const keyArgs = [old, now, forward, union] as const;
+    const hit = this.cacheHit(keyArgs);
+    if (hit !== undefined) return hit;
     const gate = this.requireIsolatedReplay(old, now, forward, ends, union);
-    const digest = this.stateDigest(gate.configBytes);
-    const save = (outcome: VersionReplay | Unavailable) => {
-      if (outcome.tag === "replay" && digest !== undefined)
-        this.replayCache.set(this.replayKey(old, now, forward, union, digest), outcome);
-      return outcome;
-    };
-    if (gate.treeReplay !== undefined) return save(gate.treeReplay);
+    if (gate.treeReplay !== undefined)
+      return this.saveCache(keyArgs, gate.configBytes, gate.attrs, gate.treeReplay);
     const result = this.runMergeTree(old, now, forward, ends, union);
     if ("tag" in result) return result;
     const nul = union && result.stdout.includes("\0");
@@ -640,7 +630,7 @@ export class VersionObservation {
       nul && result.code === 1 && matchesUnionConflict(this.rawGit, old, now, result.stdoutBytes)
         ? { tag: "replay" as const, forward, tree: now.tree, conflict: false, unionConflict: true }
         : this.replayTree(result, now.tree, ends, forward, nul);
-    return save(outcome);
+    return this.saveCache(keyArgs, gate.configBytes, gate.attrs, outcome);
   }
 
   private replayTree(

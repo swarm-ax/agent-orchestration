@@ -84,24 +84,19 @@ function checkMergeAttributes(git: rev.Git, old: Range, next: Range, path: strin
   }
 }
 
-const SAFE_FLAGS: readonly string[] = [
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "core.hooksPath=/dev/null",
-];
-const ISO_FLAGS: readonly string[] = [...SAFE_FLAGS, "--no-lazy-fetch"];
+const SAFE_FLAGS = "-c core.fsmonitor=false -c core.hooksPath=/dev/null".split(" ");
+const ISO_FLAGS = [...SAFE_FLAGS, "--no-lazy-fetch"];
+const PROMISOR_RE = String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`;
 
 function isolateProbeGit(git: rev.Git): rev.Git {
   let noLazy = true;
   return (args, input) => {
-    const flags = noLazy ? ISO_FLAGS : SAFE_FLAGS;
-    const res = git([...flags, ...args], input);
-    if (noLazy && res.code === 129 && res.stderr.includes("no-lazy-fetch")) {
-      noLazy = false;
-      return git([...SAFE_FLAGS, ...args], input);
-    }
-    return res;
+    const res = git([...(noLazy ? ISO_FLAGS : SAFE_FLAGS), ...args], input);
+    if (!noLazy || res.code !== 129 || !res.stderr.includes("no-lazy-fetch")) return res;
+    if (git([...SAFE_FLAGS, "config", "--get-regexp", PROMISOR_RE]).code !== 1)
+      return defer("cap replay requires lazy fetch");
+    noLazy = false;
+    return git([...SAFE_FLAGS, ...args], input);
   };
 }
 
