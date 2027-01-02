@@ -225,10 +225,12 @@ function hostDecline(kind: string) {
     symlinkSync(assets, join(cwd, "link.yaml"));
     return { command: "log", argv: [...flags, "--assets", "link.yaml"] };
   }
-  if (kind === "url")
+  if (kind === "url-ref" || kind === "url-note")
     return {
       command: "log",
-      argv: flags.map((v) => (v === "one line" ? "https://example.invalid/test" : v)),
+      argv: flags.map((v) =>
+        v === (kind === "url-ref" ? "item-7" : "one line") ? "https://example.invalid/test" : v,
+      ),
     };
   unlinkSync(plan + ".dispatch.json");
   const argv = ["harvest", "item-7", "--state", "in progress"];
@@ -263,9 +265,14 @@ for (const pythonFirst of [false, true]) {
     replaysAcrossSides("link", pythonFirst);
     assert.equal(read(join(cwd, "ledger.jsonl")).trim().split("\n").length, 1);
   });
+  void test("URL notes log once across sides, Python first=" + String(pythonFirst), () => {
+    replaysAcrossSides("url-note", pythonFirst);
+    assert.equal(effects(), 1);
+    assert.ok(read(ledger).includes('"note":"https:test"'));
+  });
 }
 
-function replaysAcrossSides(kind: "link" | "timezone", pythonFirst: boolean): void {
+function replaysAcrossSides(kind: "link" | "timezone" | "url-note", pythonFirst: boolean): void {
   const params = hostDecline(kind);
   const caller = kind === "timezone" ? { TZ: "Pacific/Auckland" } : {};
   const input = frame(request(params.command, params.argv), cwd, caller);
@@ -276,7 +283,7 @@ function replaysAcrossSides(kind: "link" | "timezone", pythonFirst: boolean): vo
   assert.deepEqual(tree(home), saved);
 }
 
-for (const kind of ["board", "alias", "url"]) {
+for (const kind of ["board", "alias", "url-ref"]) {
   for (const pythonFirst of [false, true]) {
     void test(
       "host decline " + kind + " preserves same-key fallback, Python first=" + String(pythonFirst),
@@ -307,7 +314,7 @@ for (const kind of ["board", "alias", "url"]) {
         result(fallback);
         if (original !== undefined) assert.equal(fallback, original);
         assert.deepEqual(parse(read(receipt())).result, result(fallback));
-        assert.equal(effects(), kind === "url" ? 1 : 0);
+        assert.equal(effects(), kind === "url-ref" ? 1 : 0);
         if (params.command === "item")
           assert.ok(
             read(plan)

@@ -228,7 +228,7 @@ for (const scoped of [false, true]) {
     const saved = readFileSync(ts.file, "utf8");
     assert.equal(saved, readFileSync(py.file, "utf8"));
     assert.equal(history(ts), history(py));
-    assert.equal(saves, 1);
+    assert.equal(saves, 2);
     assert.ok(saved.includes(`seen_at: ${writerStamp} # writer stamp`));
     assert.equal(saved.split(`seen_at: ${NOW}`).length - 1, 1);
     assert.ok(saved.includes("# writer row"));
@@ -369,16 +369,13 @@ void test("live probe save: report approval cleanup when a writer supersedes exp
       ),
     stderr: "",
   });
-  assert.deepEqual(native(ts), {
-    ...expected,
-    stdout: expected.stdout.replace("spare: expired lockout cleared -> ok\n", ""),
-  });
+  assert.deepEqual(native(ts), expected);
   assertSampledOnce(ts);
   assert.deepEqual(readFileSync(ts.file), readFileSync(py.file));
   assert.equal(history(ts), history(py));
 });
 
-void test("live probe save: only report expiry cleanup applied to the writer's document", (t) => {
+void test("live probe save: report committed expiry even when a writer later changes status", (t) => {
   const expired = "    exhausted_until: 2026-12-24T00:00:00+00:00\n";
   const initial = BASE.replace(OTHER, OTHER.replace("ok", "exhausted") + expired);
   const py = fixture(t, initial, initial);
@@ -391,11 +388,11 @@ void test("live probe save: only report expiry cleanup applied to the writer's d
     stdout: "spare: expired lockout cleared -> ok\n" + REPORT,
     stderr: "",
   });
-  assert.deepEqual(native(ts), { ...expected, stdout: REPORT });
+  assert.deepEqual(native(ts), expected);
   assertSampledOnce(ts);
   const bytes = readFileSync(ts.file, "utf8");
-  assert.ok(bytes.includes("id: spare\n    status: low\n" + expired));
-  assert.equal(bytes.replace(expired, ""), readFileSync(py.file, "utf8"));
+  assert.ok(bytes.includes("id: spare\n    status: low\n"));
+  assert.equal(bytes, readFileSync(py.file, "utf8"));
   assert.equal(history(ts), history(py));
 });
 

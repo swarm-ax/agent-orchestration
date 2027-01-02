@@ -1,12 +1,18 @@
 import { dirname, join, resolve } from "node:path";
 
-import { assetsPath, preference, preferenceNumber } from "../../core/assets.ts";
-import { splitLines, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import { assetsPath, preference } from "../../core/assets.ts";
+import { splitLines, type YamlMap } from "../../core/yaml.ts";
 import * as res from "../shared/result.ts";
-import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import * as discovery from "./probe-available.ts";
 import * as h from "./probe-live-args.ts";
 import * as defaults from "./probe-live-defaults.ts";
+import {
+  probeWriter,
+  sampleBatch,
+  listP,
+  mergeActs,
+  type ProbeTarget,
+} from "./probe-persistence.ts";
 import * as pe from "./provider-edit.ts";
 import * as tx from "./transaction.ts";
 
@@ -21,15 +27,13 @@ export type LiveProbeOptions = h.StatusCommandOptions &
 type Pre = ReturnType<typeof loadPreflight>;
 
 type Refresh = ReturnType<typeof prepareRefresh>;
-type Ctx = Pre &
+export type ProbeContext = Pre &
   ReturnType<typeof defaults.collectProbeResults> & {
     history: ReturnType<typeof defaults.planQuotaHistory>;
     refresh: Refresh;
   };
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const listP = (a: YamlMap) =>
-  Array.isArray(a.get("providers")) ? (a.get("providers") as YamlValue[]).filter(h.isMap) : [];
 const dec = (b: Buffer): string => {
   try {
     return UTF8.decode(b);
@@ -52,51 +56,11 @@ function checkDefer(
   return fast;
 }
 
-function mergeActs({ next: nextIn, assets: admitted }: Refresh, st: Ctx, emits: h.ProbeEmit[]) {
-  const threshold = st.p.lowThreshold ?? preferenceNumber(st.a, "low_threshold", 85);
-  const exhaustedThreshold =
-    st.p.exhaustedThreshold ?? preferenceNumber(st.a, "exhausted_threshold", 98);
-  const byId = new Map<string, YamlMap>();
-  for (const p of listP(admitted)) {
-    const id = h.strOf(p, "id");
-    if (h.has(id)) byId.set(id, p);
-  }
-  let [next, worst] = [nextIn, 0];
-  const tally: Record<string, number> = {};
-  for (const act of st.acts) {
-    if (!act.ok) {
-      emits.push({ text: act.text, compact: true });
-      tally["unverified"] = (tally["unverified"] ?? 0) + 1;
-      continue;
-    }
-    const cur = byId.get(act.pid);
-    const rec = cur === undefined ? {} : (h.yamlToPlain(cur) as h.ProbeRecord);
-    const o = {
-      cfg: act.cfg,
-      assetsPath: st.raw,
-      providerId: act.pid,
-      now: st.now,
-      threshold,
-      exhaustedThreshold,
-      manualReset: cur?.get("manual_reset") === true,
-      worst,
-    };
-    const m = Object.hasOwn(act.res, "groups")
-      ? h.mergeGroupSample(rec, act.res, o)
-      : h.mergeAccountSample(rec, act.res, o);
-    next = pe.editProviderLines(
-      next,
-      act.pid,
-      m.fields as pe.ProviderFields,
-      st.nowIso,
-      m.clear,
-      admitted,
-    );
-    emits.push(...m.emits);
-    for (const [k, v] of Object.entries(m.tallyDelta)) tally[k] = (tally[k] ?? 0) + v;
-    worst = m.worst;
-  }
-  return { next, tally, worst };
+function approvalPlan(a: YamlMap, st: Pre, fast: defaults.FastTierDefault[]) {
+  const kept = new Set(fast.map((d) => defaults.resolvePoolId(a, d.provider)));
+  return h.planProbeApprovals(a, st.catalog, st.clock, (target) =>
+    kept.has(defaults.resolvePoolId(a, target)),
+  );
 }
 
 function prepareRefresh(
@@ -107,10 +71,7 @@ function prepareRefresh(
   ps: readonly YamlMap[],
   targets: readonly YamlMap[],
 ) {
-  const kept = new Set(fast.map((d) => defaults.resolvePoolId(a, d.provider)));
-  const grants = h.planProbeApprovals(a, st.catalog, st.clock, (target) =>
-    kept.has(defaults.resolvePoolId(a, target)),
-  );
+  const grants = approvalPlan(a, st, fast);
   const lines = grants.apply(pe.prepareAssetsLines(base, st.nowIso, { probe: true }));
   h.checkProbeLayout(lines, a, targets, st.nowIso);
   let next = lines;
@@ -126,67 +87,31 @@ function prepareRefresh(
           admitted: a,
         });
     }
+  const expiry = next;
   const body = next.join("\n");
   const text = h.stampUndated(body, h.checkFollowups(a), st.clock.seconds);
   if (text !== body) next = splitLines(text);
   const assets = h.admitProbe(text, st.harness).a;
-  return { next, grants, approvals: grants.notices, expired, fast, assets };
-}
-
-function applyLockedPlan(base: string | undefined, st: Ctx) {
-  const doc = h.probeDocument(base, st.harness);
-  if (doc.existed !== st.existed) res.deferNow("existence changed");
-  const sampled = st.acts.flatMap((act) => (act.ok ? [act.pid] : []));
-  const unchanged = h.probeSaveRows(st, doc, sampled);
-  const { a, providerIds } = doc;
-  if (
-    st.p.provider !== undefined &&
-    defaults.resolvePoolId(a, st.p.provider) !== defaults.resolvePoolId(st.a, st.p.provider)
-  )
-    res.deferNow("probe selection changed");
-  // Thresholds, TTL, durability and interval belong to the admitted invocation.
-  if (st.history.kind === "append" && st.rows.length > 0) {
-    defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "defer");
-    if (defaults.rotateAt(a) !== st.history.binding.rotation) res.deferNow("quota history changed");
-  }
-  if (st.p.capabilities)
-    defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "refuse");
-  const visible = discovery.visible(a, listP(a), { ...st, providerIds });
-  const prior = sampled.length === 0 ? undefined : st.refresh;
-  const fast = checkDefer(a, visible, st, doc.existed, prior?.fast);
-  // Python clears expiry before sampling. The writer wins changes made to those rows
-  // during the sample, including a newly exhausted status.
-  const expiries = prior
-    ? discovery.visible(st.a, listP(st.a), st).filter((row) => unchanged(h.strOf(row, "id") ?? ""))
-    : visible;
-  const refresh = prepareRefresh(doc.preText, a, st, fast, expiries, []);
-  if (st.refresh.grants.resets || refresh.grants.resets)
-    h.checkResetInputs(st, doc, st.observed, unchanged);
-  return applyPlan(doc, st, refresh, { initial: prior ?? refresh });
+  return { next, expiry, grants, approvals: grants.notices, expired, fast, assets };
 }
 
 const compactEmit = (text: string): h.ProbeEmit => ({ text, compact: true });
 
 function applyPlan(
   { preText: base, existed: exists, bom }: ReturnType<typeof h.probeDocument>,
-  st: Ctx,
+  st: ProbeContext,
   refreshed: Refresh,
   {
-    initial = refreshed,
     summary,
     rerun,
   }: {
-    initial?: Refresh;
     summary?: ReturnType<typeof discovery.probeFollowups>;
     rerun?: readonly string[];
   } = {},
 ) {
   const { next, fast, assets } = refreshed;
-  const emits = [...initial.approvals, ...refreshed.expired].map(compactEmit);
+  const emits = [...refreshed.approvals, ...refreshed.expired].map(compactEmit);
   const m = mergeActs(refreshed, st, emits);
-  emits.push(
-    ...refreshed.approvals.filter((text) => !initial.approvals.includes(text)).map(compactEmit),
-  );
   m.next = refreshed.grants.bind(m.next, st.observed, emits);
   const body = exists
     ? pe.finalizeAssetsText(splitLines(base ?? ""), m.next)
@@ -212,62 +137,85 @@ const claudeDirOf = (r: Pre) => (configured: unknown) => {
   return h.expandUser(own ?? fallback, r.home);
 };
 
-function commitLive(
-  st: Ctx,
-  dry: ReturnType<typeof applyPlan>,
+function persistBatch(
+  st: ProbeContext,
+  plans: readonly ProbeTarget[],
   rerun: readonly string[],
+  mark: (phase: string) => void,
   o?: LiveProbeOptions,
   evidence?: ReturnType<typeof defaults.planProbeEvidence>,
-): res.CommandResult {
-  const unsaved = !st.existed && !st.p.init;
-  const options = {
-    full: st.p.full,
-    given: st.given,
-    unsaved,
-    note: st.rows.length && st.history.kind === "skip" ? st.history.note : undefined,
-  };
-  const finalEvidence = () => evidence?.(true) ?? [];
-  if (unsaved) return discovery.renderProbe(dry, dry.emits, finalEvidence(), options);
-  if (evidence !== undefined && dry.bytes === undefined && st.acts.length === 0)
-    return discovery.renderProbe(dry, dry.emits, evidence(), options);
-  const txOpts: tx.AssetsTransactionOptions = {
-    ...o,
-    argv: rerun,
-    create: st.p.init,
-    durability: st.existed && preference(st.a, "daemon.durability") === "on",
-    ops: st.ops,
-  };
-  let out = dry;
-  try {
-    tx.editAssetsTransaction(
-      st.real,
-      ({ bytes, exists }) => {
-        if (tx.resolveAssetsTarget(st.raw, st.ops) !== st.real)
-          res.deferNow("assets target changed");
-        const base = exists ? dec(bytes) : undefined;
-        out = base === st.snapshot ? dry : applyLockedPlan(base, st);
-        return out.bytes;
-      },
-      txOpts,
-    );
-  } catch (err) {
-    if (
-      res.deferralReason(err) !== undefined ||
-      res.finishedResult(err) !== undefined ||
-      err instanceof AssetsTargetError
-    )
-      return res.handled(1, [
-        `action: assets changed during write; rerun ${rerun.map(h.shellQuote).join(" ")}`,
-      ]);
-    if (err instanceof AssetsContentionError) return res.handled(1, [err.actionLine]);
-    throw err;
-  }
-  const emits = [...out.emits];
-  if (!defaults.flushSamples(st, emits))
+) {
+  const publish = probeWriter(
+    st,
+    rerun,
+    (doc, previous, observed, unchanged) => {
+      const visible = discovery.visible(doc.a, listP(doc.a), {
+        ...st,
+        providerIds: doc.providerIds,
+      });
+      const changedGroups = h.groupsToRecheck(visible, listP(previous.a), observed);
+      checkDefer(doc.a, changedGroups, st, doc.existed, st.refresh.fast);
+      const r = prepareRefresh(doc.preText, doc.a, st, st.refresh.fast, [], []);
+      if (st.refresh.grants.resets || r.grants.resets)
+        h.checkResetInputs(previous, doc, observed, unchanged);
+    },
+    o,
+  );
+  const pending = new Set(
+    plans.flatMap((t) =>
+      t.kind === "live" ? [t.pid] : t.sample.kind === "verified" ? [t.sample.pid] : [],
+    ),
+  );
+  mark("saving assets");
+  const { value: first, doc: baseline } = publish([...pending], st.observed, (doc) => {
+    const visible = discovery.visible(doc.a, listP(doc.a), { ...st, providerIds: doc.providerIds });
+    const fast = checkDefer(doc.a, visible, st, doc.existed, st.refresh.fast);
+    const r =
+      doc.snapshot === st.snapshot
+        ? st.refresh
+        : prepareRefresh(
+            doc.preText,
+            doc.a,
+            st,
+            fast,
+            visible,
+            visible.filter((p) => pending.has(h.strOf(p, "id") ?? "")),
+          );
+    return { next: r.expiry, notes: [...r.approvals, ...r.expired].map(compactEmit) };
+  });
+  const emits = first.notes;
+  const { worst, tally, rows, observed } = sampleBatch(st, plans, publish, baseline, emits, mark);
+  if (!defaults.flushSamples({ history: st.history, rows }, emits))
     return res.handled(1, [
       `action: assets saved but quota history changed; rerun ${rerun.map(h.shellQuote).join(" ")}`,
     ]);
-  return discovery.renderProbe(out, emits, finalEvidence(), options);
+  const noTargets: string[] = [];
+  const bound = publish(noTargets, observed, (doc) => {
+    const grants = approvalPlan(doc.a, st, st.refresh.fast);
+    const notes = grants.notices.map(compactEmit);
+    const current = splitLines(doc.preText ?? "");
+    const next = notes.length ? grants.apply(current) : current;
+    return { next: grants.bind(next, observed, notes), notes };
+  });
+  emits.push(...bound.value.notes);
+  const lines = evidence?.(true) ?? [];
+  const { doc } =
+    bound.doc.preText === undefined || !h.checkFollowups(bound.doc.a).length
+      ? bound
+      : publish(noTargets, observed, (current) => ({
+          next: splitLines(
+            h.stampUndated(current.preText ?? "", h.checkFollowups(current.a), st.clock.seconds),
+          ),
+          notes: [],
+        }));
+  const summary = discovery.probeFollowups(doc.a, st, rerun);
+  const fastTier = defaults.fastTierReport(st.refresh.fast, doc.a, st.now.ms);
+  return discovery.renderProbe({ summary, fastTier, worst, tally }, emits, lines, {
+    full: st.p.full,
+    given: st.given,
+    unsaved: false,
+    note: rows.length && st.history.kind === "skip" ? st.history.note : undefined,
+  });
 }
 
 function readProbeAssets(
@@ -384,15 +332,30 @@ export function runLiveProbeCommand(
     );
     return defaults
       .readyProbe(pre.raw, live, (mark) => {
-        const result = live
-          ? defaults.collectProbeResults(
-              plans.map((t) => (t.kind === "local" ? t.sample : t.run())),
+        const state = { ...initial, ...known, history };
+        const unsaved = !existed && !p.init;
+        const inert =
+          !live && evidence !== undefined && dry.bytes === undefined && known.acts.length === 0;
+        if (!unsaved && !inert) return persistBatch(state, plans, rerun, mark, options, evidence);
+        const out = live
+          ? applyPlan(
+              pre,
+              {
+                ...state,
+                ...defaults.collectProbeResults(
+                  plans.map((t) => (t.kind === "local" ? t.sample : t.run())),
+                ),
+              },
+              refreshed,
+              { rerun },
             )
-          : known;
-        const st: Ctx = { ...initial, ...result, history };
-        const final = live ? applyPlan(pre, st, refreshed, { rerun }) : dry;
-        mark("saving assets");
-        return commitLive(st, final, rerun, options, evidence);
+          : dry;
+        return discovery.renderProbe(out, out.emits, evidence?.(unsaved) ?? [], {
+          full: p.full,
+          given: pre.given,
+          unsaved,
+          note: undefined,
+        });
       })
       .execute();
   });

@@ -64,18 +64,25 @@ function first(work: () => ReturnType<KeyedRun>, ledger: string): ReturnType<Key
 /** The land-check decision again, recording nothing, or the settled effect against the live range. */
 function landing(argv: readonly string[], ns: Ns, caller: Caller): Revalidate {
   return (previous, range) => {
-    const approved =
-      range === undefined ? {} : { _approved_range: f.toPy(range as Parameters<typeof f.toPy>[0]) };
+    const approvedRange =
+      range === undefined ? undefined : f.toPy(range as Parameters<typeof f.toPy>[0]);
     if (given(ns.operation)) {
       if (range === undefined) return previous;
-      const env: NodeLandingEnv = { ...caller, out: () => undefined };
-      const a = { ...ns, ...approved };
+      const env: NodeLandingEnv = { cwd: caller.cwd, env: caller.env, out: () => undefined };
+      const a: Record<string, unknown> =
+        approvedRange === undefined ? { ...ns } : { ...ns, _approved_range: approvedRange };
       const ports = facts.p9a.nodeAdmissionPorts(env, a, { decided: "", read: () => "" });
       return f.revalidateSettled(ports, a, previous);
     }
     if (given(ns.clear_followup)) return previous;
-    const again = { ...caller, private: { ...approved, _revalidate_only: true } };
-    const seen = landCheckCmd(["land-check", ...argv], again);
+    const seen = landCheckCmd(["land-check", ...argv], {
+      cwd: caller.cwd,
+      env: caller.env,
+      private:
+        approvedRange === undefined
+          ? { _revalidate_only: true }
+          : { _approved_range: approvedRange, _revalidate_only: true },
+    });
     if (seen.status === "defer") return undefined;
     const { exitCode: status, stdout, stderr } = seen;
     return status === 0 ? previous : { status, stdout: askNewKey(stdout), stderr };

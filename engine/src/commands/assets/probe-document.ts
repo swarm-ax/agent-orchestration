@@ -82,8 +82,8 @@ export function probeEditAssets(text: string): YamlMap {
   return source;
 }
 
-export function probeEditView(text: string, harness: string | undefined): YamlMap {
-  const view = effectiveAssets(probeEditAssets(text), harness);
+export function probeEditView(text: string | YamlMap, harness: string | undefined): YamlMap {
+  const view = effectiveAssets(typeof text === "string" ? probeEditAssets(text) : text, harness);
   return scopedProviders(view.assets, harness);
 }
 
@@ -206,4 +206,22 @@ export function checkProbeGroups(ps: readonly YamlMap[], given: string): void {
         `action: correct the listed provider group fields in ${given}, then rerun probe`,
       ]),
     );
+}
+
+export function groupsToRecheck(
+  visible: readonly YamlMap[],
+  previous: readonly YamlMap[],
+  observed: ReadonlySet<string>,
+): YamlMap[] {
+  // Already-published samples can contain a group name that our line editor
+  // writes as a number. An unrelated edit does not invalidate that sample.
+  const published = new Map(previous.map((p) => [p.get("id"), p.get("groups")]));
+  return visible.filter((p) => {
+    const id = p.get("id");
+    return (
+      typeof id !== "string" ||
+      !observed.has(id) ||
+      !isDeepStrictEqual(published.get(id), p.get("groups"))
+    );
+  });
 }

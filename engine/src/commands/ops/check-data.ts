@@ -38,12 +38,97 @@ const efforts: Rule = (value) =>
   Array.isArray(value) &&
   new Set(value).size === value.length;
 
-const SHARED = { status, window: scalar, resets_at: scalar, status_note: scalar };
+// Quota data is inspected for different purposes by check and select. Select can
+// ignore a malformed reading that Python does not use, but must still inspect
+// every member of a sampled window before accepting it.
+type QuotaRule = { readonly check?: Rule; readonly select: Rule };
+const same = (rule: Rule): QuotaRule => ({ check: rule, select: rule });
+const scalarList: Rule = (value) => Array.isArray(value) && value.every(scalar);
+const readingValue: Rule = (value) => scalar(value) || scalarList(value);
+const timeForm = pythonRegex(
+  String.raw`^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?\Z`,
+);
+const nonDate = pythonRegex(String.raw`^(?:[A-Za-z _-]*|5[hH]|24[hH]|7[dD]|30[dD])\Z`);
+const resetTime: Rule = (value) =>
+  typeof value === "string"
+    ? timeForm.test(value.trim()) || nonDate.test(value)
+    : value === null || scalarList(value);
+
+const READING = {
+  window: { check: scalar, select: readingValue },
+  resets_at: { check: scalar, select: resetTime },
+  used_percent: { check: amount, select: readingValue },
+} satisfies Record<string, QuotaRule>;
+const WINDOW = {
+  ...READING,
+  used_percent: { check: scalar, select: readingValue },
+  informational: same(bool),
+  status: same(scalar),
+  observed_at: { check: scalar, select: resetTime },
+  spent_usd: same(amount),
+} satisfies Record<string, QuotaRule>;
+
+function quotaRules(
+  fields: Readonly<Record<string, QuotaRule>>,
+  mode: keyof QuotaRule,
+): Record<string, Rule> {
+  return Object.fromEntries(
+    Object.entries(fields).flatMap(([key, field]) => {
+      const rule = field[mode];
+      return rule === undefined ? [] : [[key, rule] as const];
+    }),
+  );
+}
+
+const checkWindow = quotaRules(WINDOW, "check");
+const selectWindow = quotaRules(WINDOW, "select");
+const windows: QuotaRule = {
+  check: (value) => Array.isArray(value) && value.every((item) => shaped(item, checkWindow)),
+  select: (value) =>
+    Array.isArray(value)
+      ? value.every((item) => scalar(item) || shaped(item, selectWindow))
+      : scalar(value) || shaped(value, selectWindow),
+};
+
+const QUOTA = {
+  ...READING,
+  status_note: {
+    check: scalar,
+    select: (value) =>
+      readingValue(value) || (value instanceof Map && [...value.values()].every(scalar)),
+  },
+  exhausted_until: { check: scalar, select: resetTime },
+  windows,
+  unparsed: { select: bool },
+} satisfies Record<string, QuotaRule>;
+
+const lockKey = pythonRegex(String.raw`^[ -~]+\Z`);
+const MODEL_QUOTA = {
+  exhausted_models: {
+    check: (value) =>
+      value instanceof Map &&
+      [...value.values()].every(
+        (time) => parseTime(time, { ms: 0, offsetMinutes: 0 }) !== undefined,
+      ),
+    select: (value) =>
+      readingValue(value) ||
+      (value instanceof Map &&
+        [...value].every(([key, time]) => lockKey.test(key) && resetTime(time))),
+  },
+  unprobed: { check: bool, select: scalar },
+} satisfies Record<string, QuotaRule>;
+
+const SHARED = {
+  status,
+  window: QUOTA.window.check,
+  resets_at: QUOTA.resets_at.check,
+  status_note: QUOTA.status_note.check,
+};
 const GROUP: Record<string, Rule> = {
   ...SHARED,
   name: text,
   models: list(text),
-  used_percent: amount,
+  used_percent: QUOTA.used_percent.check,
 };
 const PROVIDER: Record<string, Rule> = {
   id: text,
@@ -63,7 +148,7 @@ const PROVIDER: Record<string, Rule> = {
   observed_at: scalar,
   max_concurrent: positive,
   tpm_limit: positive,
-  used_percent: amount,
+  used_percent: QUOTA.used_percent.check,
   groups: (value) => Array.isArray(value) && value.every((group) => shaped(group, GROUP)),
   efforts,
 };
@@ -75,35 +160,16 @@ function shaped(value: YamlValue, rules: Record<string, Rule>): boolean {
   return true;
 }
 
-// What `check` alone also prints nothing for. `history` weighs tiers and warnings, so it keeps the
-// shorter tables above.
-const WINDOW: Record<string, Rule> = {
-  informational: bool,
-  window: scalar,
-  status: scalar,
-  used_percent: scalar,
-  resets_at: scalar,
-  observed_at: scalar,
-  spent_usd: amount,
-};
-const WINDOWED: Record<string, Rule> = {
-  windows: (value) => Array.isArray(value) && value.every((window) => shaped(window, WINDOW)),
-  exhausted_until: scalar,
-};
-// Only whether Python can read the time matters here, so the clock and its zone do not.
-const locks: Rule = (value) =>
-  value instanceof Map &&
-  [...value.values()].every((time) => parseTime(time, { ms: 0, offsetMinutes: 0 }) !== undefined);
+const checkQuota = quotaRules(QUOTA, "check");
 const CHECK_GROUP: Record<string, Rule> = {
   ...GROUP,
-  ...WINDOWED,
+  ...checkQuota,
+  ...quotaRules(MODEL_QUOTA, "check"),
   policy,
-  exhausted_models: locks,
-  unprobed: bool,
 };
 const CHECK_PROVIDER: Record<string, Rule> = {
   ...PROVIDER,
-  ...WINDOWED,
+  ...checkQuota,
   aliases: list((value) => typeof value === "string" && PROVIDER_ID.test(value)),
   effort_key: text,
   service_tier: oneOf("default fast fast-when-approved"),
@@ -116,6 +182,35 @@ const CHECK_PROVIDER: Record<string, Rule> = {
     return probe(rest) && text(value.get("home") ?? null);
   },
 };
+
+/** The closed reader keeps its own identity rules and uses the selection quota rules. */
+export function selectQuotaRules(group: boolean): [string, Rule][] {
+  return Object.entries(quotaRules(group ? { ...QUOTA, ...MODEL_QUOTA } : QUOTA, "select"));
+}
+
+/** Check's structural view only. Ranking and policy keep the original quota data. */
+export function selectQuotaProjection(scope: YamlMap, group: boolean): YamlMap | undefined {
+  const quota: Readonly<Record<string, QuotaRule>> = group ? { ...QUOTA, ...MODEL_QUOTA } : QUOTA;
+  let projected = scope;
+  for (const key of scope.keys()) {
+    if (!Object.hasOwn(quota, key)) continue;
+    const value = scope.get(key) ?? null;
+    const field = quota[key];
+    // The full reader has already parsed the YAML with the check grammar.
+    // Preserve values check supported before expanding its selection projection.
+    const checkable = field?.check?.(value) === true;
+    if (!checkable && field?.select(value) !== true) return undefined;
+    const informational =
+      key === "windows" &&
+      Array.isArray(value) &&
+      value.some((item) => item instanceof Map && item.has("informational"));
+    if (informational || !checkable) {
+      if (projected === scope) projected = new Map(scope);
+      projected.delete(key);
+    }
+  }
+  return projected;
+}
 
 /** A provider Python has no diagnostic for; a key outside the list is not proven silent. */
 export const plainPool = (value: YamlValue): boolean => shaped(value, PROVIDER);

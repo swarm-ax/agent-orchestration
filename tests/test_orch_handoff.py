@@ -195,7 +195,7 @@ class DirectCall(unittest.TestCase):
     def test_empty_engine_hands_off_only_released_commands_and_fails_open(self):
         self.fake(ECHO + "exit 7\n")
         (self.scripts / "orch_core.py").write_text("import sys\ndef main():\n    print('py', *sys.argv[1:])\n    return 0\n")
-        for command in ("check", "item", "log", "select"):
+        for command in ("check", "item", "log", "select", "scope"):
             for env in ({}, {"AO_ENGINE": ""}):
                 with self.subTest("released command hands off", command=command, env=env):
                     self.log.unlink(missing_ok=True)
@@ -229,7 +229,7 @@ class DirectCall(unittest.TestCase):
         with self.subTest("deleting words from RELEASED stops hand-off for removed commands and empty argv"):
             launcher_sh.write_text(re.sub(r"(?m)^RELEASED=.*$", "RELEASED=''", original), encoding="utf-8")
             self.log.unlink(missing_ok=True)
-            for command in ("check", "item", "log", "dispatch-check", "select"):
+            for command in ("check", "item", "log", "dispatch-check", "select", "scope"):
                 self.assertEqual(self.orch(command, "--help").stdout, f"py {command} --help\n".encode())
             self.assertEqual(self.orch().stdout, b"py\n")
             self.assertEqual(self.launches(), [])
