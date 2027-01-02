@@ -161,8 +161,6 @@ export function requestEngineError(request: unknown, env: Env, cwd = "."): strin
 
 const NO_PYTHON =
   "This call requires Python; action: use a TypeScript-supported command, or unset AO_ALLOW_PYTHON for the caller and the daemon";
-export const PYTHON_MISSING =
-  "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
 
 export type CallerDurability = {
   durable?: "on" | "off" | "error" | undefined;
@@ -186,7 +184,7 @@ function resolveDurability(
   callerDurability?: CallerDurability,
 ): { durable: boolean; error: string | undefined } {
   const { durable: asked, durableError, assets: given } = callerDurability ?? {};
-  const raw = given !== undefined && given !== "" ? given : knownAssetsPath(env);
+  const raw = knownAssetsPath(env) ?? (given !== undefined && given !== "" ? given : undefined);
   const live: DurabilityRead =
     asked === "error"
       ? { state: "error", reason: durableError ?? "" }

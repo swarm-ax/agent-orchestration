@@ -103,18 +103,7 @@ function daemonPreferences(input: string): (name: string, fallback?: YamlValue) 
   };
 }
 
-let persistCache = true;
-/** Run a startup settings read without creating `ao/` or writing `d.sock.settings`. */
-export async function withoutSettingsCache<T>(fn: () => Promise<T>): Promise<T> {
-  persistCache = false;
-  try {
-    return await fn();
-  } finally {
-    persistCache = true;
-  }
-}
-
-export function parsedSettings(input: string): Settings {
+export function parsedSettings(input: string, persist = true): Settings {
   const key = cacheKey(input);
   const hit = cached(key);
   if (hit) return hit;
@@ -140,6 +129,6 @@ export function parsedSettings(input: string): Settings {
     throw new Error(
       "Invalid delay; action: set preferences.daemon.group_commit_ms to an integer from 0 to 25",
     );
-  if (persistCache) remember(key, value);
+  if (persist) remember(key, value);
   return value;
 }

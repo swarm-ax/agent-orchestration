@@ -28,16 +28,16 @@ import {
   type Frame,
 } from "./daemon-lanes.ts";
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
-import { interpreter, interpreterId } from "./daemon-path.ts";
+import { interpreter, interpreterId, PYTHON_UNAVAILABLE } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
 import {
   canUsePython,
   confine,
   daemonBackend,
+  hasBridge,
   planLine,
-  PYTHON_MISSING,
-  withoutSettingsCache,
   workerProcess,
+  type CallPlan,
   type CallerDurability,
 } from "./daemon-worker.ts";
 
@@ -49,11 +49,9 @@ type Caller = CallerDurability & {
   assets: string;
 };
 type PythonState = { python?: string | undefined; scriptsId?: string };
-type Dispatch = (l: string, b: unknown, sig?: AbortSignal, c?: Caller) => Promise<string>;
 type Dispatcher = {
-  dispatch: Dispatch;
-  /** Why this line may not run, as far as that is known before anything runs. */
-  refusal: (line: string, batch: unknown, caller?: Caller) => string | undefined;
+  dispatch: (l: string, b: unknown, sig?: AbortSignal, c?: Caller, p?: CallPlan) => Promise<string>;
+  admit: (line: string, batch: unknown, caller?: Caller) => { plan?: CallPlan; reason?: string };
 };
 
 type Respond = (
@@ -82,21 +80,21 @@ async function respondBatch(
   line: string,
   request: unknown[],
   context: string,
-  { dispatch, refusal }: Dispatcher,
+  { dispatch, admit }: Dispatcher,
   signal?: AbortSignal,
   caller?: Caller,
 ): Promise<string> {
   const split =
     shouldSplitLaneBatch(request) || request.some(isServiceRpc) || request.some(isLedgerRpc);
-  const each = (run: (itemLine: string, item: unknown) => Promise<string>) =>
-    df.dispatchBatch(line, request, context, caller?.cwd, run, split);
   let refused: string | undefined;
-  await each((itemLine, item) => {
-    refused ??= refusal(itemLine, item, caller);
-    return Promise.resolve("");
-  });
-  if (refused !== undefined) return rpcErrorReply(request, line, -32000, refused);
-  return each((itemLine, item) => dispatch(itemLine, item, signal, caller));
+  const run = async (itemLine: string, item: unknown) => {
+    const { plan, reason } = admit(itemLine, item, caller);
+    refused ??= reason;
+    await Promise.resolve();
+    return refused === undefined ? dispatch(itemLine, item, signal, caller, plan) : "";
+  };
+  const reply = await df.dispatchBatch(line, request, context, caller?.cwd, run, split);
+  return refused === undefined ? reply : df.batchError(line, -32000, refused);
 }
 
 function responder(
@@ -269,7 +267,7 @@ async function serve(
       }
       const callerCwd = df.validCwd(request.cwd) ? request.cwd : undefined;
       const callerAssets = typeof request.assets === "string" ? request.assets : "";
-      context = JSON.stringify(confine(request.context, callerAssets, callerCwd));
+      context = JSON.stringify(confine(request.context, callerAssets));
       const py = typeof request.python === "string" ? request.python : null;
       caller = {
         ...callerDurability(request),
@@ -287,7 +285,7 @@ async function serve(
 
 export async function daemon(seconds?: string, httpPort?: string): Promise<number> {
   const selected = daemonBackend(process.env);
-  const config = await withoutSettingsCache(() => settings(true));
+  const config = await settings(true);
   const { idle, port, lane2MaxWorkers, lane2TimeoutMs } = parseDaemonLimits(
     config,
     seconds,
@@ -441,6 +439,7 @@ async function listen(args: ListenArgs): Promise<number> {
   const recorded = interpreter();
   pythonState.python = interpreterId(recorded);
   const allowPython = () => canUsePython(recorded, backend);
+  const pythonReady = () => allowPython() && hasBridge() && existsSync(scriptsRoot + "/orch.py");
   const options = {
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
@@ -501,7 +500,7 @@ async function listen(args: ListenArgs): Promise<number> {
       watchSources(sources.signal, stop, present([engineRoot + "/src", ...pyPaths]));
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
       const python = () => (allowPython() ? (recorded?.path ?? "python3") : undefined);
-      const run = { ...args, python, allowPython };
+      const run = { ...args, python, pythonReady };
       await runServer(server, dispatcher, lanePool, fast, clients, stop, sources.signal, run);
     } finally {
       dispatcher.close();
@@ -531,9 +530,9 @@ async function runServer(
   clients: Map<number, () => void>,
   stop: () => void,
   signal: AbortSignal,
-  args: ListenArgs & { python: () => string | undefined; allowPython: () => boolean },
+  args: ListenArgs & { python: () => string | undefined; pythonReady: () => boolean },
 ) {
-  const { path, idle, runtime, port, pythonState, python: launch, allowPython } = args;
+  const { path, idle, runtime, port, pythonState, python: launch, pythonReady } = args;
   let pending = 0;
   let accepted = 0;
   const timer = setTimeout(() => {
@@ -542,16 +541,29 @@ async function runServer(
   const { backend, pins, config } = args;
   const planOf = (line: string, batch: unknown, caller?: Caller) =>
     planLine(line, batch, { backend, pins, durable: config.durable }, caller);
-  function refusal(line: string, batch: unknown, caller?: Caller): string | undefined {
-    if (isServiceRpc(batch) || isLedgerRpc(batch)) return undefined;
-    const { error, python, noPython } = planOf(line, batch, caller);
-    if (error !== undefined) return error;
-    if (python) return noPython ?? (allowPython() ? undefined : PYTHON_MISSING);
+  function admit(
+    line: string,
+    batch: unknown,
+    caller?: Caller,
+  ): { plan?: CallPlan; reason?: string } {
+    if (isServiceRpc(batch) || isLedgerRpc(batch)) return {};
+    const plan = planOf(line, batch, caller);
+    if (plan.error !== undefined) return { plan, reason: plan.error };
+    const blocked = plan.noPython ?? (pythonReady() ? undefined : PYTHON_UNAVAILABLE);
+    if (blocked === undefined) return { plan };
+    if (plan.python) return { plan, reason: blocked };
     // The executor admits a batch that stays whole by itself.
-    if (noPython === undefined || Array.isArray(batch)) return undefined;
-    return dispatcher.admits?.(line) === false ? noPython : undefined;
+    return !Array.isArray(batch) && dispatcher.admits?.(line) === false
+      ? { plan, reason: blocked }
+      : { plan };
   }
-  async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal, caller?: Caller) {
+  async function dispatch(
+    line: string,
+    batch: unknown,
+    reqSignal?: AbortSignal,
+    caller?: Caller,
+    planned?: CallPlan,
+  ) {
     // A reconcile stops when its client disconnects or the daemon stops (#1515 review F1).
     const rpcSignal = reqSignal === undefined ? signal : AbortSignal.any([reqSignal, signal]);
     const serviceReply = handleServiceRpc(args.services, batch, rpcSignal);
@@ -564,7 +576,7 @@ async function runServer(
       const slow = Array.isArray(batch)
         ? shouldSplitLaneBatch(batch)
         : classifyLane(batch) === "slow-io";
-      const { error, python, shared, durable, noPython } = planOf(line, batch, caller);
+      const { error, python, shared, durable, noPython } = planned ?? planOf(line, batch, caller);
       if (error !== undefined) return rpcErrorReply(batch, line, -32000, error);
       if (!slow && shared) {
         const primary = await dispatcher.dispatch(line, batch, durable);
@@ -608,7 +620,7 @@ async function runServer(
     stop();
     return false;
   }
-  const respond = responder(path, dispatcher, lanePool, timer, args, { dispatch, refusal });
+  const respond = responder(path, dispatcher, lanePool, timer, args, { dispatch, admit });
   server.on("connection", (socket) => {
     const id = accepted++;
     clients.set(id, () => {

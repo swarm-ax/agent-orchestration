@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import process from "node:process";
 import test from "node:test";
 
@@ -10,6 +10,7 @@ import {
   log,
   needsPython,
   setup,
+  traceSync,
   trapPython,
   tree,
   type Reply,
@@ -107,6 +108,17 @@ for (const owner of ["daemon", "caller"])
     assert.equal(twice[1]?.error?.code, -32000);
     assert.ok(!twice[1].error.message.includes("Python"), twice[1].error.message);
     assert.equal(rows(), 1);
+    // C26/C27: veto set only on daemon or only on caller refuses split deferring batch before writes.
+    const beforeVeto = tree(dir);
+    const vetoOnly = await send([log("v-only"), call("probe", [])]);
+    assert.deepEqual(
+      vetoOnly.map(({ id, error }) => ({ id, error })),
+      [
+        { id: 7, error: { code: -32000, message: needsPython } },
+        { id: 8, error: { code: -32000, message: needsPython } },
+      ],
+    );
+    assert.deepEqual(tree(dir), beforeVeto);
     assert.equal(existsSync(dir + "/python-ran"), false);
   });
 
@@ -152,20 +164,73 @@ await test("one part that needs Python refuses the whole batch before any write"
 });
 
 await test("a batch that needs a missing interpreter is refused before any write", async (t) => {
-  const { dir, settings, ask, boot, rows } = await setup(t, "off");
-  mkdirSync(dir + "/sub");
-  process.env.PATH = `relative:${process.env.PATH ?? ""}`;
+  const { dir, settings, ask, boot, rows, remote } = await setup(t, "off");
+  const sub = dir + "/sub";
+  mkdirSync(sub);
+  const emptyBin = dir + "/no-python";
+  mkdirSync(emptyBin);
+  process.env.PATH = emptyBin;
   await boot();
+  const message =
+    "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
+  const expectRefused = async (name: string, items: Item[]) => {
+    const before = tree(dir);
+    const replies = (await ask(batch(items, [dir, sub]))) as unknown as Reply[];
+    assert.deepEqual(
+      replies.map(({ id, error }) => ({ id, error })),
+      batch(items, [dir, sub])
+        .filter((item) => "id" in item)
+        .map(({ id }) => ({ id, error: { code: -32000, message } })),
+      name + ": " + JSON.stringify(replies),
+    );
+    assert.deepEqual(tree(dir), before, name);
+  };
+  await expectRefused("keyed log + probe []", [log("k1"), call("probe", [])]);
+  await expectRefused("keyed log + log --nope", [log("k1"), call("log", ["--nope"])]);
+  await expectRefused("unkeyed log + probe []", [unkeyed, call("probe", [])]);
+  await expectRefused("keyed log + probe [] notification", [log("k1"), silent(call("probe", []))]);
+  for (const at of [0, 1, 2]) {
+    const items: Item[] = [log("a"), log("b"), log("c")];
+    items[at] = call("log", ["--nope"]);
+    await expectRefused(`3-item log --nope at ${at}`, items);
+  }
+  // Tab-separated refused batch without interpreter also keeps all replies and writes nothing.
+  const tabBatch = JSON.stringify(batch([log("t1"), call("probe", [])], [dir, sub])).replace(
+    "},{",
+    "},\t{",
+  );
+  const beforeTab = tree(dir);
+  const tabReplies = JSON.parse((await remote(tabBatch, undefined, 30_000)) ?? "null") as Reply[];
+  assert.deepEqual(
+    tabReplies.map(({ id, error }) => ({ id, error })),
+    [
+      { id: 7, error: { code: -32000, message } },
+      { id: 8, error: { code: -32000, message } },
+    ],
+    JSON.stringify(tabReplies),
+  );
+  assert.deepEqual(tree(dir), beforeTab);
+
+  // A native split batch still runs without python3.
+  const nativeReplies = (await ask(
+    batch([log("ok1"), log("ok2")], [dir, sub]),
+  )) as unknown as Reply[];
+  assert.deepEqual(
+    nativeReplies.map((r) => r.result?.status),
+    [0, 0],
+  );
+  assert.equal(rows(), 2);
+  rmSync(dir + "/ledger.jsonl", { force: true });
+  rmSync(dir + "/.idempotency", { recursive: true, force: true });
+
   settings("off", pinned);
   // Without a context the daemon cannot compare interpreters, so the call itself is checked.
   const bare = (hello: Record<string, unknown>) => delete hello.context;
-  const items = batch([unkeyed, call("severity", [], "query")], [dir, dir + "/sub"]);
+  const items = batch([unkeyed, call("severity", [], "query")], [dir, sub]);
   const replies = (await ask(
     items,
     connecting(() => undefined, bare),
   )) as unknown as Reply[];
-  const message =
-    "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
   assert.deepEqual(
     replies.map(({ error }) => error),
     [
@@ -174,6 +239,204 @@ await test("a batch that needs a missing interpreter is refused before any write
     ],
   );
   assert.equal(rows(), 0);
+});
+
+await test("R2: empty AGENT_ORCHESTRATION_ASSETS resolves to the default assets file", async (t) => {
+  const { dir, ask, boot, remote } = await setup(t, "off");
+  trapPython(dir);
+  const sub = dir + "/sub";
+  mkdirSync(sub);
+  const cfgDir = dir + "/.config/agent-orchestration";
+  mkdirSync(cfgDir, { recursive: true });
+  writeFileSync(
+    cfgDir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    durability: off\n",
+  );
+  process.env.AGENT_ORCHESTRATION_ASSETS = "";
+  process.env.AO_ALLOW_PYTHON = "0";
+  await boot();
+  const reply = await ask(log("empty-assets-ok"));
+  assert.equal(reply.error, undefined, JSON.stringify(reply));
+  assert.equal(reply.result?.status, 0, JSON.stringify(reply));
+  assert.equal(
+    readFileSync(cfgDir + "/ledger.jsonl", "utf8")
+      .trim()
+      .split("\n").length,
+    1,
+  );
+  assert.equal(
+    readdirSync(cfgDir + "/.idempotency").filter((name) => name.endsWith(".json")).length,
+    1,
+  );
+  // Refused batch with empty env reports veto reason, not "not a regular file".
+  const refused = JSON.parse(
+    (await remote(
+      JSON.stringify(batch([log("e2"), call("probe", [])], [dir, sub])),
+      undefined,
+      30_000,
+    )) ?? "null",
+  ) as Reply[];
+  assert.deepEqual(
+    refused.map(({ id, error }) => ({ id, error })),
+    [
+      { id: 7, error: { code: -32000, message: needsPython } },
+      { id: 8, error: { code: -32000, message: needsPython } },
+    ],
+  );
+  // B19: old client sending hello.assets = cwd gets VERSION_SKEW instead of running against cwd.
+  const skew = await remote(
+    JSON.stringify(log("old-empty-cwd")),
+    connecting(
+      () => undefined,
+      (hello) => {
+        delete hello.durable;
+        hello.assets = dir;
+      },
+    ),
+    30_000,
+  );
+  assert.equal(skew, undefined);
+  assert.equal(existsSync(dir + "/python-ran"), false);
+});
+
+await test("R3: refused and native batches with tabs, spaces, and CRLF keep all replies and ids", async (t) => {
+  const { dir, sub, remote } = await vetoed(t);
+  process.env.AO_ALLOW_PYTHON = "0";
+  const items = batch([log("ws1"), call("probe", [])], [dir, sub]);
+  const forms: [string, string][] = [
+    ["comma-tab", JSON.stringify(items).replace("},{", "},\t{")],
+    ["pretty-tab", JSON.stringify(items, null, "\t")],
+    ["pretty-crlf", JSON.stringify(items, null, 2).replaceAll("\n", "\r\n")],
+    ["spaced", JSON.stringify(items).replaceAll(",", ", ").replaceAll(":", ": ")],
+  ];
+  const before = tree(dir);
+  for (const [name, raw] of forms) {
+    const reply = await remote(raw, undefined, 30_000);
+    assert.ok(reply !== undefined, name);
+    const parsed = JSON.parse(reply) as Reply[];
+    assert.deepEqual(
+      parsed.map(({ id, error }) => ({ id, error })),
+      [
+        { id: 7, error: { code: -32000, message: needsPython } },
+        { id: 8, error: { code: -32000, message: needsPython } },
+      ],
+      name + ": " + reply,
+    );
+    assert.deepEqual(tree(dir), before, name);
+  }
+  // C24/C25: tab + notification and all-notifications with tab.
+  const tabNotif = JSON.stringify(
+    batch([log("wn1"), silent(call("probe", []))], [dir, sub]),
+  ).replace("},{", "},\t{");
+  assert.deepEqual(
+    (JSON.parse((await remote(tabNotif, undefined, 30_000)) ?? "null") as Reply[]).map(
+      ({ id, error }) => ({
+        id,
+        error,
+      }),
+    ),
+    [{ id: 7, error: { code: -32000, message: needsPython } }],
+  );
+  const allNotif = JSON.stringify(
+    batch([silent(log("wn2")), silent(call("probe", []))], [dir, sub]),
+  ).replace("},{", "},\t{");
+  assert.equal(await remote(allNotif, undefined, 30_000), "");
+  assert.deepEqual(tree(dir), before);
+  // Preserve large integer ids across tab-separated batch refusal.
+  const hugeRaw = JSON.stringify(items)
+    .replace('"id":7', '"id":90071992547409931234')
+    .replace("},{", "},\t{");
+  const hugeReply = await remote(hugeRaw, undefined, 30_000);
+  assert.ok(hugeReply?.includes('"id":90071992547409931234') === true, String(hugeReply));
+  assert.ok(hugeReply.includes(needsPython), String(hugeReply));
+  assert.deepEqual(tree(dir), before);
+
+  // Native tab-formatted batch still succeeds.
+  const nativeRaw = JSON.stringify(batch([log("n1"), log("n2")], [dir, sub]), null, "\t");
+  const nativeReply = JSON.parse((await remote(nativeRaw, undefined, 30_000)) ?? "null") as Reply[];
+  assert.deepEqual(
+    nativeReply.map((r) => [r.id, r.result?.status]),
+    [
+      [7, 0],
+      [8, 0],
+    ],
+  );
+  assert.equal(existsSync(dir + "/python-ran"), false);
+});
+
+await test("A57-A58: missing bridge.py/orch.py with python3 present refuses split batches before effects", async (t) => {
+  const { dir, ask, boot } = await setup(t, "off");
+  const sub = dir + "/sub";
+  mkdirSync(sub);
+  rmSync(dir + "/engine/bridge.py", { force: true });
+  rmSync(dir + "/skills/agent-orchestration/scripts/orch.py", { force: true });
+  await boot();
+  const message =
+    "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
+  for (const second of [call("probe", []), call("log", ["--nope"])]) {
+    const before = tree(dir);
+    const replies = (await ask(batch([log("nb"), second], [dir, sub]))) as unknown as Reply[];
+    assert.deepEqual(
+      replies.map(({ id, error }) => ({ id, error })),
+      [
+        { id: 7, error: { code: -32000, message } },
+        { id: 8, error: { code: -32000, message } },
+      ],
+    );
+    assert.deepEqual(tree(dir), before);
+  }
+});
+
+await test("R5/B17-B18: old hello without durable enforces confine, live durability barrier, and fail-closed", async (t) => {
+  const { dir, settings, ask, boot, rows } = await setup(t, "off");
+  trapPython(dir);
+  traceSync(dir);
+  const sub = dir + "/sub";
+  mkdirSync(sub);
+  process.env.AO_ALLOW_PYTHON = "0";
+  await boot();
+  const oldHello = (rel: boolean) => (hello: Record<string, unknown>) => {
+    delete hello.durable;
+    hello.cwd = dir;
+    hello.assets = dir + "/assets.yaml";
+    if (rel) {
+      const ctx = hello.context as { env: Record<string, string> };
+      ctx.env = { ...ctx.env, AGENT_ORCHESTRATION_ASSETS: "assets.yaml" };
+    }
+  };
+  // B17: old hello + relative assets + durability:on on daemon started off -> barrier fsync LRD, 0 Python.
+  settings("on");
+  const ok = await ask(
+    { ...log("old-durable"), cwd: sub },
+    connecting(() => undefined, oldHello(true)),
+  );
+  assert.equal(ok.result?.status, 0, JSON.stringify(ok));
+  assert.equal(rows(), 1);
+  assert.deepEqual(readdirSync(sub), []);
+  const syncs = readFileSync(dir + "/synced", "utf8");
+  assert.ok(
+    syncs.includes("ledger\n") && syncs.includes("receipt:") && syncs.includes("dir\n"),
+    syncs,
+  );
+  // B18: old hello + corrupt assets -> fail-closed Cannot verify durability.
+  writeFileSync(dir + "/assets.yaml", "- a\n");
+  const bad = await ask(
+    log("old-bad"),
+    connecting(() => undefined, oldHello(false)),
+  );
+  assert.equal(bad.error?.code, -32000);
+  assert.ok(bad.error.message.includes("Cannot verify durability"), bad.error.message);
+  assert.equal(rows(), 1);
+  // R5: old hello + relative assets + slice_overrides.log: python -> refused, sub stays empty.
+  settings("off", "  runtime:\n    slice_overrides:\n      log: python\n");
+  const pinnedReply = await ask(
+    { ...log("old-rel-pin"), cwd: sub },
+    connecting(() => undefined, oldHello(true)),
+  );
+  assert.deepEqual(pinnedReply.error, { code: -32000, message: needsPython });
+  assert.deepEqual(readdirSync(sub), []);
+  assert.equal(rows(), 1);
+  assert.equal(existsSync(dir + "/python-ran"), false);
 });
 
 await test("a batch whose second part cannot verify its settings is refused before any write", async (t) => {

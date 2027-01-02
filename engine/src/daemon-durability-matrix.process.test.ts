@@ -1,12 +1,32 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createConnection } from "node:net";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 
-import { connecting, resolved } from "../tooling/daemon-durable.fixture.ts";
+import {
+  call,
+  connecting,
+  hashKey,
+  log,
+  needsPython,
+  resolved,
+  setup,
+  traceSync,
+  trapPython,
+} from "../tooling/daemon-durable.fixture.ts";
 import { client } from "../tooling/daemon-fixture.ts";
 import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
+import { socketPath } from "./daemon-path.ts";
 
 type State = "on" | "off" | "ilegible";
 type Change = "sin cambio" | "on->off" | "off->on" | "lectura que falla";
@@ -100,6 +120,10 @@ async function sendCell(
     };
     const declared = (hello: Record<string, unknown>) => {
       assert.equal(hello.durable, clientState === "ilegible" ? "error" : clientState);
+      if (relative) {
+        const ctx = hello.context as { env: Record<string, string> };
+        assert.equal(ctx.env.AGENT_ORCHESTRATION_ASSETS, dir + "/assets.yaml");
+      }
     };
     const raw = JSON.stringify(shape === "lote" ? [item] : item);
     const reply = await send(raw, connecting(flip, declared), PROCESS_HANG_TIMEOUT_MS);
@@ -197,3 +221,164 @@ for (const daemonState of ["on", "off", "ilegible"] as const) {
     await runDaemonMatrix(t, daemonState);
   });
 }
+
+const batchAt = (items: Record<string, unknown>[], cwds: string[]) =>
+  items.map((item, i) => ({ ...item, id: 7 + i, cwd: cwds[i % cwds.length] }));
+
+await test("E01-E03: half-written R8 and durable EIO batches retry idempotently without duplicates", async (t) => {
+  const { dir, ask, boot, rows } = await setup(t, "on");
+  trapPython(dir);
+  traceSync(dir);
+  const sub = dir + "/sub";
+  mkdirSync(sub);
+  process.env.AO_ALLOW_PYTHON = "0";
+  await boot();
+  const lc = call("land-check", ["--ref", "demo", "--risk", "low", "--idempotency-key=lc1"]);
+  const r8 = (await ask(batchAt([log("r8-k1"), lc], [dir, sub]))) as unknown as Reply[];
+  assert.equal(r8[0]?.result?.status, 0);
+  assert.equal(r8[1]?.error?.code, -32000);
+  const idem = readdirSync(dir + "/.idempotency");
+  assert.equal(idem.filter((n) => n.endsWith(".json")).length, 1);
+  assert.equal(
+    idem.some((n) => n.includes(hashKey("lc1"))),
+    false,
+  );
+  assert.equal((await ask({ ...log("r8-k1"), cwd: dir })).result?.status, 0);
+  const retry = (await ask(batchAt([log("r8-k1"), lc], [dir, sub]))) as unknown as Reply[];
+  assert.equal(retry[0]?.result?.status, 0);
+  assert.equal(retry[1]?.error?.code, -32000);
+  assert.equal(rows(), 1);
+  assert.equal((await ask({ ...log("r8-k1"), cwd: sub })).error?.code, -32000);
+  assert.equal(rows(), 1);
+  const marker = dir + "/fail-" + hashKey("e3-k2") + ".json";
+  writeFileSync(marker, "");
+  const eio = (await ask(batchAt([log("e3-k1"), log("e3-k2")], [dir, sub]))) as unknown as Reply[];
+  assert.equal(eio[0]?.result?.status, 0);
+  assert.ok(
+    eio[1]?.error?.message.includes("restore storage access") === true,
+    JSON.stringify(eio),
+  );
+  rmSync(marker);
+  const rec = (await ask(batchAt([log("e3-k1"), log("e3-k2")], [dir, sub]))) as unknown as Reply[];
+  assert.deepEqual(
+    rec.map((r) => r.result?.status),
+    [0, 0],
+  );
+  assert.equal(rows(), 3);
+  assert.ok(
+    readFileSync(dir + "/synced", "utf8").includes("receipt:" + hashKey("e3-k2") + ".json"),
+  );
+  assert.equal(existsSync(dir + "/python-ran"), false);
+});
+
+await test("F01-F02: simultaneous clients isolate veto state and deduplicate a shared durable key", async (t) => {
+  const { dir, ask, boot, rows } = await setup(t, "on");
+  traceSync(dir);
+  await boot();
+  const withVeto = connecting(
+    () => undefined,
+    (hello) => {
+      const ctx = hello.context as { env: Record<string, string> };
+      ctx.env = { ...ctx.env, AO_ALLOW_PYTHON: "0" };
+    },
+  );
+  const [c1, c2] = await Promise.all([ask(log("f1-k1"), withVeto), ask(call("probe", []))]);
+  assert.equal(c1.result?.status, 0, JSON.stringify(c1));
+  assert.equal(c2.result?.status, 0, JSON.stringify(c2));
+  assert.deepEqual((await ask(call("probe", []), withVeto)).error, {
+    code: -32000,
+    message: needsPython,
+  });
+  const [d1, d2] = await Promise.all([
+    ask(log("f2-shared"), withVeto),
+    ask(log("f2-shared"), withVeto),
+  ]);
+  assert.deepEqual([d1.result?.status, d2.result?.status], [0, 0]);
+  assert.equal(rows(), 2);
+  const syncs = readFileSync(dir + "/synced", "utf8");
+  assert.ok(
+    syncs.includes("receipt:" + hashKey("f2-shared") + ".json") && syncs.includes("dir\n"),
+    syncs,
+  );
+});
+
+await test("G01-G02: persistent UDS socket tracks live durability, corruption, recovery, and pins", async (t) => {
+  const { dir, settings, boot, rows, remote } = await setup(t, "off");
+  trapPython(dir);
+  traceSync(dir);
+  const sub = dir + "/sub";
+  mkdirSync(sub);
+  process.env.AO_ALLOW_PYTHON = "0";
+  await boot();
+  let greeting = "";
+  await remote(
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }),
+    connecting(
+      () => undefined,
+      (hello) => {
+        greeting = JSON.stringify(hello);
+      },
+    ),
+    30_000,
+  );
+  const sock = createConnection(socketPath());
+  t.after(() => sock.destroy());
+  let buf = "";
+  const nextLine = () =>
+    new Promise<string>((resolve) => {
+      const check = () => {
+        const i = buf.indexOf("\n");
+        if (i < 0) return false;
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        resolve(line);
+        return true;
+      };
+      if (check()) return;
+      const onData = (c: Buffer) => {
+        buf += c.toString("utf8");
+        if (check()) sock.off("data", onData);
+      };
+      sock.on("data", onData);
+    });
+  const send = async (req: unknown) => {
+    sock.write(JSON.stringify(req) + "\n");
+    return JSON.parse(await nextLine()) as Reply | Reply[];
+  };
+  sock.write(greeting + "\n");
+  assert.ok((await nextLine()).includes('"result"'));
+  assert.equal(((await send(log("g1-off"))) as Reply).result?.status, 0);
+  assert.equal(readFileSync(dir + "/synced", "utf8").includes("receipt:"), false);
+  settings("on", "# g1-on\n");
+  assert.equal(((await send(log("g1-on"))) as Reply).result?.status, 0);
+  assert.ok(
+    readFileSync(dir + "/synced", "utf8").includes("receipt:" + hashKey("g1-on") + ".json"),
+  );
+  writeFileSync(dir + "/assets.yaml", "- a\n");
+  assert.ok(
+    ((await send(log("g1-bad"))) as Reply).error?.message.includes("Cannot verify durability") ===
+      true,
+  );
+  settings("off", "# g1-rec\n");
+  assert.equal(((await send(log("g1-rec"))) as Reply).result?.status, 0);
+  assert.equal(rows(), 3);
+  assert.deepEqual(
+    (
+      (await send(batchAt([log("g2-ok"), call("severity", [], "query")], [dir, sub]))) as Reply[]
+    ).map((r) => r.result?.status),
+    [0, 0],
+  );
+  settings("off", "  runtime:\n    slice_overrides:\n      severity: python\n");
+  const pinnedBatch = (await send(
+    batchAt([log("g2-no"), call("severity", [], "query")], [dir, sub]),
+  )) as Reply[];
+  assert.deepEqual(
+    pinnedBatch.map((r) => r.error),
+    [
+      { code: -32000, message: needsPython },
+      { code: -32000, message: needsPython },
+    ],
+  );
+  assert.equal(rows(), 4);
+  assert.equal(existsSync(dir + "/python-ran"), false);
+});

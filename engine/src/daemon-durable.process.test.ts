@@ -394,7 +394,9 @@ net.Socket.prototype.write = function(chunk, ...rest) {
 
 await test("a durable TypeScript daemon does not guess an interpreter it cannot identify", async (t) => {
   const { dir, ask, boot, rows } = await setup(t, "on");
-  process.env.PATH = `relative:${process.env.PATH ?? ""}`;
+  const emptyBin = dir + "/no-python";
+  mkdirSync(emptyBin);
+  process.env.PATH = emptyBin;
   process.env.AO_DAEMON_BACKEND = "ts";
   await boot();
   const reply = await ask(call("probe", ["--idempotency-key=k"]));
@@ -427,27 +429,38 @@ await test("caller durability:on with daemon off runs local TS with barrier unde
   trapPython(dir);
   trace(dir);
   const cli = dir + "/engine/src/cli.ts";
-  for (const [label, extraEnv, mode] of [
-    ["no-daemon", { AO_NO_DAEMON: "1" }, "on"],
-    ["mode-off", {}, "off"],
-  ] as const) {
-    writeFileSync(
-      dir + "/assets.yaml",
-      `preferences:\n  daemon:\n    mode: ${mode}\n    durability: on\n`,
-    );
-    const key = `local-${label}`;
-    const input = JSON.stringify(log(key)) + "\n";
-    const env = { ...process.env, ...extraEnv, AO_ALLOW_PYTHON: "0" };
-    rmSync(dir + "/synced", { force: true });
-    const first = spawnSync(process.execPath, [cli, "--rpc"], { input, env, encoding: "utf8" });
-    assert.equal(first.status, 0, `${label}: ${first.stderr}`);
-    assert.equal((JSON.parse(first.stdout) as Reply).result?.status, 0, first.stdout);
-    assert.ok(existsSync(dir + "/synced"), `${label}: expected durable fsync barrier`);
-    const second = spawnSync(process.execPath, [cli, "--rpc"], { input, env, encoding: "utf8" });
-    assert.equal(second.status, 0, `${label} replay: ${second.stderr}`);
-    assert.equal(second.stdout, first.stdout);
+  for (const durability of ["on", "off"] as const) {
+    for (const [label, extraEnv, mode] of [
+      ["no-daemon", { AO_NO_DAEMON: "1" }, "on"],
+      ["mode-off", {}, "off"],
+    ] as const) {
+      writeFileSync(
+        dir + "/assets.yaml",
+        `preferences:\n  daemon:\n    mode: ${mode}\n    durability: ${durability}\n`,
+      );
+      const input = JSON.stringify(log(`local-${durability}-${label}`)) + "\n";
+      const env = { ...process.env, ...extraEnv, AO_ALLOW_PYTHON: "0" };
+      rmSync(dir + "/synced", { force: true });
+      const first = spawnSync(process.execPath, [cli, "--rpc"], { input, env, encoding: "utf8" });
+      assert.equal(first.status, 0, `${durability}/${label}: ${first.stderr}`);
+      assert.equal((JSON.parse(first.stdout) as Reply).result?.status, 0, first.stdout);
+      const syncs = existsSync(dir + "/synced") ? readFileSync(dir + "/synced", "utf8") : "";
+      assert.equal(
+        syncs.includes("receipt:"),
+        durability === "on",
+        `${durability}/${label}: ${syncs}`,
+      );
+      assert.equal(
+        syncs.includes("idem-dir\n"),
+        durability === "on",
+        `${durability}/${label}: ${syncs}`,
+      );
+      const second = spawnSync(process.execPath, [cli, "--rpc"], { input, env, encoding: "utf8" });
+      assert.equal(second.status, 0, `${durability}/${label} replay: ${second.stderr}`);
+      assert.equal(second.stdout, first.stdout);
+    }
   }
-  assert.equal(rows(), 2);
+  assert.equal(rows(), 4);
   assert.equal(existsSync(dir + "/python-ran"), false);
 });
 

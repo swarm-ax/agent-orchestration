@@ -35,11 +35,11 @@ function requestSig(key: string, req: unknown): string | undefined {
 }
 
 function rpcErrorReply(request: unknown, line: string, code: number, message: string): string {
-  if (Array.isArray(request)) return batchError(line.slice(line.indexOf("\t") + 1), code, message);
+  const raw = line.slice(line.indexOf("\t") + 1);
+  if (Array.isArray(request)) return batchError(raw, code, message);
   if (!record(request) || isInvalidRequestHeader(request)) return invalidRequestReply;
   if (!("id" in request)) return "";
-  const tab = line.indexOf("\t");
-  const rawId = extractRawId(tab < 0 ? line : line.slice(tab + 1));
+  const rawId = extractRawId(raw);
   if (rawId !== undefined)
     return `{"jsonrpc":"2.0","id":${rawId},"error":{"code":${code},"message":${JSON.stringify(message)}}}`;
   return JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code, message } });

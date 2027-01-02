@@ -1,13 +1,13 @@
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 
-import { bridgeArgs } from "./bridge-script.ts";
+import { bridgeArgs, hasBridge } from "./bridge-script.ts";
 import { lineReader, validContext } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
 import { interpreterAt, type Interpreter } from "./daemon-path.ts";
-export { withoutSettingsCache } from "./daemon-settings.ts";
-export { daemonBackend, planLine, PYTHON_MISSING, type CallerDurability } from "./rpc-backend.ts";
+export { hasBridge };
+export { daemonBackend, planLine, type CallPlan, type CallerDurability } from "./rpc-backend.ts";
 
 /** Whether this daemon may spawn or use Python under the current environment and interpreter identity. */
 export function canUsePython(
@@ -24,19 +24,12 @@ export function canUsePython(
 }
 
 /** The caller's context, with relative global assets canonicalized and daemon `AO_ALLOW_PYTHON=0` propagated. */
-export function confine(context: unknown, callerAssets?: string, callerCwd?: string): unknown {
+export function confine(context: unknown, callerAssets?: string): unknown {
   if (!validContext(context)) return context ?? null;
   let env = context.env;
   const raw = env.AGENT_ORCHESTRATION_ASSETS;
-  if (typeof raw === "string" && raw !== "" && !isAbsolute(raw)) {
-    const abs =
-      callerAssets !== undefined && isAbsolute(callerAssets)
-        ? callerAssets
-        : callerCwd !== undefined
-          ? resolve(callerCwd, raw)
-          : undefined;
-    if (abs !== undefined) env = { ...env, AGENT_ORCHESTRATION_ASSETS: abs };
-  }
+  if (typeof raw === "string" && raw !== "" && !isAbsolute(raw) && callerAssets !== undefined)
+    if (isAbsolute(callerAssets)) env = { ...env, AGENT_ORCHESTRATION_ASSETS: callerAssets };
   if (process.env.AO_ALLOW_PYTHON === "0") env = { ...env, AO_ALLOW_PYTHON: "0" };
   return env === context.env ? context : { ...context, env };
 }

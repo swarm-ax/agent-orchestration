@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { socketPath } from "./daemon-path.ts";
-import { parsedSettings, withoutSettingsCache, type Settings } from "./daemon-settings.ts";
+import { parsedSettings, type Settings } from "./daemon-settings.ts";
 
 const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
 
@@ -263,7 +263,7 @@ await test("parsedSettings needs no python3", (t) => {
   });
 });
 
-await test("a startup read writes no settings cache, and later reads write it again", async (t) => {
+await test("a startup read writes no settings cache, and later reads write it again", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "ao-"));
   const env = process.env;
   const path = dir + "/assets.yaml";
@@ -280,9 +280,8 @@ await test("a startup read writes no settings cache, and later reads write it ag
   const input = daemon("mode: on");
   writeFileSync(path, input);
   const cache = () => existsSync(dir + "/ao/d.sock.settings");
-  await withoutSettingsCache(() => Promise.resolve(parsedSettings(input)));
+  parsedSettings(input, false);
   assert.equal(cache(), false);
-  await assert.rejects(withoutSettingsCache(() => Promise.reject(new Error("refused"))));
   parsedSettings(input);
   assert.equal(cache(), true);
 });

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -119,3 +120,29 @@ export function tree(dir: string): Record<string, string> {
   }
   return out;
 }
+
+const syncTraceHook = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const dir = fs.realpathSync(process.env.AO_TEST_DIR), { openSync, closeSync, fsyncSync, writeSync } = fs;
+const fds = new Map(), logFd = openSync(dir + "/synced", "a");
+fs.openSync = (p, ...r) => { const fd = openSync(p, ...r); fds.set(fd, String(p)); return fd; };
+fs.closeSync = (fd) => { fds.delete(fd); return closeSync(fd); };
+fs.fsyncSync = (fd) => {
+  const p = fds.get(fd);
+  if (p?.startsWith(dir + "/.idempotency/") && p.endsWith(".json")) {
+    const b = p.slice((dir + "/.idempotency/").length);
+    if (fs.existsSync(dir + "/fail-" + b)) throw Object.assign(new Error("EIO"), { code: "EIO" });
+    const res = fsyncSync(fd); writeSync(logFd, "receipt:" + b + "\\n"); return res;
+  }
+  const res = fsyncSync(fd);
+  if (p === dir + "/ledger.jsonl") writeSync(logFd, "ledger\\n");
+  else if (p === dir + "/.idempotency") writeSync(logFd, "dir\\n");
+  return res;
+};
+syncBuiltinESMExports();`;
+
+export const traceSync = (dir: string): void => {
+  process.env.AO_TEST_DIR = dir;
+  process.env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent(syncTraceHook);
+};
+export const hashKey = (key: string): string => createHash("sha256").update(key).digest("hex");

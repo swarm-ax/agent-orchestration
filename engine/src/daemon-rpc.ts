@@ -158,7 +158,7 @@ export async function settings(server = false): Promise<Settings> {
     )
       return defaults;
     const { parsedSettings } = await import("./daemon-settings.ts");
-    return parsedSettings(input);
+    return parsedSettings(input, !server);
   } catch (error) {
     if (
       server &&

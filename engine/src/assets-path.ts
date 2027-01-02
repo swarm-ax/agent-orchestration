@@ -1,9 +1,10 @@
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import process from "node:process";
 
-export const assets = (): string =>
-  resolve(
-    process.env.AGENT_ORCHESTRATION_ASSETS ??
-      join(homedir(), ".config/agent-orchestration/assets.yaml"),
-  );
+import { assetsPath } from "./core/assets.ts";
+
+export const assets = (): string => {
+  const home = process.env.HOME;
+  return resolve(assetsPath(process.env, home !== undefined && home !== "" ? home : homedir()));
+};

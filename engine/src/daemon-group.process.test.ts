@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Socket } from "node:net";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
@@ -139,27 +151,44 @@ await test("a killed fallback worker of a durable TypeScript daemon acknowledges
 
 const tsSyncHook = `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-const dir = process.env.AO_SYNC_DIR, file = dir + "/" + process.env.AO_SYNC_LEDGER, realSync = fs.fsyncSync;
+const rawDir = process.env.AO_SYNC_DIR, dir = fs.realpathSync(rawDir), name = process.env.AO_SYNC_LEDGER;
+const files = new Set([dir + "/" + name, rawDir + "/" + name]);
+const idemDirs = new Set([dir + "/.idempotency", rawDir + "/.idempotency"]);
+const prefixes = [dir + "/.idempotency/", rawDir + "/.idempotency/"];
+const { openSync, closeSync, fsyncSync, readSync, statSync, writeSync } = fs;
+const fds = new Map();
+let ledgerBytes = 0, ledgerRows = 0;
+const countRows = () => {
+  const st = statSync(dir + "/" + name, { throwIfNoEntry: false });
+  if (!st || st.size <= ledgerBytes) return ledgerRows;
+  const fd = openSync(dir + "/" + name, "r");
+  try {
+    const buf = Buffer.allocUnsafe(st.size - ledgerBytes);
+    const got = readSync(fd, buf, 0, buf.length, ledgerBytes);
+    for (let i = 0; i < got; i++) if (buf[i] === 10) ledgerRows++;
+    ledgerBytes += got;
+  } finally { closeSync(fd); }
+  return ledgerRows;
+};
+const logFd = openSync(dir + "/fsync-log", "a");
+fs.openSync = (p, ...rest) => {
+  const fd = openSync(p, ...rest);
+  fds.set(fd, String(p));
+  return fd;
+};
+fs.closeSync = (fd) => { fds.delete(fd); return closeSync(fd); };
 fs.fsyncSync = (fd) => {
-  const info = fs.fstatSync(fd);
-  const ledger = fs.statSync(file, { throwIfNoEntry: false });
-  const idemDir = fs.statSync(dir + "/.idempotency", { throwIfNoEntry: false });
-  if (info.ino === ledger?.ino) {
-    const count = fs.readFileSync(file, "utf8").trim().split("\\n").filter(Boolean).length;
-    fs.appendFileSync(dir + "/fsync-log", "ledger:" + count + "\\n");
-  } else if (info.ino === idemDir?.ino) {
-    fs.appendFileSync(dir + "/fsync-log", "dir:.idempotency\\n");
-  } else if (info.isFile() && fs.existsSync(dir + "/.idempotency")) {
-    for (const name of fs.readdirSync(dir + "/.idempotency")) {
-      if (!name.endsWith(".json")) continue;
-      const st = fs.statSync(dir + "/.idempotency/" + name, { throwIfNoEntry: false });
-      if (st?.ino === info.ino) {
-        fs.appendFileSync(dir + "/fsync-log", "receipt:" + name + "\\n");
-        break;
-      }
+  const res = fsyncSync(fd);
+  const p = fds.get(fd);
+  if (p !== undefined) {
+    if (files.has(p)) writeSync(logFd, "ledger:" + countRows() + "\\n");
+    else if (idemDirs.has(p)) writeSync(logFd, "dir:.idempotency\\n");
+    else if (p.endsWith(".json")) {
+      const pre = prefixes.find((x) => p.startsWith(x));
+      if (pre !== undefined) writeSync(logFd, "receipt:" + p.slice(pre.length) + "\\n");
     }
   }
-  return realSync(fd);
+  return res;
 };
 syncBuiltinESMExports();`;
 
@@ -227,7 +256,12 @@ os.fsync = trace_sync
   });
 
 await test("128 concurrent keyed writes sync in TypeScript before each reply, without Python", async (t) => {
-  const { dir, start } = fixture(t);
+  const { dir: rawDir, start } = fixture(t);
+  const dir = realpathSync(rawDir);
+  process.env.HOME = dir;
+  process.env.XDG_RUNTIME_DIR = dir;
+  process.env.AGENT_ORCHESTRATION_ASSETS = dir + "/assets.yaml";
+  process.env.TMPDIR = dir;
   mkdirSync(dir + "/bin");
   writeFileSync(dir + "/bin/python3", `#!/bin/sh\ntouch '${dir}/python-ran'\nexit 97\n`);
   chmodSync(dir + "/bin/python3", 0o755);
@@ -240,28 +274,65 @@ await test("128 concurrent keyed writes sync in TypeScript before each reply, wi
   await once(child.stdout, "data", timeout());
   const { remote } = await client(dir);
   const early: string[] = [];
+  const tracePath = dir + "/fsync-log";
+  const ledgerPath = dir + "/ledger.jsonl";
+  let traceOff = 0,
+    traceTail = "",
+    ledgerOff = 0,
+    ledgerTail = "",
+    eventCount = 0,
+    lastDirAt = -1,
+    totalRows = 0;
+  const receiptAt = new Map<string, number>();
+  const ledgerEvents: { idx: number; count: number }[] = [];
+  const rowIndex = new Map<string, number>();
+  const readDelta = (path: string, offset: number, tail: string): [number, string, string[]] => {
+    if (!existsSync(path)) return [offset, tail, []];
+    const fd = openSync(path, "r");
+    try {
+      const size = fstatSync(fd).size;
+      if (size <= offset) return [offset, tail, []];
+      const buf = Buffer.allocUnsafe(size - offset);
+      const got = readSync(fd, buf, 0, buf.length, offset);
+      const parts = (tail + buf.subarray(0, got).toString("utf8")).split("\n");
+      return [offset + got, parts.pop() ?? "", parts];
+    } finally {
+      closeSync(fd);
+    }
+  };
+  const refresh = () => {
+    let lines: string[];
+    [traceOff, traceTail, lines] = readDelta(tracePath, traceOff, traceTail);
+    for (const line of lines) {
+      const idx = eventCount++;
+      if (line.startsWith("receipt:")) receiptAt.set(line.slice(8), idx);
+      else if (line === "dir:.idempotency") lastDirAt = idx;
+      else if (line.startsWith("ledger:")) ledgerEvents.push({ idx, count: Number(line.slice(7)) });
+    }
+    [ledgerOff, ledgerTail, lines] = readDelta(ledgerPath, ledgerOff, ledgerTail);
+    for (const line of lines) {
+      if (line !== "") rowIndex.set((JSON.parse(line) as { ref: string }).ref, ++totalRows);
+    }
+  };
   await Promise.all(
     Array.from({ length: 128 }, async (_, i) => {
       const digest = await crypto.subtle.digest("SHA-256", Buffer.from("write-" + i));
       const name = Buffer.from(digest).toString("hex");
       const argv = `--event friction --ref row-${i} --note note --repo orchard`;
       const params = { command: "log", argv: [...argv.split(" "), "--idempotency-key=write-" + i] };
-      const request = { jsonrpc: "2.0", id: i, method: "mutate", params };
+      const request = { jsonrpc: "2.0", id: i, method: "mutate", cwd: dir, params };
       const reply = await remote(JSON.stringify(request), undefined, 20_000);
-      // Read now: a sync that follows the reply must not count, even before the last reply.
-      const trace = dir + "/fsync-log";
-      const events = existsSync(trace) ? readFileSync(trace, "utf8").split("\n") : [];
-      const own = events.lastIndexOf(`receipt:${name}.json`);
+      // Read new bytes now: a sync that follows the reply must not count, even before the last reply.
+      refresh();
+      const own = receiptAt.get(`${name}.json`) ?? -1;
       const stored = `${dir}/.idempotency/${name}.json`;
       const receipt = existsSync(stored) ? readFileSync(stored, "utf8") : "";
-      const row = existsSync(dir + "/ledger.jsonl")
-        ? rows(dir, "/ledger.jsonl").indexOf("row-" + i) + 1
-        : 0;
-      const ledger = events.findIndex((e) => e.startsWith("ledger:") && Number(e.slice(7)) >= row);
+      const row = rowIndex.get("row-" + i) ?? 0;
+      const ledger = ledgerEvents.find((e) => e.count >= row)?.idx ?? -1;
       const synced = row > 0 && ledger >= 0 && own > ledger;
       if (reply?.includes('"status":0') !== true || !receipt.includes('"result"') || !synced)
         early.push(`${i}: ${reply ?? "lost"} row=${row} ledger=${ledger} receipt=${own}`);
-      else if (!events.slice(own).includes("dir:.idempotency")) early.push(`${i}: directory`);
+      else if (lastDirAt <= own) early.push(`${i}: directory`);
     }),
   );
   assert.deepEqual(early, []);

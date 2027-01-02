@@ -1,12 +1,52 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { readDurability } from "./rpc-backend.ts";
+import { settings } from "./daemon-rpc.ts";
+import { assets, planLine, readDurability } from "./rpc-backend.ts";
 
 const preference = (value: string) => `preferences:\n  daemon:\n    durability: ${value}\n`;
+
+await test("planLine resolves durability from env when callerDurability has no assets path", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-"));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const path = join(dir, "assets.yaml");
+  writeFileSync(path, preference("on"));
+  const req = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: { command: "log", argv: ["--idempotency-key=k1"] },
+  };
+  const line = `${JSON.stringify({ env: { HOME: dir, AGENT_ORCHESTRATION_ASSETS: path }, cwd: dir })}\t${JSON.stringify(req)}`;
+  const plan = planLine(line, req, { backend: "ts", pins: true, durable: false });
+  assert.equal(plan.durable, true);
+  assert.equal(plan.error, undefined);
+  writeFileSync(path, "- a\n");
+  const bad = planLine(line, req, { backend: "ts", pins: true, durable: false });
+  assert.ok(bad.error?.includes("Cannot verify durability") === true, String(bad.error));
+});
+
+await test("assets() treats empty AGENT_ORCHESTRATION_ASSETS the same as unset", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-"));
+  const saved = { ...process.env };
+  t.after(() => {
+    process.env = saved;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.HOME = dir;
+  delete process.env.AGENT_ORCHESTRATION_ASSETS;
+  const expected = join(dir, ".config/agent-orchestration/assets.yaml");
+  assert.equal(assets(), expected);
+  process.env.AGENT_ORCHESTRATION_ASSETS = "";
+  assert.equal(assets(), expected);
+  process.env.AGENT_ORCHESTRATION_ASSETS = join(dir, "custom.yaml");
+  assert.equal(assets(), join(dir, "custom.yaml"));
+});
 
 await test("readDurability follows each edit of the file and of the path", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "ao-"));
@@ -21,4 +61,18 @@ await test("readDurability follows each edit of the file and of the path", (t) =
   writeFileSync(two, preference("on "));
   assert.deepEqual(readDurability(two), { state: "on" });
   assert.deepEqual(readDurability(dir + "/missing.yaml"), { state: "off" });
+});
+
+await test("settings(true) reads daemon settings without creating a settings cache file", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-"));
+  const saved = { ...process.env };
+  const path = join(dir, "assets.yaml");
+  process.env = { ...saved, HOME: dir, XDG_RUNTIME_DIR: dir, AGENT_ORCHESTRATION_ASSETS: path };
+  t.after(() => {
+    process.env = saved;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(path, "preferences:\n  daemon:\n    mode: on\n");
+  assert.equal((await settings(true)).enabled, true);
+  assert.equal(existsSync(join(dir, "ao/d.sock.settings")), false);
 });
