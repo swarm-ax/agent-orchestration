@@ -302,14 +302,14 @@ export class TestFiles {
     file: string,
     duration: number,
     cpuFile: string | null,
-    timedOutAt: number | undefined,
+    timedOut: boolean,
     logDuration: boolean,
     timingGroup: string | null,
   ): number | null {
     const rawCpuMs = cpuFile !== null ? readCpuOutputMs(cpuFile) : null;
-    const cpuMs = timedOutAt === undefined ? rawCpuMs : null;
-    if (this.#stopping) return cpuMs;
-    if (logDuration) console.log(`process-file-duration ${file} ${duration}ms`);
+    const cpuMs = timedOut ? null : rawCpuMs;
+    if (this.#stopping && !timedOut) return cpuMs;
+    if (logDuration && !this.#stopping) console.log(`process-file-duration ${file} ${duration}ms`);
     if (timingGroup !== null) console.log(formatTestFileTiming(timingGroup, file, duration, cpuMs));
     return cpuMs;
   }
@@ -349,13 +349,13 @@ export class TestFiles {
     });
     const raced = await Promise.race([closed, deadline]);
     clearTimeout(timer);
-    const timedOutAt =
-      raced === "deadline"
-        ? await this.#killTimedOutFile(file, child, timeoutMs, capture)
-        : undefined;
+    const timedOut = raced === "deadline" && !this.#stopping;
+    const timedOutAt = timedOut
+      ? await this.#killTimedOutFile(file, child, timeoutMs, capture)
+      : undefined;
     this.#active.delete(file);
     const duration = Math.round(performance.now() - started);
-    const cpuMs = this.#recordTiming(file, duration, cpuFile, timedOutAt, logDuration, timingGroup);
+    const cpuMs = this.#recordTiming(file, duration, cpuFile, timedOut, logDuration, timingGroup);
     const failed = raced === "deadline" || raced[0] !== 0;
     const controlled = timedOutAt !== undefined || (raced !== "deadline" && raced[0] === 1);
     if (failed && !this.#stopping)

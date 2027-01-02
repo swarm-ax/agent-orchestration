@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isMainThread } from "node:worker_threads";
 
 export const DEFAULT_CLK_TCK = 100;
 const CPU_OUTPUT_ENV = "AO_TEST_CPU_OUTPUT";
@@ -126,8 +127,10 @@ function resolveEnvClkTck(raw: string | undefined): number {
 }
 
 // Preloaded via --require (not NODE_OPTIONS) so Node's --test coordinator runs it directly
-// while gating on process.ppid ensures isolated workers and grandchildren never write.
+// (Node --test skips --import in the coordinator), while gating on isMainThread and process.ppid
+// ensures worker_threads.Worker instances, isolated workers, and grandchildren never write.
 function installCpuExitHook(): void {
+  if (!isMainThread) return;
   const outputPath = process.env[CPU_OUTPUT_ENV];
   const parentPid = parseNonNegativeInt(process.env[CPU_PARENT_PID_ENV]);
   if (outputPath === undefined || outputPath === "" || parentPid === null) return;
