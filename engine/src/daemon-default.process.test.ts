@@ -6,6 +6,7 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 
 import { client, direct, isolate } from "../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../tooling/process-timeout.fixture.ts";
 import { record } from "./contracts.ts";
 import { describe } from "./mcp/describe.ts";
 
@@ -59,7 +60,7 @@ for line in sys.stdin:
   );
 }
 
-await test("the daemon starts on TypeScript unless a variable, a pin or durable mode says Python", async (t) => {
+await test("the daemon starts on TypeScript unless a variable or a pin says Python", async (t) => {
   const { settings, ask, boot } = await setup(t);
   const cases: [string | undefined, string | undefined, string, boolean][] = [
     [undefined, undefined, "", true],
@@ -69,13 +70,11 @@ await test("the daemon starts on TypeScript unless a variable, a pin or durable 
     ["ts", "python", "  runtime:\n    engine: python\n", true],
     [undefined, "python", "", false],
     [undefined, "hybrid", "", true],
-    [undefined, "TS", "", false],
     ["python", undefined, "", false],
     ["python", "ts", "", false],
-    ["TS", undefined, "", false],
     [undefined, undefined, "  runtime:\n    engine: python\n", false],
     [undefined, undefined, "  runtime:\n    engine: hybrid\n", true],
-    [undefined, undefined, "    durability: on\n", false],
+    [undefined, undefined, "    durability: on\n", true],
   ];
   for (const [backend, engine, extra, ts] of cases) {
     const label = JSON.stringify([backend, engine, extra]);
@@ -89,6 +88,32 @@ await test("the daemon starts on TypeScript unless a variable, a pin or durable 
     assert.equal(result.ts_backend, ts ? true : undefined, label);
     assert.equal(result.worker_pid === result.pid, ts, label);
     await stop();
+  }
+});
+
+await test("the daemon refuses to start on settings it cannot honour", async (t) => {
+  const { dir, settings } = await setup(t);
+  const python = "  runtime:\n    engine: python\n";
+  const cases: [Record<string, string>, string, string][] = [
+    [{ AO_ENGINE: "TS" }, "", "action: unset AO_ENGINE or use python, hybrid or ts"],
+    [{ AO_DAEMON_BACKEND: "TS" }, "", "action: unset AO_DAEMON_BACKEND or use ts or python"],
+    [{}, "  runtime:\n    engine: node\n", "action: set preferences.runtime.engine to python"],
+    [{ AO_ALLOW_PYTHON: "0", AO_ENGINE: "python" }, "", "action: remove the Python engine pin"],
+    [{ AO_ALLOW_PYTHON: "0" }, python, "action: remove the Python engine pin"],
+    [{ AO_ALLOW_PYTHON: "0", AO_DAEMON_BACKEND: "python" }, "", "action: unset AO_DAEMON_BACKEND"],
+  ];
+  for (const [extra, assets, action] of cases) {
+    settings(assets);
+    const args = [dir + "/engine/src/cli.ts", "daemon", "--foreground"];
+    const env = { ...process.env, ...extra };
+    const run = spawnSync(process.execPath, args, {
+      env,
+      encoding: "utf8",
+      timeout: PROCESS_HANG_TIMEOUT_MS,
+    });
+    assert.equal(run.status, 1, JSON.stringify([extra, assets, run.stderr]));
+    assert.ok(run.stderr.includes(action), run.stderr);
+    assert.equal(existsSync(dir + "/ao/d.sock.lock.sqlite"), false);
   }
 });
 
