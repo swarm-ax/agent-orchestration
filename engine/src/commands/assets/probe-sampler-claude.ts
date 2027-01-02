@@ -1,11 +1,9 @@
-import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   floatRepr,
   isDict,
-  isList,
   PyFloat,
   PyInt,
   type PyJson,
@@ -16,16 +14,22 @@ import { pyJoin, pyNormpath } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import {
   checkCachePath,
+  claudeCacheKey,
+  clock,
   dict,
-  EMPTY,
+  epochSeconds,
+  evaluateCaches,
   finite,
   nestedText,
-  plainDict,
+  outsideUtc,
   readRecord,
-  reflected,
+  resetTime,
   rewriteCache,
   saveCache,
   toFloat,
+  tokenDigestOf,
+  tryRealpath,
+  type CacheRecord,
   type Value,
 } from "./probe-claude-cache.ts";
 import {
@@ -51,36 +55,12 @@ function percent(value: Value): number | undefined {
   return finite(n) ? n : undefined;
 }
 
-/** `core.parse_time(value, now)`, which reads the text of a number. */
-const resetTime = (value: Value, now: s.ProbeNow): number | undefined =>
-  s.sampleTime(value instanceof PyFloat ? String(value) : value, now);
-
 function tokenOf(data: PyObject): string | undefined {
   const nested = data.get("claudeAiOauth");
   const token = dict(pyTruthy(nested) ? nested : data.get("oauth")).get("accessToken");
   if (typeof token === "string") return token;
   const top = data.get("accessToken");
   return typeof top === "string" ? top : undefined;
-}
-
-// Recover whole microseconds before dividing once, as datetime.timestamp does.
-function epochSeconds(now: s.ProbeNow): number {
-  const whole = Math.trunc(now.ms);
-  return Number.isInteger(now.ms)
-    ? now.ms / 1000
-    : (whole * 1000 + Math.round((now.ms - whole) * 1000)) / 1_000_000;
-}
-
-/** The second `datetime.fromtimestamp` shows. It first rounds to the microsecond. */
-function wholeSecond(stamp: number): number {
-  const whole = Math.trunc(stamp);
-  return whole + Math.floor(Math.round((stamp - whole) * 1e6) / 1e6);
-}
-
-const outsideUtc = (stamp: number) => Number.isNaN(s.utcEpoch(wholeSecond(stamp) * 1000));
-
-function clock(stamp: number): string {
-  return `${s.utcSeconds(wholeSecond(stamp) * 1000).slice(11, 16)}Z`;
 }
 
 function standardWindow(value: Value, window: string, now: s.ProbeNow): s.UsageWindow | undefined {
@@ -216,9 +196,19 @@ export type ClaudeAccount = {
   readonly shown: string;
   readonly open: string;
   readonly lexical: string;
+  readonly real?: string;
 };
 
-type PrepareOptions = Options & { readonly account?: ClaudeAccount };
+export type ClaudePrepared = {
+  readonly plan: ClaudePlan;
+  readonly tokenDigest: string | undefined;
+  readonly verifyToken: () => string | undefined;
+};
+
+type PrepareOptions = Options & {
+  readonly account?: ClaudeAccount;
+  readonly verifyIdentity?: () => boolean;
+};
 type ClaudePlan = s.ProbeSampleOutcome | (() => s.ProbeSampleOutcome);
 
 function resolveAccount(
@@ -241,89 +231,95 @@ export function probeClaude(
   context: s.ProbeSamplerContext,
   options: Options = {},
 ): s.ProbeSampleOutcome {
-  const plan = prepareClaude(cfg, now, context, options);
+  const { plan } = prepareClaudePlan(cfg, now, context, options);
   return typeof plan === "function" ? plan() : plan;
 }
 
-export function prepareClaude(
+export function prepareClaudePlan(
   cfg: s.ProbeConfig,
   now: s.ProbeNow,
   context: s.ProbeSamplerContext,
   options: PrepareOptions = {},
-): ClaudePlan {
+): ClaudePrepared {
   const env = options.env ?? (context.cwd === undefined ? process.env : {});
   const dir = options.account ?? resolveAccount(cfg, context, env);
   const token = tokenOf(readRecord(`${dir.open}/.credentials.json`));
+  const tokenDigest = tokenDigestOf(token);
+  const verifyToken = () => tokenDigestOf(tokenOf(readRecord(`${dir.open}/.credentials.json`)));
   if (token === undefined || token === "")
-    return s.unverified(`no OAuth credentials in ${dir.shown}`);
+    return {
+      plan: s.unverified(`no OAuth credentials in ${dir.shown}`),
+      tokenDigest,
+      verifyToken,
+    };
   if (NON_HEADER.test(token)) return deferNow("Claude OAuth credential needs Python");
   if (Number.isNaN(s.utcEpoch(now.ms))) return deferNow("Claude usage clock outside UTC range");
-  const key = createHash("sha256").update(dir.lexical, "utf8").digest("hex").slice(0, 16);
-  const path = context.cacheDir ? join(context.cacheDir, `claude-${key}.json`) : undefined;
+  const realId = dir.real ?? tryRealpath(dir.open) ?? dir.lexical;
+  const path = context.cacheDir
+    ? join(context.cacheDir, `claude-${claudeCacheKey(realId)}.json`)
+    : undefined;
+  const lexicalPath =
+    context.cacheDir && realId !== dir.lexical
+      ? join(context.cacheDir, `claude-${claudeCacheKey(dir.lexical)}.json`)
+      : undefined;
   if (path !== undefined) checkCachePath(path);
-  return cachedUsage(path, now, context, token, () =>
-    prepareUsage(env, context.cwd, token, options),
+  if (lexicalPath !== undefined) checkCachePath(lexicalPath);
+  const plan = cachedUsage(
+    path,
+    lexicalPath,
+    now,
+    context,
+    token,
+    () => prepareUsage(env, context.cwd, token, options),
+    () => {
+      try {
+        if (verifyToken() !== tokenDigest) return false;
+        if (options.verifyIdentity !== undefined) return options.verifyIdentity();
+        return (tryRealpath(dir.open) ?? dir.lexical) === realId;
+      } catch {
+        return false;
+      }
+    },
   );
+  return { plan, tokenDigest, verifyToken };
 }
 
-function activeCache(raw: Value, now: s.ProbeNow): boolean {
-  const windows = isList(raw) ? raw.filter(isDict) : [];
-  const active = (w: PyObject) => (resetTime(w.get("resets_at"), now) ?? Infinity) > now.ms;
-  return windows.length > 0 && windows.every(active);
-}
-
-function readCache(path: string | undefined, token: string) {
-  const entry = path === undefined ? EMPTY : readRecord(path);
-  // Unknown or unusable fields are ignored below. Only a leaked credential refuses the file.
-  if (reflected(entry, token)) deferNow("Claude usage cache reflects the credential");
-  const fetched = toFloat(entry.get("fetched_at")) ?? NaN;
-  const cached = entry.get("result");
-  const result = isDict(cached) && finite(fetched) ? cached : undefined;
-  if (result && outsideUtc(fetched)) deferNow("Claude cache fetch time outside UTC range");
-  return { entry, result, fetched };
-}
-
-function cacheDecision(
-  cached: ReturnType<typeof readCache>,
+function checkCaches(
+  path: string | undefined,
+  lexicalPath: string | undefined,
   now: s.ProbeNow,
   context: s.ProbeSamplerContext,
-): s.ProbeSampleOutcome | undefined {
-  const ts = epochSeconds(now);
-  if (
-    cached.result &&
-    !context.fresh &&
-    ts >= cached.fetched &&
-    ts - cached.fetched < context.cacheTtl &&
-    activeCache(cached.result.get("windows"), now)
-  )
-    return { ok: true, result: plainDict(cached.result) };
-  const backoff = toFloat(cached.entry.get("backoff_until")) ?? 0;
-  if (ts < backoff && outsideUtc(backoff))
-    deferNow("Claude usage cache timestamp outside UTC range");
-  if (ts < backoff)
-    return noted(
-      `HTTP 429, backing off until ${clock(backoff)}`,
-      lastKnown(cached.result, cached.fetched),
-    );
-  return undefined;
+  token: string,
+): { latest: CacheRecord; decided: s.ProbeSampleOutcome | undefined } {
+  const { latest, choice } = evaluateCaches(path, lexicalPath, now, context, token);
+  if (choice === undefined) return { latest, decided: undefined };
+  if (choice.kind === "hit") return { latest, decided: { ok: true, result: choice.result } };
+  return {
+    latest,
+    decided: noted(
+      `HTTP 429, backing off until ${clock(choice.until)}`,
+      lastKnown(latest.result, latest.fetched),
+    ),
+  };
 }
 
 function cachedUsage(
   path: string | undefined,
+  lexicalPath: string | undefined,
   now: s.ProbeNow,
   context: s.ProbeSamplerContext,
   token: string,
   prepare: () => () => Decoded | undefined,
+  stillBound: () => boolean,
 ): ClaudePlan {
-  const initial = cacheDecision(readCache(path, token), now, context);
+  const initial = checkCaches(path, lexicalPath, now, context, token).decided;
   if (initial !== undefined) return initial;
   // Admit the largest possible Retry-After before starting a charged request.
   if (outsideUtc(epochSeconds(now) + 86400)) deferNow("Claude usage clock outside UTC range");
   const request = prepare();
   return () => {
     // Recheck shared cache state before dispatch so a sibling's 429 cooldown or fresh hit applies.
-    const latest = readCache(path, token);
-    const decided = cacheDecision(latest, now, context);
+    const { latest, decided } = checkCaches(path, lexicalPath, now, context, token);
     if (decided !== undefined) return decided;
     const reply = request();
     if (reply === undefined) deferNow("Claude usage transport needs Python");
@@ -333,6 +329,7 @@ function cachedUsage(
       path,
       { entry: latest.entry, last: lastKnown(latest.result, latest.fetched) },
       token,
+      stillBound,
     );
   };
 }
@@ -343,6 +340,7 @@ function settle(
   path: string | undefined,
   cache: { entry: PyObject; last: string },
   token: string,
+  stillBound: () => boolean,
 ): s.ProbeSampleOutcome {
   const ts = epochSeconds(now);
   // From this point even unexpected decoding or formatting errors must settle locally.
@@ -351,7 +349,7 @@ function settle(
       const until = ts + retrySeconds(reply.retryAfter, ts);
       const out = noted(`HTTP 429, backing off until ${clock(until)}`, cache.last);
       const entry = new Map(cache.entry).set("backoff_until", new PyFloat(until));
-      rewriteCache(path, entry);
+      if (stillBound()) rewriteCache(path, entry);
       return out;
     }
     if (Number.isInteger(reply.status) && reply.status >= 300 && reply.status <= 599)
@@ -368,7 +366,9 @@ function settle(
       out.result.status_note.includes(token)
     )
       return s.unverified("usage request failed");
-    if (out.ok) saveCache(path, { result: out.result, fetched_at: ts, backoff_until: 0 });
+    // Do not cache a response if the credential or account symlink changed during the request.
+    if (out.ok && stillBound())
+      saveCache(path, { result: out.result, fetched_at: ts, backoff_until: 0 });
     return out;
   } catch {
     return s.unverified("usage request failed");

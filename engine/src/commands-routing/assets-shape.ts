@@ -5,7 +5,9 @@ import { dirname, resolve } from "node:path";
 import {
   selectApprovalPreferenceRules,
   selectApprovalProviderRules,
+  selectPreferencesRule,
   selectQuotaRules,
+  selectRootRules,
 } from "../commands/ops/check-data.ts";
 import {
   parseYaml,
@@ -91,24 +93,21 @@ const provider = shaped(
   ["id", "status"],
 );
 const avoidList: Check = (value) => Array.isArray(value) && value.every(text);
+const CLOSED_PREFERENCES = new Map<string, Check>([
+  ["tier_floors", shaped(new Map(["T1", "T2", "T3", "T4"].map((tier) => [tier, floor])))],
+  ["below_tier", oneOf("stage", "wait", "proceed")],
+  ["pay_per_use", oneOf("never", "ask")],
+  ["models", shaped(new Map([["avoid", avoidList]]))],
+  ["selection", shaped(new Map([["calibration", oneOf("off", "advisory", "auto", "on")]]))],
+  ...selectApprovalPreferenceRules(),
+]);
 const ASSETS = shaped(
   new Map([
     ["version", oneOf(1)],
     ["updated", prose],
     ["providers", listOf(provider)],
-    [
-      "preferences",
-      shaped(
-        new Map([
-          ["tier_floors", shaped(new Map(["T1", "T2", "T3", "T4"].map((tier) => [tier, floor])))],
-          ["below_tier", oneOf("stage", "wait", "proceed")],
-          ["pay_per_use", oneOf("never", "ask")],
-          ["models", shaped(new Map([["avoid", avoidList]]))],
-          ["selection", shaped(new Map([["calibration", oneOf("off", "advisory", "auto", "on")]]))],
-          ...selectApprovalPreferenceRules(),
-        ]),
-      ),
-    ],
+    ...selectRootRules(),
+    ["preferences", selectPreferencesRule(CLOSED_PREFERENCES)],
   ]),
 );
 
@@ -120,11 +119,15 @@ export function assetsDocument(source: string): YamlMap {
   }
   const assets = parseYaml(source, {
     number: (raw) => {
+      const value = Number(raw);
       // 640 is the smallest configurable Python integer digit limit.
+      // Reject integers outside JS's safe range before rounding can alter identity or output.
       // Python prints integral floats with .0 and uses exponents below 1e-4.
       if (
         raw.length > 640 ||
-        (raw.includes(".") && (Number(raw) < 0.0001 || String(Number(raw)) !== raw))
+        (raw.includes(".")
+          ? !Number.isFinite(value) || value < 0.0001 || String(value) !== raw
+          : !Number.isSafeInteger(value))
       )
         deferNow("assets text form");
     },

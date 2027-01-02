@@ -182,6 +182,7 @@ type AntigravityCaller = AgyCaller & {
 };
 type PreparedAntigravity = {
   readonly installed: boolean;
+  readonly effectiveKey?: string;
   readonly sample: (now: sampler.ProbeNow) => sampler.ProbeSampleOutcome;
 };
 
@@ -196,5 +197,16 @@ export function prepareAntigravity(
     return { installed: false, sample: () => sampler.unverified("agy CLI not installed") };
   if (!plan.commands.every((command) => certainlyStarts(command))) deferNow("agy may not start");
   const group = typeof cfg.group === "string" ? cfg.group : "";
-  return { installed: true, sample: (now) => readUsage(plan, now, catalog, group, run) };
+  const effectiveKey = JSON.stringify([
+    plan.commands,
+    plan.args,
+    plan.options.cwd,
+    plan.options.env.HOME ?? null,
+    group.toLowerCase(),
+  ]);
+  return {
+    installed: true,
+    effectiveKey,
+    sample: (now) => readUsage(plan, now, catalog, group, run),
+  };
 }

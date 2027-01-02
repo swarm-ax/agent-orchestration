@@ -12,7 +12,7 @@ import { certify, MAIN, publicationFailure, REMOTE } from "./certify.ts";
 import type { Cycle, Input, LiveDeps as BaseDeps, Ops, Plan, Rejection } from "./certify.ts";
 import { formatFailureSummary } from "./classify.ts";
 import { fetchBaseAndHeads, git } from "./git-ops.ts";
-import { GitHubError, type GitHub } from "./github.ts";
+import { GitHubError } from "./github.ts";
 import * as probes from "./probes.ts";
 import { restoreRetargets, safeBranchesToDelete } from "./retarget.ts";
 import * as state from "./state.ts";
@@ -21,7 +21,7 @@ import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
 import type { BatchEntry, BisectStep, PullSnapshot } from "./types.ts";
 
 export { MAIN, REMOTE };
-export type LiveDeps = BaseDeps & { github: Pick<GitHub, "statusesRest"> };
+export type LiveDeps = BaseDeps & probes.ProbeReporting;
 export const SHADOW = "land/shadow-";
 export const WORKFLOW = "land-queue.yml";
 const LIVE = "land/batch-";
@@ -352,7 +352,7 @@ export async function finalizeLiveCycle(
   });
   if (held === undefined) return [`batch ${batchId} is no longer active; nothing to do`];
   const { wal, own } = held;
-  const cycle: Cycle = { ...deps, input, log, own };
+  const cycle: Cycle & LiveDeps = { ...deps, input, log, own };
   const verdict = judged ?? (await steps.judge(cycle, wal, input));
   let { nowMs } = verdict;
   let decision: typeof verdict.decision & { rerun?: false } = verdict.decision;
@@ -365,6 +365,7 @@ export async function finalizeLiveCycle(
   }
   if (decision.action === "pass") {
     unpublished = await certify(cycle, wal, refSha, certification(cycle, wal));
+    await probes.recordGreenProbe(cycle, wal);
     if (unpublished !== undefined) {
       // The publication takes minutes: a backoff counts from the failure, not from the verdict.
       nowMs = deps.now();

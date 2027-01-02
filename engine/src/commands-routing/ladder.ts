@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { pythonRegex } from "../parity/regex.ts";
 import type { Rung as Current } from "./inputs.ts";
 import { coordinatorApproval, coordinatorTarget } from "./ladder-coordinator.ts";
+import { pickedPaceNotes } from "./pace-order.ts";
 import { candRef, dispatchRef, noteLines, pickable, type Scan, type Row } from "./rank.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
@@ -99,7 +100,7 @@ export function buildLadder(
   select?: { host: SelectHost; harness: string; current?: Current | undefined },
 ): { lines: string[]; notes: string[]; act: string; rungs: Rung[] } {
   const tier = TIERS[Number(coordination)] ?? deferNow("coordination");
-  const start = pickable(scan);
+  const start = pickable(scan, select !== undefined);
   const same = sameProvider(scan.rows, start);
   const top = Math.max(...same.map((rung) => rung.score));
   const others = scan.rows.filter((row) => row.provider !== start.provider);
@@ -122,6 +123,8 @@ export function buildLadder(
     );
   if (ignored.length > 0)
     lines.push(`note: ignored for --role orchestrator: ${ignored.join(", ")}`);
+  if (select !== undefined && select.current === undefined)
+    lines.push(...pickedPaceNotes(start, same.length + Number(other.rung !== undefined)));
   const notes = noteLines(scan.notes, other.note === undefined ? [] : [other.note]);
   if (select?.current !== undefined) notes.push(phaseNote(scan.rows, select.current));
   const body =

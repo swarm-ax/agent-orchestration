@@ -270,6 +270,12 @@ const ranked: Case[] = [
     args: ["--available", offers, "--role", "orchestrator"],
     assets: plain,
   },
+  {
+    name: "reserve start",
+    python: "note: pace unavailable",
+    args: ladder("1", "claude:claude-opus-5-5"),
+    assets: assets(pool("claude", "policy: preserve")),
+  },
 ];
 
 const deferred: Case[] = [
@@ -352,11 +358,6 @@ const deferred: Case[] = [
     args: ladder("1", "claude:claude-opus-5-5"),
     assets: assets("  - id: claude\n    status: exhausted"),
     python: "action: hold",
-  },
-  {
-    name: "reserve start",
-    args: ladder("1", "claude:claude-opus-5-5"),
-    assets: assets(pool("claude", "policy: preserve")),
   },
   {
     name: "two routes to one model",

@@ -343,6 +343,13 @@ void test("E3 a journal defer keeps its own reason", () => {
     const target = join(box.home, "ledger-target.jsonl");
     renameSync(ledger, target);
     symlinkSync(target, ledger);
+    const linked = runHooked(flags(), env);
+    assert.equal(linked.status, "handled", JSON.stringify(linked));
+    assert.equal(linked.exitCode, 0);
+
+    // A dangling symlink still defers with the journal's own reason.
+    rmSync(ledger);
+    symlinkSync(join(box.home, "ledger-missing.jsonl"), ledger);
     const out = runHooked(flags(), env);
     assert.equal(out.status, "defer");
     assert.equal(out.reason, "unsupported ledger layout");

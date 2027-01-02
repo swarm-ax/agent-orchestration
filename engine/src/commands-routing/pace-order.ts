@@ -151,6 +151,12 @@ const SHORT_RESET_WAIT = 90 * 60_000;
 
 const reserve = (row: Row): boolean => row.key[4] === POLICIES.indexOf("preserve");
 
+export function pickedPaceNotes(pick: Row, competitors: number): string[] {
+  return pick.paceMissing === true && competitors > 1
+    ? [`note: pace unavailable: ${pick.pair}`]
+    : [];
+}
+
 /**
  * `_picked_pace_notes` for a reserve pick. A pick among reserves of one family may instead queue its
  * step for a short reset (`_short_reset_target`); that answer records a follow-up and stays Python's.
@@ -172,25 +178,20 @@ export function reserveNotes(
   const family = models.family(pick.model);
   if (meet.every((row) => reserve(row) && models.family(row.model) === family)) {
     const { offers, host, available, tier, floor } = shortReset;
-    // Python's scan of exhausted offers has no author and keeps its grant notes to itself.
-    const scan = { ...offers.scan, granted: new Set<string>() };
-    const unauthored = { ...offers, author: undefined, scan };
+    // The reset scan has no author. It records skipped grants in offer order
+    // before filtering on family, eligibility, cost or exhaustion.
+    const unauthored = { ...offers, author: undefined };
+    const peers = available.filter((pair) => {
+      const [model] = host.resolve(pair.slice(pair.indexOf(":") + 1), true, true);
+      if (model === undefined) return false;
+      for (const note of offers.grants.skipped(model.get("id") as string))
+        offers.scan.granted.add(note);
+      return models.family(model) === family;
+    });
     requireSpentCosts(unauthored, host, available, floor);
-    const spent = exhaustedTier(
-      unauthored,
-      host,
-      // Only a model of the pick's family can be the target.
-      available.filter((pair) => {
-        const [model] = host.resolve(pair.slice(pair.indexOf(":") + 1), true, true);
-        return model !== undefined && models.family(model) === family;
-      }),
-      tier,
-      floor,
-    );
+    const spent = exhaustedTier(unauthored, host, peers, tier, floor);
     if (spent?.reset !== undefined && spent.reset.ms - host.now.ms <= SHORT_RESET_WAIT)
       deferNow("a short reset may queue this step");
   }
-  return pick.paceMissing === true && meet.length > 1
-    ? [`note: pace unavailable: ${pick.pair}`]
-    : [];
+  return pickedPaceNotes(pick, meet.length);
 }

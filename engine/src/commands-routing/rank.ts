@@ -333,7 +333,7 @@ export function rank(
   return scan;
 }
 
-function capNotes(items: string[]): string[] {
+export function capNotes(items: string[]): string[] {
   return items.length <= NOTE_CAP
     ? items
     : [...items.slice(0, NOTE_CAP), `… ${items.length - NOTE_CAP} more (rerun with --full)`];
@@ -390,8 +390,10 @@ export function dispatchRef(row: Row): string {
 export const NO_USABLE_MODEL =
   "no usable model: report to the user (pay-per-use under `never` and `policy: avoid` stay excluded)";
 
-/** `rank_candidates`' first offer; a reserve pick can add pace advice, which stays Python's. */
-export function pickable(scan: Scan): Row {
+/** Only select ladders render the reserve pace note. */
+export function pickable(scan: Scan, selectLadder = false): Row {
   const row = scan.rows[0] ?? deferNow("no offer meets the tier");
-  return row.key[4] === POLICIES.indexOf("preserve") ? deferNow("a reserve pick") : row;
+  return !selectLadder && row.key[4] === POLICIES.indexOf("preserve")
+    ? deferNow("a reserve pick")
+    : row;
 }

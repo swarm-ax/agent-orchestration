@@ -1,3 +1,6 @@
+import { symlinkSync } from "node:fs";
+import { join } from "node:path";
+
 import { pythonRegex } from "../../parity/regex.ts";
 import { NO_CORE, ref, row, rub, ledger } from "./builders.process.test.ts";
 import {
@@ -202,6 +205,47 @@ const cases: Case[] = [
     setup: hub,
     ...ledger(picked(SHORT, UNVERIFIED)),
   }),
+  c("complete of a verified URL ref with --full", [done(URL, ["--full"])], { setup: hub }),
+  c(
+    "complete of a verified URL ref with --full and --repo",
+    [done(URL, ["--full", "--repo", "o/r"])],
+    {
+      setup: hub,
+    },
+  ),
+  c("complete of a verified issue URL with --full", [done(ISSUE, ["--full"])], { setup: hub }),
+  c(
+    "complete of a verified URL ref with --full reports inherited fields",
+    [done(URL, ["--full"])],
+    {
+      setup: hub,
+      ...ledger(picked("https:-github.com-o-r-pull-5")),
+    },
+  ),
+  c("complete of a verified short forge ref with --full", [done(SHORT, ["--full"])], {
+    setup: hub,
+  }),
+  d("complete of an unverified URL ref with --full defers untouched", [done(URL, ["--full"])]),
+  d("complete of an unverified short forge ref with --full defers untouched", [
+    done(SHORT, ["--full"]),
+  ]),
+  d(
+    "complete of a verified non-GitHub short forge ref with --full defers untouched",
+    [done("example.org/o/r#5", ["--full"])],
+    {
+      setup: remote("https://example.org/o/r.git"),
+    },
+  ),
+  d(
+    "complete of a verified URL ref with --full and an unsafe lock defers untouched",
+    [done(URL, ["--full"])],
+    {
+      setup: (box) => {
+        hub(box);
+        symlinkSync("missing", join(box.home, "ledger.jsonl.write.lock.sqlite-wal"));
+      },
+    },
+  ),
   // defer: spellings the port does not model, and the events it leaves to Python
   ...[
     "https://u:p@github.com/o/r/pull/5",

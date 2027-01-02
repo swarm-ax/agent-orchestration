@@ -217,7 +217,7 @@ void test("stdio MCP probe settles through the public RPC worker with one Claude
   assertHistory(f, [["claude", 90]]);
 });
 
-void test("relative symlink/../target preserves open path, lexical cache key, displayed path, and realpath identity", (t) => {
+void test("relative symlink/../target preserves open path, displayed path, and canonical realpath cache/identity", (t) => {
   const f = claudeFixture(
     t,
     "version: 1\nproviders:\n  - id: linked\n    probe: {kind: claude, config_dir: link/../target}\n",
@@ -238,23 +238,24 @@ void test("relative symlink/../target preserves open path, lexical cache key, di
     stderr: "",
   });
 
-  // Credentials exist only under realpath (not lexicalTarget). Cache uses lexical abspath.
+  // Credentials exist only under realpath (not lexicalTarget). Cache uses canonical realpath.
   account(realTarget);
   const ok = f.probe([...f.argv, "--provider=linked"]);
   assert.deepEqual(ok, { exitCode: 3, stdout: verified("linked", 90), stderr: "" });
   assert.equal(f.attempts().length, 1);
-  assert.deepEqual(readCache(f.cacheFile(lexicalTarget)).result, usage(90));
-  assert.equal(fs.existsSync(f.cacheFile(realTarget)), false);
+  assert.deepEqual(readCache(f.cacheFile(realTarget)).result, usage(90));
+  assert.equal(fs.existsSync(f.cacheFile(lexicalTarget)), false);
 
-  // Overlap detection compares realpath: the real target collides even with a different spelling.
+  // Overlap detection compares realpath: equivalent aliases reuse the canonical cache entry.
   fs.writeFileSync(
     f.assets,
     "version: 1\nproviders:\n  - id: linked\n    probe: {kind: claude, config_dir: link/../target}\n" +
       `  - id: direct\n    probe: {kind: claude, config_dir: ${realTarget}}\n`,
   );
   const overlap = f.probe([...f.argv, "--available=linked:m,direct:m"]);
-  assert.equal(overlap.exitCode, 1, overlap.stdout + overlap.stderr);
-  assert.ok(overlap.stderr.includes("overlapping probe accounts"), overlap.stderr);
+  assert.equal(overlap.exitCode, 3, overlap.stdout + overlap.stderr);
+  assert.equal(overlap.stderr, "");
+  assert.ok(overlap.stdout.includes("probed 2 provider(s) (2 low)"), overlap.stdout);
   assert.equal(f.attempts().length, 1);
 
   // A different real target sharing the same lexical abspath is distinct.
@@ -270,7 +271,7 @@ void test("relative symlink/../target preserves open path, lexical cache key, di
   assert.equal(f.attempts().length, 3);
 });
 
-void test("shared lexical cache key stops the second account after a 429 cooldown even with --fresh", (t) => {
+void test("distinct real accounts sharing a lexical path keep isolated 429 cooldown caches", (t) => {
   const f = claudeFixture(t);
   const realBase = join(f.home, "real-base");
   const realSub = join(realBase, "sub");
@@ -297,7 +298,9 @@ void test("shared lexical cache key stops the second account after a 429 cooldow
     out.stdout.includes("other: unverified (HTTP 429, backing off until 12:02Z)"),
     out.stdout,
   );
-  assert.equal(f.attempts().length, 1);
+  assert.equal(f.attempts().length, 2);
+  assert.equal(fs.existsSync(f.cacheFile(realTarget)), true);
+  assert.equal(fs.existsSync(f.cacheFile(lexicalTarget)), true);
 });
 
 void test("directory-style symlink destination ending in slash matches Python and still defers cycles and file targets", (t) => {
@@ -312,17 +315,18 @@ void test("directory-style symlink destination ending in slash matches Python an
   const ok = f.probe([...f.argv, "--provider=slashed"]);
   assert.deepEqual(ok, { exitCode: 3, stdout: verified("slashed", 90), stderr: "" });
   assert.equal(f.attempts().length, 1);
-  assert.deepEqual(readCache(f.cacheFile("slash-link")).result, usage(90));
+  assert.deepEqual(readCache(f.cacheFile(realTarget)).result, usage(90));
 
-  // Overlap detection resolves the directory-style symlink destination to the same realpath.
+  // Overlap detection resolves the directory-style symlink destination to the same realpath and reuses cache.
   fs.writeFileSync(
     f.assets,
     "version: 1\nproviders:\n  - id: slashed\n    probe: {kind: claude, config_dir: slash-link}\n" +
       `  - id: direct\n    probe: {kind: claude, config_dir: ${realTarget}}\n`,
   );
   const overlap = f.probe([...f.argv, "--available=slashed:m,direct:m"]);
-  assert.equal(overlap.exitCode, 1, overlap.stdout + overlap.stderr);
-  assert.ok(overlap.stderr.includes("overlapping probe accounts"), overlap.stderr);
+  assert.equal(overlap.exitCode, 3, overlap.stdout + overlap.stderr);
+  assert.equal(overlap.stderr, "");
+  assert.ok(overlap.stdout.includes("probed 2 provider(s) (2 low)"), overlap.stdout);
   assert.equal(f.attempts().length, 1);
 
   // Symlink cycles and file targets with trailing slashes still defer safely.

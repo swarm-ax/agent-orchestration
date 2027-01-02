@@ -457,3 +457,45 @@ void test(
     assert.equal(existsSync(f.sent), false);
   },
 );
+
+void test(
+  "enabling delivery between check and deliver reloads before sending any notice",
+  { timeout: 8000 },
+  async (t) => {
+    const f = deliveryFixture(t);
+    f.createDatabase(false);
+    f.env.AO_SKILL_DIR = f.home;
+    const skill = join(f.home, "SKILL.md");
+    writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
+    const preload = join(f.home, "enable-after-check.mjs");
+    writeFileSync(
+      preload,
+      `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const rename = fs.renameSync;
+      let enabled = false;
+      fs.renameSync = (source, target) => {
+        rename(source, target);
+        if (!enabled && String(target).endsWith("o~r~1.json")) {
+          enabled = true;
+          fs.writeFileSync(${JSON.stringify(f.env.AGENT_ORCHESTRATION_ASSETS)}, "preferences:\\n  queue_watch:\\n    delivery: t3\\n");
+        }
+      };
+      syncBuiltinESMExports();`,
+    );
+    const stderr: string[] = [];
+    const child = f.start(CLI, stderr, ["--import", preload]);
+    const exited = once(child, "close");
+    await until(() => existsSync(join(f.dir, "watches", "health")));
+    writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
+    renameSync(skill + ".new", skill);
+    addWatch(f.dir, { ...WATCH, head: HEAD }, Date.now());
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(
+      stderr.join(""),
+      "queue-watch: installed skill version changed; exiting for supervisor restart\n",
+    );
+    assert.equal(existsSync(f.sent), false);
+  },
+);

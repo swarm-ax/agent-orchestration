@@ -2,21 +2,30 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 
-import { suffixesOf } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
 import {
   anchorArchive,
   BIG,
   CHUNK,
   hashFd,
+  isRacy,
+  nowNs,
   prefixIntact,
+  realpathOpt,
+  resolveLedgerLoc,
+  sameActiveRev,
   sameInode,
   sameOrGrown,
+  sameSegs,
   stampOf,
+  statOpt,
+  validPath,
   verifyTail,
   wholeRowsFollow,
+  type ArchiveAnchor,
+  type LedgerLoc,
   type PrefixRead,
 } from "./ledger-fd.ts";
 import {
@@ -31,7 +40,6 @@ import {
 
 export const DEFAULT_JOURNAL_MAX_HASH_BYTES = Number.MAX_SAFE_INTEGER;
 export const DEFAULT_MAX_RACY_ARCHIVE_HASH_BYTES = 4 * 1024 * 1024;
-const RACY_NS = 2_000_000_000n;
 const EMPTY_SHA = createHash("sha256").digest("hex");
 const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = fs.constants;
 
@@ -59,12 +67,9 @@ export type LedgerVerifyOptions = {
   readonly maxHashBytes?: number;
   readonly beforeLedgerOpen?: () => void;
 };
-
-type ArchiveAnchor = string | Buffer;
-
 type ActiveSnap = {
   readonly kind: "ledger";
-  readonly loc: readonly [abs: string, dir: string, real: string];
+  readonly loc: LedgerLoc;
   readonly rev: Rev;
   readonly open: Stamp | null;
   readonly read: PrefixRead;
@@ -77,55 +82,8 @@ type LedgerSnap =
       readonly loc: readonly [real: string, at: string, p: string, pReal: string];
     }
   | ActiveSnap;
-const nowNs = (): bigint => BigInt(Date.now()) * 1_000_000n;
-const isRacy = (st: Stamp, now: bigint): boolean =>
-  now - (BigInt(st[3]) > BigInt(st[4]) ? BigInt(st[3]) : BigInt(st[4])) <= RACY_NS;
 const defaultInv: Inv = (row) =>
   typeof row.event !== "string" || !ALWAYS_IRRELEVANT_EVENTS.has(row.event);
-
-function statOpt(path: string, follow: boolean): fs.BigIntStats | null | undefined {
-  try {
-    return follow ? fs.statSync(path, BIG) : fs.lstatSync(path, BIG);
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : undefined;
-  }
-}
-function realpathOpt(path: string): string | undefined {
-  try {
-    return fs.realpathSync.native(path);
-  } catch {
-    return undefined;
-  }
-}
-function validPath(abs: string, dir: string, real: string): boolean {
-  const ls = statOpt(abs, false);
-  if (realpathOpt(dirname(abs)) !== dir || ls === undefined || (ls !== null && !ls.isFile()))
-    return false;
-  try {
-    return !suffixesOf(real).some(
-      (s) => s.startsWith(".rollup") || s === ".order" || s === ".usage.jsonl",
-    );
-  } catch {
-    return false;
-  }
-}
-function sameSegs(a: Rev, b: Rev, end: number, racy?: ReadonlyMap<string, ArchiveAnchor>): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < end; i++) {
-    const [l, r] = [a[i], b[i]];
-    if (l === undefined || r === undefined || l[0] !== r[0] || !sameStamp(l[1], r[1])) return false;
-    const expected = racy?.get(r[0]);
-    if (expected === undefined) continue;
-    const current = r[1] === null ? undefined : anchorArchive(r[0], r[1]);
-    if (
-      typeof expected === "string"
-        ? current !== expected
-        : !Buffer.isBuffer(current) || !current.equals(expected)
-    )
-      return false;
-  }
-  return true;
-}
 function verifyOpenFd(fd: number, e: ActiveSnap, nowSt: Stamp, delta: bigint, inv: Inv): boolean {
   const st = fs.fstatSync(fd, BIG);
   if (!st.isFile() || !sameStamp(stampOf(st), nowSt)) return false;
@@ -144,13 +102,17 @@ function verifyDelta(
   if (delta === 0n) {
     if (!sameStamp(e.open, nowSt)) return false;
     if (!e.racy && !isRacy(nowSt, nowNs()) && e.read.len > BigInt(DEFAULT_TAIL_MAX_BYTES))
-      return true;
+      return sameActiveRev(e.loc, e.rev, nowSt);
   } else if (e.read.len > maxH) return false;
   opts?.beforeLedgerOpen?.();
   let fd: number | undefined;
   try {
     fd = fs.openSync(e.loc[2], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    return verifyOpenFd(fd, e, nowSt, delta, opts?.invalidates ?? defaultInv);
+    return (
+      verifyOpenFd(fd, e, nowSt, delta, opts?.invalidates ?? defaultInv) &&
+      sameActiveRev(e.loc, e.rev, nowSt) &&
+      sameStamp(stampOf(fs.fstatSync(fd, BIG)), nowSt)
+    );
   } catch {
     return false;
   } finally {
@@ -177,14 +139,15 @@ function deltaBounds(
 function verifyLedger(e: LedgerSnap, defMaxH: number, opts?: LedgerVerifyOptions): boolean {
   if (e.kind === "missing")
     return statOpt(e.loc[1], false) === null && realpathOpt(e.loc[2]) === e.loc[3];
-  const [abs, dir, real] = e.loc;
-  if (!validPath(abs, dir, real)) return false;
+  if (!validPath(e.loc)) return false;
+  const real = e.loc[2];
   const nowRev = captureLedgerRevision(real);
   if (!sameSegs(e.rev, nowRev, nowRev.length - 1, e.racyArch)) return false;
   const act = nowRev[nowRev.length - 1];
   const nowSt = act !== undefined && act[0] === real ? act[1] : undefined;
   if (nowSt === undefined || (nowSt !== null && !sameStamp(nowSt, nowSt))) return false;
-  if (e.open === null && nowSt === null) return e.read.len === 0n && e.read.hash === EMPTY_SHA;
+  if (e.open === null && nowSt === null)
+    return e.read.len === 0n && e.read.hash === EMPTY_SHA && sameActiveRev(e.loc, e.rev, null);
   const b = deltaBounds(e, nowSt, defMaxH, opts);
   return b !== undefined && nowSt !== null && verifyDelta(e, nowSt, b[0], b[1], opts);
 }
@@ -209,12 +172,13 @@ function collectArchives(
   }
   return [archives, racyArch];
 }
-function openActive(real: string): [number | undefined, Stamp | null] {
+function openActive(real: string, isLink: boolean): [number | undefined, Stamp | null] {
   let fd: number | undefined;
   try {
     fd = fs.openSync(real, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") deferNow("ledger unreadable");
+    if (isLink) deferNow("ledger changed before scan");
     return [undefined, null];
   }
   const st = fs.fstatSync(fd, BIG);
@@ -273,7 +237,7 @@ function streamActive(
 }
 /** The path must still name the file that was read, between unchanged archives. */
 function checkLayout(
-  loc: readonly [string, string, string],
+  loc: LedgerLoc,
   rev: Rev,
   fd: number | undefined,
   open: Stamp | null,
@@ -285,20 +249,20 @@ function checkLayout(
   const end = settle();
   const now = captureLedgerRevision(loc[2]);
   const act = now[now.length - 1]?.[1] ?? null;
-  if (!validPath(...loc) || !sameOrGrown(open, act) || !sameSegs(rev, now, rev.length - 1))
+  if (!validPath(loc) || !sameOrGrown(open, act) || !sameSegs(rev, now, rev.length - 1))
     deferNow("ledger layout changed during scan");
   // Another write landed between the two looks, so the open file is judged again.
   if (!sameStamp(end, act)) settle();
 }
 function scanExisting(
-  loc: [string, string, string],
+  loc: LedgerLoc,
   limits: ScanLimits,
   fn: (v: LedgerScan) => void,
   options?: LedgerScanOptions,
 ): LedgerSnap {
-  const [abs, dir, real] = loc;
-  if (!validPath(abs, dir, real)) deferNow("unsupported ledger layout");
-  const [fd, open] = openActive(real);
+  const [, , real, hops] = loc;
+  if (!validPath(loc)) deferNow("unsupported ledger layout");
+  const [fd, open] = openActive(real, hops !== null);
   try {
     const rev = captureLedgerRevision(real);
     const revAct = rev[rev.length - 1];
@@ -347,11 +311,13 @@ export class LedgerRecorder {
     else {
       const realDir = statOpt(dir, true)?.isDirectory() === true ? realpathOpt(dir) : undefined;
       if (realDir === undefined) deferNow("ledger parent is not a directory");
-      const real = join(realDir, basename(abs));
+      const loc = resolveLedgerLoc(abs, realDir);
+      if (loc === undefined) deferNow("unsupported ledger layout");
+      const real = loc[2];
       const seen = (s: LedgerSnap) => (s.kind === "ledger" ? s.loc[2] : s.loc[0]) === real;
       if ([...this.#ledgers.values()].some(seen)) deferNow("ledger already scanned");
       const limits = { maxRacy: this.#maxRacy, maxHash: this.#maxH };
-      snap = scanExisting([abs, realDir, real], limits, fn, options);
+      snap = scanExisting(loc, limits, fn, options);
     }
     this.#ledgers.set(abs, snap);
   }

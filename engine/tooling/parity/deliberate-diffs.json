@@ -9,6 +9,13 @@
       "commands": ["select", "dispatch-check", "review-round", "land-check"],
       "difference": "Python holds (exit 3) on an unverified observation row without controls, naming a command that cannot clear it; the engine answers as Python does on the ledger without that row. `land-check` alone says the retro due advisory of Python over every row in its place, the omitted friction rows countable.",
       "rule": "observation-exception.ts; every other difference is a different_answer P0."
+    },
+    {
+      "id": "D-3391-short-ref",
+      "ref": "#3391",
+      "commands": ["select"],
+      "difference": "For the registered reviewer selection with a ref that names no verified repository, Python dispatches and appends an unverified selection floor. The engine holds (exit 3), prints the exact repair command and leaves the fixture untouched.",
+      "rule": "twin/rows/select-short-ref.ts pins both replies, the Python ledger append and the absence of engine effects on first run and retry. Other rows use ordinary comparison."
     }
   ]
 }

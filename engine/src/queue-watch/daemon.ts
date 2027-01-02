@@ -143,7 +143,7 @@ export async function serve(
     });
     const reader = requestState(github, Date.now);
     const check = createCheck(dir, github, Date.now, reader);
-    const deliver = deliveryCycle(dir, github, reader, env, stop.signal);
+    const deliver = deliveryCycle(dir, github, reader, env, stop.signal, reload);
     const health = healthWriter(dir);
     const stopped = () => stop.signal.aborted;
     let errors = 0;
@@ -155,6 +155,8 @@ export async function serve(
         if (stopped()) break;
         events.reset();
         const { error, retry } = await check(stop.signal);
+        if (stopped()) break;
+        reload();
         if (stopped()) break;
         const delivery = await deliver().catch(() => ({
           ready: false,

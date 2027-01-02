@@ -1,6 +1,6 @@
 // Connects `scope` to the shared `dispatch-check` item-relation predicate without copying it.
 import { isRunId } from "../../commands-dispatch/receipt-lookup.ts";
-import { spawnTextExec, strip, type YamlMap } from "../../core/entry.ts";
+import { spawnTextExec, type YamlMap } from "../../core/entry.ts";
 import { effectiveAssets } from "../../host/harness-view.ts";
 import {
   ambiguousPath,
@@ -11,9 +11,7 @@ import {
   numbered,
   oldRowsSettled,
   oldShorthandRows,
-  otherItems,
   ownVerifiedPrRow,
-  parseGithubRemote,
   ROUTE_SEG,
   rowRelation,
   safeAsciiLabel,
@@ -22,15 +20,15 @@ import {
   type ItemRelationMatcher,
   type LegacyRowPolicy,
 } from "../../host/item-relation.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { effectiveHarness } from "../../reviewer-selection/provider-view.ts";
 import { isDict, PyFloat, PyInt, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
-import { aliasRepo, repoAliases, repoKey } from "../landing/identity.ts";
+import { aliasRepo, pythonRegex, repoAliases, repoKey, strip, type Git } from "./round-adapters.ts";
+import { createForeignScope, noLinkedIssues } from "./scope-foreign.ts";
 import { localEvidence, type LocalEvidence } from "./scope-local.ts";
-import { cleanRef, POS_INT, reviewGit, type Git, type ResolvedScopeRef } from "./scope-ref.ts";
+import { cleanRef, POS_INT, reviewGit, type ResolvedScopeRef } from "./scope-ref.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
-type ScopeTarget = {
+export type ScopeTarget = {
   readonly repo: string;
   readonly ref: string;
   readonly base?: string | undefined;
@@ -94,30 +92,6 @@ function legacyClaimRef(label: string): boolean {
   return hash > 0 && ITEM_TOKEN.test(label.slice(hash + 1));
 }
 
-function readGithubRemotes(
-  git: Git | undefined,
-  where: { cwd: string; env: Env },
-): ReadonlySet<string> | undefined {
-  const g =
-    git ??
-    reviewGit(spawnTextExec, {
-      cwd: where.cwd,
-      env: { ...where.env, GIT_OPTIONAL_LOCKS: "0" },
-      keepEnv: ["GIT_*"],
-    });
-  const listed = g(["remote"]);
-  if (listed.code !== 0) return undefined;
-  const names = listed.text.split("\n").filter((name) => name !== "");
-  const found = new Set<string>();
-  for (const name of names) {
-    const read = g(["remote", "get-url", "--", name]);
-    const parsed = read.code === 0 ? parseGithubRemote(strip(read.text)) : undefined;
-    if (parsed === undefined) return undefined;
-    found.add(parsed);
-  }
-  return found;
-}
-
 function collidesWithTarget(label: string, id: unknown, raw: string, row: ScopeTarget): boolean {
   const cleanRaw = cleanRef(raw);
   if (label === raw || cleanRef(label) === row.ref || cleanRef(label) === cleanRaw) return true;
@@ -133,10 +107,7 @@ function safeUnrelatedOther(
   raw: string,
   row: ScopeTarget,
 ): boolean {
-  if (hasParentLink(plain)) return false;
-  const links = plain.linked_issues;
-  if (links !== undefined && links !== null && (!Array.isArray(links) || links.length > 0))
-    return false;
+  if (hasParentLink(plain) || !noLinkedIssues(plain)) return false;
   const repo = plain.repo;
   if (repo !== undefined && repo !== null && typeof repo !== "string") return false;
   const label = plain.ref;
@@ -152,12 +123,9 @@ function safeScopeOther(plain: Record<string, unknown>, raw: string, row: ScopeT
   const label = plain.ref;
   if (!safeShortLabel(label) || strip(label) === "" || label.toLowerCase() === "item") return false;
   if (label.endsWith("#") || hasParentLink(plain)) return false;
-  const links = plain.linked_issues;
-  if (links !== undefined && (!Array.isArray(links) || links.length > 0)) return false;
+  if (!noLinkedIssues(plain)) return false;
   if (typeof plain.repo !== "string" || strip(plain.repo) === "") return false;
-  const id = plain.ref_identity;
-  if (isRecord(id) && id.kind === "unverified" && id.item_id === "") return false;
-  return !collidesWithTarget(label, id, raw, row);
+  return !collidesWithTarget(label, plain.ref_identity, raw, row);
 }
 
 function canSkipUnrelated(plain: Record<string, unknown>, row: ScopeTarget): boolean {
@@ -259,24 +227,18 @@ export function createScopeRelation(
       ? (candidate: Record<string, unknown>) =>
           baseOldRow(candidate) || isUnlinkedUnverifiedReceipt(candidate, ghSubject)
       : undefined;
-  let elsewhereFn: ReturnType<typeof otherItems> | undefined;
-  const elsewhere = (candidate: Record<string, unknown>) => {
-    if (ghPath === undefined) return undefined;
-    elsewhereFn ??= otherItems({
-      repo: row.repo,
-      number: r.itemId,
-      alias: (name) => aliasRepo(name, aliases) ?? name,
-      where: ctx.where,
-      ref: canonical,
-      path: ghPath,
-      remotes: readGithubRemotes(ctx.git, ctx.where),
+  const remoteGit = () =>
+    ctx.git ??
+    reviewGit(spawnTextExec, {
+      cwd: ctx.where.cwd,
+      env: { ...ctx.where.env, GIT_OPTIONAL_LOCKS: "0" },
+      keepEnv: ["GIT_*"],
     });
-    return elsewhereFn(candidate, false);
-  };
+  const foreign = createForeignScope(row, raw, r, aliases, ctx, remoteGit);
   const allowLegacy = r.verified || (!UNPROVEN_LOCAL.test(raw) && !UNPROVEN_LOCAL.test(row.ref));
   const matcher: ItemRelationMatcher = {
     names,
-    elsewhere,
+    elsewhere: () => undefined,
     oldRow,
     ...(allowLegacy ? { legacy: SCOPE_LEGACY_POLICY } : {}),
   };
@@ -287,9 +249,11 @@ export function createScopeRelation(
     local: (entry, project, collides) =>
       local(entry, pyToPlain(entry) as Record<string, unknown>, project, collides),
     observe(entry) {
-      if (oldRow === undefined) return;
-      if (entry.get("event") === "review-round" || PARENT_KEYS.some((key) => entry.has(key)))
-        observed.push({ row: pyToPlain(entry) as Record<string, unknown> });
+      if (oldRow !== undefined) {
+        if (entry.get("event") === "review-round" || PARENT_KEYS.some((key) => entry.has(key)))
+          observed.push({ row: pyToPlain(entry) as Record<string, unknown> });
+      }
+      foreign.observe(entry);
     },
     ignoreOther(entry) {
       try {
@@ -317,22 +281,19 @@ export function createScopeRelation(
         }
         if (relation === "unrelated")
           return safeUnrelatedOther(plain, raw, row) && canSkipUnrelated(plain, row);
-        if (!safeScopeOther(plain, raw, row)) return false;
-        if (relation === "elsewhere") return true;
-        // Python's `_scope_receipts` only inspects `implementation` rows, so non-implementation
-        // rows from another repository produce no advisory or `ref_shadow` under `scope`.
-        if (relation === "elsewhere-advised") return plain.event !== "implementation";
         if (relation === "old-shorthand") {
+          if (!safeScopeOther(plain, raw, row)) return false;
           sawOld = true;
           observed.push({ row: plain });
           return true;
         }
-        return false;
+        return foreign.ignore(entry, plain, canSkipUnrelated(plain, row));
       } catch {
         return false;
       }
     },
     settled() {
+      if (!foreign.settled()) return false;
       if (!sawOld || oldRow === undefined) return true;
       return (
         oldRowsSettled({ oldRow, names, repo: row.repo, aliases }, observed, effective) ===

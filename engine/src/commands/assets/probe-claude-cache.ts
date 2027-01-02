@@ -1,4 +1,5 @@
 // The Claude usage cache: one JSON object per account, read and written as Python does.
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { basename, dirname } from "node:path";
 
@@ -20,7 +21,7 @@ import * as s from "./probe-sampler-common.ts";
 
 export type Value = PyJson | undefined;
 
-export const EMPTY: PyObject = new Map<string, PyJson>();
+const EMPTY: PyObject = new Map<string, PyJson>();
 export const dict = (value: Value): PyObject => (isDict(value) ? value : EMPTY);
 export const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
@@ -35,7 +36,7 @@ export function toFloat(value: Value): number | undefined {
 // A cache may nest deeper than the call stack, so the walks below keep their own list.
 
 /** The plain form callers read, as `JSON.parse` gives it. An int past 2**53 stays a `PyInt`. */
-export function plainDict(root: PyObject): Record<string, unknown> {
+function plainDict(root: PyObject): Record<string, unknown> {
   const found: PyJson[] = [root];
   const note = (item: PyJson) => {
     if (isList(item) || isDict(item)) found.push(item);
@@ -83,6 +84,115 @@ export function nestedText(root: PyJson, leaf: (value: PyJson) => string): strin
     for (let item = inner.pop(); item !== undefined; item = inner.pop()) pending.push(item);
   }
   return out;
+}
+
+export function tryRealpath(path: string): string | undefined {
+  try {
+    return fs.realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+export function tokenDigestOf(token: string | undefined): string | undefined {
+  return token === undefined || token === "" ? undefined : sha256Hex(token);
+}
+
+export function claudeCacheKey(identity: string): string {
+  return sha256Hex(identity).slice(0, 16);
+}
+
+/** `core.parse_time(value, now)`, which reads the text of a number. */
+export const resetTime = (value: Value, now: s.ProbeNow): number | undefined =>
+  s.sampleTime(value instanceof PyFloat ? String(value) : value, now);
+
+// Recover whole microseconds before dividing once, as datetime.timestamp does.
+export function epochSeconds(now: s.ProbeNow): number {
+  const whole = Math.trunc(now.ms);
+  return Number.isInteger(now.ms)
+    ? now.ms / 1000
+    : (whole * 1000 + Math.round((now.ms - whole) * 1000)) / 1_000_000;
+}
+
+/** The second `datetime.fromtimestamp` shows. It first rounds to the microsecond. */
+function wholeSecond(stamp: number): number {
+  const whole = Math.trunc(stamp);
+  return whole + Math.floor(Math.round((stamp - whole) * 1e6) / 1e6);
+}
+
+export const outsideUtc = (stamp: number): boolean =>
+  Number.isNaN(s.utcEpoch(wholeSecond(stamp) * 1000));
+
+export function clock(stamp: number): string {
+  return `${s.utcSeconds(wholeSecond(stamp) * 1000).slice(11, 16)}Z`;
+}
+
+export type CacheRecord = {
+  readonly entry: PyObject;
+  readonly result: PyObject | undefined;
+  readonly fetched: number;
+};
+
+type CacheChoice =
+  | { readonly kind: "hit"; readonly result: s.ProbeRecord }
+  | { readonly kind: "backoff"; readonly until: number }
+  | undefined;
+
+function activeCache(raw: Value, now: s.ProbeNow): boolean {
+  const windows = isList(raw) ? raw.filter(isDict) : [];
+  const active = (w: PyObject) => (resetTime(w.get("resets_at"), now) ?? Infinity) > now.ms;
+  return windows.length > 0 && windows.every(active);
+}
+
+function readCache(path: string | undefined, token: string): CacheRecord {
+  const entry = path === undefined ? EMPTY : readRecord(path);
+  // Unknown or unusable fields are ignored below. Only a leaked credential refuses the file.
+  if (reflected(entry, token)) deferNow("Claude usage cache reflects the credential");
+  const fetched = toFloat(entry.get("fetched_at")) ?? NaN;
+  const cached = entry.get("result");
+  const result = isDict(cached) && finite(fetched) ? cached : undefined;
+  if (result && outsideUtc(fetched)) deferNow("Claude cache fetch time outside UTC range");
+  return { entry, result, fetched };
+}
+
+export function evaluateCaches(
+  path: string | undefined,
+  lexicalPath: string | undefined,
+  now: s.ProbeNow,
+  context: s.ProbeSamplerContext,
+  token: string,
+): { latest: CacheRecord; choice: CacheChoice } {
+  const latest = readCache(path, token);
+  const canonicalBackoff = toFloat(latest.entry.get("backoff_until")) ?? 0;
+  const legacyBackoff =
+    lexicalPath === undefined
+      ? 0
+      : (toFloat(readCache(lexicalPath, token).entry.get("backoff_until")) ?? 0);
+  const ts = epochSeconds(now);
+  // Preserve active 429 cooldowns from Python/base lexical caches without importing usage readings.
+  // When any active lexical cooldown exists, enforce the later applicable cooldown before a cache hit.
+  if (ts < legacyBackoff) {
+    const activeBackoff = Math.max(legacyBackoff, canonicalBackoff);
+    if (outsideUtc(activeBackoff)) deferNow("Claude usage cache timestamp outside UTC range");
+    return { latest, choice: { kind: "backoff", until: activeBackoff } };
+  }
+  if (
+    latest.result &&
+    !context.fresh &&
+    ts >= latest.fetched &&
+    ts - latest.fetched < context.cacheTtl &&
+    activeCache(latest.result.get("windows"), now)
+  )
+    return { latest, choice: { kind: "hit", result: plainDict(latest.result) } };
+  if (ts < canonicalBackoff && outsideUtc(canonicalBackoff))
+    deferNow("Claude usage cache timestamp outside UTC range");
+  if (ts < canonicalBackoff)
+    return { latest, choice: { kind: "backoff", until: canonicalBackoff } };
+  return { latest, choice: undefined };
 }
 
 export function readRecord(path: string): PyObject {
@@ -148,7 +258,7 @@ export function rewriteCache(path: string | undefined, entry: PyObject): void {
   write(path, () => nestedText(entry, pyDumps));
 }
 
-export function reflected(value: PyJson, token: string): boolean {
+function reflected(value: PyJson, token: string): boolean {
   const pending = [value];
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
     if (typeof item === "string" && item.includes(token)) return true;

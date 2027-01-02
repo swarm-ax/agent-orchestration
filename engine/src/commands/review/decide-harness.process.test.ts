@@ -328,7 +328,6 @@ const FAMILY: Readonly<Record<string, string>> = { UnicodeDecodeError: "ValueErr
 export const DEFERS = new Set([
   "the cap report raises after its row",
   "a changed correction cycle has a final verdict",
-  "the inherited ref identity needs the claim rules",
   "the correction step's worker is not a string",
 ]);
 

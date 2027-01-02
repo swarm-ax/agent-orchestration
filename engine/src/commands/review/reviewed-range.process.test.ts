@@ -19,14 +19,18 @@ import contextlib, io
 inputs = mod("orch_review_inputs")
 
 def reviewed(root, args, tip):
-    a = types.SimpleNamespace(ref="github.com/o/r#1", repo=None, repo_dir=root, resolves=None,
-                              rebase_from=None, merge_from=None, text_only=False, **args)
+    fields = dict(ref="github.com/o/r#1", repo=None, repo_dir=root, resolves=None,
+                  rebase_from=None, merge_from=None, text_only=False, from_report=None,
+                  result="clean", finding_class=[])
+    fields.update(args)
+    a = types.SimpleNamespace(**fields)
     if tip is not None:
         a._review_target = types.SimpleNamespace(tip=tip)
+    counts = {k: 1 for k in (a.finding_class or ())}
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
-            got = inputs.reviewed_range(core, a, root, "clean", {})
+            got = inputs.reviewed_range(core, a, root, a.result, counts)
         return ["ok", got, out.getvalue()]
     except ValueError as exc:
         return ["raises", str(exc), out.getvalue()]
@@ -156,17 +160,9 @@ function variants(shas: Shas, small: boolean): Input[] {
   return found;
 }
 
-/** The oracle's answers that the port may leave to Python. */
-function deferrable(want: readonly unknown[]): boolean {
-  const [kind, value] = want;
-  if (kind === "ok") return typeof value === "object" && value !== null && "_candidate" in value;
-  const text = String(value);
-  return [
-    "cannot verify --base",
-    "no unique merge-base",
-    "is outside the fetched target history",
-    "use a tree SHA only",
-  ].some((part) => text.includes(part));
+/** No case on a plain local repository should defer anymore. */
+function deferrable(_want: readonly unknown[]): boolean {
+  return false;
 }
 
 function local(repo: Repo, input: Input): readonly unknown[] {
@@ -175,8 +171,19 @@ function local(repo: Repo, input: Input): readonly unknown[] {
     env: { PATH: process.env.PATH ?? "", HOME: repo.root, GIT_CONFIG_NOSYSTEM: "1" },
   });
   const printed: string[] = [];
+  const args: Row = {
+    ref: "github.com/o/r#1",
+    repo: null,
+    repo_dir: repo.root,
+    resolves: null,
+    rebase_from: null,
+    merge_from: null,
+    text_only: false,
+    result: "clean",
+    ...input.args,
+  };
   try {
-    const row = reviewedRange(git, input.args, input.tip, (line) => printed.push(line));
+    const row = reviewedRange(git, args, input.tip, (line) => printed.push(line));
     return ["ok", row, printed.map((line) => `${line}\n`).join("")];
   } catch (error) {
     if (error instanceof PyValueError)
@@ -244,3 +251,62 @@ for (const [format, dirty] of [
       repo.clean();
     }
   });
+
+void test("reviewedRange matches Python on text-only/repo/delta unverified bases, shallow repos, and tree disqualifiers", () => {
+  const repo = makeRepo("sha1", false);
+  const shallow = mkdtempSync(`${tmpdir()}/ao-range-shallow-`);
+  try {
+    const { c1 = "", c3 = "", f1 = "", f2 = "", m1 = "", m2 = "", tree = "" } = repo.shas;
+    const extra: Input[] = [
+      { args: { ...BASE, base: c3, head: f2, text_only: true, repo: "widget" }, tip: c1 },
+      {
+        args: { ...BASE, base: c3, head: f2, text_only: true, repo: "widget", delta_from: f1 },
+        tip: undefined,
+      },
+      { args: { ...BASE, base: m1, head: m2, repo: "widget", delta_from: f1 }, tip: c3 },
+      { args: { ...BASE, base: m1, head: m2, text_only: true }, tip: undefined },
+      { args: { ...BASE, base: c1, head: tree, result: "findings" }, tip: undefined },
+      { args: { ...BASE, base: c1, head: tree, result: null }, tip: undefined },
+      { args: { ...BASE, base: c1, head: tree, finding_class: ["follow-up"] }, tip: undefined },
+      { args: { ...BASE, base: c1, head: tree, delta_from: "" }, tip: undefined },
+      { args: { ...BASE, base: c1, head: tree, resolves: ["r1"] }, tip: undefined },
+      { args: { ...BASE, base: c1, head: tree, rebase_from: `${c1}..${f1}` }, tip: undefined },
+      { args: { ...BASE, base: c1, head: tree, merge_from: `${c1}..${f1}` }, tip: undefined },
+    ];
+    const { deferred } = check(repo, extra);
+    assert.equal(deferred, 0);
+
+    // Shallow clone with two unrelated root commits -> --unshallow fetch advice matches Python.
+    const env = {
+      PATH: process.env.PATH ?? "",
+      HOME: shallow,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.invalid",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.invalid",
+    };
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: shallow, env, encoding: "utf8" }).trim();
+    execFileSync("git", ["clone", "-q", "--depth=1", `file://${repo.root}`, shallow], {
+      env,
+      encoding: "utf8",
+    });
+    const head = git("rev-parse", "HEAD");
+    git("checkout", "-q", "--orphan", "other");
+    writeFileSync(`${shallow}/other`, "other\n");
+    git("add", "other");
+    git("commit", "-q", "-m", "other");
+    const other = git("rev-parse", "HEAD");
+    const shallowRepo: Repo = { root: shallow, shas: { head, other }, clean: () => undefined };
+    const { deferred: shallowDeferred, seen } = check(shallowRepo, [
+      { args: { ...BASE, base: other, head }, tip: undefined },
+    ]);
+    assert.equal(shallowDeferred, 0);
+    assert.ok([...seen].some((text) => text.includes("fetch --unshallow")));
+  } finally {
+    repo.clean();
+    rmSync(shallow, { recursive: true, force: true });
+  }
+});
