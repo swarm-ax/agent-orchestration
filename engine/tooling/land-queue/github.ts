@@ -300,6 +300,18 @@ function build(options: Options) {
       return existing;
     },
     rerunFailedJobs: (id: number) => request("POST", `${api}/actions/runs/${id}/rerun-failed-jobs`),
+    workflowRunRest: async (id: number) => {
+      const run = await optional<Record<string, unknown>>(`${api}/actions/runs/${id}`);
+      if (run === undefined) return undefined;
+      if (typeof run["status"] !== "string" || run["status"] === "")
+        throw new Error("GitHub returned malformed workflow run; action: retry the command");
+      const conclusion = typeof run["conclusion"] === "string" ? run["conclusion"] : null;
+      return {
+        id: typeof run["id"] === "number" ? run["id"] : id,
+        status: run["status"],
+        conclusion,
+      };
+    },
     cancelRun: (id: number) =>
       request("POST", `${api}/actions/runs/${id}/cancel`).catch(tolerate(409)),
     async pull(number: number): Promise<PullSnapshot> {

@@ -29,8 +29,11 @@ export type CliDeps = Omit<WatchedWaitDeps, "github"> & {
     | "setBody"
     | "addLabel"
     | "removeLabel"
+    | "findDispatchedRun"
     | "wakeWorkflow"
+    | "cancelRun"
     | "checkRunsRest"
+    | "workflowRunRest"
     | "workflowRunsRest"
     | "runJobsRest"
     | "mergedPullsSinceRest"
@@ -82,16 +85,11 @@ async function wake(
     return 1;
   }
 }
-const isIdle = (wal: QueueWal | null | undefined) =>
-  (wal ?? null) === null || wal?.batchId === null;
 const describe = (batch: ActiveWal | ProbeSlot) => {
   const lane = "lane" in batch ? ` lane=${batch.lane}` : "";
   const pulls = batch.pulls.flatMap((p) => (p.external ? [] : [`#${p.number}`])).join();
   return `${batch.batchId}${lane} base=${batch.baseSha} candidate=${batch.candidateSha} run=${batch.validationRunId ?? "-"} pulls=${pulls}`;
 };
-const othersIdle = async ({ github, readState }: CliDeps, number: number) =>
-  isIdle(readState?.()) &&
-  (await github.openPullsRest()).some((o) => o.number !== number && queueLabels(o).length > 0);
 type Fresh = Awaited<ReturnType<CliDeps["github"]["pullRest"]>>;
 /** Why this pull may not be enqueued now, printed to `out`; otherwise its pending checks. */
 async function eligible(
@@ -314,15 +312,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       values,
       `retry node engine/tooling/land-queue/cli.ts ${argv.map(shellWord).join(" ")}`,
     );
-  if (number !== undefined && command === "withdraw" && flags === "") {
-    for (const label of queueLabels(await deps.github.pullRest(number)))
-      await deps.github.removeLabel(number, label);
-    deps.out(`withdrawn: #${number}`);
-    const { result } = await changeAroundWake(deps, number, { kind: "withdraw" }, () =>
-      wake(deps, () => othersIdle(deps, number)),
-    );
-    return result;
-  }
+  if (number !== undefined && command === "withdraw" && flags === "")
+    return (await import("./withdraw.ts")).withdraw(deps, number, wake);
   throw new Error(USAGE);
 }
 if (import.meta.main) {
