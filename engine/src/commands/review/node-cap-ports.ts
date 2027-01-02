@@ -33,6 +33,7 @@ export {
   ReviewsLockTimeoutError,
   type LockMeter,
 } from "./reviews-lock.ts";
+export { blocksPostRecord, ReviewShortRefHold, reviewShortRefHold } from "./review-short-ref.ts";
 
 export {
   evaluateNodeCapRecovery,

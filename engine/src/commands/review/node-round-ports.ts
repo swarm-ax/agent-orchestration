@@ -15,6 +15,7 @@ export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
 export { nowIso } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
+  readonly beforeRecordWrite?: (row: h.Row) => void;
   readonly onReviewWrite?: (repo: string) => void;
   readonly lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
   readonly admission?: import("./round-admission.ts").Admission;

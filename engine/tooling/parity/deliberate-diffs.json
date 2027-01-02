@@ -23,6 +23,34 @@
       "commands": ["land-check"],
       "difference": "When --repo-name differs from the expected project and committedRepoHistory is incomplete (shallow clone, duplicate/invalid Repo-name commit, or unreadable policy history) with no prior positive witness, Python may emit an alias hold and append a gate row (exit 3, w=L). The engine holds natively with zero writes (exit 3, or exit 1 with --plan, w=0), naming git fetch --unshallow or the offending policy commit.",
       "rule": "Adenda 11 (Q2 Option B): zero false passes, stricter than Python's alias w=L, zero impacts on host replay. Pinned in engine/src/commands/review/committed-repo-history.process.test.ts."
+    },
+    {
+      "id": "D-3391-review-round-short-ref",
+      "ref": "#3391",
+      "commands": ["review-round"],
+      "difference": "When a native review-round write that would otherwise exit 0 names no verified repository and this repository has no prior unverified review-round or review-cap rows for that item, Python exits 0 and appends an unverified row. The engine holds (exit 3), prints the exact repair command on stdout with empty stderr, and writes nothing (no ledger bytes, lock files, gate index, or lineage store). Parse errors, unrelated earlier holds (cap, skill version, admission, author conflict, mandatory verification hold), already-started unverified items, and verified or local refs use ordinary comparison.",
+      "rule": "r4a-exceptions.ts (isReviewRoundShortRefException) pins the Python oracle reply, writes, and unverified append alongside the exact engine repair command and zero effects; any altered oracle line or extra effect fails."
+    },
+    {
+      "id": "D-618-finding-paths",
+      "ref": "#618",
+      "commands": ["review-round"],
+      "difference": "On a non-clean review-round row with at least one positive blocking finding class (regression-vs-base, security, data-loss, false-pass, hang) and full base/head commit SHAs, the engine adds advisory `paths` (finding-paths.ts:36-51): sorted, normalized, capped at 64 changed paths from base...head. Exit code, stdout, stderr, writes/effects, permissions, digest binding, ref_identity, and every other ledger field match Python byte-for-byte. Clean rounds and non-blocking findings never add `paths`.",
+      "rule": "r4a-exceptions.ts (isFindingPathsException) requires exact oracle match on exit/stdout/stderr/writes/files/forge, exact normalized sorted bounded paths matching base...head, and byte-identical rows once `paths` is stripped; any altered oracle line, wrong path, or extra write fails."
+    },
+    {
+      "id": "D-618-ref-shadow-dead-telemetry",
+      "ref": "#618",
+      "commands": ["review-round", "land-check"],
+      "difference": "Narrow retirement only (not a blanket retirement; retire-decision-20261225.md:253-259 Row 13): excuses solely the absence of Python's dead heavy-router `ref_shadow` telemetry field (and its matching `advisory: <ref> (<reader>) current=<c> shadow=<s>` line) when exit code, stderr, writes/effects, all decision/action lines, and all other ledger/gate fields are identical and no downstream consumer reads the omitted telemetry. Cross-repo shadow detection, moved runs (`run_id`), and `repo_aliases` holds remain intact and are never excused.",
+      "rule": "r4a-exceptions.ts (isRefShadowTelemetryException) requires closed shadow readers, current !== shadow, exact advisory/field correspondence, and identical writes/files/forge; rejects retained holds, altered oracle lines, extra writes, or impossible telemetry."
+    },
+    {
+      "id": "D-617-lineage-stderr",
+      "ref": "#617",
+      "commands": ["review-round"],
+      "difference": "Native review-round writes fixed-format best-effort `lineage:` notices or failure warnings on stderr (lineage-round.ts:56, redesign-close.ts:47-50, round-lineage.ts:165,192, state-store/path.ts:20) only for declared disablement, proven lineage failure, or already-closed-head skip. Successful or rangeless/inapplicable closures emit no warning. Exit code, stdout, ledger rows, and file/forge effects match Python byte-for-byte.",
+      "rule": "r4a-exceptions.ts (isLineageStderrException) binds exact stderr lines and cardinality to explicit condition(s) (rejecting duplicates, mismatched causes, and spurious warnings), and requires exact oracle match on exit/stdout/rows/writes/files/forge."
     }
   ]
 }

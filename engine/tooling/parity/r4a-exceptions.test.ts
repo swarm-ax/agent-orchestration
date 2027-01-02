@@ -1,0 +1,409 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import {
+  FINDING_PATHS_ID,
+  isFindingPathsException,
+  isLineageStderrException,
+  isRefShadowTelemetryException,
+  isReviewRoundShortRefException,
+  LINEAGE_STDERR_ID,
+  REF_SHADOW_TELEMETRY_ID,
+  REVIEW_ROUND_SHORT_REF_ID,
+  type FindingPathsDifference,
+  type JsonRow,
+  type LineageStderrDifference,
+  type RefShadowTelemetryDifference,
+  type ReviewRoundShortRefDifference,
+} from "./r4a-exceptions.ts";
+
+const BASE = "a".repeat(40);
+const HEAD = "b".repeat(40);
+
+void test("deliberate-diffs.json preserves #3714 select entry and declares all four R4a gate exceptions", () => {
+  const file = join(import.meta.dirname, "deliberate-diffs.json");
+  const parsed = JSON.parse(readFileSync(file, "utf8")) as {
+    gate_exceptions: {
+      id: string;
+      ref: string;
+      commands: string[];
+      difference: string;
+      rule: string;
+    }[];
+  };
+  const byId = new Map(parsed.gate_exceptions.map((entry) => [entry.id, entry]));
+  const selectEntry = byId.get("D-3391-short-ref");
+  assert.ok(selectEntry !== undefined, "missing #3714 D-3391-short-ref");
+  assert.equal(selectEntry.ref, "#3391");
+  assert.deepEqual(selectEntry.commands, ["select"]);
+
+  for (const [id, ref, commands] of [
+    [REVIEW_ROUND_SHORT_REF_ID, "#3391", ["review-round"]],
+    [FINDING_PATHS_ID, "#618", ["review-round"]],
+    [REF_SHADOW_TELEMETRY_ID, "#618", ["review-round", "land-check"]],
+    [LINEAGE_STDERR_ID, "#617", ["review-round"]],
+  ] as const) {
+    const entry = byId.get(id);
+    assert.ok(entry !== undefined, `missing ${id}`);
+    assert.equal(entry.ref, ref, id);
+    assert.deepEqual(entry.commands, commands, id);
+    assert.ok(entry.rule.includes("r4a-exceptions.ts"), id);
+  }
+});
+
+void test("D-3391-review-round-short-ref accepts exact hold and rejects altered oracle or candidate effects", () => {
+  const pyRow: JsonRow = {
+    event: "review-round",
+    repo: "orchard",
+    ref: "#7",
+    run_id: "r1",
+    result: "clean",
+    ref_identity: { version: 1, kind: "unverified", item_kind: "unknown", item_id: "7", claim: "" },
+  };
+  const repair =
+    "action: hold review-round; '#7' names no verified repository, so no later command could match its review rows; nothing was written; use github.com/acme/orchard#7 in select, dispatch-check and land-check too; run orch.py review-round --ref 'github.com/acme/orchard#7' --run-id r1";
+  const pyOut = "round: 1/3 for #7\naction: review complete\n";
+  const base: ReviewRoundShortRefDifference = {
+    python: { exit: 0, stdout: pyOut, stderr: "", rows: [pyRow], writes: ["ledger.jsonl"] },
+    engine: { exit: 3, stdout: repair + "\n", stderr: "", rows: [], writes: [] },
+    oracle: { exit: 0, stdout: pyOut, stderr: "", appendedRows: [pyRow], writes: ["ledger.jsonl"] },
+    expectedRepair: repair,
+  };
+  assert.equal(isReviewRoundShortRefException(base), true);
+  const verified = [{ ...pyRow, ref_identity: { version: 1, kind: "pr", item_id: "7" } }];
+  for (const bad of [
+    { ...base, python: { ...base.python, stdout: "altered\n" } },
+    { ...base, python: { ...base.python, exit: 3 } },
+    { ...base, python: { ...base.python, stderr: "warn\n" } },
+    {
+      ...base,
+      oracle: { ...base.oracle, appendedRows: verified },
+      python: { ...base.python, rows: verified },
+    },
+    { ...base, engine: { ...base.engine, exit: 1 } },
+    {
+      ...base,
+      engine: {
+        ...base.engine,
+        stderr: "advisory: removed URL credentials or forge query/fragment from --ref\n",
+      },
+    },
+    {
+      ...base,
+      engine: { ...base.engine, stdout: repair.replace("orchard#7", "wrong#7") + "\n" },
+    },
+    { ...base, engine: { ...base.engine, writes: ["ledger.jsonl.reviews.lock.sqlite"] } },
+    { ...base, engine: { ...base.engine, files: { "ledger.jsonl.gates.json": "{}" } } },
+    { ...base, engine: { ...base.engine, forge: "gh pr view" } },
+    { ...base, engine: { ...base.engine, rows: [pyRow] } },
+  ])
+    assert.equal(isReviewRoundShortRefException(bad), false);
+});
+
+void test("D-618-finding-paths accepts exact bounded blocking paths and rejects clean, altered, or extra-write cases", () => {
+  const pyRow: JsonRow = {
+    event: "review-round",
+    repo: "orchard",
+    ref: "github.com/acme/orchard#7",
+    result: "findings",
+    finding_classes: { security: 1 },
+    base: BASE,
+    head: HEAD,
+  };
+  const paths = ["lib/b.ts", "src/a.ts"];
+  const writes = ["ledger.jsonl", "ledger.jsonl.gates.json"];
+  const files = { "ledger.jsonl.gates.json": '{"k":{"reason":"continue"}}' };
+  const base: FindingPathsDifference = {
+    python: {
+      exit: 0,
+      stdout: "round: 1/3\naction: fix\n",
+      stderr: "",
+      rows: [pyRow],
+      writes,
+      files,
+    },
+    engine: {
+      exit: 0,
+      stdout: "round: 1/3\naction: fix\n",
+      stderr: "",
+      rows: [{ ...pyRow, paths }],
+      writes,
+      files,
+    },
+    oracle: { exit: 0, stdout: "round: 1/3\naction: fix\n", stderr: "", writes, files },
+    expectedPaths: paths,
+  };
+  assert.equal(isFindingPathsException(base), true);
+  const tooMany = Array.from({ length: 65 }, (_, i) => `src/f${String(i).padStart(2, "0")}.ts`);
+  for (const bad of [
+    // F3: extra write, mutated auxiliary file, or unexpected forge call.
+    { ...base, engine: { ...base.engine, writes: [...writes, "extra.json"] } },
+    {
+      ...base,
+      engine: {
+        ...base.engine,
+        files: { "ledger.jsonl.gates.json": '{"k":{"reason":"mutated"}}' },
+      },
+    },
+    { ...base, engine: { ...base.engine, forge: "gh pr view" } },
+    // Altered oracle or engine stdout.
+    { ...base, python: { ...base.python, stdout: "different\n" } },
+    { ...base, engine: { ...base.engine, stdout: "different\n" } },
+    // Clean or non-blocking row with paths.
+    {
+      ...base,
+      python: { ...base.python, rows: [{ ...pyRow, result: "clean" }] },
+      engine: { ...base.engine, rows: [{ ...pyRow, result: "clean", paths }] },
+    },
+    {
+      ...base,
+      python: { ...base.python, rows: [{ ...pyRow, finding_classes: { "follow-up": 1 } }] },
+      engine: { ...base.engine, rows: [{ ...pyRow, finding_classes: { "follow-up": 1 }, paths }] },
+    },
+    // Wrong, unsorted, unnormalized, or >64 paths; tampered field alongside paths.
+    { ...base, engine: { ...base.engine, rows: [{ ...pyRow, paths: ["src/a.ts"] }] } },
+    {
+      ...base,
+      expectedPaths: ["src/a.ts", "lib/b.ts"],
+      engine: { ...base.engine, rows: [{ ...pyRow, paths: ["src/a.ts", "lib/b.ts"] }] },
+    },
+    {
+      ...base,
+      expectedPaths: ["./src/a.ts"],
+      engine: { ...base.engine, rows: [{ ...pyRow, paths: ["./src/a.ts"] }] },
+    },
+    {
+      ...base,
+      expectedPaths: tooMany,
+      engine: { ...base.engine, rows: [{ ...pyRow, paths: tooMany }] },
+    },
+    { ...base, engine: { ...base.engine, rows: [{ ...pyRow, paths, repo: "tampered" }] } },
+  ])
+    assert.equal(isFindingPathsException(bad), false);
+});
+
+void test("D-618-ref-shadow-dead-telemetry enforces closed readers, current!==shadow, correspondence, and exact writes", () => {
+  const row: JsonRow = {
+    event: "review-round",
+    repo: "orchard",
+    ref: "github.com/acme/orchard#7",
+    result: "clean",
+  };
+  const shadow = [{ reader: "cap", current: "distinct", shadow: "unresolved" }];
+  const adv = "advisory: github.com/acme/orchard#7 (cap) current=distinct shadow=unresolved\n";
+  const body = "round: 1/3 for github.com/acme/orchard#7\naction: review complete\n";
+  const writes = ["ledger.jsonl"];
+  const base: RefShadowTelemetryDifference = {
+    python: {
+      exit: 0,
+      stdout: adv + body,
+      stderr: "",
+      rows: [{ ...row, ref_shadow: shadow }],
+      writes,
+    },
+    engine: { exit: 0, stdout: body, stderr: "", rows: [row], writes },
+    oracle: { exit: 0, stdout: adv + body, stderr: "", writes },
+    retainedHold: false,
+  };
+  assert.equal(isRefShadowTelemetryException(base), true);
+  // Read-only omitted advisory (0 written rows) and suppressed repeated short claim (same/unresolved).
+  const repeated = [{ reader: "checkout", current: "same", shadow: "unresolved" }];
+  for (const ok of [
+    {
+      python: { exit: 0, stdout: adv + body, stderr: "", rows: [], writes: [] },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [], writes: [] },
+      oracle: { exit: 0, stdout: adv + body, stderr: "", writes: [] },
+      retainedHold: false,
+    },
+    {
+      python: {
+        exit: 0,
+        stdout: body,
+        stderr: "",
+        rows: [{ ...row, ref_shadow: repeated }],
+        writes,
+      },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [row], writes },
+      oracle: { exit: 0, stdout: body, stderr: "", writes },
+      retainedHold: false,
+    },
+  ])
+    assert.equal(isRefShadowTelemetryException(ok), true);
+
+  // F3 (extra writes/files/forge), F5 (same==same, bogus reader, duplicate, mismatch), retainedHold.
+  const sameSameAdv = "advisory: github.com/acme/orchard#7 (cap) current=same shadow=same\n";
+  const bogusAdv =
+    "advisory: github.com/acme/orchard#7 (bogus-reader) current=distinct shadow=unresolved\n";
+  for (const bad of [
+    { ...base, engine: { ...base.engine, writes: ["ledger.jsonl", "ledger.jsonl.gates.json"] } },
+    { ...base, engine: { ...base.engine, files: { "ledger.jsonl.gates.json": "{}" } } },
+    { ...base, engine: { ...base.engine, forge: "gh pr view" } },
+    {
+      ...base,
+      python: {
+        ...base.python,
+        rows: [{ ...row, ref_shadow: [{ reader: "cap", current: "same", shadow: "same" }] }],
+      },
+    },
+    {
+      ...base,
+      python: {
+        ...base.python,
+        rows: [
+          { ...row, ref_shadow: [{ reader: "cap", current: "distinct", shadow: "distinct" }] },
+        ],
+      },
+    },
+    {
+      ...base,
+      python: {
+        ...base.python,
+        rows: [
+          {
+            ...row,
+            ref_shadow: [{ reader: "bogus-reader", current: "distinct", shadow: "unresolved" }],
+          },
+        ],
+      },
+    },
+    { ...base, python: { ...base.python, rows: [{ ...row, ref_shadow: [...shadow, ...shadow] }] } },
+    { ...base, python: { ...base.python, rows: [{ ...row, ref_shadow: [] }] } },
+    {
+      python: { exit: 0, stdout: sameSameAdv + body, stderr: "", rows: [], writes: [] },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [], writes: [] },
+      oracle: { exit: 0, stdout: sameSameAdv + body, stderr: "", writes: [] },
+      retainedHold: false,
+    },
+    {
+      python: { exit: 0, stdout: bogusAdv + body, stderr: "", rows: [], writes: [] },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [], writes: [] },
+      oracle: { exit: 0, stdout: bogusAdv + body, stderr: "", writes: [] },
+      retainedHold: false,
+    },
+    {
+      ...base,
+      python: {
+        ...base.python,
+        rows: [
+          {
+            ...row,
+            ref_shadow: [{ reader: "checkout", current: "distinct", shadow: "unresolved" }],
+          },
+        ],
+      },
+    },
+    { ...base, python: { ...base.python, rows: [row] } },
+    {
+      python: { exit: 0, stdout: body, stderr: "", rows: [{ ...row, ref_shadow: shadow }], writes },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [row], writes },
+      oracle: { exit: 0, stdout: body, stderr: "", writes },
+      retainedHold: false,
+    },
+    { ...base, retainedHold: true },
+    { ...base, python: { ...base.python, stdout: "altered\n" } },
+    { ...base, engine: { ...base.engine, exit: 3 } },
+    { ...base, engine: { ...base.engine, rows: [{ ...row, result: "findings" }] } },
+  ])
+    assert.equal(isRefShadowTelemetryException(bad), false);
+});
+
+void test("D-617-lineage-stderr binds exact conditions, rejects duplicates, spurious causes, and extra writes", () => {
+  const row: JsonRow = {
+    event: "review-round",
+    repo: "orchard",
+    ref: "github.com/acme/orchard#7",
+    result: "clean",
+  };
+  const writes = ["ledger.jsonl"];
+  const v1Off = "lineage: v1 r1 without cross-PR lineage (AO_NO_DAEMON=1 turns lineage off)\n";
+  const closeSkip =
+    "lineage: redesign close skipped (the PR's lineage already closed at another head); the redesign builds on that closing\n";
+  const base: LineageStderrDifference = {
+    python: {
+      exit: 0,
+      stdout: "round: 1/3\naction: review complete\n",
+      stderr: "",
+      rows: [row],
+      writes,
+    },
+    engine: {
+      exit: 0,
+      stdout: "round: 1/3\naction: review complete\n",
+      stderr: v1Off,
+      rows: [row],
+      writes,
+    },
+    oracle: { exit: 0, stdout: "round: 1/3\naction: review complete\n", stderr: "", writes },
+    conditions: [{ kind: "v1-disabled", cause: "AO_NO_DAEMON=1 turns lineage off" }],
+  };
+  assert.equal(isLineageStderrException(base), true);
+  assert.equal(
+    isLineageStderrException({
+      ...base,
+      engine: {
+        ...base.engine,
+        stderr:
+          "lineage: redesign close not recorded (the state store cannot be opened); the round stands, and the redesign starts without this PR's lineage\n",
+      },
+      conditions: [{ kind: "redesign-close-failed", cause: "the state store cannot be opened" }],
+    }),
+    true,
+  );
+  assert.equal(
+    isLineageStderrException({
+      ...base,
+      engine: { ...base.engine, stderr: closeSkip },
+      conditions: [{ kind: "redesign-close-skipped" }],
+    }),
+    true,
+  );
+  const badLineage: readonly LineageStderrDifference[] = [
+    // F3: extra write (ledger.jsonl.gates.json), mutated file, or forge call.
+    { ...base, engine: { ...base.engine, writes: ["ledger.jsonl", "ledger.jsonl.gates.json"] } },
+    { ...base, engine: { ...base.engine, files: { "ledger.jsonl.gates.json": "{}" } } },
+    { ...base, engine: { ...base.engine, forge: "gh pr view" } },
+    // F4: duplicate notices, impossible redesign cause, mismatched condition, empty/none.
+    { ...base, engine: { ...base.engine, stderr: v1Off + v1Off } },
+    {
+      ...base,
+      engine: { ...base.engine, stderr: v1Off + v1Off },
+      conditions: [
+        { kind: "v1-disabled", cause: "AO_NO_DAEMON=1 turns lineage off" },
+        { kind: "v1-disabled", cause: "AO_NO_DAEMON=1 turns lineage off" },
+      ],
+    },
+    {
+      ...base,
+      engine: {
+        ...base.engine,
+        stderr:
+          "lineage: redesign close not recorded (the round has no range); the round stands, and the redesign starts without this PR's lineage\n",
+      },
+      conditions: [{ kind: "redesign-close-failed", cause: "the round has no range" }],
+    },
+    {
+      ...base,
+      engine: {
+        ...base.engine,
+        stderr:
+          "lineage: redesign close not recorded (AO_NO_DAEMON=1 turns lineage off); the round stands, and the redesign starts without this PR's lineage\n",
+      },
+      conditions: [{ kind: "redesign-close-failed", cause: "AO_NO_DAEMON=1 turns lineage off" }],
+    },
+    { ...base, engine: { ...base.engine, stderr: closeSkip } },
+    { ...base, conditions: [] },
+    { ...base, conditions: [{ kind: "none" }] },
+    // Altered oracle, raw path, non-lineage stderr, exit/row divergence.
+    { ...base, python: { ...base.python, stdout: "altered\n" } },
+    {
+      ...base,
+      engine: { ...base.engine, stderr: "lineage: redesign close not recorded (/tmp/leak.db)\n" },
+    },
+    { ...base, engine: { ...base.engine, stderr: "error: unrelated failure\n" } },
+    { ...base, engine: { ...base.engine, exit: 1 } },
+    { ...base, engine: { ...base.engine, rows: [] } },
+  ];
+  for (const bad of badLineage) assert.equal(isLineageStderrException(bad), false);
+});
