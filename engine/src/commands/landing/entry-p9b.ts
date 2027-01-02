@@ -116,6 +116,7 @@ export function landCheckCmd(
   const lines: string[] = [];
   const co: NodeCompositorOptions = {
     lockMeter: observation?.meter,
+    direct: true,
     onLockTimeout: () => {
       if (observation !== undefined) observation.timedOut = true;
     },

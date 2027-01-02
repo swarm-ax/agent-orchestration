@@ -28,6 +28,13 @@ export function isCommitSha(value: string): boolean {
   return COMMIT_SHA.test(value);
 }
 
+export function presentCommits(git: Git, ids: Iterable<string>): Set<string> {
+  const input = Buffer.from([...ids].join("\n") + "\n");
+  const out = git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], input);
+  const lines = out.stdout.split("\n").filter((line) => line.endsWith(" commit"));
+  return new Set(lines.map((line) => line.slice(0, -7)));
+}
+
 /** Rejects refs git could read as an option or a range, or that hold control or space characters. */
 export function isSafeRef(ref: unknown): ref is string {
   return typeof ref === "string" && ref !== "" && !UNSAFE.test(ref);

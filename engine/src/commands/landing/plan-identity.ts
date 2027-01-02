@@ -11,6 +11,7 @@ import { isPlainRef } from "./plain-ref.ts";
 
 const short = rx(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
 const flat = rx("^https?:-", "i");
+export const pull: RegExp = rx(String.raw`^(?:([^#]*)#|pr[-_ #]*)?0*([1-9][0-9]*)\Z`, "i");
 export const claim = (ref: string): boolean =>
   ref.includes("#") || ref.includes("://") || flat.test(ref) || short.test(ref);
 export const safe = (ref: string): boolean =>

@@ -94,3 +94,11 @@ export const landCheckCommand = (
       (name) => !omit.includes(name) && (name !== "plan_ref" || !omit.includes("adapter")),
     ),
   );
+
+export function correctionEdge(own: LandArgs | undefined): string {
+  const retry =
+    own === undefined
+      ? "--repo-name NAME"
+      : `--repo-name by running ${landCheckCommand(own, own["plan"] === true ? ["--plan"] : [], ["repo_name"])} --repo-name "$CANONICAL_PROJECT"`;
+  return `cannot prove which project owns this ref; pass ${retry}, map the project in preferences.ledger.repo_aliases, or record a fresh review on the canonical ref`;
+}

@@ -18,6 +18,7 @@ export type SubjectSnapshot = {
   fetched: ReadonlySet<string>;
   present: ReadonlySet<string>;
   history: readonly string[];
+  live?: boolean;
   linked?: ReadonlyMap<number, "same" | "unresolved">;
 };
 
@@ -290,9 +291,10 @@ function compareProof(q: SubjectSnapshot, req: SourceRow, r: Observation) {
   if (r.denyOnly) return unresolved("project");
   const sameForge = shorthand(req) && shorthand(r.source);
   if (answer === "same" || sameForge || scope.epOf(req)[0] === "github.com") return same;
-  return unresolved("kind");
+  const { kind } = r.source.derivation;
+  const livePr = q.live === true && kind.ok && kind.value === "pr";
+  return livePr ? { ...same, reason: "live_pr" } : unresolved("kind");
 }
-
 function comparePaths(q: SubjectSnapshot, req: SourceRow, r: Observation) {
   const [a, b] = [endpoint(req), endpoint(r.source)];
   const [left, right] = [itemOf(req), itemOf(r.source)];
@@ -342,10 +344,10 @@ function cohortRoute(source: SourceRow) {
   if (!d.project.ok || !d.authority.ok || !d.path.ok || !d.item.ok || !d.kind.ok) return undefined;
   return d.kind.value === "pr" || d.kind.value === "issue" ? d.kind.value : undefined;
 }
-function contradiction(req: SourceRow, rows: Observation[]) {
+function contradiction(req: SourceRow, rows: Observation[], live = false) {
   const shared = scope.epOf(req)[0] === "github.com";
   if (!shared && !shorthand(req)) return false;
-  const routes = new Set<string>();
+  const routes = new Set<string>(live ? ["pr"] : []);
   for (const r of rows) {
     if (!cohortMember(req, r)) continue;
     const d = r.source.derivation;
@@ -385,15 +387,14 @@ export function classifySubject(
     .map((e) => observe(q, request, e));
   const parents = resolveParents(observed);
   indexEvidence(observed);
-  const cohort = contradiction(request, observed);
+  const cohort = contradiction(request, observed, q.live);
   const rows = observed.map((r) => {
     const parent = parents.has(r);
     const decision = decide(q, request, r, parent);
     const comparable =
       decision.reason === "verified" ||
       (decision.component === "kind" && failure(r.source) === undefined);
-    const conflict = cohort && comparable;
-    return { ...r, ...(conflict ? unresolved("cohort", "contradictory") : decision) };
+    return { ...r, ...(cohort && comparable ? unresolved("cohort", "contradictory") : decision) };
   });
   return { raw: q.raw, aliases: q.aliases, request, project, verified, base: q.base, rows };
 }
