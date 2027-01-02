@@ -18,8 +18,10 @@ import { runPlansItem, type PlansEnv } from "./entry.ts";
 import { type Case, NOW, plan, row, runCases } from "./item-harness.process.test.ts";
 import {
   captureLockedGuard,
+  closeLockedGuard,
   snapshotOthers,
   verifyLockedGuard,
+  type LockedGuard,
 } from "./item-paths-snapshot.fixture.ts";
 
 // Differential parity for the spelling of the plan argument of an `item` change (see
@@ -168,6 +170,8 @@ function assertMatchesAndFollowUp(
   void test(name, () => {
     const pyBox = makeBox();
     const tsBox = makeBox();
+    let pyGuard: LockedGuard | undefined;
+    let tsGuard: LockedGuard | undefined;
     try {
       const pyArg = setup(pyBox);
       const tsArg = setup(tsBox);
@@ -197,12 +201,8 @@ function assertMatchesAndFollowUp(
       // Snapshot every entry before executing the exact printed follow-up command.
       const pyPlan = realpathSync(join(pyBox.work, pyArg));
       const tsPlan = realpathSync(join(tsBox.work, tsArg));
-      const pyGuard = lockedDir
-        ? captureLockedGuard(pyBox.dir, pyPlan, lockedDir(pyBox))
-        : undefined;
-      const tsGuard = lockedDir
-        ? captureLockedGuard(tsBox.dir, tsPlan, lockedDir(tsBox))
-        : undefined;
+      pyGuard = lockedDir ? captureLockedGuard(pyBox.dir, pyPlan, lockedDir(pyBox)) : undefined;
+      tsGuard = lockedDir ? captureLockedGuard(tsBox.dir, tsPlan, lockedDir(tsBox)) : undefined;
       const pyBefore = pyGuard?.snap ?? snapshotOthers(pyBox.dir, pyPlan);
       const tsBefore = tsGuard?.snap ?? snapshotOthers(tsBox.dir, tsPlan);
       const py2 = runPy(pyBox, [...pyFollow, ...NOW]);
@@ -225,6 +225,8 @@ function assertMatchesAndFollowUp(
       if (tsGuard) verifyLockedGuard(tsBox.dir, tsPlan, tsGuard);
       else assert.deepEqual(snapshotOthers(tsBox.dir, tsPlan), tsBefore, "TS modified a rival");
     } finally {
+      closeLockedGuard(pyGuard);
+      closeLockedGuard(tsGuard);
       beforeCleanup?.(pyBox);
       beforeCleanup?.(tsBox);
       pyBox.cleanup();

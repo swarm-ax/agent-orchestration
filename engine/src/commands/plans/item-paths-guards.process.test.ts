@@ -173,28 +173,32 @@ void test("F2 adversarial checks: files, binary, symlinks, empty dirs, FIFOs, an
   }
 });
 
-void test("F1 locked guard catches chmod 0700 + rival, and deleting or replacing noaccess", () => {
+void test("F1 locked guard catches chmod 0700 + rival, and deleting or recreating noaccess", () => {
   const box = makeBox();
   const orig = realpathSync(join(box.work, "state", "plans"));
   const locked = join(box.work, "noaccess");
   try {
+    // 1. chmod 0700 + add inner/rival.md fails guard
     mkdirSync(join(locked, "inner"), { recursive: true });
     chmodSync(locked, 0);
-    const guard = captureLockedGuard(box.dir, orig, locked);
-    // chmod 0700 + add inner/rival.md fails guard
+    const g1 = captureLockedGuard(box.dir, orig, locked);
     chmodSync(locked, 0o700);
     writeFileSync(join(locked, "inner", "rival.md"), PLAN);
-    assert.throws(() => verifyLockedGuard(box.dir, orig, guard), "chmod 0700 + rival");
+    assert.throws(() => verifyLockedGuard(box.dir, orig, g1), "chmod 0700 + rival");
     unlinkSync(join(locked, "inner", "rival.md"));
-    // Replacing noaccess (different inode, still 0o000) fails guard
+    chmodSync(locked, 0);
+    // 2. Delete + recreate with exact same mode and content fails guard (pinned fd catches inode reuse)
+    const g2 = captureLockedGuard(box.dir, orig, locked);
+    chmodSync(locked, 0o700);
     rmSync(locked, { recursive: true, force: true });
     mkdirSync(join(locked, "inner"), { recursive: true });
     chmodSync(locked, 0);
-    assert.throws(() => verifyLockedGuard(box.dir, orig, guard), "replaced noaccess");
-    // Deleting noaccess fails guard
+    assert.throws(() => verifyLockedGuard(box.dir, orig, g2), "recreated noaccess");
+    // 3. Deleting noaccess fails guard
+    const g3 = captureLockedGuard(box.dir, orig, locked);
     chmodSync(locked, 0o700);
     rmSync(locked, { recursive: true, force: true });
-    assert.throws(() => verifyLockedGuard(box.dir, orig, guard), "deleted noaccess");
+    assert.throws(() => verifyLockedGuard(box.dir, orig, g3), "deleted noaccess");
   } finally {
     try {
       chmodSync(locked, 0o700);
