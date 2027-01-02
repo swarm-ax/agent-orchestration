@@ -10,7 +10,6 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { superviseCommand } from "../../src/lifecycle-supervisor.ts";
 import { emitIr, guardNativeIr, MAP_ITER_ACTION, mapIterLoops } from "./scriptc-map-iter-guard.ts";
 
 const engine = fileURLToPath(new URL("../..", import.meta.url));
@@ -292,59 +291,7 @@ function report(minItems: number, decay: number): string[] {
 console.log(JSON.stringify({ sums: sums(2), report: report(1, 1.5) }));
 `;
 
-async function runAsync(
-  command: string,
-  args: string[],
-  options: { env?: NodeJS.ProcessEnv; timeout: number },
-): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  const proc = superviseCommand(command, args, {
-    ...(options.env !== undefined && { env: options.env }),
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stdout = "";
-  let stderr = "";
-  const state = { timedOut: false };
-  proc.child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-    stdout += chunk;
-  });
-  proc.child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  const drained = Promise.all(
-    [proc.child.stdout, proc.child.stderr].map((stream) =>
-      stream === null
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => {
-            stream.once("close", resolve).once("error", resolve);
-          }),
-    ),
-  );
-  const timer = setTimeout(() => {
-    state.timedOut = true;
-    proc.cancel("SIGTERM");
-  }, options.timeout);
-  const result = await proc.done.finally(() => clearTimeout(timer));
-  if (result.error !== null) {
-    proc.child.stdout?.destroy();
-    proc.child.stderr?.destroy();
-    throw new Error(result.error);
-  }
-  let grace: NodeJS.Timeout | undefined;
-  await Promise.race([
-    drained,
-    new Promise<void>((resolve) => {
-      grace = setTimeout(() => {
-        proc.child.stdout?.destroy();
-        proc.child.stderr?.destroy();
-        resolve();
-      }, 200);
-    }),
-  ]).finally(() => clearTimeout(grace));
-  if (state.timedOut) throw new Error(`${command} timed out after ${options.timeout}ms`);
-  return { status: result.code, stdout, stderr };
-}
-
-await test("the safe rewrites of both scriptc#5798 repros print Node's values in release and speed builds", async (t) => {
+await test("the safe rewrites of both scriptc#5798 repros print Node's values in release and speed builds", (t) => {
   // capability: clang is not on PATH, so scriptc cannot build the executables here
   if (!CLANG) return t.skip("clang is not on PATH, so scriptc cannot build the executables here");
   const { dir, env } = scratch(t);
@@ -353,27 +300,16 @@ await test("the safe rewrites of both scriptc#5798 repros print Node's values in
   const node = spawnSync(process.execPath, [file], { encoding: "utf8" });
   assert.equal(node.status, 0, node.stderr);
   assert.match(node.stdout, /^\{"sums":\[5\.16,1\.29,/u);
-  const settled = await Promise.allSettled(
-    ["release", "speed"].map(async (level) => {
-      const levelDir = join(dir, level);
-      mkdirSync(levelDir);
-      const binary = join(levelDir, "safe");
-      const levelEnv = {
-        ...env,
-        TMPDIR: levelDir,
-        SCRIPTC_STATE_DIR: join(levelDir, "state"),
-        SCRIPTC_CACHE_DIR: join(levelDir, "cache"),
-      };
-      const flags = ["--optimization", level, "--node-islands", "off", "--no-keep-llvm"];
-      const build = await runAsync("scriptc", ["build", file, ...flags, "-o", binary], {
-        env: levelEnv,
-        timeout: 300_000,
-      });
-      assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-      const run = await runAsync(binary, [], { timeout: 20_000 });
-      assert.deepEqual([level, run.status, run.stdout], [level, 0, node.stdout], run.stderr);
-    }),
-  );
-  const failed = settled.find((result) => result.status === "rejected");
-  if (failed !== undefined) throw failed.reason;
+  for (const level of ["release", "speed"]) {
+    const binary = join(dir, level);
+    const flags = ["--optimization", level, "--node-islands", "off", "--no-keep-llvm"];
+    const build = spawnSync("scriptc", ["build", file, ...flags, "-o", binary], {
+      encoding: "utf8",
+      env,
+      timeout: 300_000,
+    });
+    assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
+    const run = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
+    assert.deepEqual([level, run.status, run.stdout], [level, 0, node.stdout], run.stderr);
+  }
 });
