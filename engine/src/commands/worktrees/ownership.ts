@@ -70,17 +70,76 @@ function sessionLocators(
   return locators(row, id, clear ? "clear" : "active", repo, missingPath);
 }
 
-function sessionClaims(snapshot: Row, repo: string) {
+function ownershipRowKey(row: Row): string {
+  return JSON.stringify({
+    state: row.state,
+    run: row.run,
+    settled: row.settled,
+    resumable: row.resumable,
+    retry: row.retry,
+    pendingBackgroundTasks: Array.isArray(row.pendingBackgroundTasks)
+      ? row.pendingBackgroundTasks.length
+      : row.pendingBackgroundTasks,
+    kind: row.kind,
+    child_thread_id: row.child_thread_id,
+    checkout: row.checkout,
+    path: row.path,
+    admin_dir: row.admin_dir,
+    branch: row.branch,
+    pr: row.pr,
+  });
+}
+
+type SessionSnapshot = {
+  claims: Claim[];
+  ids: Set<string>;
+  rows: Map<string, string>;
+  children: Map<string, string>;
+  parents: Map<string, string[]>;
+};
+
+function relevantThreads(
+  seeds: readonly string[],
+  before: SessionSnapshot,
+  after: SessionSnapshot,
+): Set<string> {
+  const relevant = new Set<string>(seeds);
+  const queue = [...seeds];
+  const push = (id: string | undefined) => {
+    if (id !== undefined && !relevant.has(id)) {
+      relevant.add(id);
+      queue.push(id);
+    }
+  };
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i] ?? "";
+    push(before.children.get(id));
+    push(after.children.get(id));
+    for (const parent of before.parents.get(id) ?? []) push(parent);
+    for (const parent of after.parents.get(id) ?? []) push(parent);
+  }
+  return relevant;
+}
+
+function sessionClaims(snapshot: Row, repo: string): SessionSnapshot {
   if (snapshot.complete !== true || !Array.isArray(snapshot.sessions))
     throw new Error(
       `incomplete sessions export; if the exporter's own lookup timed out, raise it in ${sessionsCommandEnv} (SwarmReady: --lookup-timeout-ms 60000)`,
     );
   const seen = new Set<string>();
+  const children = new Map<string, string>();
+  const parents = new Map<string, string[]>();
   const rows = snapshot.sessions.map((entry: unknown) => {
     const row = object(entry);
     const { id, state } = row;
     if (!text(id) || !text(state) || seen.has(id)) throw new Error("invalid session");
     seen.add(id);
+    if (typeof row.child_thread_id === "string" && row.child_thread_id !== "") {
+      children.set(id, row.child_thread_id);
+      const list = parents.get(row.child_thread_id);
+      if (list === undefined) parents.set(row.child_thread_id, [id]);
+      else list.push(id);
+    }
     return { row, id, state };
   });
   const claims = rows.flatMap(({ row, id, state }) => {
@@ -97,7 +156,9 @@ function sessionClaims(snapshot: Row, repo: string) {
   return {
     claims,
     ids: seen,
-    rows: new Map(rows.map(({ id, row }) => [id, JSON.stringify(row)])),
+    rows: new Map(rows.map(({ id, row }) => [id, ownershipRowKey(row)])),
+    children,
+    parents,
   };
 }
 const passed = [
@@ -293,10 +354,13 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
       }
       return next;
     };
-    const changed = (after: ReturnType<typeof reread>) =>
-      [...(before?.ids ?? new Set<string>())].some(
-        (id) => before?.rows.get(id) !== after.rows.get(id),
-      );
+    const changed = (after: SessionSnapshot) => {
+      if (before === undefined) return false;
+      for (const id of relevantThreads(threads, before, after)) {
+        if (before.ids.has(id) && before.rows.get(id) !== after.rows.get(id)) return true;
+      }
+      return false;
+    };
     live = reread(threads);
     if (changed(live)) {
       // Threads move on a busy host, so take the pair of exports once more.

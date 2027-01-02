@@ -131,7 +131,7 @@ const mkAcc = (): Acc => ({
 });
 const statStamp = (s: fs.BigIntStats): string =>
   `${s.size}:${s.dev}:${s.ino}:${s.mtimeNs}:${s.ctimeNs}`;
-const hasNegZero = (v: unknown): boolean =>
+export const hasNegZero = (v: unknown): boolean =>
   Object.is(v, -0) ||
   (Array.isArray(v) ? v.some(hasNegZero) : isObj(v) && Object.values(v).some(hasNegZero));
 
@@ -359,7 +359,7 @@ function processLine(block: Buffer, from: number, to: number, f: FilterSets, acc
   }
 }
 
-function scanArchiveLines(
+export function scanArchiveLines(
   fd: number,
   onLine: (block: Buffer, from: number, to: number) => void,
 ): void {
