@@ -208,8 +208,19 @@ void test("D-618-ref-shadow-dead-telemetry enforces closed readers, current!==sh
     retainedHold: false,
   };
   assert.equal(isRefShadowTelemetryException(base), true);
-  // Read-only omitted advisory (0 written rows) and suppressed repeated short claim (same/unresolved).
+  // Read-only omitted advisory (0 written rows), suppressed repeated short claim (same/unresolved),
+  // monotonic multi-row accumulation with repeated-advisory suppression, and suppressed claim before first announced mark.
   const repeated = [{ reader: "checkout", current: "same", shadow: "unresolved" }];
+  const revMark = { reader: "review-round", current: "distinct", shadow: "unresolved" };
+  const capMark = { reader: "cap", current: "distinct", shadow: "unresolved" };
+  const peersMark = { reader: "peers", current: "distinct", shadow: "unresolved" };
+  const gateRow: JsonRow = {
+    event: "gate",
+    gate: "review-round",
+    ref: "orchard/github.com/acme/orchard#7",
+  };
+  const revAdv =
+    "advisory: github.com/acme/orchard#7 (review-round) current=distinct shadow=unresolved\n";
   for (const ok of [
     {
       python: { exit: 0, stdout: adv + body, stderr: "", rows: [], writes: [] },
@@ -227,6 +238,38 @@ void test("D-618-ref-shadow-dead-telemetry enforces closed readers, current!==sh
       },
       engine: { exit: 0, stdout: body, stderr: "", rows: [row], writes },
       oracle: { exit: 0, stdout: body, stderr: "", writes },
+      retainedHold: false,
+    },
+    // Legitimate repeated-advisory suppression: first mark announced once, later marks accumulate monotonically across rows.
+    {
+      python: {
+        exit: 0,
+        stdout: revAdv + body,
+        stderr: "",
+        rows: [
+          { ...row, ref_shadow: [revMark, capMark] },
+          { ...gateRow, ref_shadow: [revMark, capMark, peersMark] },
+        ],
+        writes,
+      },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [row, gateRow], writes },
+      oracle: { exit: 0, stdout: revAdv + body, stderr: "", writes },
+      retainedHold: false,
+    },
+    // Legitimate suppressed repeated claim (same/unresolved) preceding the first announced advisory.
+    {
+      python: {
+        exit: 0,
+        stdout: adv + body,
+        stderr: "",
+        rows: [
+          { ...row, ref_shadow: repeated },
+          { ...gateRow, ref_shadow: [...repeated, capMark] },
+        ],
+        writes,
+      },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [row, gateRow], writes },
+      oracle: { exit: 0, stdout: adv + body, stderr: "", writes },
       retainedHold: false,
     },
   ])
@@ -293,6 +336,58 @@ void test("D-618-ref-shadow-dead-telemetry enforces closed readers, current!==sh
           },
         ],
       },
+    },
+    // F5 R2 repro 1: advisory announces `cap` when earlier non-suppressible `review-round` came first.
+    {
+      ...base,
+      python: {
+        ...base.python,
+        rows: [{ ...row, ref_shadow: [revMark, capMark] }],
+      },
+    },
+    // F5 R2 repro 2: later row drops an earlier accumulated mark ([cap, peers] -> [cap]).
+    {
+      python: {
+        exit: 0,
+        stdout: adv + body,
+        stderr: "",
+        rows: [
+          { ...row, ref_shadow: [capMark, peersMark] },
+          { ...gateRow, ref_shadow: [capMark] },
+        ],
+        writes,
+      },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [row, gateRow], writes },
+      oracle: { exit: 0, stdout: adv + body, stderr: "", writes },
+      retainedHold: false,
+    },
+    // F5 R2 continuity: later ref-bearing row reorders marks or drops `ref_shadow` completely.
+    {
+      python: {
+        exit: 0,
+        stdout: adv + body,
+        stderr: "",
+        rows: [
+          { ...row, ref_shadow: [capMark, peersMark] },
+          { ...gateRow, ref_shadow: [peersMark, capMark] },
+        ],
+        writes,
+      },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [row, gateRow], writes },
+      oracle: { exit: 0, stdout: adv + body, stderr: "", writes },
+      retainedHold: false,
+    },
+    {
+      python: {
+        exit: 0,
+        stdout: adv + body,
+        stderr: "",
+        rows: [{ ...row, ref_shadow: [capMark] }, gateRow],
+        writes,
+      },
+      engine: { exit: 0, stdout: body, stderr: "", rows: [row, gateRow], writes },
+      oracle: { exit: 0, stdout: adv + body, stderr: "", writes },
+      retainedHold: false,
     },
     { ...base, python: { ...base.python, rows: [row] } },
     {
